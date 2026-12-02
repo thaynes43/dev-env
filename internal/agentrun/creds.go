@@ -72,9 +72,10 @@ type tokenSource interface {
 
 // conn is how this run reaches the API.
 type conn struct {
-	url   string
-	token tokenSource
-	http  *http.Client
+	url        string
+	token      tokenSource
+	http       *http.Client
+	sessionPod bool // the connection uses this pod's projected session identity
 	// Explicit once reads must reject an oversized body before JSON decoding
 	// can turn a truncated valid prefix into an apparently complete value.
 	rejectOversizeResponse bool
@@ -179,7 +180,9 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 	}
 	tr.TLSClientConfig = tlsConf
 	a.cleanups = append(a.cleanups, tr.CloseIdleConnections)
-	return &conn{url: base, token: tok, http: &http.Client{Transport: tr, Timeout: requestTimeout}}, nil
+	file, isFile := tok.(*fileToken)
+	sessionPod := isFile && sessionTokenFile != "" && file.path == sessionTokenFile
+	return &conn{url: base, token: tok, http: &http.Client{Transport: tr, Timeout: requestTimeout}, sessionPod: sessionPod}, nil
 }
 
 // certPool is the system roots plus the PEM certificates in file.

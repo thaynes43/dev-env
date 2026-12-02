@@ -260,6 +260,21 @@ prompt at creation; an interactive session gets its first prompt after its
 banner is checked. No laptop kubeconfig ceremony is required for Tom's current
 workflow.
 
+### Interactive session levels
+
+A session started by Tom is at level 0. Its child is at level 1, and that
+child's worker is at level 2. When a level-1 session starts a new interactive
+session, the proposed session's worker would need level 3. The CLI warns
+before it creates anything. Pass `--allow-no-workers` if you want the
+interactive session anyway.
+
+This applies to `--local`, `--interactive`, interactive `rescue restore`,
+`rc start`, and `thread start --agent claude`. The CLI prints the level
+when it creates an interactive session. For JSON or name output, look on
+stderr. Text `agent-run show <name>` prints the level and whether the
+session may start sessions, including any effective dispatch raise. The
+operator still enforces its existing limits when accepting a create.
+
 ### Select the v2 CLI and connection path
 
 Do not build current source merely to obtain a client: a source checkout is not

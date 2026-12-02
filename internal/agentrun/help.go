@@ -239,7 +239,8 @@ wait for completion. JSON is one Session document.
 Print the embedded coordinator instructions without connecting. Supply all three
 flags to render a concrete item and budget; otherwise placeholders are shown.
 `,
-	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e] --handoff FILE [--wait 5m] [--idempotency-key K] -o json
+	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e]
+                         --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] -o json
        agent-run rc status <session> -o json
        agent-run rc fresh --session NAME --request FILE -o json
 
@@ -258,6 +259,8 @@ its bounded startup phases. --title sets optional role text at create. agent-run
 trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
 The idempotency key is always sent and printed; retain it and the session handle.
+The new session's level goes to stderr. If it would be unable to start workers
+because of its level, the CLI stops before create unless you give --allow-no-workers.
 --wait 0 creates only, returning exit 7 without polling or sending the handoff.
 --wait defaults to 5m and cannot exceed 10m. A positive wait that expires reports
 timed_out with the session handle. Agent start follows that wait, not a fixed
@@ -595,6 +598,9 @@ again later, the agent resumes the same conversation in the TUI; a task is never
 agent-run prints the session's name, then waits up to --wait for the pod to
 start. If the scheduler cannot place the pod, it prints the scheduler's reason
 as soon as it is clear; the session stays Pending and starts when room frees up.
+For an interactive create, it also prints the new session's level, on stderr
+with -o name or -o json. A level-two interactive session cannot ordinarily
+start workers, so the CLI stops before create unless you pass --allow-no-workers.
 
 With --project, the operator selects the repository and rules from its accepted
 project catalog. The task uses a private task worktree and the project rules, and keeps the agent's state in
@@ -611,6 +617,8 @@ Flags:
   --interactive              --local plus Remote Control (claude: the keeper's shared login on
                              the default profile; codex: a phone daemon with no TUI, paired
                              with agent-run pair)
+  --allow-no-workers         create an interactive session that cannot start workers
+                             because of its level
   --fresh-host               new Codex --interactive host only; Tom or trusted client,
                              never a session; at most two retained hosts per profile
   --prompt-file <path>       read the task from a file instead; - reads stdin
@@ -886,7 +894,7 @@ This select command, even with --fresh-host, never creates a host.
        agent-run thread start --agent codex --coordinator --host <reserved-host>
                          --model gpt-6.1-sol --effort medium --name <fresh-unique-name> --handoff FILE
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
-                         --handoff FILE [--wait 5m] [--idempotency-key K] [-o json]
+                         --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
 
 Starts one fresh interactive thread that Tom can see in his provider's phone app
@@ -960,7 +968,9 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   5m, at most 10m). Agent start is read from the session status,
                   which agentd publishes on its heartbeat, so it can show up to
                   a minute after the process is up. A start that never shows
-                  times out at --wait with that phase named.
+                  times out at --wait with that phase named. The session level is
+                  printed on stderr. Use --allow-no-workers to proceed when the
+                  new session's level would keep it from starting workers.
 --agent cursor|grok
                   refused: not yet qualified.
 
@@ -1075,11 +1085,13 @@ Shows one session: phase and node, the scheduler's reason while Pending, repo,
 agent, model and effort, size, the agent's state, branch and head from its last
 heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
+The text view shows the session's level and whether it may start sessions based
+on that level and any effective dispatch raise. An older operator reports Unknown.
 
 With explicit --json --once, reads one named Session without retry or redirect
 and prints its validated raw JSON. Missing retained provenance remains Unknown;
 the response does not prove publication acknowledgement or complete history.
-Without --once, ordinary show behavior is unchanged. --context still selects a
+Text and JSON use the same connection settings. --context still selects a
 kubeconfig context; it is not a published-context selector on this command.
 --captured-usage -o json asks for Dev-Env-Usage-Capture: direct-v1. agent-run also
 sends Dev-Env-Attribution: provider-v1 on that read. The capture view is a

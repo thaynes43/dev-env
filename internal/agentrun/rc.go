@@ -133,6 +133,8 @@ var rcErrorMessages = map[string]string{
 	"codex_adapter_not_implemented": "Codex remote launch is not implemented in 2a; no inventory was probed",
 	"unauthenticated":               "API authentication is unavailable or was refused",
 	"launch_forbidden":              "The caller is not allowed to launch this session",
+	"lead_cannot_dispatch":          "Launch requires --allow-no-workers",
+	"dispatch_check_unavailable":    "The new session's level could not be checked",
 	"project_unavailable":           "Project admission is unavailable",
 	"request_conflict":              "The idempotency key conflicts with the launch request",
 	"scheduling_timeout":            "Pod scheduling exceeded its budget",
@@ -176,6 +178,7 @@ func (a *app) rc(ctx context.Context, args []string) error {
 func (r *rcRun) start(ctx context.Context, args []string) error {
 	cmd := newCommand("rc", outputJSON)
 	var project, repo, agent, model, effort, handoff, key, titleFlag string
+	allowNoWorkers := cmd.fs.Bool(allowNoWorkersFlag, false, "")
 	cmd.fs.StringVar(&project, "project", "", "")
 	cmd.fs.StringVar(&repo, "repo", "", "")
 	cmd.fs.StringVar(&agent, "agent", "", "")
@@ -208,12 +211,12 @@ func (r *rcRun) start(ctx context.Context, args []string) error {
 	if len(pos) != 0 || cmd.c.output != outputJSON {
 		return r.finish("failed", "invalid_input", "", ExitUsage)
 	}
-	return r.startClaude(ctx, cmd.c.conn, project, repo, agent, model, effort, handoff, key)
+	return r.startClaude(ctx, cmd.c.conn, project, repo, agent, model, effort, handoff, key, *allowNoWorkers)
 }
 
 // startClaude is rc start after its flags: validation, the create, the follow
 // and the one handoff. agent-run thread start's Claude adapter calls it too.
-func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, agent, model, effort, handoff, key string) error {
+func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, agent, model, effort, handoff, key string, allowNoWorkers bool) error {
 	if !projectName.MatchString(project) || (repo != "" && !apiv1.ValidRepoName(repo)) || agent != "claude" || apiv1.CheckClaudeModel(model) != apiv1.ClaudeModelOK || len(model) > 128 || (effort != "" && !apiv1.ClaudeEffortAccepted(model, effort)) || handoff == "" || (key != "" && !rcKeyPattern.MatchString(key)) {
 		return r.finish("failed", "invalid_input", "", ExitUsage)
 	}
@@ -238,6 +241,18 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 	c, err := r.connection(ctx, conn)
 	if err != nil {
 		return r.finish("failed", "unauthenticated", "api_accepted", ExitAuth)
+	}
+	level, warning, err := r.a.leadPreflight(ctx, c)
+	if err != nil {
+		var ee *exitError
+		if errors.As(err, &ee) && ee.code == ExitAuth {
+			return r.finish("failed", "unauthenticated", "api_accepted", ExitAuth)
+		}
+		return r.finish("failed", "dispatch_check_unavailable", "api_accepted", ExitFailed)
+	}
+	if warning != "" && !allowNoWorkers {
+		r.a.errf("%s", warning)
+		return r.finish("blocked", "lead_cannot_dispatch", "api_accepted", ExitFailed)
 	}
 	req := apiv1.CreateSessionRequest{Project: project, Repo: repo, Agent: agent, Mode: "remote", Model: model, Title: r.title, Effort: effort, IdempotencyKey: key}
 	payload, _ := json.Marshal(req)
@@ -279,6 +294,7 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 		return r.finish("unconfirmed", "status_unavailable", "project_inventory_ok", ExitUnconfirmed)
 	}
 	r.result.SessionName, r.result.Repo, r.result.Base = view.Name, view.Repo, view.Base
+	r.a.errf("Session level %d.", level)
 	r.phase("project_inventory_ok", "ok", "create_response", "accepted_repo_and_base_echoed")
 	return r.follow(ctx, c, view, text)
 }
