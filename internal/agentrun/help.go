@@ -1091,7 +1091,8 @@ on that level and any effective dispatch raise. An older operator reports Unknow
 With explicit --json --once, reads one named Session without retry or redirect
 and prints its validated raw JSON. Missing retained provenance remains Unknown;
 the response does not prove publication acknowledgement or complete history.
---context selects a kubeconfig context on this command.
+Text and JSON use the same connection settings. --context still selects a
+kubeconfig context; it is not a published-context selector on this command.
 --captured-usage -o json asks for Dev-Env-Usage-Capture: direct-v1. agent-run also
 sends Dev-Env-Attribution: provider-v1 on that read. The capture view is a
 separate capability: ordinary show output still omits the ledger. Text and
