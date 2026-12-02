@@ -60,7 +60,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 		maxTurns                                                                                              int
 		wait                                                                                                  time.Duration
 		interactive, local, safe, once, coordinatorInstructions                                               bool
-		instructionPublisher, freshHost                                                                       bool
+		instructionPublisher, freshHost, allowNoWorkers                                                       bool
 	)
 	fs.Func("dry-run", "", func(value string) error {
 		if value != "server" {
@@ -90,6 +90,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	fs.BoolVar(&interactive, "interactive", false, "")
 	fs.BoolVar(&freshHost, "fresh-host", false, "")
 	fs.BoolVar(&local, "local", false, "")
+	fs.BoolVar(&allowNoWorkers, allowNoWorkersFlag, false, "")
 	fs.BoolVar(&safe, "safe", false, "")
 	fs.BoolVar(&once, "once", false, "")
 	fs.BoolVar(&coordinatorInstructions, "coordinator-instructions", false, "")
@@ -156,6 +157,9 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	}
 	if interactive && local {
 		return usageError("--interactive and --local both start a TUI; pick one (--interactive adds Remote Control)")
+	}
+	if allowNoWorkers && !local && !interactive {
+		return usageError("--%s applies only to --local or --interactive", allowNoWorkersFlag)
 	}
 	if interactive && agent != protocol.AgentClaude && agent != protocol.AgentCodex {
 		return usageError("--interactive (Remote Control) runs claude or codex sessions, not %q", agent)
@@ -368,6 +372,17 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			return nil
 		}
 	}
+	var level int
+	if local || interactive {
+		var warning string
+		level, warning, err = a.leadPreflight(ctx, c)
+		if err != nil {
+			return err
+		}
+		if warning != "" && !allowNoWorkers {
+			return usageError("%s", warning)
+		}
+	}
 	var sess apiv1.Session
 	status, err := a.call(ctx, c, http.MethodPost, apiv1.SessionsPath, nil, req, &sess)
 	if err != nil {
@@ -383,6 +398,13 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			a.outf("created %s\n", sess.Name)
 		}
 		a.outf("  %s %s, %s, size %s, repo %s\n", sess.Agent, sess.Model, effortText(sess.Effort), firstOf(sess.Size, "M"), sess.Repo)
+	}
+	if local || interactive {
+		if cmd.c.output == outputText {
+			a.outf("  level %d\n", level)
+		} else {
+			a.errf("Session level %d.", level)
+		}
 	}
 
 	final, waitErr := a.waitForPod(ctx, c, sess, wait, false)

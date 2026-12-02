@@ -462,7 +462,16 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 		return 0, nil, err
 	}
 	includeClaudeAuthHistory := r.URL.Query().Get(apiv1.ClaudeAuthHistoryQuery) == apiv1.ClaudeAuthHistoryV1
+	includeDispatch := r.URL.Query().Get(apiv1.SessionDispatchQuery) == apiv1.SessionDispatchV1
 	show := func(sess *v1alpha1.AgentSession, v apiv1.Session) (int, any, error) {
+		if includeDispatch {
+			level := sessionDepth(sess)
+			v.Dispatch = &apiv1.SessionDispatch{Level: level}
+			if sess.Spec.Caller == "" {
+				v.Dispatch.MayStartSessions = level < maxSessionDepth ||
+					s.depthExempt(ctx, &caller{session: sess, depth: level + 1})
+			}
+		}
 		if includeClaudeAuthHistory {
 			w.Header().Set(apiv1.ClaudeAuthHistoryHeader, apiv1.ClaudeAuthHistoryV1)
 			if sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeAuthHistory.Valid() {

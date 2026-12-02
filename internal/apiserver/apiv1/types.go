@@ -268,9 +268,11 @@ type Session struct {
 	// Raise is set only when the session carries a raise annotation
 	// (DESIGN-066). An unraised session omits it, so an older reader of
 	// show --json --once and usage export still accepts the view.
-	Raise  *SessionRaise `json:"raise,omitempty"`
-	Tools  []string      `json:"tools,omitempty"`
-	Limits *Limits       `json:"limits,omitempty"`
+	Raise *SessionRaise `json:"raise,omitempty"`
+	// Dispatch is present only on an opted-in single-session GET.
+	Dispatch *SessionDispatch `json:"dispatch,omitempty"`
+	Tools    []string         `json:"tools,omitempty"`
+	Limits   *Limits          `json:"limits,omitempty"`
 	// Lifecycle is the session's own timers, when it has any.
 	Lifecycle      *Lifecycle `json:"lifecycle,omitempty"`
 	Parent         string     `json:"parent,omitempty"`

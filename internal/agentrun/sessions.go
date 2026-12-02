@@ -144,6 +144,9 @@ func (a *app) show(ctx context.Context, args []string) error {
 		}
 		query = url.Values{apiv1.ClaudeAuthHistoryQuery: {apiv1.ClaudeAuthHistoryV1}}
 	}
+	if cmd.c.output == outputText {
+		query = url.Values{apiv1.SessionDispatchQuery: {apiv1.SessionDispatchV1}}
+	}
 	c, err := a.connect(ctx, cmd.c.conn)
 	if err != nil {
 		return err
@@ -240,6 +243,17 @@ func (a *app) printSession(s apiv1.Session) {
 		row("profile", "%s", shown)
 	}
 	a.printRaise(row, s)
+	if s.Dispatch == nil {
+		row("level", "Unknown")
+		row("may start sessions", "Unknown")
+	} else {
+		row("level", "%d", s.Dispatch.Level)
+		if s.Dispatch.MayStartSessions {
+			row("may start sessions", "yes")
+		} else {
+			row("may start sessions", "no")
+		}
+	}
 	if l := s.Limits; l != nil {
 		row("limits", "timeout %s, max turns %s", dash(l.Timeout), countOrNone(l.MaxTurns))
 	}

@@ -155,7 +155,8 @@ func TestRegistrationOldStrictClient(t *testing.T) {
 	}
 }
 
-// Captured before the change at main 83f8a5bbca438eda74945bb3699fbbe322e7feec.
+// Captured before the registration change at main 83f8a5bbca438eda74945bb3699fbbe322e7feec.
+// Text show also includes the dispatch rows added in OP831.
 var registrationCLIGoldens = map[string]string{
 	"ordinary/list-json": `{
   "sessions": [
@@ -216,6 +217,8 @@ phase:               Running
 repo:                dev-env from origin/main
 agent:               claude claude-opus-5-5, no effort level, remote mode
 size:                M
+level:               Unknown
+may start sessions:  Unknown
 parent:              -
 created:             2026-10-06T20:55:00Z (5m ago)
 remote control:      starting: not registered with the Claude app yet
@@ -293,6 +296,8 @@ phase:               Running
 repo:                dev-env from origin/main
 agent:               claude claude-opus-5-5, no effort level, remote mode
 size:                M
+level:               Unknown
+may start sessions:  Unknown
 parent:              -
 created:             2026-10-06T20:55:00Z (5m ago)
 remote control:      starting: not registered with the Claude app yet

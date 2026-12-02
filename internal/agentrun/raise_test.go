@@ -218,9 +218,8 @@ func TestShowOfAnUnraisedSessionMatchesThePlainProfile(t *testing.T) {
 	}
 }
 
-// showWithoutRaise is the show text for a session that was never raised: the
-// lines show printed before this feature, with no raise row and no
-// "(at creation)" on the profile.
+// showWithoutRaise is the show text for a session that was never raised,
+// with no raise row or "(at creation)" on the profile.
 func showWithoutRaise(s apiv1.Session) []byte {
 	var buf bytes.Buffer
 	tw := tabwriter.NewWriter(&buf, 0, 0, 1, ' ', 0)
@@ -233,6 +232,8 @@ func showWithoutRaise(s apiv1.Session) []byte {
 	row("agent", "%s %s, %s, %s mode", s.Agent, s.Model, effortText(s.Effort), s.Mode)
 	row("size", "%s", s.Size)
 	row("profile", "%s", s.Profile)
+	row("level", "Unknown")
+	row("may start sessions", "Unknown")
 	row("parent", "%s", s.Parent)
 	row("created", "%s (%s ago)", s.CreatedAt.UTC().Format(time.RFC3339), age(testNow, s.CreatedAt))
 	row("Task claims", "Unknown (%s)", "NotReported")

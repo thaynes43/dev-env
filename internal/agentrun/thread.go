@@ -38,6 +38,7 @@ const threadAPIGrace = 2 * time.Minute
 type threadArgs struct {
 	agent, host, project, repo, model, effort, handoff, name, key string
 	coordinator                                                   bool
+	allowNoWorkers                                                bool
 	wait                                                          time.Duration
 }
 
@@ -77,6 +78,7 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 	cmd := newCommand("thread", outputJSON)
 	var t threadArgs
 	cmd.fs.BoolVar(&t.coordinator, "coordinator", false, "")
+	cmd.fs.BoolVar(&t.allowNoWorkers, allowNoWorkersFlag, false, "")
 	cmd.fs.StringVar(&t.agent, "agent", "", "")
 	cmd.fs.StringVar(&t.host, "host", "", "")
 	cmd.fs.StringVar(&t.project, "project", "", "")
@@ -103,6 +105,9 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
 	if t.coordinator && (p.Name != "codex" || t.host == "" || t.name == "" || t.model != "gpt-6.1-sol" || t.effort != "medium") {
+		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+	}
+	if t.allowNoWorkers && p.Route != threadlaunch.RouteSession {
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
 	switch p.Route {
@@ -441,7 +446,7 @@ func (a *app) threadInSession(ctx context.Context, cmd *command, t threadArgs) e
 	r.wait = t.wait
 	var rc *apiv1.RCLaunchResult
 	r.sink = func(res apiv1.RCLaunchResult) { rc = &res }
-	_ = r.startClaude(ctx, cmd.c.conn, t.project, t.repo, "claude", t.model, t.effort, t.handoff, t.key)
+	_ = r.startClaude(ctx, cmd.c.conn, t.project, t.repo, "claude", t.model, t.effort, t.handoff, t.key, t.allowNoWorkers)
 	if rc == nil {
 		return a.threadRefuse("claude", apiv1.ThreadUnconfirmed, "session_launch_failed", apiv1.ThreadLaunchExit(apiv1.ThreadUnconfirmed))
 	}
