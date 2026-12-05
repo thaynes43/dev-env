@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -205,8 +206,10 @@ func TestWarningOncePerLocalDayInsideTheWindow(t *testing.T) {
 		t.Fatalf("no warning at 7 whole days: %v", f.fake.titles())
 	}
 	req := f.fake.last()
+	wantMessage := "Claude login lapses in 7 days (2026-11-16 17:51 UTC) — " +
+		"open the dev-env standby session and ask it to renew the claude login so it can give you the link and walk you through the code."
 	if req.form.Get("priority") != "0" || req.form.Get("title") != "Claude login lapses in 7 days" ||
-		!strings.Contains(req.form.Get("message"), "renew from the standby") || !strings.Contains(req.form.Get("message"), "2026-11-16 17:51 UTC") ||
+		req.form.Get("message") != wantMessage ||
 		req.form.Get("url") != NoticeLinkURL || req.form.Get("url_title") != NoticeLinkTitle {
 		t.Fatalf("warning = %v", req.form)
 	}
@@ -350,6 +353,46 @@ func TestNoWarningWhenTheLapseIsUnknown(t *testing.T) {
 	}
 }
 
+func TestLoginNoticesDirectBothProvidersToStandby(t *testing.T) {
+	for _, provider := range []string{ProviderClaude, ProviderCodex} {
+		for _, notice := range []struct {
+			name  string
+			state string
+			lapse time.Time
+		}{
+			{name: "critical", state: LoginNeedsLogin},
+			{name: "lapse", state: LoginReady, lapse: noticeLapse},
+		} {
+			t.Run(provider+"/"+notice.name, func(t *testing.T) {
+				hub := NewLoginHub(provider)
+				sender := &askNoticeSenderFake{}
+				clk := clocktesting.NewFakeClock(time.Date(2026, 11, 12, 16, 0, 0, 0, time.UTC))
+				n, err := NewNotifier(NoticeOptions{}, hub, &memStore{}, sender, clk, logr.Discard())
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.Enabled = func() bool { return true }
+				hub.Report(provider, notice.state, notice.lapse)
+				n.Tick(t.Context())
+				if len(sender.notices) != 1 {
+					t.Fatalf("got %d notices, want 1", len(sender.notices))
+				}
+				got := sender.notices[0]
+				if strings.Contains(got.Message, "agent-run") || strings.Contains(got.Message, "keeper-login") {
+					t.Errorf("notice body contains a shell command: %q", got.Message)
+				}
+				want := "open the dev-env standby session and ask it to renew the " + provider + " login"
+				if !strings.Contains(strings.ToLower(got.Message), want) {
+					t.Errorf("notice body = %q, want it to contain %q", got.Message, want)
+				}
+				if got.URLTitle != "Claude Code sessions" {
+					t.Errorf("link title = %q, want %q", got.URLTitle, "Claude Code sessions")
+				}
+			})
+		}
+	}
+}
+
 func TestCriticalOncePerIncidentAndOneResolved(t *testing.T) {
 	// 03:00 local: a critical notice goes out at any hour.
 	f := newNoticeFix(t, time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC))
@@ -364,8 +407,10 @@ func TestCriticalOncePerIncidentAndOneResolved(t *testing.T) {
 		t.Fatalf("critical: %v", f.fake.titles())
 	}
 	req := f.fake.last()
+	wantMessage := "Claude sign-in is needed before the phone sessions can start. " +
+		"Open the dev-env standby session and ask it to renew the claude login so it can give you the link and walk you through the code."
 	if req.form.Get("priority") != "1" || req.form.Get("title") != "Keeper needs login (claude)" || req.form.Get("url") != NoticeLinkURL ||
-		!strings.Contains(req.form.Get("message"), "agent-run keeper-login claude url") {
+		req.form.Get("message") != wantMessage {
 		t.Fatalf("critical = %v", req.form)
 	}
 	for i := 0; i < 5; i++ {
