@@ -747,16 +747,17 @@ guess one, and an Unknown date does not change the exit code. The ChatGPT login
 has no known lapse date, so it is always Unknown.
 
 **The notices.** The keeper sends them straight to the "dev-env" Pushover
-application, not through Alertmanager. Each links to `https://claude.ai/code`,
-the session list where the standby shows on your phone.
+application, not through Alertmanager. The **Claude Code sessions** link opens
+the session list where the standby shows on your phone. The lapse and sign-in
+notices ask you to open the standby session and have it renew the named login.
 
 - *Claude login lapses in N days* (normal priority). Once N (whole days, rounded
   down) is 7 or fewer, at most one a day, only between 09:00 and 21:00 New York
   wall-clock time (also on the days the clocks change), until the login is
   renewed. Renewal moves the lapse date later and ends the warnings.
 - *Keeper needs login (claude or codex)* (priority 1, any hour). Once when a
-  login reaches NeedsLogin, with the same renewal steps in the message. One
-  *Keeper login restored* notice (normal priority) when it leaves NeedsLogin.
+  login reaches NeedsLogin. One *Keeper login restored* notice (normal priority)
+  when it leaves NeedsLogin.
 
 A keeper restart repeats nothing: the keeper remembers what it sent in a
 ConfigMap, `dev-env-keeper-notices`, which holds only times and incident ids.

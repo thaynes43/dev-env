@@ -170,12 +170,12 @@ link to the standby, deduplication and a priority chosen per event.
   1 when 7 days or fewer remain. The date reaches session pods as a non-secret
   field in the access projection. Its name must not contain `refresh`, because
   the projection parser refuses any such member. The keeper sends two notices
-  to the dev-env Pushover app: "Claude login lapses in N days — renew from the
-  standby" at normal priority, once a day, daytime only (09:00 to 21:00 local),
+  to the dev-env Pushover app: a Claude lapse warning at normal priority, once
+  a day, daytime only (09:00 to 21:00 local),
   from 7 days before the lapse; and "Keeper needs login" at priority 1 (it
   breaks through quiet hours) when a provider reaches NeedsLogin, once per
   incident, with one "resolved" notice after renewal. Each carries a link to the
-  standby session. Sends are deduplicated in the keeper's journal-backed state,
+  Claude Code session list. Sends are deduplicated in the keeper's journal-backed state,
   so a keeper restart does not repeat them. The gauges stay for dashboards; no
   Alertmanager route is added. haynes-ops: an ExternalSecret for the app token
   in `dev-env-system`, mounted only into the keeper. Quickstart section 6
