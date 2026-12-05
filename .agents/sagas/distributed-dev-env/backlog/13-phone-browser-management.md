@@ -242,9 +242,10 @@ Secret).
 - **Link.** The keeper's existing RBAC reads AgentSessions by name only (`get`,
   no `list`), and the standby's name changes. So there is no stable
   per-session link to find. Every notice links `https://claude.ai/code` (the
-  session list where the standby appears on the phone), titled "Open the dev-env
-  standby", and the message names `agent-run keeper-login claude url` and
-  quickstart section 6. No RBAC was added for a link.
+  session list where the standby appears on the phone), titled "Claude Code
+  sessions". The critical and lapse notices ask Tom to open the dev-env standby
+  session and ask it to renew the provider's login. It gives him the link and
+  walks him through the code. No RBAC was added for a link.
 - **Deduplication** is a ConfigMap, `dev-env-keeper-notices` in `dev-env-system`
   (key `state.json`: the day and lapse of the last warning, the incident id and
   whether it was announced; no secret). The keeper's existing Roles write no

@@ -69,11 +69,10 @@ const (
 	// date by seconds on a refresh cannot cause a second warning in a day.
 	noticeLapseSlack = time.Hour
 
-	// NoticeLinkURL is the session list where the standby appears on the phone.
-	// The keeper's RBAC reads one AgentSession by name and cannot find the
-	// standby's own link, so every notice links the list.
+	// NoticeLinkURL points to the Claude Code session list where the standby
+	// appears on the phone. NoticeLinkTitle labels that list.
 	NoticeLinkURL   = "https://claude.ai/code"
-	NoticeLinkTitle = "Open the dev-env standby"
+	NoticeLinkTitle = "Claude Code sessions"
 )
 
 var (
@@ -956,8 +955,9 @@ func (n *Notifier) incidents(ctx context.Context, provider string, obs LoginStat
 		}
 		if n.send(ctx, "critical:"+provider, inc.Opened, Notice{
 			PageKey: "critical:" + provider + ":" + strconv.FormatInt(inc.Opened, 10), Correlation: inc.ID, Source: "notices/critical",
-			Title:    "Keeper needs login (" + provider + ")",
-			Message:  capitalize(provider) + " sign-in is needed. Until it is renewed the phone sessions cannot start. Renew from the standby session: agent-run keeper-login " + provider + " url (quickstart section 6).",
+			Title: "Keeper needs login (" + provider + ")",
+			Message: capitalize(provider) + " sign-in is needed before the phone sessions can start. " +
+				"Open the dev-env standby session and ask it to renew the " + provider + " login so it can give you the link and walk you through the code.",
 			Priority: 1,
 		}, now) {
 			inc.Notified = true
@@ -1023,8 +1023,9 @@ func (n *Notifier) warning(ctx context.Context, provider string, obs LoginStatus
 	lapseDay := obs.LapsesAt.UTC().Format("2006-01-02")
 	if n.send(ctx, "warning:"+provider, obs.LapsesAt.Unix(), Notice{
 		PageKey: "warning:" + provider + ":" + day + ":lapse-" + lapseDay, Correlation: provider + "-lapse-" + lapseDay, Source: "notices/warning",
-		Title:    capitalize(provider) + " login lapses " + when,
-		Message:  capitalize(provider) + " login lapses " + when + " (" + obs.LapsesAt.UTC().Format("2006-01-02 15:04 UTC") + ") — renew from the standby: agent-run keeper-login " + provider + " url (quickstart section 6).",
+		Title: capitalize(provider) + " login lapses " + when,
+		Message: capitalize(provider) + " login lapses " + when + " (" + obs.LapsesAt.UTC().Format("2006-01-02 15:04 UTC") + ") — " +
+			"open the dev-env standby session and ask it to renew the " + provider + " login so it can give you the link and walk you through the code.",
 		Priority: 0,
 	}, now) {
 		if obs.LapsesAt.Unix() > rec.Lapse {
