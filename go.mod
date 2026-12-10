@@ -18,7 +18,7 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	k8s.io/api v0.37.4
