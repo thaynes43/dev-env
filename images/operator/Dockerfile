@@ -11,7 +11,7 @@
 # publish.yml builds this file on every merge to main that changes a build input and
 # pushes ghcr.io/thaynes43/dev-env-operator:sha-<short>, signed with keyless cosign.
 
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS build
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 # go-licenses collects the license texts of the modules linked into the binaries (#55).
 # It goes in before the sources, so a Go change does not rebuild it.
