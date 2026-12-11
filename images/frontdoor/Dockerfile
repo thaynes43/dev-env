@@ -7,7 +7,7 @@
 # The runtime is Python so opwork can run. The process does not call the
 # Kubernetes API: it presents one projected ServiceAccount token to the operator.
 
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS build
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 # renovate: datasource=github-releases depName=google/go-licenses
 ARG GO_LICENSES_VERSION=v2.0.1
