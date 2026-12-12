@@ -70,18 +70,19 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 }
 
 func preflightModel(agent, model, effort string) apiv1.PreflightFact {
-	var err error
+	var permitted bool
 	switch agent {
 	case protocol.AgentCodex:
-		err = protocol.ValidateCodexEffort(model, effort)
+		permitted = protocol.ValidateCodexEffort(model, effort) == nil
 	case protocol.AgentClaude:
-		err = protocol.ValidateClaudeModel(model)
+		permitted = protocol.ValidateClaudeModel(model) == nil &&
+			(effort == "" || apiv1.ClaudeEffortAccepted(model, effort))
 	case protocol.AgentCursor:
-		err = protocol.ValidateCursorModel(model)
+		permitted = protocol.ValidateCursorModel(model) == nil && effort == ""
 	default:
 		return preflightFact(apiv1.PreflightUnknown, "The operator has no model verdict for this agent.")
 	}
-	if err != nil {
+	if !permitted {
 		return preflightFact(apiv1.PreflightNotReady, "The running operator refuses this model or effort.")
 	}
 	return preflightFact(apiv1.PreflightReady, "The running operator accepts this model and effort.")
