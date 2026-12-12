@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.114.0](https://github.com/thaynes43/dev-env/compare/v2.113.0...v2.114.0) (2026-12-12)
+
+
+### Features
+
+* **agent-run:** warn before creating a lead that cannot dispatch (OP831) ([#1276](https://github.com/thaynes43/dev-env/issues/1276)) ([f20eb8a](https://github.com/thaynes43/dev-env/commit/f20eb8aad01b45aeb3dbff6297df42715fd4af5d))
+* **frontdoor:** MCP catalog, operating rules and work-item handoff resources, and a retired-session dry run (OP528) ([#1256](https://github.com/thaynes43/dev-env/issues/1256)) ([941e448](https://github.com/thaynes43/dev-env/commit/941e4485e24448bb601dd60eaf8473cadfe09f00))
+* **grants:** pod-exec grants, a time-limited shell in one named pod approved by Tom (OP945) ([#1253](https://github.com/thaynes43/dev-env/issues/1253)) ([b113a50](https://github.com/thaynes43/dev-env/commit/b113a5051c0dcd5cf38393f0d69134564033fae4))
+* **keeper:** early recovery from a revoked Claude access token, off by default (DESIGN-069 slice 6, OP938) ([#1238](https://github.com/thaynes43/dev-env/issues/1238)) ([c2908cb](https://github.com/thaynes43/dev-env/commit/c2908cb4f9bbd42c28417f74bbd64486879a1979))
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.37.3 ([#1272](https://github.com/thaynes43/dev-env/issues/1272)) ([54aa52b](https://github.com/thaynes43/dev-env/commit/54aa52bba04bf6183087c3bbda7f80bce544895d))
+* **deps:** update kubernetes monorepo to v0.37.4 ([#1290](https://github.com/thaynes43/dev-env/issues/1290)) ([ddfc80b](https://github.com/thaynes43/dev-env/commit/ddfc80b1ff7c77c0b7848cab70d7e38d174fe42d))
+* **deps:** update module github.com/coreos/go-oidc/v3 to v3.22.0 ([#1283](https://github.com/thaynes43/dev-env/issues/1283)) ([bdd95ea](https://github.com/thaynes43/dev-env/commit/bdd95ea82fb456d470848ad61601ea6ec872ec89))
+* **deps:** update module golang.org/x/crypto to v0.60.0 ([#1284](https://github.com/thaynes43/dev-env/issues/1284)) ([f815a7d](https://github.com/thaynes43/dev-env/commit/f815a7d7d9e62a805fa6233ffdcf73ae8273e1f1))
+* **deps:** update module golang.org/x/crypto to v0.61.0 ([#1293](https://github.com/thaynes43/dev-env/issues/1293)) ([6728b2c](https://github.com/thaynes43/dev-env/commit/6728b2c80e0b9949b1411ca63f46fd1a364572e4))
+* **deps:** update module golang.org/x/net to v0.64.0 ([#1288](https://github.com/thaynes43/dev-env/issues/1288)) ([2d9fd05](https://github.com/thaynes43/dev-env/commit/2d9fd05548856a69f4bc61ee5192070faf2a82ea))
+* **deps:** update module golang.org/x/sys to v0.51.0 ([#1295](https://github.com/thaynes43/dev-env/issues/1295)) ([8c184cd](https://github.com/thaynes43/dev-env/commit/8c184cd69caf7ec308fafc7eeb7ece1e551b9de8))
+* **deps:** update module golang.org/x/text to v0.45.0 ([#1296](https://github.com/thaynes43/dev-env/issues/1296)) ([3f52373](https://github.com/thaynes43/dev-env/commit/3f5237327e6839b3ae6fcd54a4fcd0fc0359e4c7))
+* **keeper:** login notices point to the standby agent, not a shell command (OP1009) ([#1285](https://github.com/thaynes43/dev-env/issues/1285)) ([965636d](https://github.com/thaynes43/dev-env/commit/965636de8591e63f290af607a22266adc376b510))
+* **keeper:** slice 6 enablement prep, coalesced diagnostic classes, closing probe kept, guard tests (DESIGN-069, OP939) ([#1241](https://github.com/thaynes43/dev-env/issues/1241)) ([5deb7fd](https://github.com/thaynes43/dev-env/commit/5deb7fd5dddd113321192c503761eaef73773015))
+* **portal:** return to the selected Ask after sign-in (OP945) ([#1266](https://github.com/thaynes43/dev-env/issues/1266)) ([ce5a6eb](https://github.com/thaynes43/dev-env/commit/ce5a6eb91db2501b00f0daa95d09be8e2ab30f9f))
+
 ## [2.113.0](https://github.com/thaynes43/dev-env/compare/v2.112.0...v2.113.0) (2026-11-19)
 
 
