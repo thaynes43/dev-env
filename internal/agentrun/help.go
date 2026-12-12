@@ -892,7 +892,7 @@ This select command, even with --fresh-host, never creates a host.
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
                          --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
-                         --model gpt-6.1-sol --effort medium --name <fresh-unique-name> --handoff FILE
+                         --model <full id> --effort <e> --name <fresh-unique-name> --handoff FILE
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
@@ -904,10 +904,11 @@ not blank, no control character but newline and tab. Ask the thread to make its 
 worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --coordinator     explicit purpose for the operator-named workbench host (DESIGN-067).
-                  Requires --host, --name, gpt-6.1-sol and medium. Always uses the
-                  operator API; only Tom, a trusted client or a workbench-by-creation
-                  session with a workbench pod is admitted. Raised sessions cannot
-                  substitute their pod account or profile label. Both target UIDs
+                  Requires --host, a fresh unique --name and an explicit model and effort.
+                  Use gpt-6.1-sol with medium, or gpt-6.3-astra with low, medium, high,
+                  xhigh or max. Always uses the operator API. Only Tom, a trusted client
+                  or a workbench-by-creation session with a workbench pod is admitted. Raised
+                  sessions cannot substitute their pod account or profile label. Both target UIDs
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback. After exact-ID
                   binding, native title metadata is set and read back. A lost ACK

@@ -1041,11 +1041,16 @@ confirmation and the reviewed install packet still precede a privileged host.
 The existing Fable coordinator keeps custody and watch lanes.
 
 After that separate installation, a coordinator launch must name the reserved
-host explicitly, with `--coordinator`, `--model gpt-6.1-sol`, `--effort medium`
-and a fresh unique `--name`. It must supply a bounded handoff that states its
-actual lane custody and asks for a worktree before edits. This spelling is not
-an instruction to launch one now. Missing hosts, pool hosts and uncertain
-results never fall back to another host, ordinary intent or a fresh launch.
+host explicitly, with `--coordinator`, a full model ID, an explicit effort and a
+fresh unique `--name`. The proposed policy admits `gpt-6.1-sol` with `medium`, or
+`gpt-6.3-astra` with `low`, `medium`, `high`, `xhigh` or `max`. OP1033 would
+request `gpt-6.3-astra` with `high` after the held policy and commissioning
+reviews. Supply a bounded handoff that states actual lane custody and asks
+for a worktree before edits.
+[ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+
+Missing hosts, pool hosts and uncertain results never fall back to another
+host, ordinary intent or a fresh launch.
 
 The structured coordinator command always uses the operator's thread API,
 including for trusted clients and workbench sessions. Before exec, the operator

@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -63,6 +64,7 @@ func TestCoordinatorThreadEntry(t *testing.T) {
 			ex := coordinatorHostFixture(t, f, "reserved")
 			tok := tokHuman
 			req := coordinatorRequest()
+			req.Model, req.Effort = "gpt-6.3-astra", "high"
 			allowed := false
 			switch kind {
 			case "human":
@@ -196,7 +198,7 @@ func TestCoordinatorThreadEntry(t *testing.T) {
 				if !strings.Contains(ex.cmds[0], "--coordinator --host reserved --expected-session-uid "+string(host.UID)+" --expected-pod-uid ") {
 					t.Fatal("missing target UID fences", ex.cmds)
 				}
-			} else if w.Code < 400 || ex.calls() != 0 {
+			} else if w.Code < 400 || w.Code == http.StatusUnprocessableEntity || ex.calls() != 0 {
 				t.Fatalf("refused: %d %s calls=%d", w.Code, w.Body, ex.calls())
 			}
 		})
@@ -208,7 +210,9 @@ func TestCoordinatorIntentNeverUsesPoolHost(t *testing.T) {
 	f.codexHostPod("ordinary")
 	ex := &threadExec{}
 	f.srv.Exec = ex
-	w := f.do(http.MethodPost, apiv1.SessionThreadsPath("ordinary"), tokClient, coordinatorRequest())
+	req := coordinatorRequest()
+	req.Model, req.Effort = "gpt-6.3-astra", "high"
+	w := f.do(http.MethodPost, apiv1.SessionThreadsPath("ordinary"), tokClient, req)
 	if w.Code != 403 || ex.calls() != 0 {
 		t.Fatalf("%d %s calls=%d", w.Code, w.Body, ex.calls())
 	}
@@ -251,8 +255,10 @@ func TestCoordinatorThreadTargetRace(t *testing.T) {
 			ex := coordinatorHostFixture(t, f, "reserved")
 			reads = 0
 			armed = true
-			w := f.do(http.MethodPost, apiv1.SessionThreadsPath("reserved"), tokHuman, coordinatorRequest())
-			if w.Code < 400 || ex.calls() != 0 {
+			req := coordinatorRequest()
+			req.Model, req.Effort = "gpt-6.3-astra", "high"
+			w := f.do(http.MethodPost, apiv1.SessionThreadsPath("reserved"), tokHuman, req)
+			if w.Code < 400 || w.Code == http.StatusUnprocessableEntity || ex.calls() != 0 {
 				t.Fatalf("race admitted: %d %s calls=%d", w.Code, w.Body, ex.calls())
 			}
 		})
@@ -295,27 +301,57 @@ func TestCoordinatorGatePinsTemplatesOnce(t *testing.T) {
 	}
 }
 
-func TestCoordinatorAPIRejectsDifferentModelOrEffort(t *testing.T) {
-	for _, field := range []string{"model", "effort"} {
-		t.Run(field, func(t *testing.T) {
+func TestCoordinatorAPIModelEffortPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.3-astra", "low", true},
+		{"gpt-6.3-astra", "medium", true},
+		{"gpt-6.3-astra", "high", true},
+		{"gpt-6.3-astra", "xhigh", true},
+		{"gpt-6.3-astra", "max", true},
+		{"gpt-6.3-astra", "", false},
+		{"gpt-6.3-astra", "ultra", false},
+		{"gpt-6.3-astra", "persistent", false},
+		{"gpt-6.3-astra", "HIGH", false},
+		{"gpt-6.3-astra", "unknown", false},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6.2-sol", "medium", false},
+		{"gpt-6.2-sol", "high", false},
+		{"gpt-6.2-astra", "medium", false},
+		{"gpt-6-astra", "medium", false},
+		{"gpt-6-astra", "high", false},
+		{"astra", "high", false},
+		{"gpt-6.3", "high", false},
+		{"", "high", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
 			f := newFixture(t)
 			ex := coordinatorHostFixture(t, f, "reserved")
 			req := coordinatorRequest()
-			if field == "model" {
-				req.Model = "gpt-6-astra"
-			} else {
-				req.Effort = "high"
-			}
+			req.Model, req.Effort = tc.model, tc.effort
 			w := f.do(http.MethodPost, apiv1.SessionThreadsPath("reserved"), tokHuman, req)
-			if w.Code != 422 || ex.calls() != 0 {
-				t.Fatalf("changed coordinator request reached exec: %d %s calls=%d", w.Code, w.Body, ex.calls())
+			if tc.allowed {
+				if w.Code != http.StatusOK || ex.calls() != 1 {
+					t.Fatalf("allowed pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
+				}
+				if !strings.Contains(ex.cmds[0], " --model "+tc.model+" --effort "+tc.effort+" --name ") {
+					t.Fatalf("coordinator pair changed in host args: %s", ex.cmds[0])
+				}
+				return
+			}
+			var body apiv1.ErrorResponse
+			if w.Code != http.StatusUnprocessableEntity || ex.calls() != 0 ||
+				json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Error.Fields) == 0 ||
+				body.Error.Fields[0].Field != "coordinator" {
+				t.Fatalf("refused pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
 			}
 		})
 	}
 }
 
-// Ordinary entry uses the same live owned pod as the route's UID fence. No
-// templates read (including the caller's profile) may decide this path.
 func TestOrdinaryThreadAdmissionUsesLivePod(t *testing.T) {
 	for _, route := range []string{"threads", "codex-thread"} {
 		for _, setting := range []string{"", "another-host"} {

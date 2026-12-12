@@ -80,10 +80,13 @@ remains slice (c1). Stop and preserve
 any privileged host before removing its name or rolling back; a flag change
 does not revoke a running pod.
 
-For the later named host, the merged slice (b) source requires `thread start --agent
-codex --coordinator --host <reserved-name>`, full model `gpt-6.1-sol`, effort
-`medium`, a fresh explicit tmux name and a bounded handoff. The command uses
-the operator API for every caller. It verifies both the resolved host account
+For the later named host, use `thread start --agent codex --coordinator --host
+<reserved-name>` with a full model ID, explicit effort, fresh explicit tmux name
+and bounded handoff. ADR-034 proposes `gpt-6.1-sol` with `medium`, or
+`gpt-6.3-astra` with `low`, `medium`, `high`, `xhigh` or `max`.
+[ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+
+The command uses the operator API for every caller. It verifies both the resolved host account
 and actual pod account, creation eligibility, caller authority and target UIDs.
 Only Tom, configured trusted clients and workbench-by-creation sessions on an
 actual workbench pod qualify. A raise or profile label does not qualify. Agentd
