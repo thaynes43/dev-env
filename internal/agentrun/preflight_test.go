@@ -272,3 +272,27 @@ func TestLaunchPreflightRequiresExistingToken(t *testing.T) {
 		t.Fatal("preflight tried to acquire credentials")
 	}
 }
+
+func TestLaunchPreflightOlderOperatorStillReadsHostStatus(t *testing.T) {
+	h := newHarness(t)
+	const host = "selected-host"
+	h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		switch r.URL.Path {
+		case apiv1.LaunchPreflightPath:
+			w.WriteHeader(http.StatusNotFound)
+		case apiv1.FleetPath:
+			writeTestJSON(w, http.StatusOK, apiv1.Fleet{Revision: "older-fleet"})
+		case apiv1.SessionPath(host):
+			writeTestJSON(w, http.StatusOK, apiv1.Session{
+				Name: host, UID: "older-host", Agent: "codex", Mode: "remote", Phase: "Running",
+				Dispatch:      &apiv1.SessionDispatch{Level: 1, MayStartSessions: true},
+				RemoteControl: &apiv1.RemoteControl{State: protocol.CodexRemoteCodeIssued},
+			})
+		default:
+			t.Errorf("unexpected read %s", r.URL.Path)
+		}
+	}
+	h.mustRun(exitPreflightUnknown, "preflight", "--agent", "codex", "--host", host,
+		"--model", protocol.CodexCoordinatorModel, "--effort", protocol.CodexCoordinatorEffort)
+	contains(t, "legacy host status", h.stdout.String(), "dispatch: ready", "pairing: ready", "phone: unknown", "model.installed: unknown")
+}

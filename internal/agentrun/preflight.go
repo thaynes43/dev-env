@@ -160,7 +160,9 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 	if in.mode == "thread" {
 		if projectName.MatchString(in.host) {
 			host, _ := a.readSessionDispatch(ctx, c, in.host)
-			if observed.operator.HostUID != "" && host.UID == observed.operator.HostUID {
+			// Legacy operators can still report the selected session's
+			// status. With a new operator, bind it to the host it checked.
+			if host.UID != "" && (observed.operator.Version == "" || host.UID == observed.operator.HostUID) {
 				observed.host = host
 			}
 		}
@@ -395,7 +397,7 @@ func preflightPhone(in launchPreflightInput, host apiv1.Session) (apiv1.Prefligh
 	}
 	pairing := launchFact(apiv1.PreflightUnknown, "The selected host's Remote Control pairing status read is unavailable.")
 	phone := launchFact(apiv1.PreflightUnknown, "The operator has no read for what the phone can see.")
-	if host.Phase == "Running" && host.Agent == protocol.AgentCodex && host.RemoteControl != nil {
+	if host.Phase == "Running" && host.Agent == protocol.AgentCodex && host.Mode == protocol.ModeRemote && host.RemoteControl != nil {
 		switch host.RemoteControl.State {
 		case protocol.CodexRemoteUnpaired:
 			pairing = launchFact(apiv1.PreflightNotReady, "The host's daemon is connected and has never issued a pairing code.")
