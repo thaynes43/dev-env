@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -28,9 +29,10 @@ func coordinatorEntryFixture() (Settings, protocol.Session, CodexThreadRequest) 
 	return s, sess, req
 }
 func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
-	for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "model", "gpt-6.2-sol", "gpt-6.2-astra", "effort", "coordinator-on-pool"} {
+	for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "coordinator-on-pool"} {
 		t.Run(guard, func(t *testing.T) {
 			s, sess, req := coordinatorEntryFixture()
+			req.Model, req.Effort = "gpt-6.3-astra", "high"
 			if !codexCoordinatorEntry(s, sess, req) {
 				t.Fatal("valid metadata refused")
 			}
@@ -60,12 +62,6 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 				req.ExpectedSessionUID = ""
 			case "missing-pod-fence":
 				req.ExpectedPodUID = ""
-			case "model":
-				req.Model = "gpt-6-astra"
-			case "gpt-6.2-sol", "gpt-6.2-astra":
-				req.Model = guard
-			case "effort":
-				req.Effort = "high"
 			case "coordinator-on-pool":
 				s.WorkbenchPod = false
 				s.CodexCoordinatorHost = ""
@@ -85,6 +81,70 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 	req.ExpectedSessionUID = "stale"
 	if codexCoordinatorEntry(s, sess, req) {
 		t.Fatal("partial ordinary UID fence ignored")
+	}
+}
+
+func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.3-astra", "low", true},
+		{"gpt-6.3-astra", "medium", true},
+		{"gpt-6.3-astra", "high", true},
+		{"gpt-6.3-astra", "xhigh", true},
+		{"gpt-6.3-astra", "max", true},
+		{"gpt-6.3-astra", "", false},
+		{"gpt-6.3-astra", "ultra", false},
+		{"gpt-6.3-astra", "persistent", false},
+		{"gpt-6.3-astra", "HIGH", false},
+		{"gpt-6.3-astra", "unknown", false},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6.2-sol", "medium", false},
+		{"gpt-6.2-sol", "high", false},
+		{"gpt-6.2-astra", "medium", false},
+		{"gpt-6-astra", "medium", false},
+		{"gpt-6-astra", "high", false},
+		{"astra", "high", false},
+		{"gpt-6.3", "high", false},
+		{"", "high", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			s, sess, req := coordinatorEntryFixture()
+			req.Model, req.Effort = tc.model, tc.effort
+			if got := codexCoordinatorEntry(s, sess, req); got != tc.allowed {
+				t.Fatalf("coordinator admission = %v, want %v", got, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestCodexCoordinatorLaunchPreservesModelEffort(t *testing.T) {
+	for _, pair := range []struct{ model, effort string }{{"gpt-6.1-sol", "medium"}, {"gpt-6.3-astra", "high"}} {
+		t.Run(pair.model, func(t *testing.T) {
+			s, sess, cwd := threadHost(t)
+			meta, bound, req := coordinatorEntryFixture()
+			s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID
+			sess.Name, sess.SessionUID = bound.Name, bound.SessionUID
+			req.Model, req.Effort = pair.model, pair.effort
+			f := newThreadFake(cwd)
+			f.all[0].Preview = req.Handoff
+			d := f.deps()
+			d.title = func(context.Context, Settings, int, string, string) error { return nil }
+
+			result := startCodexThread(context.Background(), s, sess, req, d)
+			if result.Outcome != apiv1.ThreadResponded || len(f.launches) != 1 {
+				t.Fatalf("launch result: %+v, wrapper calls=%d", result, len(f.launches))
+			}
+			args := f.launches[0].Argv
+			for flag, want := range map[string]string{"--model": pair.model, "--effort": pair.effort} {
+				index := slices.Index(args, flag)
+				if index < 0 || index+1 == len(args) || args[index+1] != want {
+					t.Fatalf("wrapper did not receive %s %s", flag, want)
+				}
+			}
+		})
 	}
 }
 

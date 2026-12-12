@@ -23,7 +23,7 @@ func codexCoordinatorEntry(s Settings, sess protocol.Session, req CodexThreadReq
 		s.CodexCoordinatorHost == sess.Name && s.CodexCoordinatorUID != "" && s.CodexCoordinatorUID == sess.SessionUID &&
 		req.Host == sess.Name && req.ExpectedSessionUID == sess.SessionUID &&
 		req.ExpectedPodUID != "" && req.ExpectedPodUID == s.PodUID &&
-		req.Model == "gpt-6.1-sol" && req.Effort == "medium"
+		protocol.CoordinatorModelEffort(req.Model, req.Effort) == nil
 }
 
 const codexCoordinatorTitle = "GPT | Dev-env coordinator 2"
