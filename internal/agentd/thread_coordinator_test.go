@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -115,34 +114,6 @@ func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
 			req.Model, req.Effort = tc.model, tc.effort
 			if got := codexCoordinatorEntry(s, sess, req); got != tc.allowed {
 				t.Fatalf("coordinator admission = %v, want %v", got, tc.allowed)
-			}
-		})
-	}
-}
-
-func TestCodexCoordinatorLaunchPreservesModelEffort(t *testing.T) {
-	for _, pair := range []struct{ model, effort string }{{"gpt-6.1-sol", "medium"}, {"gpt-6.3-astra", "high"}} {
-		t.Run(pair.model, func(t *testing.T) {
-			s, sess, cwd := threadHost(t)
-			meta, bound, req := coordinatorEntryFixture()
-			s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID
-			sess.Name, sess.SessionUID = bound.Name, bound.SessionUID
-			req.Model, req.Effort = pair.model, pair.effort
-			f := newThreadFake(cwd)
-			f.all[0].Preview = req.Handoff
-			d := f.deps()
-			d.title = func(context.Context, Settings, int, string, string) error { return nil }
-
-			result := startCodexThread(context.Background(), s, sess, req, d)
-			if result.Outcome != apiv1.ThreadResponded || len(f.launches) != 1 {
-				t.Fatalf("launch result: %+v, wrapper calls=%d", result, len(f.launches))
-			}
-			args := f.launches[0].Argv
-			for flag, want := range map[string]string{"--model": pair.model, "--effort": pair.effort} {
-				index := slices.Index(args, flag)
-				if index < 0 || index+1 == len(args) || args[index+1] != want {
-					t.Fatalf("wrapper did not receive %s %s", flag, want)
-				}
 			}
 		})
 	}

@@ -29,7 +29,7 @@ func TestCtlCoordinatorThreadMetadataAndTargetFences(t *testing.T) {
 			case "missing-metadata":
 				delete(env, "AGENTD_CODEX_COORDINATOR_HOST")
 			}
-			args := []string{"--model", "gpt-6.1-sol", "--effort", "medium", "--name", "fresh-unique", "--host", host, "--expected-session-uid", expectedSession, "--expected-pod-uid", expectedPod}
+			args := []string{"--model", "gpt-6.3-astra", "--effort", "high", "--name", "fresh-unique", "--host", host, "--expected-session-uid", expectedSession, "--expected-pod-uid", expectedPod}
 			if fault != "ordinary-intent" {
 				args = append(args, "--coordinator")
 			}
