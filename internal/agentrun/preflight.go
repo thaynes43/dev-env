@@ -248,8 +248,10 @@ func preflightLaunchPath(in launchPreflightInput) apiv1.PreflightFact {
 	case in.mode == "thread" && (in.agent != protocol.AgentCodex || in.project != "" || in.effort == "" ||
 		!projectName.MatchString(in.host) || in.name != "" && !apiv1.ValidThreadName(in.name)):
 		return launchFact(apiv1.PreflightNotReady, "An existing-host thread requires Codex, an explicit host and effort, a valid thread name if supplied, and no project.")
-	case in.agent == protocol.AgentCodex && (in.mode == protocol.ModeLocal || in.mode == protocol.ModeRemote && in.project != ""):
-		return launchFact(apiv1.PreflightNotReady, "Codex runs a declared project in task mode or opens a remote host without a project.")
+	case in.mode == protocol.ModeRemote && in.project != "":
+		return launchFact(apiv1.PreflightNotReady, "The --interactive launch path does not take a project selector.")
+	case in.agent == protocol.AgentCodex && in.mode == protocol.ModeLocal:
+		return launchFact(apiv1.PreflightNotReady, "Codex sessions cannot launch with --local.")
 	case in.agent == protocol.AgentCursor && (in.mode != protocol.ModeTask || in.effort != ""):
 		return launchFact(apiv1.PreflightNotReady, "Cursor requires task mode and encodes effort in its model ID.")
 	case in.agent == protocol.AgentOpencode:

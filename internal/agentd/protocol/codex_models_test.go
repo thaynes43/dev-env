@@ -97,19 +97,17 @@ func TestStaleCodexCatalogNamesNewID(t *testing.T) {
 }
 
 func TestRecordedAgentImageDigestsSeparateOldAndCurrentCatalogs(t *testing.T) {
-	earlier, current := CodexLoginHelperCatalog(), CodexAgentCatalog()
-	if len(earlier.AgentImageDigests) == 0 || len(current.AgentImageDigests) == 0 {
-		t.Fatal("expected immutable image evidence for both recorded agent releases")
-	}
-	for _, catalog := range []CodexCatalog{earlier, current} {
-		for _, digest := range catalog.AgentImageDigests {
-			if got := CodexCatalogForAgentDigest(digest); got.Version != catalog.Version {
-				t.Fatalf("image %s maps to %q, want %q", digest, got.Version, catalog.Version)
-			}
+	for _, tc := range []struct {
+		digest, version string
+		hasAstra62      bool
+	}{
+		{"sha256:0ce285b51dcb0b40168ef3be40476db28080c0a1d36db3decb0fffdc40ec0ffb", "0.160.1", false},
+		{"sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7", "0.169.1", true},
+	} {
+		catalog := CodexCatalogForAgentDigest(tc.digest)
+		if catalog.Version != tc.version || slices.Contains(catalog.Models, "gpt-6.2-astra") != tc.hasAstra62 {
+			t.Fatalf("unexpected catalog for recorded agent image %s: %+v", tc.digest, catalog)
 		}
-	}
-	if old, current := slices.Contains(earlier.Models, "gpt-6.2-astra"), slices.Contains(current.Models, "gpt-6.2-astra"); old || !current {
-		t.Fatalf("expected 6.2 Astra in the recorded current catalog only (old=%v, current=%v)", old, current)
 	}
 	if manifest := CodexCatalogForAgentDigest("sha256:" + strings.Repeat("0", 64)); manifest.Version != "" {
 		t.Fatalf("unrecorded digest resolved to catalog %s", manifest.Version)
