@@ -154,8 +154,21 @@ func TestPinnedNativeTurnSurvivesControlDisconnectAndHistoryReconnect(t *testing
 	// this original native turn before the scripted provider is released.
 	r.Operation = "thread/read"
 	r.Text = ""
-	if _, err = ControlNative(ctx, socket, p, r, nil); err != nil {
+	result, err = ControlNative(ctx, socket, p, r, nil)
+	if err != nil {
 		t.Fatalf("active turn disconnected: %v %s", err, diagnostic())
+	}
+	var active struct {
+		Thread struct {
+			Path string `json:"path"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(result, &active) != nil {
+		t.Fatal("invalid active thread")
+	}
+	rel, err := filepath.Rel(filepath.Join(codexHome, "sessions"), active.Thread.Path)
+	if err != nil || !filepath.IsLocal(rel) || filepath.Ext(rel) != ".jsonl" {
+		t.Fatal("missing scratch thread rollout")
 	}
 	select {
 	case <-cancelled:
@@ -163,42 +176,61 @@ func TestPinnedNativeTurnSurvivesControlDisconnectAndHistoryReconnect(t *testing
 	default:
 	}
 	close(release)
-	for i := 0; i < 20; i++ {
-		result, err = ControlNative(ctx, socket, p, r, nil)
-		if err != nil {
-			t.Fatal(err)
+	// Wait for the exact terminal event in scratch storage before reading
+	// history over RPC. A completed HTTP stream can still have native writes
+	// in flight. This uses the rollout only as a synchronization point.
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for !fixtureTurnSaved(active.Thread.Path, turn.Turn.ID) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("deadline waiting for the scratch terminal event")
+		case <-ticker.C:
 		}
-		if strings.Contains(string(result), "PINNED_NATIVE_RECONNECT_FIXTURE") && strings.Contains(string(result), `"completed"`) {
-			if calls.Load() != 1 {
-				t.Fatal("synthetic exchange replayed")
+	}
+	result, err = ControlNative(ctx, socket, p, r, nil)
+	if err != nil || !strings.Contains(string(result), "PINNED_NATIVE_RECONNECT_FIXTURE") ||
+		!strings.Contains(string(result), `"completed"`) || calls.Load() != 1 {
+		t.Fatalf("completed native history unavailable (%s): %v", NativeControlRefusalStage(NativeControlRefusalExit(err)), err)
+	}
+	r.Operation = "thread/resume"
+	resumed, resumeErr := ControlNative(ctx, socket, p, r, consume)
+	if resumeErr != nil || !strings.Contains(string(resumed), "PINNED_NATIVE_RECONNECT_FIXTURE") || calls.Load() != 1 {
+		t.Fatalf("same native thread resume/history failed (%s): %v", NativeControlRefusalStage(NativeControlRefusalExit(resumeErr)), resumeErr)
+	}
+	// The native managed logger writes asynchronously.
+	for {
+		for line := range strings.SplitSeq(diagnostic(), "\n") {
+			if strings.Contains(line, "server reported model gpt-6-luna (matches requested model)") &&
+				strings.Contains(line, thread.Thread.ID) && strings.Contains(line, turn.Turn.ID) {
+				return
 			}
-			r.Operation = "thread/resume"
-			resumed, resumeErr := ControlNative(ctx, socket, p, r, consume)
-			if resumeErr != nil || !strings.Contains(string(resumed), "PINNED_NATIVE_RECONNECT_FIXTURE") || calls.Load() != 1 {
-				t.Fatalf("same native thread resume/history failed: %v %s", resumeErr, resumed)
-			}
-			// The native managed logger writes asynchronously. Allow the completed
-			// turn's record to reach disk without issuing another RPC.
-			for attempt := 0; attempt < 20; attempt++ {
-				for line := range strings.SplitSeq(diagnostic(), "\n") {
-					if strings.Contains(line, "server reported model gpt-6-luna (matches requested model)") &&
-						strings.Contains(line, thread.Thread.ID) && strings.Contains(line, turn.Turn.ID) {
-						return
-					}
-				}
-				select {
-				case <-ctx.Done():
-					t.Fatal("deadline waiting for the local model trace")
-				case <-time.After(50 * time.Millisecond):
-				}
-			}
-			t.Fatal("loopback model trace did not bind the completed thread and turn")
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("history deadline")
-		case <-time.After(50 * time.Millisecond):
+			t.Fatal("deadline waiting for the local model trace")
+		case <-ticker.C:
 		}
 	}
-	t.Fatalf("completed native history unavailable: %s; %s", result, diagnostic())
+}
+
+func fixtureTurnSaved(path, turnID string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type   string `json:"type"`
+				TurnID string `json:"turn_id"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Type == "event_msg" &&
+			event.Payload.Type == "task_complete" && event.Payload.TurnID == turnID {
+			return true
+		}
+	}
+	return false
 }

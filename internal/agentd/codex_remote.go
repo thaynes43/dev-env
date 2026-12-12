@@ -297,7 +297,7 @@ func (c *codexRemote) start(ctx context.Context, s Settings, now time.Time) erro
 			return errCodexHostUnknown
 		}
 		return nil
-	}) != nil {
+	}, true) != nil {
 		return errCodexRemoteState
 	}
 	cleanCodexStale(s)

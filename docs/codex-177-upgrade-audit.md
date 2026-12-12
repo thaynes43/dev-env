@@ -78,6 +78,7 @@ symlink by rename. With no backend it starts none. 0.177.3 adds a managed
 refusal remains a refusal. Native also adds repair behavior for missing
 selections. Agentd retains the earlier fail-closed boundary for broken
 `current` links and for a missing selection alongside prior-launch artifacts.
+Remote mode still removes verified stale PID files before native start.
 The package and process checks repeat before launch. [Native replacement](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server-daemon/src/prepare_install.rs) ·
 [Managed update policy](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server-daemon/src/update_policy.rs)
 

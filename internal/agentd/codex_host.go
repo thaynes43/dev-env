@@ -279,7 +279,7 @@ func startCodexHost(ctx context.Context, s Settings, o CodexHostOptions, d codex
 			return errCodexHostUnknown
 		}
 		return nil
-	}) != nil {
+	}, false) != nil {
 		return errCodexHostUnknown
 	}
 	if s.PrivateCodexHost {

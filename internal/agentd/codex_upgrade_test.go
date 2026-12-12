@@ -108,7 +108,7 @@ func TestCodexHostReceiptVersionDoesNotRelaxBinding(t *testing.T) {
 }
 
 func TestCodexHostPackageReplacement(t *testing.T) {
-	for _, mode := range []string{"legacy", "previous", "current", "other", "live", "unknown", "failed-update", "wrong-result", "wrong-image", "became-live", "broken-current", "missing-after-launch"} {
+	for _, mode := range []string{"legacy", "previous", "current", "other", "live", "unknown", "failed-update", "wrong-result", "wrong-image", "became-live", "broken-current", "missing-after-launch", "missing-with-stale-pid"} {
 		t.Run(mode, func(t *testing.T) {
 			s, o := hostFixture(t)
 			hostLiveConfig(t, s, o)
@@ -128,11 +128,15 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if mode == "missing-after-launch" {
+			if mode == "missing-after-launch" || mode == "missing-with-stale-pid" {
 				if err := os.RemoveAll(filepath.Join(s.CodexHome, "packages", "app-server-daemon", "current")); err != nil {
 					t.Fatal(err)
 				}
-				writeHostFixture(t, filepath.Join(s.CodexHome, "app-server-daemon", "daemon.stderr.log"), "prior launch\n")
+				artifact := "daemon.stderr.log"
+				if mode == "missing-with-stale-pid" {
+					artifact = "daemon.pid"
+				}
+				writeHostFixture(t, filepath.Join(s.CodexHome, "app-server-daemon", artifact), "prior launch\n")
 			}
 			updates, checks := 0, 0
 			native := func(_ context.Context, _ Settings, bin string, args []string, _ io.Writer) ([]byte, error) {
@@ -168,7 +172,7 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 				}
 				return nil
 			}
-			err := prepareCodexHostPackage(context.Background(), s, native, absent)
+			err := prepareCodexHostPackage(context.Background(), s, native, absent, false)
 			if (err == nil) != (mode == "legacy" || mode == "previous" || mode == "current") {
 				t.Fatalf("result %v", err)
 			}
