@@ -38,14 +38,14 @@ import (
 const (
 	// CodexRemoteUnpaired: the daemon is connected and this session has never
 	// issued a pairing code, so no phone can have paired through it.
-	CodexRemoteUnpaired = "unpaired"
+	CodexRemoteUnpaired = protocol.CodexRemoteUnpaired
 	// CodexRemoteCodeIssued: the daemon is connected and a pairing code was
 	// issued at least once. Codex has no read for the phone's side of the
 	// pairing, so this does not prove a phone paired.
-	CodexRemoteCodeIssued = "pair-code-issued"
+	CodexRemoteCodeIssued = protocol.CodexRemoteCodeIssued
 	// CodexRemoteErrored: the daemon runs and codex reports its remote
 	// connection as errored (an expired or rejected login, mostly).
-	CodexRemoteErrored = "errored"
+	CodexRemoteErrored = protocol.CodexRemoteErrored
 )
 
 const (

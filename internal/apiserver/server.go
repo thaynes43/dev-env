@@ -466,6 +466,9 @@ func (s *Server) Handler() http.Handler {
 	}}))
 	mux.Handle(apiv1.KeeperLoginPath+"/{provider}/url", s.serve(route{methods: map[string]handler{http.MethodPost: s.keeperLoginURL}}))
 	mux.Handle(apiv1.KeeperLoginPath+"/{provider}/code", s.serve(route{methods: map[string]handler{http.MethodPost: s.keeperLoginCode}}))
+	mux.Handle(apiv1.LaunchPreflightPath, s.serve(route{methods: map[string]handler{
+		http.MethodGet: s.launchPreflight,
+	}}))
 	mux.Handle(apiv1.FleetPath, s.serve(route{methods: map[string]handler{
 		http.MethodGet: s.fleet,
 	}}))

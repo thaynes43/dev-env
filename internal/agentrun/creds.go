@@ -85,6 +85,7 @@ type conn struct {
 type connOpts struct {
 	apiURL, tokenFile, caFile string
 	kubeconfig, context       string
+	existingTokenOnly         bool
 }
 
 // connect finds the API's address, a token and the CA to trust.
@@ -128,6 +129,8 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		tok = &fileToken{path: env.Getenv(envTokenFile), from: "from " + envTokenFile}
 	case sessionTokenFile != "":
 		tok = &fileToken{path: sessionTokenFile, from: "this session pod's projected token"}
+	case o.existingTokenOnly:
+		return nil, fail(ExitAuth, "the read requires an existing operator token")
 	case inCluster:
 		m, err := newMinter(env)
 		if err != nil {

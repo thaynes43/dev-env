@@ -1,8 +1,62 @@
 # CLI and model upgrade checklist
 
-Model catalog, requested model, configured model, and served model are different evidence. The existing Codex 0.160.1 native discovery lists `gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and ultra as supported efforts. A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly request `--model gpt-6.1-terra --effort medium`; do not infer a served model from the request or discovery. Empty effort leaves the native default intact. This source admission does not prove account entitlement or a successful model turn.
+The promotion checklist starts with the shared Codex model table and the offline
+catalog test.
 
-For each future model promotion, compare the official exact model ID and release guidance with the installed Codex native catalog: record its CLI version, catalog fetch time, supported efforts and default. Do not substitute API-surface defaults for native evidence. Compare those facts with the common `ValidateCodexModel` and `ValidateCodexEffort` checks and the API, agentd and CLI regression tests before promotion; update the existing checks and tests only when needed, and select an explicit supported effort. Discovery or a request does not prove the model served. A real pilot also requires separately authorized, non-disruptive capacity and the corrected operator and agentd images.
+1. Read the admission table in [codex_models.go](../internal/agentd/protocol/codex_models.go).
+   It records exact model IDs, effort restrictions and the reasons catalog models
+   are held back. The operator, agent-run and agentd use the same definitions.
+2. On a Renovate Codex pin PR, refresh the matching snapshot and run the protocol
+   package tests. A changed pin with the old snapshot fails with the version that
+   needs a refresh. A refreshed agent snapshot with an undecided model fails once
+   and names every undecided ID. Record a reason for holding an ID back or make
+   the separately authorized admission change. A covered catalog passes silently.
+3. For promotion, compare the official exact ID and release guidance with the
+   installed Codex native catalog. Record its CLI version, catalog fetch time,
+   supported efforts and default. Compare these with the shared validators and
+   the API, agentd and CLI tests. Use an explicit supported effort. An authorized
+   pilot still needs corrected images and available capacity to record what the
+   provider actually served.
+
+## Refresh a snapshot
+
+Each [snapshot](../internal/agentd/protocol/codex-catalogs/) records all slugs
+from `codex-rs/models-manager/models.json` at the exact CLI source commit. Read
+`ARG CODEX_VERSION` from `images/agent/Dockerfile` for `agent.json` and
+`images/codex-login/Dockerfile` for `login-helper.json`. Resolve the
+`rust-v<version>` tag to an immutable commit, download the manifest at that
+commit, and verify the slug extraction and hash. For example, with `pin` set to
+the pinned version and `manifest` set to a temporary file:
+
+```sh
+commit=$(gh api "repos/openai/codex/commits/rust-v$pin" --jq .sha)
+curl -fsSL "https://raw.githubusercontent.com/openai/codex/$commit/codex-rs/models-manager/models.json" -o "$manifest"
+sha256sum "$manifest"
+jq '[.models[].slug] | sort' "$manifest"
+```
+
+Record the version, commit, raw file SHA-256 and complete sorted slug array.
+The review can rerun the extraction against the recorded commit. Go tests read
+the snapshots and both Dockerfiles locally. No catalog service, provider
+account or running session is needed for the test.
+
+For installed-image evidence, add an official agent image's immutable digest
+to `agentImageDigests` after checking its OCI configuration's `CODEX_VERSION`
+against the snapshot version. Keep any replaced snapshot with recorded agent
+image digests under a versioned filename in the same directory so a retained or
+rolled-back host can still be checked. The initial digest entries cover published
+agent image releases 2.111.0, 2.112.0 and 2.113.0. An unrecorded digest produces
+an `unknown` installed check, even when its tag looks familiar.
+
+## Agent and login helper pins
+
+The agent image runs Codex inference. The login helper handles sign-in and is
+pinned separately. `agent-run preflight` prints both catalog observations and
+the image the platform reports. A model's presence in source and in an image
+is separate from what the provider makes available to the account.
+
+
+Model catalog, requested model, configured model, and served model are different evidence. The existing Codex 0.160.1 native discovery lists `gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and ultra as supported efforts. A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly request `--model gpt-6.1-terra --effort medium`; do not infer a served model from the request or discovery. Empty effort leaves the native default intact. This source admission does not prove account entitlement or a successful model turn.
 
 For future CLI currency work:
 

@@ -5,8 +5,12 @@ package protocol
 const (
 	CodexCoordinatorModel  = "gpt-6.1-sol"
 	CodexCoordinatorEffort = "medium"
-	CodexDriverModel       = "gpt-6-astra"
-	CodexDriverEffort      = "max"
+)
+
+// CodexDriverModel and CodexDriverEffort are the bounded driver preset.
+const (
+	CodexDriverModel  = "gpt-6-astra"
+	CodexDriverEffort = "max"
 )
 
 type codexModel struct {

@@ -13,6 +13,8 @@ Usage:
   agent-run [--repo] <repo> --local [flags]       start an interactive session (a TUI)
   agent-run list [--repo <r>] [--state <s>] [--mine]
                                                   list sessions, newest first
+  agent-run preflight --agent <agent> --model <id> [flags]
+                                                  check an exact launch without creating anything
   agent-run rc start|status|fresh -o json         launch or observe Remote Control
   agent-run coordinator start|status|stop|brief|wait   run bounded work on a tracker item
   agent-run thread start --agent <provider> ...   start a fresh phone-visible thread (Codex on a host, Claude as a session)
@@ -130,6 +132,21 @@ Exit codes:
 `
 
 var commandHelp = map[string]string{
+	"preflight": `Usage: agent-run preflight --agent <agent> --model <id> [--effort <effort>]
+       [--project <project>] [--repo <repo>] [--profile <profile>] [-o json]
+       [--local | --interactive | --host <name> [--coordinator --name <thread>]]
+
+Check an exact launch using source and read-only operator facts. With no mode
+selector, check a new task. Use --host for an existing Codex host and --profile
+to verify its expected profile. --reserved-host is an alias for --coordinator.
+Use --allow-no-workers for a new interactive session where the launch needs it.
+
+The command uses an existing operator token, such as the pod's projected token
+or an existing --token-file. Exit 0 means all checks are ready, 1 means at least
+one is not ready and 8 means a check is unknown with no definite refusal. JSON
+uses launch-preflight.v1. Provider availability is not checked here.
+`,
+
 	"raise": `Usage: agent-run raise <session> --profile <name> --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --start-sessions --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --take-back
