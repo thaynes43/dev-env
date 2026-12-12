@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -106,10 +107,10 @@ func PrepareCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionReque
 	agent := "claude"
 	switch in.Model {
 	case "claude-opus-5-5", "claude-fable-5-2":
-	case "gpt-6-astra":
+	case protocol.CodexDriverModel:
 		agent = "codex"
 	default:
-		return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-fable-5-2 or gpt-6-astra")
+		return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-fable-5-2 or %s", protocol.CodexDriverModel)
 	}
 	if in.Hours < 1 || in.Hours > 4 {
 		return apiv1.CreateSessionRequest{}, usageError("--hours must be from 1 to 4 (whole hours)")
@@ -127,7 +128,7 @@ func PrepareCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionReque
 		return apiv1.CreateSessionRequest{}, usageError("--project must be a declared project name: lowercase letters, digits and hyphens, at most 63 characters")
 	}
 	if agent == "codex" && in.Project == "" {
-		return apiv1.CreateSessionRequest{}, usageError("gpt-6-astra needs --project: managed Codex tasks run in a declared project")
+		return apiv1.CreateSessionRequest{}, usageError("%s needs --project: managed Codex tasks run in a declared project", protocol.CodexDriverModel)
 	}
 	title := strings.TrimSpace(in.Title)
 	if reason := sessiontitle.Validate(title); reason != "" {

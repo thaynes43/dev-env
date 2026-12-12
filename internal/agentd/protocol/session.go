@@ -373,12 +373,10 @@ func ValidateCodexModel(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("model is empty")
 	}
-	switch id {
-	case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5":
+	if model, exists := codexModels[id]; exists && model.notAdopted == "" {
 		return nil
-	default:
-		return fmt.Errorf("model must be a full supported Codex model id")
 	}
+	return fmt.Errorf("model must be a full supported Codex model id")
 }
 
 // CursorEffortRefusal and CursorModeRefusal are the one wording agentd, the
@@ -412,11 +410,11 @@ func ValidateCodexEffort(model, effort string) error {
 	case "", "low", "medium", "high", "xhigh":
 		return nil
 	case "max":
-		if model != "gpt-5.5" {
+		if !codexModels[model].noMax {
 			return nil
 		}
 	case "ultra":
-		if model != "gpt-5.5" && model != "gpt-6-luna" && model != "gpt-5.6-luna" {
+		if !codexModels[model].noUltra {
 			return nil
 		}
 	}

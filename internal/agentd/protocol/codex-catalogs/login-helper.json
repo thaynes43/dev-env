@@ -1,0 +1,21 @@
+{
+  "version": "0.160.1",
+  "commit": "d27764b82f7118f674371e6d6e76271d9d606edb",
+  "sha256": "fd219bd9f061278275f528939f82f54d2eb97df4b25c23b022adbe48813d920b",
+  "agentImageReleases": [
+    "2.111.0"
+  ],
+  "models": [
+    "codex-auto-review",
+    "gpt-5.5",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-daybreak-blue-latest",
+    "gpt-daybreak-red-latest"
+  ]
+}

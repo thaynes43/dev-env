@@ -3,6 +3,7 @@ package apiserver
 import (
 	"context"
 	"fmt"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"net/http"
 	"slices"
 	"strings"
@@ -61,8 +62,8 @@ func callerModelPreset(model string) (agent, effort string, ok bool) {
 	switch model {
 	case "claude-opus-5-5", "claude-fable-5-2":
 		return "claude", "xhigh", true
-	case "gpt-6-astra":
-		return "codex", "max", true
+	case protocol.CodexDriverModel:
+		return "codex", protocol.CodexDriverEffort, true
 	default:
 		return "", "", false
 	}

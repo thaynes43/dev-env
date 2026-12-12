@@ -168,8 +168,8 @@ func (s *Server) threadProfileFence(ctx context.Context, c *caller, host *v1alph
 // repeats a value the caller sent.
 func validThreadStart(req apiv1.ThreadStartRequest) (time.Duration, []apiv1.FieldError) {
 	var fields []apiv1.FieldError
-	if req.Coordinator && (req.Model != "gpt-6.1-sol" || req.Effort != "medium") {
-		fields = append(fields, fieldError("coordinator", "requires gpt-6.1-sol and medium effort"))
+	if req.Coordinator && (req.Model != protocol.CodexCoordinatorModel || req.Effort != protocol.CodexCoordinatorEffort) {
+		fields = append(fields, fieldError("coordinator", "requires %s and %s effort", protocol.CodexCoordinatorModel, protocol.CodexCoordinatorEffort))
 	}
 	if err := protocol.ValidateCodexEffort(req.Model, req.Effort); err != nil || req.Effort == "" {
 		fields = append(fields, fieldError("model", "a full Codex model id and an effort it takes"))

@@ -104,7 +104,7 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
-	if t.coordinator && (p.Name != "codex" || t.host == "" || t.name == "" || t.model != "gpt-6.1-sol" || t.effort != "medium") {
+	if t.coordinator && (p.Name != "codex" || t.host == "" || t.name == "" || t.model != protocol.CodexCoordinatorModel || t.effort != protocol.CodexCoordinatorEffort) {
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
 	if t.allowNoWorkers && p.Route != threadlaunch.RouteSession {
