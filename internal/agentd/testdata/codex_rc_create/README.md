@@ -1,17 +1,15 @@
-# Codex 0.169.1 protocol fixtures
+# Codex 0.177.3 protocol fixtures
 
-Exact `v2/` bytes from upstream tag `rust-v0.169.1`, commit
-`c376cf7396eff83ce4c6ac61b9553df142e7a0be`, embedded file
-`codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst`
-(SHA-256 `015daa0d0c1f645c1085ca11ae8e2057d02df357b50f2eaa5fc3b6726972014f`).
-Extracted offline on 2026-11-18; no client, daemon, credential or provider used.
-Upstream's `precomputed_exports.rs` writes these exact strings for:
+These are the exact `v2/` exports from the user-local `@openai/codex@0.177.3`
+binary, generated offline on 2026-12-12 with an empty HOME.
 
 ```sh
 codex app-server generate-json-schema --experimental --out <scratch>
 ```
 
-The agent image smoke test executes that command with no network or login and
-compares all retained schema bytes. Go tests pin hashes and the fields consumed
-by dev-env. These are protocol contracts, not live rollout, model entitlement,
-phone pairing or acceptance evidence. See [the upgrade audit](../../../../docs/codex-169-upgrade-audit.md).
+The source is upstream tag `rust-v0.177.3`, commit
+`58a34cdec07973026e933ce8ee6d436df11d22b9`. The embedded experimental archive
+has SHA-256 `e1bcb9e0dcd6034d2f05b342c34033b10728124f2d1b0d9ef029c668fcc148b0`.
+The agent image smoke test compares the installed standalone binary's output
+with these bytes. Go tests check the schema hashes and consumed fields.
+[Upgrade audit](../../../../docs/codex-177-upgrade-audit.md)

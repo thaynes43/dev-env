@@ -205,7 +205,12 @@ func hostLifecycle(s Settings) (codexHostLifecycle, error) {
 		return codexHostLifecycle{}, err
 	}
 	var saved codexHostLifecycle
-	if decodeHostJSON(raw, &saved) != nil || saved.Version != 1 || (saved.CLI != managedCodexVersion && saved.CLI != previousPinnedCodexVersion) || saved.WorkspaceID != s.WorkspaceID || saved.PodUID == "" {
+	if decodeHostJSON(raw, &saved) != nil || saved.Version != 1 || saved.WorkspaceID != s.WorkspaceID || saved.PodUID == "" {
+		return codexHostLifecycle{}, errCodexHostUnknown
+	}
+	switch saved.CLI {
+	case managedCodexVersion, legacyPinnedCodexVersion, previousPinnedCodexVersion:
+	default:
 		return codexHostLifecycle{}, errCodexHostUnknown
 	}
 	if s.PrivateCodexHost != (saved.Private != nil) || saved.Private != nil && (!saved.Private.valid(s) || !privateHostPreparationMatches(saved)) || saved.Private == nil && len(saved.Preparation) != 0 {
@@ -477,7 +482,7 @@ func codexHostAccessReady(s Settings, now time.Time) error {
 	return nil
 }
 
-// Native 0.169.1 LifecycleOutput reports stopped/backend=pid after
+// Native LifecycleOutput reports stopped/backend=pid after
 // stop_with_grace, with no PID or appServerVersion. notRunning is also exit 0
 // and supplies no causal stop proof. Bind the typed ACK to the already verified
 // selected installation/socket; process identity remains the exact pre-bound

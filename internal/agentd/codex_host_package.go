@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// prepareCodexHostPackage permits one pinned predecessor, never arbitrary older
+// prepareCodexHostPackage permits two pinned predecessors, never arbitrary older
 // packages. Native start installs a missing package but preserves an existing
 // selection (prepare_install.rs, InstallMode::Missing). Only native --from-cli
 // replaces it from the invoking image's complete package. No lifecycle receipt,
@@ -21,6 +21,14 @@ func prepareCodexHostPackage(ctx context.Context, s Settings, native func(contex
 		// A broken current link or incomplete package is not a fresh install.
 		for _, root := range []string{"app-server-daemon", "standalone"} {
 			if _, err := os.Lstat(filepath.Join(s.CodexHome, "packages", root, "current")); !errors.Is(err, os.ErrNotExist) {
+				return errCodexHostUnknown
+			}
+		}
+		// Native 0.177.3 can recreate a missing selection even after a prior
+		// launch. Preserve the platform's refusal when launch artifacts remain.
+		for _, name := range []string{"daemon.pid", "daemon.stderr.log", "daemon-updater.pid", "daemon-updater.stderr.log",
+			"app-server.pid", "app-server.stderr.log", "app-server-updater.pid", "app-server-updater.stderr.log"} {
+			if _, err := os.Lstat(filepath.Join(s.CodexHome, "app-server-daemon", name)); !errors.Is(err, os.ErrNotExist) {
 				return errCodexHostUnknown
 			}
 		}
@@ -43,7 +51,7 @@ func prepareCodexHostPackage(ctx context.Context, s Settings, native func(contex
 	switch version(managed) {
 	case "codex-cli " + managedCodexVersion:
 		return nil
-	case "codex-cli " + previousPinnedCodexVersion:
+	case "codex-cli " + legacyPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:
 		if version(s.CodexBin) != "codex-cli "+managedCodexVersion || absent() != nil {
 			return errCodexHostUnknown
 		}

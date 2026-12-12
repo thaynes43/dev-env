@@ -444,12 +444,12 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 	})
 }
 
-// codexThreadFixture is one Thread as thread/list returns it (0.169.1): the
+// codexThreadFixture is one Thread as thread/list returns it (0.177.3): the
 // fields this adapter reads, plus the others the schema requires.
 func codexThreadFixture(id, cwd, preview string, created int64, source any) map[string]any {
 	return map[string]any{
 		"id": id, "cwd": cwd, "source": source, "preview": preview, "createdAt": created,
-		"cliVersion": "0.169.1", "ephemeral": false, "modelProvider": "openai", "projectId": nil,
+		"cliVersion": "0.177.3", "ephemeral": false, "modelProvider": "openai", "projectId": nil,
 		"sessionId": id, "status": map[string]any{"type": "idle"}, "turns": []any{}, "updatedAt": created,
 	}
 }
@@ -502,9 +502,9 @@ func threadRPCFixture(t *testing.T, answer func(method string, params map[string
 			}
 			result := answer(request.Method, request.Params)
 			if request.Method == "initialize" {
-				// InitializeResponse requires these four fields (0.169.1).
+				// InitializeResponse requires these four fields (0.177.3).
 				result = map[string]any{
-					"userAgent": "codex/0.169.1 fixture", "codexHome": home,
+					"userAgent": "codex/0.177.3 fixture", "codexHome": home,
 					"platformFamily": "unix", "platformOs": "linux",
 				}
 			}
@@ -613,7 +613,7 @@ func TestCodexFirstTurnReadsNestedThreadItem(t *testing.T) {
 		case "thread/turns/list":
 			return map[string]any{"data": []any{map[string]any{"id": turnID, "status": "completed", "items": []any{}}}}
 		case "thread/items/list":
-			// The shape the old decoder accepted, which 0.169.1 does not return.
+			// The shape the old decoder accepted, which 0.177.3 does not return.
 			return map[string]any{"data": []any{map[string]any{"type": "agentMessage", "id": "i1", "text": "Done."}}}
 		}
 		return nil
@@ -656,7 +656,7 @@ func TestCodexThreadObserverRefusesMalformed(t *testing.T) {
 	}
 }
 
-// The observer's requests and fields exist in the pinned 0.169.1 protocol.
+// The observer's requests and fields exist in the pinned 0.177.3 protocol.
 func TestCodexThreadPinnedSchema(t *testing.T) {
 	read := func(name, digest string) map[string]any {
 		raw, err := os.ReadFile(filepath.Join("testdata", "codex_thread_launch", name+".json"))
@@ -675,7 +675,7 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 	}
 	props := func(m map[string]any) map[string]any { return m["properties"].(map[string]any) }
 	defs := func(m map[string]any) map[string]any { return m["definitions"].(map[string]any) }
-	list := read("ThreadListParams", "3c54429c202b25ab3df5c5d27aad6b13bf1203fd410b99b0a838d27ad48f9787")
+	list := read("ThreadListParams", "d6208d0b4c584972710ef8e58e7fb2a5433380c6dd2a72321eec3430941083d0")
 	for _, f := range []string{"cwd", "limit", "sourceKinds"} {
 		if props(list)[f] == nil {
 			t.Fatal("thread/list lacks", f)
@@ -691,19 +691,29 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 	if !slices.Equal(kinds, codexAllSourceKinds) {
 		t.Fatalf("ThreadSourceKind %v", kinds)
 	}
-	thread := defs(read("ThreadListResponse", "b81cf2ac844a39731f380105a8f960d8444e116519c7d6cfb6f1f9a190f93c39"))["Thread"].(map[string]any)
+	thread := defs(read("ThreadListResponse", "c0866913c12d096183ec106c4f30a87fa3d6c4ecd564824da2478de223f18e36"))["Thread"].(map[string]any)
 	for _, f := range []string{"id", "cwd", "source", "preview", "createdAt"} {
 		if !slices.Contains(thread["required"].([]any), any(f)) {
 			t.Fatal("Thread no longer requires", f)
 		}
 	}
-	turns := read("ThreadTurnsListParams", "2a8b93d7d4437cc25e16a1dde16d8db3c338d39e16c5eece2a56e943a21577d7")
+	turns := read("ThreadTurnsListParams", "ded9e82df2393876f74ccfaba4b838d7838a771ce05c1d2485261449b8b015b8")
 	for _, f := range []string{"threadId", "limit", "sortDirection", "itemsView"} {
 		if props(turns)[f] == nil {
 			t.Fatal("thread/turns/list lacks", f)
 		}
 	}
-	turn := defs(read("ThreadTurnsListResponse", "1771280212d97d8f5c745dfd8b95280cd2c4927ea58d4e3d6de6f6a0326dd1d0"))
+	turnResponse := read("ThreadTurnsListResponse", "c8ef4f58f691d3245c879d35257c98e89adbcd67150e87ebf87c4e08f5f0a27e")
+	turn := defs(turnResponse)
+	turnItems := props(turnResponse)["data"].(map[string]any)["items"].(map[string]any)
+	if turnItems["$ref"] != "#/definitions/ThreadTurnsListTurn" {
+		t.Fatal("thread/turns/list has unexpected entries")
+	}
+	for _, field := range []string{"id", "status"} {
+		if !slices.Contains(turn["ThreadTurnsListTurn"].(map[string]any)["required"].([]any), any(field)) {
+			t.Fatal("thread/turns/list entry no longer requires", field)
+		}
+	}
 	var statuses []string
 	for _, s := range turn["TurnStatus"].(map[string]any)["enum"].([]any) {
 		statuses = append(statuses, s.(string))
@@ -717,7 +727,7 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 			t.Fatal("thread/items/list lacks", f)
 		}
 	}
-	itemsResponse := read("ThreadItemsListResponse", "85a74b025af54fd5ac26ee333dc96bf4e1d90974cccab8ac4df4970e7d7d2306")
+	itemsResponse := read("ThreadItemsListResponse", "43ec8f1ce0f1a8e8af689b92b720633ec4519b0325503969997b43267b62fe62")
 	entry := defs(itemsResponse)["ThreadItemEntry"].(map[string]any)
 	for _, f := range []string{"item", "turnId"} {
 		if !slices.Contains(entry["required"].([]any), any(f)) {

@@ -154,6 +154,7 @@ func (r *historyRig) codexFixture(t *testing.T) {
 	r.write(t, ".codex/visualizations/2026/09/17/0f1e/index.html", "<html></html>")
 	r.write(t, ".codex/attachments/a1.txt", "attached\n")
 	for _, f := range []string{"config.toml", "AGENTS.md", "models_cache.json", "logs_2.sqlite", "logs_2.sqlite-wal",
+		"turn_metadata_1.sqlite", "turn_metadata_1.sqlite-shm", "turn_metadata_1.sqlite-wal",
 		"installation_id", "version.json", ".sqlite-maintenance.lock", ".personality_migration", ".sandbox_migration"} {
 		r.write(t, ".codex/"+f, "x")
 	}
@@ -259,6 +260,9 @@ func TestHistoryExportPlanFollowsTheAllowlists(t *testing.T) {
 		"codex/tmp":                                         protocol.HistoryClassNotHistory,
 		"codex/version.json":                                protocol.HistoryClassNotHistory,
 		"codex/logs_2.sqlite":                               protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite":                      protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite-shm":                  protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite-wal":                  protocol.HistoryClassNotHistory,
 		"agentd/rescue-123.bundle":                          protocol.HistoryClassNotHistory,
 		"agentd/.launch.json.agentd-4711":                   protocol.HistoryClassNotHistory,
 		"agentd/published-context.0123.4567.json":           protocol.HistoryClassNotHistory,

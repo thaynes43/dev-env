@@ -127,6 +127,10 @@ var codexLayout = []historyRule{
 	{"app-server-daemon", protocol.HistoryClassNotHistory, kindAny},
 	{"log", protocol.HistoryClassNotHistory, kindAny},
 	{"logs_*.sqlite*", protocol.HistoryClassNotHistory, kindAny},
+	// Derived turn facts from committed thread history, including staged cache rows.
+	{"turn_metadata_1.sqlite", protocol.HistoryClassNotHistory, kindAny},
+	{"turn_metadata_1.sqlite-shm", protocol.HistoryClassNotHistory, kindAny},
+	{"turn_metadata_1.sqlite-wal", protocol.HistoryClassNotHistory, kindAny},
 	{"installation_id", protocol.HistoryClassNotHistory, kindAny},
 	{".tmp", protocol.HistoryClassNotHistory, kindAny},
 	// Scratch files and the update check (H4's confirmation).

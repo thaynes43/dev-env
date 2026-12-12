@@ -43,13 +43,13 @@ func TestCodexAgentVersionPinsAgree(t *testing.T) {
 
 func TestCodexRetainedRolloutVersions(t *testing.T) {
 	id, cwd := "12345678-1234-1234-1234-123456789abc", "/work/fixture"
-	for _, version := range []string{"0.160.1", managedCodexVersion, "0.169.0", "0.170.0", "unknown"} {
+	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion, "0.169.0", "0.170.0", "0.177.2", "unknown"} {
 		raw, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]any{"id": id, "cli_version": version, "cwd": cwd, "account_scoped": true, "session_id": id}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := portalSourceVersion("codex", id, cwd, raw)
-		if want := version == "0.160.1" || version == managedCodexVersion; got != want {
+		if want := version == "0.160.1" || version == "0.169.1" || version == managedCodexVersion; got != want {
 			t.Fatalf("%s accepted=%v, want %v", version, got, want)
 		}
 	}

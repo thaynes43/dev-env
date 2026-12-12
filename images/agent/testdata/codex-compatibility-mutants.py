@@ -7,24 +7,40 @@ import subprocess
 if not Path(os.environ["DEV_ENV_PINNED_NATIVE_BINARY"]).is_file():
     raise SystemExit("native guard witnesses require the image's complete package")
 
-cases = [
-    (
-        "previous receipt admission",
-        Path("internal/agentd/codex_host.go"),
-        "(saved.CLI != managedCodexVersion && saved.CLI != previousPinnedCodexVersion)",
-        "saved.CLI != managedCodexVersion",
-        "^TestPinnedCodexPreviousHostStarts$/^receipt-0.160.1$/^package-0.160.1$",
-        "previous host: starts=0 updates=0",
-    ),
-    (
-        "native HOME classification",
+cases = []
+for version, remaining in [
+    ("0.160.1", "previousPinnedCodexVersion"),
+    ("0.169.1", "legacyPinnedCodexVersion"),
+]:
+    pattern = version.replace(".", r"\.")
+    test = f"^TestPinnedCodexPreviousHostStarts$/^receipt-{pattern}$/^package-{pattern}$"
+    cases.extend([
+        (
+            f"{version} receipt admission",
+            Path("internal/agentd/codex_host.go"),
+            "case managedCodexVersion, legacyPinnedCodexVersion, previousPinnedCodexVersion:",
+            f"case managedCodexVersion, {remaining}:",
+            test,
+            "previous host: starts=0 updates=0",
+        ),
+        (
+            f"{version} package admission",
+            Path("internal/agentd/codex_host_package.go"),
+            'case "codex-cli " + legacyPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:',
+            f'case "codex-cli " + {remaining}:',
+            test,
+            "previous host: starts=0 updates=0",
+        ),
+    ])
+for name in ["auth.lock", "turn_metadata_1.sqlite"]:
+    cases.append((
+        f"native HOME classification for {name}",
         Path("internal/agentd/historyexport_layout.go"),
-        '{"auth.lock", protocol.HistoryClassNotHistory, kindAny},',
+        f'{{"{name}", protocol.HistoryClassNotHistory, kindAny}},',
         "",
         "^TestPinnedCodexHomeLayout$",
-        "unclassified CODEX_HOME names: [auth.lock]",
-    ),
-]
+        f"unclassified CODEX_HOME names: [{name}]",
+    ))
 for label, path, old, new, test, witness in cases:
     original = path.read_bytes()
     source = original.decode()
