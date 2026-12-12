@@ -118,9 +118,10 @@ kubeconfig context for that same cluster before attach or detach.
 
 Exit codes:
   0  done
-  1  failed: the API refused the request, or the session failed to start
+  1  failed: API or session start failed, or preflight found a definite refusal
   2  usage error: nothing was sent
   3  not authenticated or not allowed: no credentials, a 401 or a 403
+     (preflight reports an unavailable read as unknown)
   4  no such session
   5  try again later: a limit was reached (429), or the API was unavailable
   6  unconfirmed: a one-shot request (msg, canary create or a --once read) was
@@ -129,6 +130,7 @@ Exit codes:
      may have taken effect: observe it, do not repeat it. A one-shot request
      exits 5 only when nothing was sent
   7  rc accepted/pending, timed out with a handle, or owner action required
+  8  preflight found an unknown prerequisite with no definite refusal
 `
 
 var commandHelp = map[string]string{

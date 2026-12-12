@@ -42,9 +42,9 @@ account or running session is needed for the test.
 
 For installed-image evidence, add an official agent image's immutable digest
 to `agentImageDigests` after checking its OCI configuration's `CODEX_VERSION`
-against the snapshot version. Keep any replaced snapshot with recorded agent
-image digests under a versioned filename in the same directory so a retained or
-rolled-back host can still be checked. The initial digest entries cover published
+against the snapshot version. Preserve a replaced agent snapshot as
+`agent-<version>.json` in the same directory so a retained or rolled-back host
+can still be checked. The login-helper snapshot has no agent-image digests. The initial digest entries cover published
 agent image releases 2.111.0, 2.112.0 and 2.113.0. An unrecorded digest produces
 an `unknown` installed check, even when its tag looks familiar.
 
@@ -55,10 +55,11 @@ pinned separately. `agent-run preflight` prints both catalog observations and
 the image the platform reports. A model's presence in source and in an image
 is separate from what the provider makes available to the account.
 
+## Historical Codex 0.160.1 discovery
 
-Model catalog, requested model, configured model, and served model are different evidence. The existing Codex 0.160.1 native discovery lists `gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and ultra as supported efforts. A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly request `--model gpt-6.1-terra --effort medium`; do not infer a served model from the request or discovery. Empty effort leaves the native default intact. This source admission does not prove account entitlement or a successful model turn.
+Model catalog, requested model, configured model, and served model are different evidence. An earlier native discovery with Codex 0.160.1 listed `gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and ultra as supported efforts. A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly request `--model gpt-6.1-terra --effort medium`; do not infer a served model from the request or discovery. Empty effort leaves the native default intact. This source admission does not prove account entitlement or a successful model turn.
 
-For future CLI currency work:
+## CLI currency checks
 
 1. Check image source pins and installed artifacts separately. This source candidate pins the agent image to Codex standalone 0.169.1; codex-login stays at 0.160.1 pending its separate keeper prerequisite. The installed worker probe still used 0.160.1. An image tag alone does not prove the version installed in an existing session.
 2. Renovate's annotated ARG manager tracks the agent image's Codex and Claude pins and proposes updates for the separately pinned codex-login helper on the overnight America/New_York schedule; tool pin updates do not auto-merge. Review and coordinate both Codex pins explicitly under D-78. The official Codex standalone installer checks the downloaded archive digest; Claude uses an exact npm package pin. Verify the normal published OCI signature and identity.

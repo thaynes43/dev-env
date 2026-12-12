@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/json"
 	"slices"
+	"strings"
 )
 
 //go:embed codex-catalogs/*.json
@@ -15,7 +16,7 @@ type CodexCatalog struct {
 	Version           string   `json:"version"`
 	Commit            string   `json:"commit"`
 	SHA256            string   `json:"sha256"`
-	AgentImageDigests []string `json:"agentImageDigests"`
+	AgentImageDigests []string `json:"agentImageDigests,omitempty"`
 	Models            []string `json:"models"`
 }
 
@@ -36,7 +37,11 @@ func CodexLoginHelperCatalog() CodexCatalog { return readCodexCatalog("login-hel
 func CodexCatalogForAgentDigest(digest string) CodexCatalog {
 	files, _ := codexCatalogs.ReadDir("codex-catalogs")
 	for _, file := range files {
-		catalog := readCodexCatalog(file.Name())
+		name := file.Name()
+		if name != "agent.json" && !strings.HasPrefix(name, "agent-") {
+			continue
+		}
+		catalog := readCodexCatalog(name)
 		if slices.Contains(catalog.AgentImageDigests, digest) {
 			return catalog
 		}
