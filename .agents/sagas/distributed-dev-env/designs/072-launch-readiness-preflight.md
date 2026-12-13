@@ -34,8 +34,10 @@ caller's scope. Outside the workbench, a session can check only its own accepted
 project, a narrower scope than create. The CLI uses the existing fleet and
 opt-in session dispatch views.
 
-The coordinator line uses the same model and effort check as the launch.
-The source accepts `gpt-6.1-sol` with `medium` or `gpt-6.3-astra` with `high`.
+The coordinator line uses the launch's model and effort check and gives the
+same reason when it refuses a pair.
+[ADR-035](../adrs/035-selectable-codex-coordinator-effort.md) lists the allowed
+efforts.
 
 Legacy responses keep their current shape. The endpoint reads no Secrets and
 creates no session, host, thread, lease, pairing code or approval. The client uses

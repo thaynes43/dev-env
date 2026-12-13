@@ -37,7 +37,7 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 				t.Run(guard, func(t *testing.T) {
 					s, sess, req := coordinatorEntryFixture()
 					req.Model, req.Effort = pair.model, pair.effort
-					if !codexCoordinatorEntry(s, sess, req) {
+					if err := codexCoordinatorEntry(s, sess, req); err != nil {
 						t.Fatal("valid metadata refused")
 					}
 					switch guard {
@@ -71,7 +71,7 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 						s.CodexCoordinatorHost = ""
 						s.CodexCoordinatorUID = ""
 					}
-					if codexCoordinatorEntry(s, sess, req) {
+					if err := codexCoordinatorEntry(s, sess, req); !errors.Is(err, errCodexCoordinatorRequired) {
 						t.Fatal("removed deciding guard admitted", guard)
 					}
 				})
@@ -81,48 +81,40 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 	s := Settings{}
 	sess := protocol.Session{}
 	req := goodThreadRequest()
-	if !codexCoordinatorEntry(s, sess, req) {
+	if err := codexCoordinatorEntry(s, sess, req); err != nil {
 		t.Fatal("ordinary launch changed")
 	}
 	req.ExpectedSessionUID = "stale"
-	if codexCoordinatorEntry(s, sess, req) {
+	if err := codexCoordinatorEntry(s, sess, req); !errors.Is(err, errCodexCoordinatorRequired) {
 		t.Fatal("partial ordinary UID fence ignored")
 	}
 }
 
 func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		model, effort string
-		allowed       bool
-	}{
-		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.3-astra", "high", true},
-		{"gpt-6.3-astra", "low", false},
-		{"gpt-6.3-astra", "medium", false},
-		{"gpt-6.3-astra", "xhigh", false},
-		{"gpt-6.3-astra", "max", false},
-		{"gpt-6.3-astra", "", false},
-		{"gpt-6.3-astra", "ultra", false},
-		{"gpt-6.3-astra", "persistent", false},
-		{"gpt-6.3-astra", "HIGH", false},
-		{"gpt-6.3-astra", "unknown", false},
-		{"gpt-6.1-sol", "high", false},
-		{"gpt-6.2-sol", "medium", false},
-		{"gpt-6.2-sol", "high", false},
-		{"gpt-6.2-astra", "medium", false},
-		{"gpt-6-astra", "medium", false},
-		{"gpt-6-astra", "high", false},
-		{"astra", "high", false},
-		{"gpt-6.3", "high", false},
-		{"", "high", false},
-	} {
-		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
-			s, sess, req := coordinatorEntryFixture()
-			req.Model, req.Effort = tc.model, tc.effort
-			if got := codexCoordinatorEntry(s, sess, req); got != tc.allowed {
-				t.Fatalf("coordinator admission = %v, want %v", got, tc.allowed)
-			}
-		})
+	models := append(protocol.CodexAgentCatalog().Models, "", "astra", "gpt-6.3", "gpt-test-unknown")
+	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "unknown"}
+	for _, modelID := range models {
+		for _, effort := range efforts {
+			t.Run(modelID+"/"+effort, func(t *testing.T) {
+				s, sess, req := coordinatorEntryFixture()
+				req.Model, req.Effort = modelID, effort
+				s.RuntimeDir = t.TempDir()
+				refusal := protocol.CoordinatorModelEffort(modelID, effort)
+				// A valid pair reaches host readiness. An invalid pair must stop first.
+				f := &threadFake{now: threadNow, noAccess: true}
+				result := launchThread(t, f, s, sess, req)
+				if refusal == nil {
+					if result.Outcome != apiv1.ThreadActionRequired || result.Error == nil || result.Error.Code != "login_required" {
+						t.Fatalf("allowed pair: host result = %+v, shared policy = %v", result, refusal)
+					}
+					return
+				}
+				if result.Outcome != apiv1.ThreadFailed || result.Error == nil ||
+					result.Error.Code != "invalid_input" || result.Error.Message != refusal.Error() || len(f.launches) != 0 {
+					t.Fatalf("refused pair: host result = %+v, error = %+v, shared policy = %v, launches = %d", result, result.Error, refusal, len(f.launches))
+				}
+			})
+		}
 	}
 }
 

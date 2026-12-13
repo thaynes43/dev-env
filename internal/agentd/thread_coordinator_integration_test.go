@@ -42,9 +42,13 @@ import (
 func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 	for _, pair := range []struct{ model, effort string }{
 		{"gpt-6.1-sol", "medium"},
+		{"gpt-6.3-astra", "low"},
+		{"gpt-6.3-astra", "medium"},
 		{"gpt-6.3-astra", "high"},
+		{"gpt-6.3-astra", "xhigh"},
+		{"gpt-6.3-astra", "max"},
 	} {
-		t.Run(pair.model, func(t *testing.T) {
+		t.Run(pair.model+"/"+pair.effort, func(t *testing.T) {
 			s, sess, cwd := threadHost(t)
 			meta, bound, req := coordinatorEntryFixture()
 			s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID

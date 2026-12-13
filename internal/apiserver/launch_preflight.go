@@ -70,7 +70,7 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 	if mode == "thread" {
 		if q.Get("coordinator") == "true" {
 			if err := protocol.CoordinatorModelEffort(q.Get("model"), q.Get("effort")); err != nil {
-				result.Model = preflightFact(apiv1.PreflightNotReady, "The coordinator launch %s.", err)
+				result.Model = preflightFact(apiv1.PreflightNotReady, "%s", err)
 			}
 		}
 		s.preflightThreadHost(ctx, c, q, &result)

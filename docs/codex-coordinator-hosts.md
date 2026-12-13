@@ -297,6 +297,12 @@ For a thread Tom drives on his phone, follow the
 
 ## Provider and phone acceptance
 
+On the operator-named workbench host, `agent-run thread start --coordinator`
+requires a full model ID and explicit effort. Specify `medium` for
+`gpt-6.1-sol`, or choose `low`, `medium`, `high`, `xhigh` or `max` for
+`gpt-6.3-astra`. Follow the existing named host launch requirements in the
+[launch profile guide](launch-profile-preflight.md).
+
 Codex task launch needs native JSONL parsing and durable `thread.started` identity,
 access-only admission, provider environment cleanup and native resume arguments.
 Do not replay an unconfirmed first prompt to recover a missing ID. Preserve the

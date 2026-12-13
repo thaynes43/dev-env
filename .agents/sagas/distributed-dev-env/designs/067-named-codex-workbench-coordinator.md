@@ -5,7 +5,9 @@
 - **Tracking:** [OP858](https://work.haynesnetwork.com/work_packages/858), under epic
   #91 and the distributed-dev-env saga. Coordinator: `dev-env-fable-coordinator-1109`.
 - **ADRs:** [ADR-030](../adrs/030-named-codex-workbench-coordinator.md) and
-  [ADR-034](../adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md), both Proposed.
+  [ADR-035](../adrs/035-selectable-codex-coordinator-effort.md), both Proposed.
+  [ADR-034](../adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+  records the High-first slice. ADR-035 supersedes its fixed launch pairs.
 - **Scope:** one persistent Codex remote host on the existing workbench account;
   admission, threads, pool exclusion, phone use, questions, wake, custody and ending.
   No new credential, grant, account, RBAC right or depth exemption. No installation
@@ -26,8 +28,9 @@ OP858 records Tom's words, relayed by Meatball: “Do codex”; “Sol 6.1 is fi
 is expensive and should be used as a specialist.”; “Can the fable dev-env super
 user fix this?”. The work order attributes the title **Dev-env coordinator 2**,
 model `gpt-6.1-sol` and effort `medium` to Tom in the original proposal. ADR-034
-records his later High-first ruling and the two explicit launch pairs. Serving
-a turn and approving installation require separate evidence.
+records his later High-first ruling. [ADR-035](../adrs/035-selectable-codex-coordinator-effort.md)
+proposes selectable effort for subsequent launches. Serving a turn and
+approving installation require separate evidence.
 
 The coordinator's rulings in OP858 and its work order are:
 
@@ -385,17 +388,17 @@ flag change, and a workbench process can forge its own environment; the real
 construction and API fences remain in the operator. Tests must say that limit.
 
 The normal launcher must specify the exact host, a fresh unique tmux name, a
-full model ID and an explicit effort. ADR-034 proposes `gpt-6.1-sol` with
-`medium` or `gpt-6.3-astra` with `high`.
+full model ID and an explicit effort. ADR-035 offers `medium` for `gpt-6.1-sol`
+and `low`, `medium`, `high`, `xhigh` or `max` for `gpt-6.3-astra`.
 The initial handoff says it owns no lane until OP812 releases one and asks for
 a worktree before repository edits. Never let a missing reserved host fall back
 to selection, creation, a different model or a pool host.
 
 Thread start takes its model and effort from the request. The host keeps its own
-`spec.model` and effort. The CLI, API and agentd coordinator entry share the
-proposed pair table. The wrapper passes the requested effort to the native client
-as `model_reasoning_effort`. A provider receipt is needed to identify the served
-model.
+`spec.model` and effort. The CLI, API, agentd coordinator entry and launch
+preflight share one model and effort rule. The wrapper passes the requested
+effort to the native client as `model_reasoning_effort`. A provider receipt is
+needed to identify the served model.
 ([internal/agentd/protocol/coordinator_policy.go](../../../../internal/agentd/protocol/coordinator_policy.go),
 [codex-clean-session.py][wrapper-model])
 
@@ -1059,7 +1062,7 @@ built in this slice.
    clients, Ask flags and notification window. They do not prove current RBAC,
    admission, Secret-reference availability, projection health or replica pins.
    Install preflight measures those without credential values.
-10. **Unknown U6 — model service.** ADR-034 proposes the explicit launch pairs.
+10. **Unknown U6 — model service.** ADR-035 proposes explicit effort choices.
     A provider turn and available served-model metadata establish what ran.
     If unavailable, served model stays Unknown.
 11. **Rescue and retention are different.** Slice (c1) adds source and fake-test

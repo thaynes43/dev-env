@@ -171,16 +171,15 @@ func (s *Server) threadProfileFence(ctx context.Context, c *caller, host *v1alph
 		c.profile, host.Name, hostProfile)
 }
 
-// validThreadStart applies agent-run's own input rules again; no message
-// repeats a value the caller sent.
+// validThreadStart applies agent-run's input rules again. The shared coordinator
+// diagnostic quotes only the model and effort selectors.
 func validThreadStart(req apiv1.ThreadStartRequest) (time.Duration, []apiv1.FieldError) {
 	var fields []apiv1.FieldError
 	if req.Coordinator {
 		if err := protocol.CoordinatorModelEffort(req.Model, req.Effort); err != nil {
 			fields = append(fields, fieldError("coordinator", "%s", err))
 		}
-	}
-	if err := protocol.ValidateCodexEffort(req.Model, req.Effort); err != nil || req.Effort == "" {
+	} else if err := protocol.ValidateCodexEffort(req.Model, req.Effort); err != nil || req.Effort == "" {
 		fields = append(fields, fieldError("model", "a full Codex model id and an effort it takes"))
 	}
 	if !apiv1.ValidThreadName(req.Name) {

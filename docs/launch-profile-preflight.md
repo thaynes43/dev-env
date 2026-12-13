@@ -82,9 +82,9 @@ does not revoke a running pod.
 
 For the later named host, use `thread start --agent codex --coordinator --host
 <reserved-name>` with a full model ID, explicit effort, fresh explicit tmux name
-and bounded handoff. ADR-034 proposes `gpt-6.1-sol` with `medium` or
-`gpt-6.3-astra` with `high`.
-[ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+and bounded handoff. Specify `medium` for `gpt-6.1-sol`, or choose `low`,
+`medium`, `high`, `xhigh` or `max` for `gpt-6.3-astra`.
+[ADR-035](../.agents/sagas/distributed-dev-env/adrs/035-selectable-codex-coordinator-effort.md)
 
 The command uses the operator API for every caller. It verifies both the resolved host account
 and actual pod account, creation eligibility, caller authority and target UIDs.
@@ -155,8 +155,8 @@ and include `--repo` when the project has several repositories. For a thread on 
 existing Codex host, specify `--host` and use `--profile` to check the host's
 current profile. Use `--coordinator --name <thread>` for an explicit privileged coordinator
 thread. That path requires the operator's reserved workbench host. The coordinator
-line uses the launch's model and effort rule, which accepts `gpt-6.1-sol` with
-`medium` or `gpt-6.3-astra` with `high` in source.
+line uses the launch's model and effort rule and gives the same reason when it
+refuses the pair.
 
 The command uses an existing operator token, such as the projected session token
 or an existing `--token-file`. It reads catalog eligibility, profile and dispatch

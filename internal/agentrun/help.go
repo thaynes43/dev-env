@@ -142,7 +142,8 @@ selector, check a new task. Use --host for an existing Codex host and --profile
 to verify its expected profile. --reserved-host is an alias for --coordinator.
 Use --allow-no-workers for a new interactive session where the launch needs it.
 The coordinator line uses the same model and effort check as the launch.
-The source accepts gpt-6.1-sol with medium or gpt-6.3-astra with high.
+Use medium for gpt-6.1-sol, or choose low, medium, high, xhigh or max
+for gpt-6.3-astra.
 
 The command uses an existing operator token, such as the pod's projected token
 or an existing --token-file. Outside the workbench, a session can check only its
@@ -923,7 +924,7 @@ This select command, even with --fresh-host, never creates a host.
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
                          --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
-                         (--model gpt-6.1-sol --effort medium | --model gpt-6.3-astra --effort high)
+                         --model <full id> --effort <e>
                          --name <fresh-unique-name> --handoff FILE
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
@@ -937,7 +938,8 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --coordinator     explicit purpose for the operator-named workbench host (DESIGN-067).
                   Requires --host, a fresh unique --name and an explicit model and effort.
-                  Use gpt-6.1-sol with medium or gpt-6.3-astra with high.
+                  Use medium for gpt-6.1-sol, or choose low, medium, high, xhigh
+                  or max for gpt-6.3-astra.
                   Always uses the operator API. Only Tom, a trusted client
                   or a workbench-by-creation session with a workbench pod is admitted. Raised
                   sessions cannot substitute their pod account or profile label. Both target UIDs

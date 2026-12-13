@@ -2,8 +2,21 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
+
+func TestCoordinatorModelsInPinnedAgentCatalog(t *testing.T) {
+	catalog := CodexAgentCatalog()
+	if want := []string{"gpt-6.1-sol", "gpt-6.3-astra"}; !slices.Equal(coordinatorModels, want) {
+		t.Fatalf("coordinator models = %v, want %v", coordinatorModels, want)
+	}
+	for _, model := range coordinatorModels {
+		if !slices.Contains(catalog.Models, model) {
+			t.Errorf("coordinator model %q is missing from the pinned Codex %s catalog", model, catalog.Version)
+		}
+	}
+}
 
 func TestCoordinatorModelEffort(t *testing.T) {
 	for _, tc := range []struct {
@@ -21,13 +34,15 @@ func TestCoordinatorModelEffort(t *testing.T) {
 		{"gpt-6.1-sol", "persistent", false},
 		{"gpt-6.1-sol", "MEDIUM", false},
 		{"gpt-6.1-sol", " medium", false},
+		{"gpt-6.1-sol", "unknown", false},
 		{"gpt-6.3-astra", "", false},
-		{"gpt-6.3-astra", "low", false},
-		{"gpt-6.3-astra", "medium", false},
-		{"gpt-6.3-astra", "xhigh", false},
-		{"gpt-6.3-astra", "max", false},
+		{"gpt-6.3-astra", "low", true},
+		{"gpt-6.3-astra", "medium", true},
+		{"gpt-6.3-astra", "xhigh", true},
+		{"gpt-6.3-astra", "max", true},
 		{"gpt-6.3-astra", "ultra", false},
 		{"gpt-6.3-astra", "persistent", false},
+		{"gpt-6.3-astra", "unknown", false},
 		{"gpt-6.3-astra", "HIGH", false},
 		{"gpt-6.3-astra", " high", false},
 		{"gpt-6.3-astra", "high ", false},
@@ -52,5 +67,17 @@ func TestCoordinatorModelEffort(t *testing.T) {
 				t.Fatalf("CoordinatorModelEffort(%q, %q) = %v, want allowed=%v", tc.model, tc.effort, err, tc.allowed)
 			}
 		})
+	}
+}
+
+func TestCoordinatorModelEffortRefusal(t *testing.T) {
+	for _, tc := range []struct{ model, effort, want string }{
+		{"gpt-6.1-sol", "", `The coordinator request for model "gpt-6.1-sol" with effort "" requires an explicit allowed effort (medium).`},
+		{"gpt-6.3-astra", "ultra\n", `The coordinator request for model "gpt-6.3-astra" with effort "ultra\n" requires an explicit allowed effort (low, medium, high, xhigh, max).`},
+		{"unknown", "high", `The coordinator request for model "unknown" with effort "high" requires an allowed model (gpt-6.1-sol, gpt-6.3-astra).`},
+	} {
+		if err := CoordinatorModelEffort(tc.model, tc.effort); err == nil || err.Error() != tc.want {
+			t.Errorf("CoordinatorModelEffort(%q, %q) = %v, want %q", tc.model, tc.effort, err, tc.want)
+		}
 	}
 }
