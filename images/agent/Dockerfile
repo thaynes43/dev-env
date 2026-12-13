@@ -99,7 +99,7 @@ ARG AGE_VERSION=1.3.2
 # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v(?<version>.+)$
 ARG YQ_VERSION=4.54.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-ARG TASK_VERSION=3.54.0
+ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
 ARG OPENTOFU_VERSION=1.13.2
 # renovate: datasource=github-releases depName=restic/restic extractVersion=^v(?<version>.+)$
