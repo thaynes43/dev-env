@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -28,41 +29,67 @@ type codexStopRescuer interface {
 }
 
 var (
-	codexStopReread = ctrl.Result{RequeueAfter: time.Second}
-	codexStopRetry  = ctrl.Result{RequeueAfter: rescueRetry}
+	codexStopReread         = ctrl.Result{RequeueAfter: time.Second}
+	codexStopRetry          = ctrl.Result{RequeueAfter: rescueRetry}
+	errCodexStopRead        = errors.New("could not read the current Codex stop target")
+	errCodexStopUnpersisted = errors.New("the Codex stop recovery record did not persist")
 )
 
 const (
-	codexStopPendingReason   = "CodexStopPending"
-	codexStopPendingMessage  = "Stop and rescue are pending. A resume waits for this pod to be replaced."
-	codexStopConflictReason  = "CodexStopBindingConflict"
-	codexStopConflictMessage = "The recorded Codex stop target could not be confirmed. The pod and HOME are retained."
-	codexStopImageUnresolved = "CodexStopImageDigestUnresolved"
+	codexStopPendingReason     = "CodexStopPending"
+	codexStopPendingMessage    = "Stop and rescue are pending. A resume waits for this pod to be replaced."
+	codexStopConflictReason    = "CodexStopBindingConflict"
+	codexStopConflictMessage   = "The recorded Codex stop target could not be confirmed. The pod and HOME are retained."
+	codexStopImageUnresolved   = "CodexStopImageDigestUnresolved"
+	codexStopRecordUnpersisted = "CodexStopRecordNotPersisted"
+	codexStopReadUnavailable   = "CodexStopTargetReadUnavailable"
+	codexStopBackoffInitial    = 5 * time.Second
+	codexStopBackoffMax        = 5 * time.Minute
 )
 
-// Throttle the supported unbound refusal on unrelated watch events while
-// the image digest is unresolved. Durable retry timing begins with an operation.
-type codexStopFallbackAttempts struct {
-	mu        sync.Mutex
-	nextByPod map[types.UID]time.Time
+// Pace qualification and unconfirmed status writes even on watch events.
+// A confirmed stop attempt still uses the durable LastAttemptAt deadline.
+type codexStopBackoffs struct {
+	mu    sync.Mutex
+	byPod map[types.UID]codexStopBackoff
 }
 
-func (a *codexStopFallbackAttempts) next(pod types.UID, now time.Time) time.Duration {
+type codexStopBackoff struct {
+	reason   string
+	delay    time.Duration
+	deadline time.Time
+}
+
+func (a *codexStopBackoffs) remaining(pod types.UID, now time.Time) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if wait := a.nextByPod[pod].Sub(now); wait > 0 {
-		return wait
-	}
-	for uid, deadline := range a.nextByPod {
-		if !now.Before(deadline) {
-			delete(a.nextByPod, uid)
+	return a.byPod[pod].deadline.Sub(now)
+}
+
+func (a *codexStopBackoffs) fail(pod types.UID, reason string, now time.Time, initial time.Duration) time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for uid, retry := range a.byPod {
+		if now.Sub(retry.deadline) > codexStopBackoffMax {
+			delete(a.byPod, uid)
 		}
 	}
-	if a.nextByPod == nil {
-		a.nextByPod = make(map[types.UID]time.Time)
+	previous := a.byPod[pod]
+	delay := initial
+	if previous.reason == reason {
+		delay = min(2*previous.delay, codexStopBackoffMax)
 	}
-	a.nextByPod[pod] = now.Add(rescueRetry)
-	return 0
+	if a.byPod == nil {
+		a.byPod = make(map[types.UID]codexStopBackoff)
+	}
+	a.byPod[pod] = codexStopBackoff{reason: reason, delay: delay, deadline: now.Add(delay)}
+	return delay
+}
+
+func (a *codexStopBackoffs) clear(pod types.UID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.byPod, pod)
 }
 
 type codexStopView struct {
@@ -71,28 +98,41 @@ type codexStopView struct {
 	home *corev1.PersistentVolumeClaim
 }
 
-func (r *Reconciler) readCodexStopView(ctx context.Context, s *v1alpha1.AgentSession, pod *corev1.Pod) *codexStopView {
-	if r.APIReader == nil || pod == nil {
-		return nil
+func (r *Reconciler) readCodexStopView(ctx context.Context, s *v1alpha1.AgentSession, pod *corev1.Pod) (*codexStopView, error) {
+	if r.APIReader == nil {
+		return nil, errCodexStopRead
 	}
 	var current v1alpha1.AgentSession
-	var target corev1.Pod
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &current); err != nil ||
-		current.UID != s.UID || current.Generation != s.Generation {
-		return nil
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &current); err != nil {
+		return nil, codexStopReadError("Session", err)
 	}
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(pod), &target); err != nil ||
-		target.UID == "" || target.UID != pod.UID || !target.DeletionTimestamp.IsZero() ||
+	if current.UID != s.UID || current.Generation != s.Generation {
+		return nil, nil
+	}
+	var target corev1.Pod
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(pod), &target); err != nil {
+		return nil, codexStopReadError("pod", err)
+	}
+	if target.UID == "" || target.UID != pod.UID || !target.DeletionTimestamp.IsZero() ||
 		!CodexStopPodNamed(&current, &target) || !codexStopProtectedExec(&target) {
-		return nil
+		return nil, nil
 	}
 	v := &codexStopView{s: &current, pod: &target}
 	var claim corev1.PersistentVolumeClaim
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: HomeClaimName(s.Name)}, &claim); err == nil &&
-		codexStopUsesHome(&current, &target, &claim) {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: HomeClaimName(s.Name)}, &claim); err != nil {
+		return v, codexStopReadError("HOME claim", err)
+	}
+	if codexStopUsesHome(&current, &target, &claim) {
 		v.home = &claim
 	}
-	return v
+	return v, nil
+}
+
+func codexStopReadError(resource string, err error) error {
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return fmt.Errorf("%w: read %s: %w", errCodexStopRead, resource, err)
 }
 
 func (v *codexStopView) originalHome() bool {
@@ -168,7 +208,15 @@ func (r *Reconciler) advanceCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 	if pod == nil || privateHistoryProtected(s) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 	}
-	v := r.readCodexStopView(ctx, s, pod)
+	if s.Status.CodexRemoteStop != nil || wantsPodGone(s) {
+		if wait := r.codexStopBackoff.remaining(pod.UID, r.clock()); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, true, nil
+		}
+	}
+	v, err := r.readCodexStopView(ctx, s, pod)
+	if err != nil {
+		return r.reportCodexStopReadError(ctx, s, err)
+	}
 	if v == nil {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 	}
@@ -203,7 +251,10 @@ func (r *Reconciler) advanceCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 
 func (r *Reconciler) qualifyCodexStop(ctx context.Context, v *codexStopView, rescuer codexStopRescuer) (ctrl.Result, bool, error) {
 	probe, probeErr := rescuer.ProbeCodexStopRecovery(ctx, r.APIReader, v.s, v.pod)
-	current := r.readCodexStopView(ctx, v.s, v.pod)
+	current, err := r.readCodexStopView(ctx, v.s, v.pod)
+	if err != nil {
+		return r.reportCodexStopReadError(ctx, v.s, err)
+	}
 	if current == nil || current.s.ResourceVersion != v.s.ResourceVersion ||
 		codexStopObservedImage(current.pod) != codexStopObservedImage(v.pod) ||
 		errors.Is(probeErr, errCodexStopExecTarget) {
@@ -219,11 +270,8 @@ func (r *Reconciler) qualifyCodexStop(ctx context.Context, v *codexStopView, res
 		// This agent advertised the bound protocol. The compatibility
 		// request must refuse cleanly. Even an inconsistent success report
 		// here is no evidence and cannot enter the legacy removal path.
-		wait := r.codexStopFallback.next(current.pod.UID, r.clock())
-		if wait == 0 {
-			_, _ = r.Rescuer.Rescue(ctx, current.pod)
-			wait = rescueRetry
-		}
+		_, _ = r.Rescuer.Rescue(ctx, current.pod)
+		wait := r.codexStopBackoff.fail(current.pod.UID, codexStopImageUnresolved, r.clock(), rescueRetry)
 		return r.blockCodexStop(ctx, current.s, codexStopImageUnresolved,
 			"Stop is waiting for a verified recovery image digest. HOME is retained.", ctrl.Result{RequeueAfter: wait})
 	}
@@ -243,7 +291,7 @@ func (r *Reconciler) qualifyCodexStop(ctx context.Context, v *codexStopView, res
 	}
 	confirmed, err := r.writeCodexStopAcknowledged(ctx, current, next)
 	if err != nil || confirmed == nil {
-		return codexStopReread, true, err
+		return r.retryCodexStopAcknowledgement(ctx, current, confirmed, err)
 	}
 	return r.attemptCodexStop(ctx, confirmed, rescuer)
 }
@@ -278,7 +326,7 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 	setCodexStopBlocked(next, codexStopPendingReason, codexStopPendingMessage)
 	confirmed, err := r.writeCodexStopAcknowledged(ctx, v, next)
 	if err != nil || confirmed == nil {
-		return codexStopReread, true, err
+		return r.retryCodexStopAcknowledgement(ctx, v, confirmed, err)
 	}
 	if !confirmed.matchesOperation(confirmed.s.Status.CodexRemoteStop, confirmed.s.Status.CodexRemoteStopCapability) ||
 		podEnded(confirmed.pod) || podNeverStarted(confirmed.pod) {
@@ -303,11 +351,16 @@ func (r *Reconciler) writeCodexStopAcknowledged(ctx context.Context, v *codexSto
 		}
 		return nil, err
 	}
-	if !matches(next) {
-		return nil, nil
+	current, err := r.readCodexStopView(ctx, v.s, v.pod)
+	if err != nil || current == nil {
+		return nil, err
 	}
-	current := r.readCodexStopView(ctx, v.s, v.pod)
-	if current == nil || !matches(current.s) || !current.matchesCapability(capability) {
+	// A response decoded into the sent object may retain a field the server
+	// pruned. Only the uncached read into a fresh object confirms persistence.
+	if !matches(next) || !matches(current.s) {
+		return current, errCodexStopUnpersisted
+	}
+	if !current.matchesCapability(capability) {
 		return nil, nil
 	}
 	recordedNodeUID := ""
@@ -327,11 +380,27 @@ func (r *Reconciler) writeCodexStopAcknowledged(ctx context.Context, v *codexSto
 	return current, nil
 }
 
+func (r *Reconciler) retryCodexStopAcknowledgement(ctx context.Context, before, current *codexStopView, err error) (ctrl.Result, bool, error) {
+	switch {
+	case errors.Is(err, errCodexStopUnpersisted):
+		wait := r.codexStopBackoff.fail(before.pod.UID, codexStopRecordUnpersisted, r.clock(), codexStopBackoffInitial)
+		return r.reportCodexStopCondition(ctx, current.s, codexStopRecordUnpersisted,
+			"The Codex stop recovery record could not be confirmed after the write. Check the AgentSession CRD copy.", ctrl.Result{RequeueAfter: wait})
+	case errors.Is(err, errCodexStopRead):
+		return r.reportCodexStopReadError(ctx, before.s, err)
+	default:
+		return codexStopReread, true, err
+	}
+}
+
 func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer codexStopRescuer) (ctrl.Result, bool, error) {
 	op := v.s.Status.CodexRemoteStop
 	request := codexStopRequest(op)
 	report, stopErr := rescuer.RescueCodexStop(ctx, v.s, v.pod, request)
-	current := r.readCodexStopView(ctx, v.s, v.pod)
+	current, err := r.readCodexStopView(ctx, v.s, v.pod)
+	if err != nil {
+		return r.reportCodexStopReadError(ctx, v.s, err)
+	}
 	if current == nil || !apiequality.Semantic.DeepEqual(op, current.s.Status.CodexRemoteStop) ||
 		!apiequality.Semantic.DeepEqual(v.s.Status.CodexRemoteStopCapability, current.s.Status.CodexRemoteStopCapability) ||
 		!current.matchesCapability(current.s.Status.CodexRemoteStopCapability) ||
@@ -377,10 +446,34 @@ func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer
 	done.Phase = v1alpha1.CodexRemoteStopRemovalCommitted
 	confirmed, err := r.writeCodexStopAcknowledged(ctx, current, next)
 	if err != nil || confirmed == nil {
-		return codexStopReread, true, err
+		return r.retryCodexStopAcknowledgement(ctx, current, confirmed, err)
 	}
+	r.codexStopBackoff.clear(current.pod.UID)
 	r.event(confirmed.s, eventType(record), "Rescue", reason, record.Message)
 	return ctrl.Result{}, true, nil
+}
+
+func (r *Reconciler) reportCodexStopReadError(ctx context.Context, s *v1alpha1.AgentSession, err error) (ctrl.Result, bool, error) {
+	ctrl.LoggerFrom(ctx).V(1).Info("waiting for a fresh Codex stop target read", "error", err)
+	return r.reportCodexStopCondition(ctx, s, codexStopReadUnavailable,
+		"The current Codex stop target could not be read. Stop decisions wait for a fresh read.", codexStopRetry)
+}
+
+func (r *Reconciler) reportCodexStopCondition(ctx context.Context, s *v1alpha1.AgentSession, reason, message string, result ctrl.Result) (ctrl.Result, bool, error) {
+	next := s.DeepCopy()
+	if !meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{
+		Type: ConditionRemovalBlocked, Status: metav1.ConditionTrue,
+		Reason: reason, Message: message, ObservedGeneration: s.Generation,
+	}) {
+		return result, true, nil
+	}
+	// Only change the diagnostic. A failed read or unconfirmed write gives
+	// no basis for replacing any part of the stored stop binding or readiness.
+	err := r.Client.Status().Patch(ctx, next, client.MergeFromWithOptions(s, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		err = nil
+	}
+	return result, true, err
 }
 
 func (r *Reconciler) blockCodexStop(ctx context.Context, s *v1alpha1.AgentSession, reason, message string, result ctrl.Result) (ctrl.Result, bool, error) {

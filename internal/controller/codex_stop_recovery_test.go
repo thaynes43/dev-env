@@ -75,12 +75,18 @@ func (w codexStopTestStatus) Update(ctx context.Context, obj client.Object, opts
 
 type codexStopTestReader struct {
 	client.Reader
-	get func(client.Object)
+	get  func(client.Object)
+	fail func(client.Object) error
 }
 
 func (r codexStopTestReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if r.fail != nil {
+		if err := r.fail(obj); err != nil {
+			return err
+		}
+	}
 	err := r.Reader.Get(ctx, key, obj, opts...)
-	if err == nil {
+	if err == nil && r.get != nil {
 		r.get(obj)
 	}
 	return err
@@ -173,6 +179,17 @@ func (f *codexStopFixture) reconcile() ctrl.Result {
 		f.t.Fatal(err)
 	}
 	return result
+}
+
+func (f *codexStopFixture) runWith(r *Reconciler) func() ctrl.Result {
+	return func() ctrl.Result {
+		f.t.Helper()
+		result, err := r.Reconcile(f.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.s)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return result
+	}
 }
 
 func (f *codexStopFixture) exec(_ context.Context, ns, pod, container string, argv []string, _ io.Reader, stdout, _ io.Writer) error {
@@ -298,7 +315,11 @@ func TestCodexStopRestartBeforeAcknowledgementSendsNoStop(t *testing.T) {
 			}
 			result := f.reconcile()
 			s := f.retained()
-			if result.RequeueAfter != time.Second || len(f.commands) != 1 || len(f.bound) != 0 || s.Status.CodexRemoteStop != nil {
+			want := codexStopBackoffInitial
+			if name == "conflict" {
+				want = time.Second
+			}
+			if result.RequeueAfter != want || len(f.commands) != 1 || len(f.bound) != 0 || s.Status.CodexRemoteStop != nil {
 				t.Fatalf("unconfirmed operation admitted stop: commands=%q, operation=%+v", f.commands, s.Status.CodexRemoteStop)
 			}
 			f.writer.updateStatus = nil
@@ -429,7 +450,7 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 				if !errors.Is(err, errLostCodexStopAck) {
 					t.Fatalf("stored decision lost ACK = %v", err)
 				}
-			} else if err != nil || result.RequeueAfter != time.Second {
+			} else if err != nil || result.RequeueAfter != codexStopBackoffInitial {
 				t.Fatalf("unconfirmed committed decision: result=%+v err=%v", result, err)
 			}
 			if name == "write absent" {
@@ -953,7 +974,7 @@ func (f *codexStopFixture) legacySuspended(command []string, calls int) {
 }
 
 func TestCodexStopOperationAcknowledgementRechecksTarget(t *testing.T) {
-	for _, changed := range []string{"pod uid", "HOME uid", "node uid", "pod role", "session generation"} {
+	for _, changed := range []string{"pod uid", "HOME uid", "node uid", "pod role", "terminating pod", "session generation"} {
 		t.Run(changed, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.suspend()
@@ -974,6 +995,8 @@ func TestCodexStopOperationAcknowledgementRechecksTarget(t *testing.T) {
 						o.UID = "same-name-replacement-pod"
 					case "pod role":
 						o.Labels[v1alpha1.LabelHold] = "true"
+					case "terminating pod":
+						o.DeletionTimestamp = &metav1.Time{Time: f.now}
 					}
 				case *corev1.PersistentVolumeClaim:
 					if changed == "HOME uid" {
@@ -1073,24 +1096,22 @@ func TestCodexStopWithUnresolvedDigestLimitsUnboundFallback(t *testing.T) {
 	f.setImageID("sha256:" + strings.Repeat("b", 64))
 	f.suspend()
 	// Even a contradictory unbound success must stay in the refusal lane.
-	r := f.reconciler()
-	run := func() ctrl.Result {
-		t.Helper()
-		res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.s)})
-		if err != nil {
-			t.Fatal(err)
+	run := f.runWith(f.reconciler())
+	start := f.now
+	for attempt := 1; f.now.Sub(start) < 30*time.Minute && attempt <= 10; attempt++ {
+		wait := run().RequeueAfter
+		want := min(rescueRetry<<(attempt-1), 5*time.Minute)
+		if wait != want || len(f.commands) != 2*attempt {
+			t.Fatalf("digest attempt %d: wait=%s want=%s argv=%q", attempt, wait, want, f.commands)
 		}
-		return res
+		f.now = f.now.Add(15 * time.Second)
+		if result := run(); result.RequeueAfter != want-15*time.Second || len(f.commands) != 2*attempt {
+			t.Fatalf("watch event repeated the version probe or unbound dispatch: result=%+v argv=%q", result, f.commands)
+		}
+		f.now = f.now.Add(want - 15*time.Second)
 	}
-	run()
-	f.now = f.now.Add(15 * time.Second)
-	if result := run(); result.RequeueAfter != 45*time.Second || len(f.commands) != 3 {
-		t.Fatalf("watch event repeated unbound dispatch: result=%+v argv=%q", result, f.commands)
-	}
-	f.now = f.now.Add(45 * time.Second)
-	run()
 	s := f.retained()
-	if len(f.commands) != 5 || len(f.bound) != 0 || s.Status.Rescue != nil || s.Status.CodexRemoteStop != nil {
+	if f.now.Sub(start) < 30*time.Minute || len(f.bound) != 0 || s.Status.Rescue != nil || s.Status.CodexRemoteStop != nil {
 		t.Fatalf("unrecordable digest consumed an unbound report: %q", f.commands)
 	}
 }

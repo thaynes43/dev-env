@@ -706,6 +706,11 @@ waits until at least one minute after that value before retry. This carries the
 current one-minute execution retry across restarts, without claiming that time
 proves completion. Keep the existing slower transient Git retry rules where
 applicable. Refusals refresh bounded conditions without a tight status-write loop.
+When an uncached reread cannot confirm a successful write, the condition directs
+the reader to check the AgentSession CRD copy. The reconciler backs off from
+five seconds to five minutes per pod, including on watch events. An unresolved
+digest starts at one minute and uses the same cap for both the version probe
+and unbound refusal.
 ([reconciler.go:95–96,852–860][retry])
 
 A retry may meet an earlier ctl still executing after its reply was lost. Today
@@ -1674,6 +1679,24 @@ Slice B carry-over from the slice A review:
   status carries contradictory private-history evidence. Cleanup of an
   immutably ineligible Session is available. A mutable status-only exception
   would let a status writer bypass the active record latch.
+
+Follow-ups from the slice B1 review:
+
+- B2 must handle pod loss even when only the capability is recorded. B1 keeps
+  that binding and cannot replace the lost pod.
+- B2 must account for stray records. A record on an unnamed host currently
+  blocks the stop lane because the original naming decision cannot be verified.
+- Once B2 writes `RecoveryRequired`, `RecoveryHold` or `Complete`, B1 cannot be
+  used for rollback. It cannot reconcile those phases. Carry this constraint
+  into the installation plan.
+- Slice D owns the presentation of stale observed status. B1 can leave fields
+  such as pod phase and pod name stale while the stop lane owns the reconcile.
+- An ordinary hold created for a named Session inherits the recovery bit from
+  slice A. A capable agent refuses the legacy hold's unbound `--stop-agent`
+  rescue, which blocks archive. B2 owns J26, J27 and J32 for this case.
+  ([agentd rescue gate][agentd-rescue-gate])
+
+[agentd-rescue-gate]: ../../../../internal/agentd/rescue.go#L62-L70
 
 Installation carry-over from slice A:
 
