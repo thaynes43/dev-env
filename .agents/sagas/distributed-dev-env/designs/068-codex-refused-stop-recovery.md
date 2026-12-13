@@ -708,9 +708,10 @@ proves completion. Keep the existing slower transient Git retry rules where
 applicable. Refusals refresh bounded conditions without a tight status-write loop.
 When an uncached reread cannot confirm a successful write, the condition directs
 the reader to check the AgentSession CRD copy. The reconciler backs off from
-five seconds to five minutes per pod, including on watch events. An unresolved
-digest starts at one minute and uses the same cap for both the version probe
-and unbound refusal.
+five seconds to five minutes for the pod UID and Session generation, including
+on watch events. A new suspend generation gets its own qualification attempt.
+An unresolved digest starts at one minute and uses the same cap for both the
+version probe and unbound refusal.
 ([reconciler.go:95–96,852–860][retry])
 
 A retry may meet an earlier ctl still executing after its reply was lost. Today
@@ -1051,8 +1052,14 @@ is Running and recovery blocks service, phase is Pending. When Suspended, retain
 the Suspended phase and show the stop/recovery detail there; a hold still has the
 HoldPod detail. Deletion keeps its requested intent with the pending work visible.
 Do not claim one Pending phase for all requested modes.
-Use reason `CodexStopPending`, `CodexStopRecoveryRequired` or
-`CodexStopRecoveryHold`; RemovalBlocked=True explains the step and last refusal.
+Use `CodexStopPending`, `CodexStopRecoveryRequired` or `CodexStopRecoveryHold` for
+the lifecycle step. `CodexStopBindingConflict` names a contradictory binding.
+`CodexStopImageDigestUnresolved` names a missing pullable digest.
+`CodexStopRecordNotPersisted` names an unconfirmed status transaction and
+points to the AgentSession CRD copy. `CodexStopTargetReadUnavailable` names an
+unavailable fresh Session, pod, HOME or node read. `CodexStopExitUnverified`
+names the missing container termination or node/Lease evidence.
+RemovalBlocked=True explains the step and last refusal.
 `status.pending` repeats the plain message. Suspended desired mode and deletion
 still display their requested intent alongside this pending work. Complete
 clears only the stop block; preserve any RescueFailed, admission or archive block.
@@ -1135,6 +1142,14 @@ remove the name setting. The owner must separately authorize retiring completed
 status bindings through a separately reviewed schema migration and downgrading;
 the removal latches reject ordinary status erasure, and reconcile never deletes them. Reinstalling
 an old schema or binary during recovery is not a recovery method.
+
+B1 (#1317) cannot reconcile B2's `RecoveryRequired`, `RecoveryHold` or
+`Complete` records. Once B2 writes any of those phases, roll back only to a
+reviewed B2-compatible revision that handles all persisted phases and
+preserves the original-HOME and deletion guards. If no such revision is
+available, keep the compatible operator and repair forward. Retiring completed
+records before a pre-recovery downgrade follows the separately authorized
+migration above.
 
 ### 7.1 Live RBAC observation — 2026-11-18
 
@@ -1330,8 +1345,8 @@ The narrower “only c1 M4” description therefore assumes a c1-capable old ima
 
 ## 8. Restart boundaries and envtest preparation
 
-This is the required state/restart table and the matching envtest plan. Each
-named test is **future work**, not a test run by this docs worker. Each test uses
+This is the required state/restart table and the matching envtest plan.
+The slice delivery notes identify implemented rows. Each envtest uses
 real API storage, a fresh reconciler/APIReader at the stated boundary, fake exec
 and clock, and a recording client. It asserts Session, pod and HOME UIDs, condition
 text, exec count and status-write-before-delete order. Only one fresh executor
@@ -1680,21 +1695,29 @@ Slice B carry-over from the slice A review:
   immutably ineligible Session is available. A mutable status-only exception
   would let a status writer bypass the active record latch.
 
-Follow-ups from the slice B1 review:
+Slice B2 source handling of the B1 review carry-overs:
 
-- B2 must handle pod loss even when only the capability is recorded. B1 keeps
-  that binding and cannot replace the lost pod.
-- B2 must account for stray records. A record on an unnamed host currently
-  blocks the stop lane because the original naming decision cannot be verified.
-- Once B2 writes `RecoveryRequired`, `RecoveryHold` or `Complete`, B1 cannot be
-  used for rollback. It cannot reconcile those phases. Carry this constraint
-  into the installation plan.
-- Slice D owns the presentation of stale observed status. B1 can leave fields
-  such as pod phase and pod name stale while the stop lane owns the reconcile.
-- An ordinary hold created for a named Session inherits the recovery bit from
-  slice A. A capable agent refuses the legacy hold's unbound `--stop-agent`
-  rescue, which blocks archive. B2 owns J26, J27 and J32 for this case.
-  ([agentd rescue gate][agentd-rescue-gate])
+| Finding | B2 handling |
+| --- | --- |
+| Backoff survives a new suspend | Key the qualification delay by pod UID and Session generation. The durable operation still uses its own attempt time. |
+| Fence generation and commit clear lacked tests | Envtests cover a stale suspend snapshot after resume and verify that an acknowledged commit clears the matching backoff entry. |
+| Phase can go stale on early return | An active operation publishes current desired phase and PodReady=False even when the fresh target read fails. |
+| Reason list and condition wording | Section 6 lists the bounded reasons used by the operator. |
+| Old pruned-commit fixture | The pre-commit test uses a real resource-version conflict. The B1 synthetic acknowledgement tests model response/readback disagreement. Supported CRD validation does not store a report-only commit. |
+| Capability-only pod loss | An uncached absent pod with capability alone has no admitted bound stop. Preserve the capability slot and original HOME until a replacement is qualified. An active operation still requires its own writer-exit evidence. |
+| Stray records | Clear records only on immutably ineligible Sessions after a fresh read. A record contradicting an eligible host's construction or private-history status stays fenced. |
+| Rollback target | Section 7 requires a B2-compatible revision once B2 has written a later phase. |
+| Observed pod status | Refresh pod name, node and revision from the confirmed target. Clear them when the target is absent or conflicting. Slice D owns the phone detail. |
+| Named ordinary hold | Qualify before dispatching a stop-bearing rescue. A suspended ordinary hold must rescue successfully to finish, including the empty-HOME verdict. An untouched hold retains D-55's resume shortcut. ([agentd rescue gate][agentd-rescue-gate]) |
+| Legacy delete fence | An uncached identity and generation check retains an active operation and the still-qualified original. Only the operation lane consumes its receipt and rescue. The verified-ended source path in section 5.1 has its own exit-evidence guard. |
+
+B2 covers J5–J8, J10–J13, J19, J23, J24, J26, J32 and J38–J40. Its
+verified-ended original source path builds a hold on the saved image and
+original HOME, with its own probe and admitted rescue. J13, J39 and J40
+exercise the retained state without a chosen admission actor. Slice C owns
+accepting ACKs, verified-ended replacement holds and operator paths that
+depend on those actions. Section 5.3's owner decision batch and missing-clock
+exception still require the later retention visibility delivery.
 
 [agentd-rescue-gate]: ../../../../internal/agentd/rescue.go#L62-L70
 

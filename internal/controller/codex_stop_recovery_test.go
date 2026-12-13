@@ -222,9 +222,12 @@ func (f *codexStopFixture) exec(_ context.Context, ns, pod, container string, ar
 		request = &protocol.CodexStopBinding{OperationID: argv[5], SessionUID: argv[7], PodUID: argv[9]}
 		s := session(f.t, f.s.Name)
 		op, capability := s.Status.CodexRemoteStop, s.Status.CodexRemoteStopCapability
-		if op == nil || capability == nil || op.Phase != v1alpha1.CodexRemoteStopPending || !op.LastAttemptAt.Time.Equal(f.now) ||
+		if op == nil || capability == nil ||
+			(op.Phase != v1alpha1.CodexRemoteStopPending && (op.Phase != v1alpha1.CodexRemoteStopRecoveryHold || !codexStopHoldAdmitted(op))) ||
+			!op.LastAttemptAt.Time.Equal(f.now) ||
 			!request.Valid() || *request != codexStopRequest(op) || request.SessionUID != string(s.UID) ||
-			request.PodUID != string(f.pod.UID) || op.HomeClaimUID != string(f.home.UID) || op.NodeUID != string(f.node.UID) {
+			request.PodUID != string(f.pod.UID) || request.PodUID != capability.PodUID ||
+			op.HomeClaimUID != string(f.home.UID) || op.NodeUID != string(f.node.UID) {
 			f.t.Fatalf("bound exec preceded the matching status write: request=%+v operation=%+v capability=%+v", request, op, capability)
 		}
 		f.bound = append(f.bound, *request)
@@ -420,7 +423,7 @@ func TestCodexStopRestartAfterLostReplyRetriesSameOperation(t *testing.T) {
 }
 
 func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) {
-	for _, name := range []string{"write absent", "write present, response lost", "rescue missing in response", "rescue missing on reread"} {
+	for _, name := range []string{"write conflict", "write present, response lost", "rescue missing in response", "rescue missing on reread"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.suspend()
@@ -438,8 +441,13 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 					}
 					return write()
 				}
-				if name == "write absent" {
-					return nil
+				if name == "write conflict" {
+					newer := session(t, s.Name)
+					newer.Status.PendingReason = "concurrent status writer"
+					if err := k8s.Status().Update(t.Context(), newer); err != nil {
+						return err
+					}
+					return write()
 				}
 				if err := write(); err != nil {
 					return err
@@ -459,10 +467,14 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 				if !errors.Is(err, errLostCodexStopAck) {
 					t.Fatalf("stored decision lost ACK = %v", err)
 				}
+			} else if name == "write conflict" {
+				if err != nil || result != codexStopReread {
+					t.Fatalf("conflicting commit: result=%+v err=%v", result, err)
+				}
 			} else if err != nil || result.RequeueAfter != codexStopBackoffInitial {
 				t.Fatalf("unconfirmed committed decision: result=%+v err=%v", result, err)
 			}
-			if name == "write absent" {
+			if name == "write conflict" {
 				f.pending()
 			}
 			hideRescue = false
@@ -470,7 +482,7 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 			f.now = f.now.Add(rescueRetry)
 			f.reconcile()
 			want := 1
-			if name == "write absent" {
+			if name == "write conflict" {
 				want = 2
 				f.committed(session(t, f.s.Name).Generation)
 			} else {

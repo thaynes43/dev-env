@@ -5,12 +5,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -261,5 +263,88 @@ func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
 				t.Fatalf("unsafe absence must hold exact operation and HOME: status=%+v writes=%v", s.Status, f.writer.writesTo())
 			}
 		})
+	}
+}
+
+func TestCodexStopActiveRecoveryFencesEveryOrdinaryBoundary(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	stale := session(t, f.s.Name)
+	f.refuseStop()
+	// Give generic archive valid evidence of an old rescue. The active remote
+	// stop still owns this lifecycle and cannot use that old rescue.
+	s := session(t, f.s.Name)
+	s.Status.Rescue = &v1alpha1.RescueStatus{
+		PodUID: string(f.pod.UID), Stamp: "previous-rescue", Generation: s.Generation, Result: v1alpha1.RescueCleanAndPushed,
+	}
+	if err := k8s.Status().Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	r := f.reconciler()
+	if err := podRemovalAllowed(s, f.pod); !errors.Is(err, errCodexStopActive) {
+		t.Fatalf("ordinary pod guard accepted an active stop: %v", err)
+	}
+	f.finishPodInEnvtest()
+	f.reconcile()
+	s = session(t, f.s.Name)
+	before := f.writer.orderLog()
+	tmpl, err := r.loadTemplates(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := observation{pod: owned[*corev1.Pod]{missing: true}, claim: owned[*corev1.PersistentVolumeClaim]{obj: f.home}, templates: tmpl, now: f.now}
+	if err := r.ensure(t.Context(), s, tmpl, &obs); err != nil || !errors.Is(obs.removalBlocked, errCodexStopActive) {
+		t.Fatalf("direct ensure bypassed active recovery: err=%v blocked=%v", err, obs.removalBlocked)
+	}
+	if _, err := r.originalHome(t.Context(), stale); !errors.Is(err, errCodexStopActive) {
+		t.Fatalf("stale construction snapshot bypassed the live recovery record: %v", err)
+	}
+	obs.removalBlocked = errNeedsRescue
+	if err := r.startHoldPod(t.Context(), s, &obs); err != nil || !errors.Is(obs.removalBlocked, errCodexStopActive) {
+		t.Fatalf("ordinary hold creation bypassed active recovery: err=%v blocked=%v", err, obs.removalBlocked)
+	}
+	if _, _, err := r.archive(t.Context(), stale, &obs, true); err != nil || !errors.Is(obs.removalBlocked, errCodexStopActive) {
+		t.Fatalf("archive bypassed the uncached active record: err=%v blocked=%v", err, obs.removalBlocked)
+	}
+	if recorded, err := r.recordArchive(t.Context(), s, f.now); err != nil || recorded {
+		t.Fatalf("archive record bypassed active recovery: recorded=%v err=%v", recorded, err)
+	}
+	if err := volumeRemovalAllowed(s, false, true); !errors.Is(err, errCodexStopActive) {
+		t.Fatalf("HOME guard bypassed active recovery: %v", err)
+	}
+	if released, err := r.releaseIfEmpty(t.Context(), s); released || !errors.Is(err, errCodexStopActive) {
+		t.Fatalf("empty release bypassed active recovery: released=%v err=%v", released, err)
+	}
+	if err := releaseSession(t.Context(), f.writer, s); !errors.Is(err, errCodexStopActive) {
+		t.Fatalf("finalizer guard bypassed active recovery: %v", err)
+	}
+	if !slices.Equal(before, f.writer.orderLog()) || !controllerutil.ContainsFinalizer(session(t, s.Name), Finalizer) {
+		t.Fatalf("ordinary path mutated an active Session or its HOME: %v", f.writer.orderLog())
+	}
+	f.noPod()
+}
+
+func TestCodexStopCompleteArchiveRefusesSameNameOtherHome(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.commitStop()
+	f.reconcile()
+	f.finishPodInEnvtest()
+	f.reconcile()
+	s := session(t, f.s.Name)
+	if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete {
+		t.Fatal("fixture did not complete the stop")
+	}
+	s.Status.SuspendedAt = &metav1.Time{Time: f.now.Add(-8 * 24 * time.Hour)}
+	if err := k8s.Status().Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+		if claim, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+			claim.UID = "other-home-uid"
+		}
+	}}
+	f.reconcile()
+	if f.writes("delete *v1.PersistentVolumeClaim ") != 0 || session(t, f.s.Name).Status.ArchivedAt != nil ||
+		waitClaim(t, f.s.Name).UID != f.home.UID {
+		t.Fatalf("archive used a replacement HOME: %v", f.writer.writesTo())
 	}
 }

@@ -260,7 +260,8 @@ var guardedCalls = []struct {
 	{"releaseSession", "releaseIfEmpty", ""},
 	{"releaseVolume", "deleteVolume", "volumeRemovalAllowed"},
 	{"deletePod", "removePod", "podRemovalAllowed"},
-	{"deletePod", "finishCodexStopRemoval", "matchesSourcePod"},
+	{"deletePod", "finishCodexStopRemoval", "matchesRemovalPod"},
+	{"deletePod", "removeCodexStopEndedPod", "codexStopEndedEvidence"},
 	{"deletePod", "reconcileTerminalTaskReclaim", "terminalTaskPodRemovalAllowed"},
 	{"deletePod", "removeSharedPod", "podRemovalAllowed"},
 	// Idle drain (DESIGN-001 5.2) calls deletePod only after podRemovalAllowed

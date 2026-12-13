@@ -894,7 +894,7 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		}
 		capability, operation := fresh.Status.CodexRemoteStopCapability, fresh.Status.CodexRemoteStop
 		if fresh.UID != s.UID || fresh.Generation != s.Generation || codexStopPending(&fresh) ||
-			capability != nil && capability.PodUID == string(pod.UID) ||
+			capability != nil && capability.PodUID == string(pod.UID) && !(isHoldPod(pod) && !wantsPodGone(&fresh)) ||
 			operation != nil && operation.PodUID == string(pod.UID) {
 			return codexStopReread, true, nil
 		}
@@ -1027,6 +1027,10 @@ func (r *Reconciler) startHoldPod(ctx context.Context, s *v1alpha1.AgentSession,
 	pod, err := r.holdPod(s, obs.templates)
 	if err != nil {
 		obs.removalBlocked = fmt.Errorf("%w; the hold pod cannot be built: %w", why, err)
+		return nil
+	}
+	if err := r.bindCodexStopPodHome(ctx, s, pod, obs.claim.obj); err != nil {
+		obs.removalBlocked = err
 		return nil
 	}
 	if err := r.create(ctx, "hold pod", pod); err != nil {
@@ -1221,14 +1225,13 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 		}
 		return ctrl.Result{}, false, nil
 	}
-	if op := fresh.Status.CodexRemoteStop; codexStopScope(&fresh) && op != nil && !obs.claim.missing && obs.claim.foreign == "" {
+	if name, uid, recorded := codexStopRecordedHome(&fresh); recorded && !obs.claim.missing && obs.claim.foreign == "" {
 		claim := obs.claim.obj
 		var live corev1.PersistentVolumeClaim
 		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(claim), &live); err != nil {
 			return codexStopReread, true, client.IgnoreNotFound(err)
 		}
-		if live.UID != claim.UID || string(live.UID) != op.HomeClaimUID ||
-			live.Name != op.HomeClaimName || !controlledBySessionObject(&live, &fresh) {
+		if live.UID != claim.UID || string(live.UID) != uid || live.Name != name || !controlledBySessionObject(&live, &fresh) {
 			obs.removalBlocked = errCodexStopOriginalHome
 			return ctrl.Result{}, false, nil
 		}
@@ -1474,10 +1477,10 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		}
 		return nil
 	}
-	if op := s.Status.CodexRemoteStop; codexStopScope(s) && op != nil {
+	if name, uid, recorded := codexStopRecordedHome(s); recorded {
 		var home corev1.PersistentVolumeClaim
-		err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: op.HomeClaimName}, &home)
-		if !codexStopHomeMatches(s, &home, op.HomeClaimName, op.HomeClaimUID) || err != nil {
+		err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, &home)
+		if !codexStopHomeMatches(s, &home, name, uid) || err != nil {
 			obs.removalBlocked = errCodexStopOriginalHome
 			return client.IgnoreNotFound(err)
 		}

@@ -99,8 +99,7 @@ func podRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod, stop ...*codex
 	}
 	if codexStopPending(s) {
 		if len(stop) == 1 && stop[0] != nil && stop[0].s == s && stop[0].pod == pod &&
-			s.Status.CodexRemoteStop.Phase == v1alpha1.CodexRemoteStopRemovalCommitted &&
-			codexStopCompletedRescue(s) && stop[0].matchesSourcePod() {
+			stop[0].removalProved() {
 			return nil
 		}
 		return errCodexStopActive

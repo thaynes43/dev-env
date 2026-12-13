@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,40 +105,6 @@ func TestCodexStopUnconfirmedCommitKeepsDiagnosticDuringDurableWait(t *testing.T
 	f.committed(s.Generation)
 }
 
-func TestCodexStopNamedOrdinaryHoldUsesLegacyRescue(t *testing.T) {
-	f := newCodexStopFixture(t, true, nil)
-	f.suspend()
-	if err := k8s.Delete(t.Context(), f.pod, client.GracePeriodSeconds(0), client.Preconditions{UID: &f.pod.UID}); err != nil {
-		t.Fatal(err)
-	}
-	r := f.reconciler()
-	s := session(t, f.s.Name)
-	templates, err := r.loadTemplates(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold, err := r.holdPod(s, templates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !isHoldPod(hold) || !CodexStopPodNamed(s, hold) {
-		t.Fatal("fixture must be an ordinary hold with the construction naming env")
-	}
-	if err := k8s.Create(t.Context(), hold); err != nil {
-		t.Fatal(err)
-	}
-	f.pod = markRunning(t, hold, f.node.Name)
-	f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
-		return protocol.RescueReport{}, errors.New("the capable hold refuses the legacy unbound request")
-	}
-	f.reconcile()
-	s = f.retained()
-	if len(f.commands) != 1 || !slices.Equal(f.commands[0], []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}) ||
-		s.Status.CodexRemoteStopCapability != nil || s.Status.CodexRemoteStop != nil {
-		t.Fatalf("named ordinary hold must take legacy rescue without a capability: argv=%q status=%+v", f.commands, s.Status)
-	}
-}
-
 func TestCodexStopStaleSessionCacheCannotDeleteEndedOriginal(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.suspend()
@@ -162,6 +127,113 @@ func TestCodexStopStaleSessionCacheCannotDeleteEndedOriginal(t *testing.T) {
 	}
 	if result.RequeueAfter != time.Second || len(f.bound) != 1 || f.pending().OperationID != op.OperationID {
 		t.Fatalf("the stale Session cache bypassed the pending stop: result=%+v argv=%q", result, f.commands)
+	}
+}
+
+func TestCodexStopLegacyFenceRechecksGeneration(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	stale := session(t, f.s.Name)
+	f.endOriginalPod()
+	f.resume()
+	f.writer.getSession = func(cached *v1alpha1.AgentSession) { *cached = *stale.DeepCopy() }
+	result := f.reconcile()
+	if result.RequeueAfter != time.Second || len(f.commands) != 0 || f.retained().Generation <= stale.Generation {
+		t.Fatalf("unconfirmed desired generation allowed legacy ended-pod deletion: result=%+v writes=%v", result, f.writer.writesTo())
+	}
+}
+
+func TestCodexStopQualificationBackoffDoesNotSilenceResuspend(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	image := f.pod.Status.ContainerStatuses[0].ImageID
+	f.setImageID("sha256:" + strings.Repeat("f", 64))
+	f.suspend()
+	run := f.runWith(f.reconciler())
+	if got := run().RequeueAfter; got != rescueRetry {
+		t.Fatalf("unresolved image did not set the original backoff: %s", got)
+	}
+	f.resume()
+	run()
+	f.setImageID(image)
+	f.suspend()
+	run()
+	s := f.retained()
+	if s.Status.CodexRemoteStop == nil || s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRemovalCommitted || len(f.bound) != 1 {
+		t.Fatalf("backoff from the prior generation silenced the new suspend: status=%+v cmds=%q", s.Status, f.commands)
+	}
+}
+
+func TestCodexStopCommitClearsQualificationBackoff(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	s := session(t, f.s.Name)
+	r := f.reconciler()
+	key := codexStopBackoffKey{pod: f.pod.UID, generation: s.Generation}
+	r.codexStopBackoff.fail(key, codexStopRecordUnpersisted, f.now, codexStopBackoffInitial)
+	f.now = f.now.Add(codexStopBackoffInitial)
+	f.runWith(r)()
+	f.committed(s.Generation)
+	if _, exists := r.codexStopBackoff.byKey[key]; exists {
+		t.Fatal("acknowledged removal kept the old qualification backoff")
+	}
+}
+
+func TestCodexStopReadFailureRefreshesActiveResumePhase(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.refuseStop()
+	if s := session(t, f.s.Name); s.Status.Phase != v1alpha1.PhaseSuspended {
+		t.Fatalf("suspend phase = %s", s.Status.Phase)
+	}
+	f.resume()
+	f.reader = codexStopTestReader{Reader: k8s, fail: func(obj client.Object) error {
+		if _, ok := obj.(*corev1.Pod); ok {
+			return errors.New("pod read temporarily unavailable")
+		}
+		return nil
+	}}
+	f.reconcile()
+	s := f.retained()
+	blocked, ready := condition(&s.Status, ConditionRemovalBlocked), condition(&s.Status, ConditionPodReady)
+	if s.Status.Phase != v1alpha1.PhasePending || blocked == nil || blocked.Reason != codexStopReadUnavailable ||
+		ready == nil || ready.Status != metav1.ConditionFalse || ready.ObservedGeneration != s.Generation || len(f.bound) != 1 {
+		t.Fatalf("active resume reported stale observed status: %+v", s.Status)
+	}
+}
+
+func TestCodexStopStrayRecordsRespectImmutableScope(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.refuseStop()
+	recorded := session(t, f.s.Name)
+	other := newSession(t, nil) // Immutable Claude task.
+	other.Status.CodexRemoteStop, other.Status.CodexRemoteStopCapability =
+		recorded.Status.CodexRemoteStop.DeepCopy(), recorded.Status.CodexRemoteStopCapability.DeepCopy()
+	if err := k8s.Status().Update(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	r := f.reconciler()
+	if _, handled, err := r.reconcileCodexStop(t.Context(), other, nil); !handled || err != nil {
+		t.Fatalf("ineligible stray records were not cleared: handled=%t err=%v", handled, err)
+	}
+	clean := session(t, other.Name)
+	if clean.Status.CodexRemoteStop != nil || clean.Status.CodexRemoteStopCapability != nil {
+		t.Fatal("immutable ineligibility did not permit clearing stray records")
+	}
+	// Even a contradictory private-history status must not assign the
+	// otherwise eligible Codex Session to the stray-record cleanup path.
+	recorded.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{
+		Version: 1, SessionUID: string(recorded.UID), HomeClaim: f.home.Name, BindingGeneration: recorded.Generation,
+		Admission: "Unknown", Provider: string(recorded.Spec.Agent), StopState: "Unknown",
+	}
+	if err := k8s.Status().Update(t.Context(), recorded); err != nil {
+		t.Fatal(err)
+	}
+	f.resume()
+	f.reconcile()
+	latched := f.retained()
+	if latched.Status.CodexRemoteStop == nil || latched.Status.CodexRemoteStop.OperationID != recorded.Status.CodexRemoteStop.OperationID ||
+		latched.Status.CodexRemoteStopCapability == nil || latched.Status.PrivateHistory == nil ||
+		condition(&latched.Status, ConditionRemovalBlocked).Reason != codexStopConflictReason || len(f.bound) != 1 {
+		t.Fatalf("private-history contradiction bypassed the active latch: %+v", latched.Status)
 	}
 }
 
