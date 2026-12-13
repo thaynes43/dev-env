@@ -2,6 +2,8 @@ package apiserver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -163,6 +166,55 @@ func TestLaunchPreflightBudgetBoundSessionAgreesWithCreate(t *testing.T) {
 			refusal := wantError(t, w, http.StatusForbidden, apiv1.CodeForbidden)
 			if !strings.Contains(refusal.Message, "first task-budget pilot dispatches direct host children only") || f.sessionCount() != 1 {
 				t.Fatalf("create did not refuse at the task-budget gate: %+v", refusal)
+			}
+		})
+	}
+}
+
+func TestLaunchPreflightSessionChildLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, reason string
+		count               int
+		listErr             error
+	}{
+		{"below limit", apiv1.PreflightReady, `profile "dev"`, maxRunningChildrenPerAgent - 1, nil},
+		{"at limit", apiv1.PreflightNotReady, fmt.Sprintf("%d unfinished children for the requested agent (limit %d)", maxRunningChildrenPerAgent, maxRunningChildrenPerAgent), maxRunningChildrenPerAgent, nil},
+		{"read error", apiv1.PreflightUnknown, "could not count this session's unfinished children", 0, errors.New("fixture list failure")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixtureWith(t, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, children := list.(*v1alpha1.AgentSessionList); children && tc.listErr != nil {
+						return tc.listErr
+					}
+					return c.List(ctx, list, opts...)
+				},
+			})
+			token := f.sessionPod("parent", "dev", 0)
+			req := task()
+			for range tc.count {
+				w := f.do(http.MethodPost, apiv1.SessionsPath, token, req)
+				if w.Code != http.StatusCreated {
+					t.Fatalf("create fixture child: %d %s", w.Code, w.Body)
+				}
+			}
+			q := url.Values{"agent": {req.Agent}, "mode": {req.Mode}, "model": {req.Model}, "effort": {req.Effort}, "repo": {req.Repo}}
+			w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), token, nil)
+			got := decode[apiv1.LaunchPreflight](t, w).Profile
+			if w.Code != http.StatusOK || got.State != tc.state || !strings.Contains(got.Reason, tc.reason) {
+				t.Fatalf("profile = %d %+v, want %s with %q", w.Code, got, tc.state, tc.reason)
+			}
+			if tc.count == maxRunningChildrenPerAgent {
+				w = f.do(http.MethodPost, apiv1.SessionsPath, token, req)
+				refusal := wantError(t, w, http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+				if !strings.Contains(refusal.Message, "unfinished claude children") {
+					t.Fatalf("create did not refuse at the child limit: %+v", refusal)
+				}
+				f.tmplOK = false
+				w = f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), token, nil)
+				if got := decode[apiv1.LaunchPreflight](t, w).Profile; got.State != tc.state || !strings.Contains(got.Reason, tc.reason) {
+					t.Fatalf("preflight lost the child-limit refusal when templates were unavailable: %+v", got)
+				}
 			}
 		})
 	}

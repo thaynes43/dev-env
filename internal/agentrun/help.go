@@ -151,9 +151,10 @@ own accepted project, even when create can launch in other projects.
 Exit 0 requires evidence that every applicable check is ready. The login
 helper catalog is informational because the helper signs in and the agent
 serves the model. Informational and not applicable checks do not affect the
-exit code. Exit 1 means a definite refusal, 2 means invalid usage, 3 means an
-authentication or authorization failure, and 8 means an applicable check is
-unknown with no definite refusal. Interactive Remote Control launches and
+exit code. Exit 1 means a definite refusal, 2 means invalid usage, and 3 means
+an authentication or authorization failure. Exit 5 reports an unavailable
+operator connection or failed read on stderr. Exit 8 means an applicable check
+is unknown with no definite refusal. Interactive Remote Control launches and
 existing-host threads cannot reach exit 0 today because the operator cannot
 read phone visibility. New sessions that specify only a repository also cannot
 reach exit 0 because there is no accepted catalog lookup without --project.

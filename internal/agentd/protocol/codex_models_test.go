@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"slices"
@@ -127,10 +128,14 @@ func checkCodexCatalogPin(t *testing.T, catalog CodexCatalog, dockerfile string)
 
 func checkCodexCatalogSnapshot(t *testing.T, catalog CodexCatalog) {
 	t.Helper()
-	if len(catalog.Commit) != 40 || len(catalog.SHA256) != 64 || len(catalog.Models) == 0 ||
-		slices.Contains(catalog.Models, "") || !slices.IsSorted(catalog.Models) ||
+	_, commitErr := hex.DecodeString(catalog.Commit)
+	_, hashErr := hex.DecodeString(catalog.SHA256)
+	if len(catalog.Commit) != 40 || commitErr != nil || len(catalog.SHA256) != 64 || hashErr != nil {
+		t.Fatalf("Codex catalog %s needs a 40-digit hex commit and 64-digit hex SHA-256", catalog.Version)
+	}
+	if len(catalog.Models) == 0 || slices.Contains(catalog.Models, "") || !slices.IsSorted(catalog.Models) ||
 		len(slices.Compact(slices.Clone(catalog.Models))) != len(catalog.Models) {
-		t.Fatalf("Codex catalog %s needs provenance and a complete, sorted, unique slug list", catalog.Version)
+		t.Fatalf("Codex catalog %s needs a complete, sorted, unique slug list", catalog.Version)
 	}
 }
 
@@ -154,16 +159,19 @@ func TestCodexCatalogCoverageNamesMissingQualifiedID(t *testing.T) {
 	}
 }
 
-func TestRecordedAgentImageDigestsResolveRetainedCatalogs(t *testing.T) {
+func TestRecordedAgentImageDigestsResolveCatalogs(t *testing.T) {
 	for _, tc := range []struct {
 		digest, version string
 		hasAstra62      bool
+		hasAstra63      bool
 	}{
-		{"sha256:0ce285b51dcb0b40168ef3be40476db28080c0a1d36db3decb0fffdc40ec0ffb", "0.160.1", false},
-		{"sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7", "0.169.1", true},
+		{"sha256:0ce285b51dcb0b40168ef3be40476db28080c0a1d36db3decb0fffdc40ec0ffb", "0.160.1", false, false},
+		{"sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7", "0.169.1", true, false},
+		{"sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f", "0.177.3", true, true},
 	} {
 		catalog := CodexCatalogForAgentDigest(tc.digest)
-		if catalog.Version != tc.version || slices.Contains(catalog.Models, "gpt-6.2-astra") != tc.hasAstra62 {
+		if catalog.Version != tc.version || slices.Contains(catalog.Models, "gpt-6.2-astra") != tc.hasAstra62 ||
+			slices.Contains(catalog.Models, "gpt-6.3-astra") != tc.hasAstra63 {
 			t.Fatalf("unexpected catalog for recorded agent image %s: %+v", tc.digest, catalog)
 		}
 	}

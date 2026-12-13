@@ -18,5 +18,8 @@
     "gpt-6.3-astra",
     "gpt-daybreak-blue-latest",
     "gpt-daybreak-red-latest"
+  ],
+  "agentImageDigests": [
+    "sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f"
   ]
 }

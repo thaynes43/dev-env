@@ -29,6 +29,7 @@ func preflightFact(state, format string, args ...any) apiv1.PreflightFact {
 }
 
 func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+	// Portal-launch callers are derived only inside the portal launch route.
 	if c.kind != kindHuman && c.kind != kindClient && c.kind != kindSession {
 		return 0, nil, forbidden("launch preflight requires a session, human or trusted client caller")
 	}
@@ -75,6 +76,17 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 		s.preflightThreadHost(ctx, c, q, &result)
 	} else {
 		result.Profile = s.preflightProfile(ctx, c, tmpl, agent, mode, q.Get("profile"))
+		if c.kind == kindSession && result.Profile.State != apiv1.PreflightNotReady {
+			count, err := s.runningChildren(ctx, c.parent, v1alpha1.AgentKind(agent))
+			switch {
+			case err != nil:
+				result.Profile = preflightFact(apiv1.PreflightUnknown, "The operator could not count this session's unfinished children.")
+			case count >= maxRunningChildrenPerAgent:
+				result.Profile = preflightFact(apiv1.PreflightNotReady,
+					"This session already has %d unfinished children for the requested agent (limit %d) and one must finish first.",
+					count, maxRunningChildrenPerAgent)
+			}
+		}
 	}
 	return http.StatusOK, result, nil
 }

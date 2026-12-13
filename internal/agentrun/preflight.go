@@ -131,24 +131,53 @@ type launchPreflightReads struct {
 	phoneVisibility apiv1.PreflightFact
 }
 
-func preflightReadError(err error) error {
+// Preflight reads are serial. Keep the token used for the last request so a
+// diagnostic can redact it even if the projected token has since rotated.
+type preflightToken struct {
+	tokenSource
+	last string
+}
+
+func (t *preflightToken) Token(ctx context.Context) (string, error) {
+	token, err := t.tokenSource.Token(ctx)
+	t.last = token
+	return token, err
+}
+
+func preflightReadError(err error, token string) error {
 	var e *exitError
-	if !errors.As(err, &e) || e.code != ExitAuth && e.code != ExitUsage {
+	if !errors.As(err, &e) {
+		return nil
+	}
+	code := e.code
+	switch code {
+	case ExitAuth, ExitUsage, ExitRetry:
+	case ExitFailed:
+		code = ExitRetry
+	default:
 		return nil
 	}
 	// The shared 401 diagnostic includes a second line about the token source.
-	message, _, _ := strings.Cut(strings.TrimSpace(e.msg), "\n")
-	return fail(e.code, "%s", strings.TrimSpace(message))
+	message := e.msg
+	if token != "" {
+		message = strings.ReplaceAll(message, token, "[redacted]")
+	}
+	if end := strings.IndexAny(message, "\r\n"); end >= 0 {
+		message = message[:end]
+	}
+	return fail(code, "%s", strings.TrimSpace(message))
 }
 
 func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchPreflightInput) (launchPreflightReads, error) {
 	var observed launchPreflightReads
 	c, err := a.connect(ctx, opts)
 	if err != nil {
-		return observed, preflightReadError(err)
+		return observed, preflightReadError(err, "")
 	}
-	// Keep each observation independent. A rejected credential stops reads
-	// altogether. An older server can still answer the fleet and dispatch GETs.
+	token := &preflightToken{tokenSource: c.token}
+	c.token = token
+	// An older server can still answer the fleet and dispatch GETs when the
+	// preflight route is absent. Connection and read failures stop the report.
 	q := url.Values{"agent": {in.agent}, "model": {in.model}, "effort": {in.effort},
 		"project": {in.project}, "repo": {in.repo}, "profile": {in.profile}, "mode": {in.mode}}
 	if in.host != "" && projectName.MatchString(in.host) {
@@ -161,14 +190,14 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 	if status == http.StatusBadRequest {
 		return observed, usageError("the operator rejected the launch preflight selectors")
 	}
-	if fatal := preflightReadError(err); fatal != nil {
+	if fatal := preflightReadError(err, token.last); fatal != nil {
 		return observed, fatal
 	}
 	if err != nil || observed.operator.Version != apiv1.LaunchPreflightVersion {
 		observed.operator = apiv1.LaunchPreflight{}
 	}
 	_, err = a.call(ctx, c, http.MethodGet, apiv1.FleetPath, nil, nil, &observed.fleet)
-	if fatal := preflightReadError(err); fatal != nil {
+	if fatal := preflightReadError(err, token.last); fatal != nil {
 		return observed, fatal
 	}
 	if err != nil {
@@ -177,7 +206,7 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 	if in.mode == "thread" {
 		if projectName.MatchString(in.host) {
 			host, err := a.readSessionDispatch(ctx, c, in.host)
-			if fatal := preflightReadError(err); fatal != nil {
+			if fatal := preflightReadError(err, token.last); fatal != nil {
 				return observed, fatal
 			}
 			// Legacy operators can still report the selected session's
@@ -193,7 +222,7 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 		}
 		if projectName.MatchString(name) {
 			observed.caller, err = a.readSessionDispatch(ctx, c, name)
-			if fatal := preflightReadError(err); fatal != nil {
+			if fatal := preflightReadError(err, token.last); fatal != nil {
 				return observed, fatal
 			}
 		}

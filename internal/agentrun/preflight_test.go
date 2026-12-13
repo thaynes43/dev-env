@@ -165,18 +165,29 @@ func TestLaunchPreflightRealSol62Catalogs(t *testing.T) {
 	}
 }
 
-func TestLaunchPreflightAstra63SourceAndRetainedAgentCatalog(t *testing.T) {
+func TestLaunchPreflightAstra63SourceAndInstalledAgentCatalogs(t *testing.T) {
 	in, reads, _ := preflightFixture()
 	source := productionPreflightSource()
 	source.client = version.Info{Version: "fixture", Commit: "abcdef"}
-	reads.operator.AgentImage = "ghcr.io/thaynes43/dev-env@sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7"
-	report := buildLaunchPreflight(in, reads, source)
-	requirePreflightCheck(t, report, "model.permitted", apiv1.PreflightReady, preflightAstra)
-	requirePreflightCheck(t, report, "model.qualified.agent", apiv1.PreflightReady, "0.177.3", preflightAstra)
-	requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, "0.160.1", preflightAstra)
-	requirePreflightCheck(t, report, "model.installed", apiv1.PreflightNotReady, "0.169.1", preflightAstra)
-	if report.exitCode() != ExitFailed {
-		t.Fatalf("retained image should refuse the new model: %+v", report)
+	for _, tc := range []struct {
+		name, image, state, reason string
+		exit                       int
+	}{
+		{"current release", "ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f", apiv1.PreflightReady, `catalog 0.177.3 includes "gpt-6.3-astra"`, ExitOK},
+		{"retained release", "ghcr.io/thaynes43/dev-env@sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7", apiv1.PreflightNotReady, `catalog 0.169.1 lacks "gpt-6.3-astra"`, ExitFailed},
+		{"unrecorded digest", "ghcr.io/thaynes43/dev-env:2.114.0@sha256:" + strings.Repeat("0", 64), apiv1.PreflightUnknown, "no Codex catalog evidence", exitPreflightUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads.operator.AgentImage = tc.image
+			report := buildLaunchPreflight(in, reads, source)
+			requirePreflightCheck(t, report, "model.permitted", apiv1.PreflightReady, preflightAstra)
+			requirePreflightCheck(t, report, "model.qualified.agent", apiv1.PreflightReady, "0.177.3", preflightAstra)
+			requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, "0.160.1", preflightAstra)
+			requirePreflightCheck(t, report, "model.installed", tc.state, tc.reason)
+			if report.exitCode() != tc.exit {
+				t.Fatalf("exit = %d, want %d for installed digest: %+v", report.exitCode(), tc.exit, report)
+			}
+		})
 	}
 }
 
@@ -509,6 +520,46 @@ func TestLaunchPreflightRequiresExistingToken(t *testing.T) {
 	if len(h.api.requests()) > 0 || len(h.ran) > 0 {
 		t.Fatal("preflight tried to acquire credentials")
 	}
+}
+
+func TestLaunchPreflightReportsUnavailableOperator(t *testing.T) {
+	t.Run("port-forward failure", func(t *testing.T) {
+		h, laptop := laptopHarness(t, operatorDNS)
+		h.vars[envTokenFile] = h.write("existing-token", testToken)
+		laptop.fail = "port-forward"
+		h.mustRun(ExitRetry, "preflight")
+		contains(t, "port-forward diagnostic", h.stderr.String(), "port-forward to the operator API did not become ready")
+		if h.stdout.Len() != 0 || strings.Contains(h.stderr.String(), "private-forward-error") ||
+			len(h.api.requests()) != 0 || laptop.mints != 0 {
+			t.Fatal("failed port-forward exposed helper output, continued, or minted a token")
+		}
+	})
+	t.Run("unreachable API", func(t *testing.T) {
+		h := newHarness(t)
+		h.api.srv.Close()
+		h.mustRun(ExitRetry, "preflight")
+		contains(t, "connection diagnostic", h.stderr.String(), "could not reach the API")
+		if h.stdout.Len() != 0 || strings.Count(h.stderr.String(), "\n") != 1 || strings.Contains(h.stderr.String(), testToken) {
+			t.Fatal("expected one redacted connection diagnostic and no report")
+		}
+	})
+	t.Run("failed read after successful preflight GET", func(t *testing.T) {
+		h := newHarness(t)
+		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if r.URL.Path == apiv1.FleetPath {
+				apiError(w, http.StatusInternalServerError, apiv1.CodeInternal,
+					"fleet storage read failed for "+testToken+"\nagent-run sent from the test file")
+				return
+			}
+			writeTestJSON(w, http.StatusOK, apiv1.LaunchPreflight{Version: apiv1.LaunchPreflightVersion})
+		}
+		h.mustRun(ExitRetry, "preflight", "-o", "json")
+		contains(t, "read diagnostic", h.stderr.String(), "fleet storage read failed for [redacted]")
+		if h.stdout.Len() != 0 || strings.Count(h.stderr.String(), "\n") != 1 ||
+			strings.Contains(h.stderr.String(), testToken) || strings.Contains(h.stderr.String(), "agent-run sent") {
+			t.Fatal("expected only the redacted first line of the read failure")
+		}
+	})
 }
 
 func TestLaunchPreflightOlderOperatorStillReadsHostStatus(t *testing.T) {

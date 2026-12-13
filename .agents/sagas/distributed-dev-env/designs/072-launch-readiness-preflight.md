@@ -9,7 +9,10 @@ availability is unchecked. Exit 0 requires evidence that every applicable
 check is ready. `info` and `not applicable` do not affect the exit code.
 Exit 1 means a definite refusal and 8 means an applicable check is unknown
 with no definite refusal. Usage errors exit 2. Authentication and authorization
-failures exit 3 with a diagnostic on stderr.
+failures exit 3 with a diagnostic on stderr. An unavailable operator connection
+or a failed read exits 5 and prints the first line of the cause on stderr with
+the bearer token redacted. An older operator's missing route can still leave
+individual facts unknown.
 
 The operator's accepted catalog has no read that resolves a proposed project and
 repo. Existing create errors combine unknown projects, ambiguous repo selection
@@ -22,7 +25,8 @@ uses the existing host policy and reports the running pod's configured image.
 The host check verifies that the operator has pod exec support without running
 any commands. The thread task budget gate stays unknown for a budget-bound
 host because evaluating it can update the ledger. For new sessions the profile
-check also applies the Cursor enablement and caller task budget gates or the
+check refuses budget-bound session callers and counts their unfinished children
+per agent when the caller can dispatch. It also checks Cursor enablement or the
 Codex remote host policy where those apply.
 The client joins host dispatch and Remote Control status on the session UID.
 Catalog lookup returns only names needed for explicit selection within the
@@ -45,6 +49,8 @@ include every permitted ID qualified for its pin. The agent image serves the
 model. The login helper handles sign-in, and its catalog line is informational
 because launch readiness does not depend on which models it lists. The installed
 Codex catalog check applies to Codex launches and requires an exact digest in the
-checked-in OCI configuration evidence. A fleet template revision describes the
-new-session template. Phone visibility remains unknown for Remote Control and
-existing-host threads because the operator has no read for the phone app's view.
+checked-in OCI configuration evidence. The installed catalog line describes the
+image's Codex catalog, and the coordinator model and effort rule is checked
+separately. A fleet template revision describes the new-session template. Phone
+visibility remains unknown for Remote Control and existing-host threads because
+the operator has no read for the phone app's view.

@@ -38,17 +38,31 @@ jq '[.models[].slug] | sort' "$manifest"
 ```
 
 Record the version, commit, raw file SHA-256 and complete sorted slug array.
-The review can rerun the extraction against the recorded commit. Go tests read
-the snapshots and both Dockerfiles locally. No catalog service, provider
-account or running session is needed for the test.
+Go tests check the hash's format and read the snapshots and both Dockerfiles
+locally. To verify the hash and slugs during review, run these commands from
+the repository root. Set `snapshot` to the agent or login-helper file under review.
+
+```sh
+snapshot=internal/agentd/protocol/codex-catalogs/agent.json
+commit=$(jq -er '.commit' "$snapshot")
+manifest=$(mktemp)
+curl -fsSL "https://raw.githubusercontent.com/openai/codex/$commit/codex-rs/models-manager/models.json" -o "$manifest"
+printf '%s  %s\n' "$(jq -er '.sha256' "$snapshot")" "$manifest" | sha256sum --check
+expected=$(mktemp)
+actual=$(mktemp)
+jq '.models' "$snapshot" > "$expected"
+jq '[.models[].slug] | sort' "$manifest" > "$actual"
+diff -u "$expected" "$actual"
+```
 
 For installed-image evidence, add an official agent image's immutable digest
 to `agentImageDigests` after checking its OCI configuration's `CODEX_VERSION`
 against the snapshot version. Preserve a replaced agent snapshot as
 `agent-<version>.json` in the same directory so a retained or rolled-back host
-can still be checked. The login-helper snapshot has no agent-image digests. The initial digest entries cover published
-agent image releases 2.111.0, 2.112.0 and 2.113.0. An unrecorded digest produces
-an `unknown` installed check, even when its tag looks familiar.
+can still be checked. The login-helper snapshot has no agent-image digests. The
+recorded digests cover published agent image releases 2.111.0 through 2.114.0.
+An unrecorded digest produces an `unknown` installed check, even when its tag
+looks familiar.
 
 ## Agent and login helper pins
 
