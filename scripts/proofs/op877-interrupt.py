@@ -15,7 +15,7 @@ from pathlib import Path
 AGENTD = "/usr/local/bin/agentd"
 TINI = "/usr/local/bin/tini"
 PYTHON = "/usr/bin/python3"
-WRITER_ARGV = (PYTHON, "-", "--writer")
+WRITER_ARGV = (PYTHON, "-I", "-", "--writer")
 SECOND = 1_000_000_000
 INTERRUPT_SECONDS = 20
 GRACE_SECONDS = 30
@@ -90,7 +90,9 @@ class Proof:
                 and doc.get("sessionUID") == self.session and doc.get("codexStopRecovery") is True
                 and doc.get("agent") == "codex" and doc.get("mode") == "remote"
                 and not doc.get("workspace") and not doc.get("privateHistoryRetained")
-                and not env.get("AGENTD_CODEX_COORDINATOR_HOST"),
+                and not env.get("AGENTD_CODEX_COORDINATOR_HOST")
+                and not env.get("AGENTD_CODEX_COORDINATOR_SESSION_UID")
+                and env.get("DEV_ENV_WORKBENCH") != "1",
                 "not an ordinary named recovery fixture")
 
     def process(self, pid, thread=None):
@@ -254,14 +256,19 @@ def expired(_sig, _frame):
     raise Refused("proof helper deadline exceeded")
 
 
+class ProofParser(argparse.ArgumentParser):
+    def error(self, _message):
+        self.exit(2, "invalid proof helper arguments\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ProofParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--writer", action="store_true")
     mode.add_argument("--interrupt", action="store_true")
     parser.add_argument("--operation", metavar="OPERATION_UUID")
     args = parser.parse_args()
-    if args.interrupt != bool(args.operation):
+    if args.interrupt != (args.operation is not None):
         parser.error("--operation is required with --interrupt only")
     started = time.monotonic_ns()
     signal.signal(signal.SIGALRM, expired)
@@ -275,7 +282,7 @@ def main():
     except Refused as err:
         print(str(err), file=sys.stderr)
         return 2
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         print("proof could not verify local identity or state", file=sys.stderr)
         return 2
     finally:

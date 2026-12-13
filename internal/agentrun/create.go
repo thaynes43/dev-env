@@ -555,6 +555,9 @@ func settled(s apiv1.Session, resuming bool) bool {
 	if s.CodexStopWaiting() {
 		return s.Reaping
 	}
+	if codexStopReplacementUnready(s) {
+		return false
+	}
 	switch s.Phase {
 	case "Running", "Idle", "Failed", "Archived":
 		return true
@@ -562,6 +565,15 @@ func settled(s apiv1.Session, resuming bool) bool {
 		return !resuming
 	}
 	return s.Reaping
+}
+
+func codexStopReplacementUnready(s apiv1.Session) bool {
+	operation, waiting := s.CodexStop()
+	if operation == "" || waiting || (s.Phase != "Running" && s.Phase != "Idle") {
+		return false
+	}
+	ready := podReady(s)
+	return ready == nil || ready.Status != "True"
 }
 
 func podReady(s apiv1.Session) *apiv1.Condition {

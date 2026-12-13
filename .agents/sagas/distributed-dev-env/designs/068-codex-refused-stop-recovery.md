@@ -934,6 +934,10 @@ patched today under this contract: an approved exception needs a separately
 reviewed, audited schema repair/migration before it can be used. No automatic
 swap to the current template is proposed. J35/J36 record both the ordinary
 false-admission removal and this pending owner exit.
+Automatic removal on a confirmed image conflict assumes one plain manifest
+per published agent image, as `publish-agent.yml` pushes today. An OCI index
+beside its platform manifest would count as a different image and take the
+image repair path.
 
 Holds need their own handling. Today a hold has `/usr/local/bin/agentd hold`, no agent credentials
 or heartbeats; resume may remove it before a rescue. A named hold receives the
@@ -1537,7 +1541,7 @@ kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/sess
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-before.json"
 kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-before.json"
 kubectl -n "$PROOF_NS" exec "$PROOF_HOST" -c agent -- /usr/local/bin/agentd version --format=json > "$PROOF_DIR/agent-version.json"
-python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage before --qualified-digest "$PROOF_DIGEST"
+python3 -I scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage before --qualified-digest "$PROOF_DIGEST"
 ```
 
 Record section 7.2's installer qualification for the exact template digest.
@@ -1587,7 +1591,7 @@ window cannot be observed safely, stop and revise the proof; do not shorten
 production grace or add a production fault-injection flag.
 
 ```sh
-kubectl -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 - --writer < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/writer.txt" 2> "$PROOF_DIR/writer-stderr.txt" &
+kubectl -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 -I - --writer < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/writer.txt" 2> "$PROOF_DIR/writer-stderr.txt" &
 PROOF_WRITER_CLIENT=$!
 PROOF_WRITER_READY=false
 for PROOF_READY_TRY in 1 2 3 4 5 6 7 8 9 10; do
@@ -1612,7 +1616,7 @@ for PROOF_RECORD_TRY in $(seq 1 25); do
   sleep 1
 done
 test -n "$PROOF_OPERATION"
-PROOF_CONFIRMED=$(python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage operation --qualified-digest "$PROOF_DIGEST")
+PROOF_CONFIRMED=$(python3 -I scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage operation --qualified-digest "$PROOF_DIGEST")
 test "$PROOF_CONFIRMED" = "$PROOF_OPERATION"
 agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/stopping.json"
 # Observe the writer's TERM before starting any new process in its container.
@@ -1626,13 +1630,13 @@ for PROOF_GRACE_TRY in $(seq 1 25); do
 done
 test "$PROOF_GRACE_READY" = true
 # The helper independently rejects an expired grace marker before signalling.
-kubectl --request-timeout=25s -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 - --interrupt --operation "$PROOF_OPERATION" < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/interrupted.json"
+kubectl --request-timeout=25s -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 -I - --interrupt --operation "$PROOF_OPERATION" < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/interrupted.json"
 agent-run resume "$PROOF_HOST" --wait 1s -o json > "$PROOF_DIR/resume.json"
 agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/pending.json"
 kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-pending.json"
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-pending.json"
 kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-pending.json"
-python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage pending --qualified-digest "$PROOF_DIGEST"
+python3 -I scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage pending --qualified-digest "$PROOF_DIGEST"
 ```
 
 Pass this stage only if the helper proves the source-bound fence, frozen
@@ -1654,7 +1658,7 @@ agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/after.json"
 kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-after.json"
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-after.json"
 kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-after.json"
-python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage after --qualified-digest "$PROOF_DIGEST"
+python3 -I scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage after --qualified-digest "$PROOF_DIGEST"
 ```
 
 Require exactly one new pod UID, same Session and HOME UID, a matching operation
@@ -1836,10 +1840,6 @@ exception still require the later retention visibility delivery.
   resourceVersion orders that decision and writer admission. After ordinary
   removal, recovery waits on image repair with the original evidence and saved
   digest retained. Q-068-03 still holds incident replacement.
-- Automatic removal on a confirmed image conflict assumes one plain manifest
-  per published agent image, as `publish-agent.yml` pushes today. An OCI index
-  beside its platform manifest would count as a different image and take the
-  image repair path.
 - The [proposed acknowledgement admission policy and binding](068-codex-stop-ack-policy.proposed.yaml)
   live beside this design, outside installation and manifest-copy inputs.
   The policy and controller both ship with the actor unset. Q-068-01 holds

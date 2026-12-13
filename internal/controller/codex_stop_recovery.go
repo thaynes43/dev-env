@@ -378,16 +378,15 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 	}
 	op := pendingCodexStopOperation(v.s)
 	now := metav1.NewTime(r.clock().Truncate(time.Second))
+	message := codexStopPendingMessage
 	if op != nil {
+		blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked)
+		if blocked != nil && blocked.Reason == codexStopPendingReason {
+			message = blocked.Message
+		}
 		if wait := op.LastAttemptAt.Add(rescueRetry).Sub(r.clock()); wait > 0 {
-			message := codexStopPendingMessage
-			if blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked); blocked != nil {
-				switch blocked.Reason {
-				case codexStopRecordUnpersisted:
-					return r.blockCodexStop(ctx, v.s, blocked.Reason, blocked.Message, ctrl.Result{RequeueAfter: wait})
-				case codexStopPendingReason:
-					message = blocked.Message
-				}
+			if blocked != nil && blocked.Reason == codexStopRecordUnpersisted {
+				return r.blockCodexStop(ctx, v.s, blocked.Reason, blocked.Message, ctrl.Result{RequeueAfter: wait})
 			}
 			return r.blockCodexStop(ctx, v.s, codexStopPendingReason, message, ctrl.Result{RequeueAfter: wait})
 		}
@@ -401,7 +400,7 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 		next.Status.CodexRemoteStop = newCodexStopOperation(next.Status.CodexRemoteStopCapability, codexStopPodRole(v.pod), now)
 	}
 	next.Status.CodexRemoteStop.LastAttemptAt = now
-	setCodexStopBlocked(next, codexStopPendingReason, codexStopPendingMessage)
+	setCodexStopBlocked(next, codexStopPendingReason, message)
 	confirmed, err := r.writeCodexStopAcknowledged(ctx, v, next)
 	if err != nil || confirmed == nil {
 		return r.retryCodexStopAcknowledgement(ctx, v, confirmed, err)

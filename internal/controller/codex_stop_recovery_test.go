@@ -596,7 +596,13 @@ func TestCodexStopResumeAfterRefusalQueuesFreshPod(t *testing.T) {
 		t.Fatalf("resume lost operation or refusal: phase=%s detail=%q", s.Status.Phase, s.Status.PendingReason)
 	}
 	f.now = f.now.Add(rescueRetry)
-	f.reply = nil
+	f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
+		block := condition(&session(t, f.s.Name).Status, ConditionRemovalBlocked)
+		if block == nil || !strings.Contains(block.Message, "A process has not stopped.") {
+			t.Fatalf("retry lost the last refusal while dispatching: %+v", block)
+		}
+		return f.goodReport(request), nil
+	}
 	f.reconcile()
 	f.committed(session(t, f.s.Name).Generation)
 }

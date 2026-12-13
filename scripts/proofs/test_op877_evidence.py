@@ -34,7 +34,7 @@ def fixture():
               "spec": {"agent": "codex", "mode": "remote", "operatingMode": "Running", "prompt": PRIVATE},
               "status": {"phase": "Running", "conditions": [{"type": "PodReady", "status": "True"}]}}
     pod = {"kind": "Pod", "metadata": pod_meta, "spec": {
-        "serviceAccountName": "dev-env-agent",
+        "serviceAccountName": "dev-env-agent", "nodeName": "fixture-node",
         "containers": [{"name": "agent", "image": DIGEST, "env": [
             {"name": "AGENTD_CODEX_REMOTE_STOP_SESSION_UID", "value": SESSION},
             {"name": "AGENTD_SESSION_FILE"},
@@ -43,15 +43,15 @@ def fixture():
             })},
         ]}],
         "volumes": [{"name": "home", "persistentVolumeClaim": {"claimName": "home-" + NAME}}],
-    }, "status": {"containerStatuses": [{"name": "agent", "imageID": DIGEST}]}}
+    }, "status": {"containerStatuses": [{"name": "agent", "imageID": DIGEST, "restartCount": 0}]}}
     home = {"kind": "PersistentVolumeClaim", "metadata": home_meta}
     bound = {"version": 1, "sessionUID": SESSION, "podUID": POD, "homeClaimUID": HOME,
              "homeClaimName": "home-" + NAME, "nodeName": "fixture-node", "nodeUID": NODE}
     op = {**bound, "operationID": OPERATION, "phase": "StopPending", "podRole": "Executor",
           "recoveryImageDigest": DIGEST}
-    cap = {**bound, "imageDigest": DIGEST, "imageID": DIGEST, "agentVersion": "2.115.0"}
+    cap = {**bound, "imageDigest": DIGEST, "imageID": DIGEST, "agentVersion": "2.115.0", "containerRestartCount": 0}
     blocked = [{"type": "PodReady", "status": "False"},
-               {"type": "RemovalBlocked", "status": "True"}, {"type": "CodexStopWaiting", "status": "True"}]
+               {"type": "RemovalBlocked", "status": "True"}, {"type": "CodexStopWaiting", "status": "True", "reason": "Active", "message": OPERATION}]
     stopping = {**source, "spec": {**source["spec"], "operatingMode": "Suspended"},
                 "status": {"phase": "Suspended", "codexRemoteStop": op, "codexRemoteStopCapability": cap}}
     pending = {**source, "status": {**stopping["status"], "phase": "Pending", "conditions": blocked}}
@@ -74,7 +74,9 @@ def fixture():
                              "graceElapsedNS": 2_000_000_000, "interruptElapsedNS": 100_000_000},
         "pending.json": waiting_view, "resume.json": waiting_view,
         "session-pending.json": pending, "pod-pending.json": pod, "home-pending.json": home,
-        "after.json": ready_view, "session-after.json": after, "pod-after.json": {
+        "after.json": {**ready_view, "conditions": ready_view["conditions"] + [
+            {"type": "CodexStopWaiting", "status": "False", "reason": "Complete", "message": OPERATION},
+        ]}, "session-after.json": after, "pod-after.json": {
             **pod, "metadata": {**pod_meta, "uid": NEW_POD},
         }, "home-after.json": home,
     }
@@ -125,12 +127,12 @@ else:
             emit({"agentsession": "session", "pod": "pod", "pvc": "home"}[kind] + "-" + phase + ".json")
     elif args == ["exec", name, "-c", "agent", "--", "/usr/local/bin/agentd", "version", "--format=json"]:
         emit("agent-version.json")
-    elif args == ["exec", "-i", name, "-c", "agent", "--", "/usr/bin/python3", "-", "--writer"]:
+    elif args == ["exec", "-i", name, "-c", "agent", "--", "/usr/bin/python3", "-I", "-", "--writer"]:
         if not sys.stdin.read():
             sys.exit("writer helper source missing")
         print("writer-ready\nwriter-grace")
-    elif args[:9] == ["exec", "-i", name, "-c", "agent", "--", "/usr/bin/python3", "-", "--interrupt"]:
-        if args[9:] != ["--operation", os.environ["FIXTURE_OPERATION"]] or not sys.stdin.read():
+    elif args[:10] == ["exec", "-i", name, "-c", "agent", "--", "/usr/bin/python3", "-I", "-", "--interrupt"]:
+        if args[10:] != ["--operation", os.environ["FIXTURE_OPERATION"]] or not sys.stdin.read():
             sys.exit("wrong interruption binding")
         emit("interrupted.json")
     elif args == ["wait", "agentsession/" + name, "--for=jsonpath={.status.codexRemoteStop.phase}=Complete", "--timeout=10m"]:
@@ -175,7 +177,11 @@ class EvidenceTests(unittest.TestCase):
             ("before", "agent-version.json", ("codexStopRecovery",), True),
             ("before", "pod-before.json", ("spec", "hostPID"), True),
             ("operation", "stopping-session.json", ("status", "codexRemoteStopCapability", "podUID"), NEW_POD),
+            ("operation", "pod-before.json", ("spec", "nodeName"), "another-node"),
+            ("operation", "pod-before.json", ("status", "containerStatuses", 0, "restartCount"), 1),
             ("pending", "pending.json", ("conditions", 0, "status"), "True"),
+            ("pending", "resume.json", ("conditions", 2, "message"), NEW_POD),
+            ("pending", "session-pending.json", ("status", "codexRemoteStop", "podUID"), NEW_POD),
             ("pending", "interrupted.json", ("graceElapsedNS",), 30_000_000_000),
             ("pending", "interrupted.json", ("interruptElapsedNS",), 20_000_000_000),
             ("after", "pod-after.json", ("metadata", "uid"), POD),
@@ -191,6 +197,10 @@ class EvidenceTests(unittest.TestCase):
                 self.write(name, changed)
                 self.assertEqual(self.check(stage, status=2), "")
                 self.write(name, self.docs[name])
+
+    def test_before_view_cannot_count_as_ready_after(self):
+        self.write("after.json", self.docs["before.json"])
+        self.assertEqual(self.check("after", status=2), "")
 
     def test_ambiguous_capability_and_public_file_refuse(self):
         path = self.evidence / "agent-version.json"

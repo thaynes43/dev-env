@@ -116,6 +116,10 @@ func (a *app) resume(ctx context.Context, args []string) error {
 			}
 			return nil
 		}
+		if codexStopReplacementUnready(final) {
+			a.outf("  %s\n", firstOf(podReadyMessage(final), "Waiting for the replacement computer to be ready."))
+			return nil
+		}
 		a.outf("  %s\n", startLine(final, wait))
 		if final.Phase == "Running" || final.Phase == "Idle" {
 			a.outf("Attach to it with: agent-run attach %s\n", s.Name)

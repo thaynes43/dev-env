@@ -111,6 +111,9 @@ def verify_source(directory, digest):
             and agent.get("command", []) in ([], ["/usr/local/bin/tini", "--", "/usr/local/bin/agentd"])
             and agent.get("args", []) in ([], ["run"]),
             "source pod lacks its qualified construction decision")
+    node, restarts = spec["nodeName"], status["restartCount"]
+    require(isinstance(node, str) and 0 < len(node) <= 253 and type(restarts) is int and restarts >= 0,
+            "source pod lacks a node or restart observation")
     image_id = status["imageID"]
     require(agent["image"] == digest and image_id.removeprefix("docker-pullable://") in
             {digest, digest.split("@", 1)[1]}, "source image does not match the qualified digest")
@@ -125,10 +128,11 @@ def verify_source(directory, digest):
             and before["phase"] == "Running" and not waiting(before)
             and one(before["conditions"], "type", "PodReady")["status"] == "True",
             "source API detail does not show a ready fixture")
-    return session, bound, image_id, stamp
+    return session, bound, (image_id, node, restarts, stamp)
 
 
-def operation(directory, session, bound, image_id, stamp, digest):
+def operation(directory, session, bound, observed, digest):
+    image_id, node, restarts, stamp = observed
     stopping = private_json(directory, "stopping-session.json")
     st = stopping["status"]
     op, capability = st["codexRemoteStop"], st["codexRemoteStopCapability"]
@@ -144,7 +148,9 @@ def operation(directory, session, bound, image_id, stamp, digest):
                 "stop record identity mismatch")
     require(op["recoveryImageDigest"] == capability["imageDigest"] == digest
             and capability["imageID"] == image_id and capability["agentVersion"] == stamp
-            and capability["nodeName"] == op["nodeName"] and capability["nodeUID"] == identity(op["nodeUID"]),
+            and capability["nodeName"] == op["nodeName"] == node
+            and capability["containerRestartCount"] == restarts
+            and capability["nodeUID"] == identity(op["nodeUID"]),
             "confirmed stop capability does not match the source")
     return op
 
@@ -154,10 +160,18 @@ def waiting(view):
                for c in view.get("conditions", []))
 
 
-def require_waiting(view, bound, phase, mode):
+def matches_stop_view(view, op, status, reason):
+    marker = one(view["conditions"], "type", "CodexStopWaiting")
+    return (marker.get("status"), marker.get("reason"), marker.get("message")) == (
+        status, reason, op["operationID"]
+    )
+
+
+def require_waiting(view, bound, op, phase, mode):
     require(view["uid"] == bound["sessionUID"] and view["phase"] == phase
             and view["operatingMode"] == mode and not view.get("reaping")
-            and waiting(view) and view["pending"].startswith("Resume is waiting.")
+            and matches_stop_view(view, op, "True", "Active")
+            and view["pending"].startswith("Resume is waiting.")
             and one(view["conditions"], "type", "PodReady")["status"] == "False"
             and one(view["conditions"], "type", "RemovalBlocked")["status"] == "True",
             "API did not show the active stop and requested mode")
@@ -172,15 +186,17 @@ def pending(directory, bound, op):
                     for key, cap in (("graceElapsedNS", 30), ("interruptElapsedNS", 20))),
             "interruption evidence is absent or expired")
     active = session["status"]["codexRemoteStop"]
-    require(bound == current and active["operationID"] == op["operationID"] and active["phase"] == "StopPending"
+    fields = ("version", "operationID", "sessionUID", "podUID", "homeClaimName", "homeClaimUID",
+              "nodeName", "nodeUID", "recoveryImageDigest", "phase", "podRole")
+    require(bound == current and all(active[key] == op[key] for key in fields)
             and "receipt" not in active and "rescue" not in active
             and session["spec"]["operatingMode"] == "Running"
             and session["status"]["phase"] == "Pending"
             and one(session["status"]["conditions"], "type", "PodReady")["status"] == "False",
             "persisted pending status or source binding changed")
-    require_waiting(private_json(directory, "stopping.json"), bound, "Suspended", "Suspended")
+    require_waiting(private_json(directory, "stopping.json"), bound, op, "Suspended", "Suspended")
     for file in ("resume.json", "pending.json"):
-        require_waiting(private_json(directory, file), bound, "Pending", "Running")
+        require_waiting(private_json(directory, file), bound, op, "Pending", "Running")
 
 
 def complete(directory, bound, op):
@@ -202,14 +218,19 @@ def complete(directory, bound, op):
             and stopped["removalCommittedAt"] == rescue["at"], "completion lacks a matching rescue and receipt")
     detail = private_json(directory, "after.json")
     require(detail["uid"] == bound["sessionUID"] and detail["phase"] == "Running"
-            and not waiting(detail)
+            and matches_stop_view(detail, op, "False", "Complete")
             and one(detail["conditions"], "type", "PodReady")["status"] == "True",
             "replacement is not ready in API detail")
     return current["podUID"]
 
 
+class ProofParser(argparse.ArgumentParser):
+    def error(self, _message):
+        self.exit(2, "invalid evidence checker arguments\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ProofParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--stage", required=True, choices=("before", "operation", "pending", "after"))
     parser.add_argument("--qualified-digest", required=True)
@@ -222,10 +243,10 @@ def main():
                 and info.st_mode & 0o077 == 0, "evidence directory must be private")
         digest = args.qualified_digest
         require(IMAGE.fullmatch(digest), "expected one qualified pullable digest")
-        session, bound, image_id, stamp = verify_source(directory, digest)
-        result = {**bound, "imageDigest": digest, "version": stamp}
+        session, bound, observed = verify_source(directory, digest)
+        result = {**bound, "imageDigest": digest, "version": observed[3]}
         if args.stage != "before":
-            op = operation(directory, session, bound, image_id, stamp, digest)
+            op = operation(directory, session, bound, observed, digest)
             if args.stage == "operation":
                 print(op["operationID"])
                 return 0
@@ -238,7 +259,7 @@ def main():
     except Refused as err:
         print(str(err), file=sys.stderr)
         return 2
-    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
         print("proof evidence is unavailable or malformed", file=sys.stderr)
         return 2
     return 0
