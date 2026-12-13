@@ -589,6 +589,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 	t, tErr := r.loadTemplates(ctx)
 	obs := observation{pod: pod, claim: claim, templates: t, templatesErr: tErr, now: time.Now(), homeExpiryOn: r.homeExpiryOn(),
 		taskCleanupOn: r.taskCleanupOn(), taskCleanupGrace: r.taskCleanupGrace()}
+	if result, handled, err := r.reconcileCodexStop(ctx, &s, obs); handled {
+		return result, err
+	}
 	obs.codexHost = r.resolveCodexHost(&s, t)
 	// During a templates outage an owned pod proves its current account.
 	// Ordinary-account pods keep their normal status and reconcile path;

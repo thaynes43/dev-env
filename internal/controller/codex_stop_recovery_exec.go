@@ -25,7 +25,10 @@ const (
 	codexStopProbeTimeout = 15 * time.Second
 )
 
-var errCodexStopExecTarget = errors.New("recovery exec requires an owned, explicitly named Codex stop pod with protected image paths")
+var (
+	errCodexStopExecTarget = errors.New("recovery exec requires an owned, explicitly named Codex stop pod with protected image paths")
+	errCodexStopReceipt    = errors.New("the Codex stop rescue receipt does not match the operation and pod")
+)
 
 // CodexStopPodNamed reads the construction decision from the actual pod. The
 // live stop-name flag has no bearing on this already constructed pod.
@@ -167,7 +170,7 @@ type CodexStopProbe struct {
 // ProbeCodexStopRecovery probes by name but accepts a capability only when
 // fresh before and after reads describe the same owned target and image. The
 // caller resolves the pullable manifest and confirms the durable binding before
-// it can dispatch a stop. Reconcile does not call this in slice A.
+// it can dispatch a stop.
 func (e *ExecRescuer) ProbeCodexStopRecovery(ctx context.Context, reader client.Reader, s *v1alpha1.AgentSession, pod *corev1.Pod) (CodexStopProbe, error) {
 	ctx, cancel := context.WithTimeout(ctx, codexStopProbeTimeout)
 	defer cancel()
@@ -208,10 +211,14 @@ func (e *ExecRescuer) RescueCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
-	if rep.Agent == nil || rep.Agent.Running || rep.Agent.CodexRemoteStop == nil || *rep.Agent.CodexRemoteStop != binding.Receipt() {
-		return protocol.RescueReport{}, errors.New("the Codex stop rescue receipt does not match the operation and pod")
+	if !codexStopReportMatches(rep, binding) {
+		return protocol.RescueReport{}, errCodexStopReceipt
 	}
 	return rep, nil
+}
+
+func codexStopReportMatches(rep protocol.RescueReport, binding protocol.CodexStopBinding) bool {
+	return rep.Agent != nil && !rep.Agent.Running && rep.Agent.CodexRemoteStop != nil && *rep.Agent.CodexRemoteStop == binding.Receipt()
 }
 
 func (e *ExecRescuer) rescueCodexStop(ctx context.Context, pod *corev1.Pod, command []string) (protocol.RescueReport, error) {
