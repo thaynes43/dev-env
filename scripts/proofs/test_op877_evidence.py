@@ -85,6 +85,7 @@ def fixture():
 # Tests expose only fake cluster binaries. The fakes reject commands outside
 # the reviewed recipe and replay private JSON files from the temporary fixture.
 FAKE_CLI = r"""
+import json
 import os
 import pathlib
 import sys
@@ -92,6 +93,7 @@ import sys
 root = pathlib.Path(os.environ["FIXTURE"])
 state = pathlib.Path(os.environ["FIXTURE_STATE"])
 phase = state.read_text()
+snapshot = "pending" if phase == "resume-requested" else phase
 args = sys.argv[1:]
 name = os.environ["FIXTURE_HOST"]
 
@@ -102,7 +104,7 @@ if pathlib.Path(sys.argv[0]).name == "agent-run":
     if args in [["help", c] for c in ("show", "suspend", "resume")]:
         print("fixture usage")
     elif args == ["show", name, "--json", "--once"]:
-        emit(("stopping" if phase == "resume-requested" else phase) + ".json")
+        emit(snapshot + ".json")
     elif args == ["suspend", name, "-o", "json"] and phase == "before":
         state.write_text("stopping")
         emit("suspend.json")
@@ -121,10 +123,14 @@ else:
         kind = args[1]
         if kind not in ("agentsession", "pod", "pvc") or args[2] != ("home-" + name if kind == "pvc" else name):
             sys.exit("unexpected fake object")
-        if phase in ("stopping", "resume-requested") and kind == "agentsession":
+        if phase == "stopping" and kind == "agentsession":
             emit("stopping-session.json")
+        elif phase == "resume-requested" and kind == "agentsession":
+            stale = json.loads((root / "session-pending.json").read_text())
+            stale["status"]["phase"] = "Suspended"
+            json.dump(stale, sys.stdout)
         else:
-            emit({"agentsession": "session", "pod": "pod", "pvc": "home"}[kind] + "-" + phase + ".json")
+            emit({"agentsession": "session", "pod": "pod", "pvc": "home"}[kind] + "-" + snapshot + ".json")
     elif args == ["exec", name, "-c", "agent", "--", "/usr/local/bin/agentd", "version", "--format=json"]:
         emit("agent-version.json")
     elif args == ["exec", "-i", name, "-c", "agent", "--", "/usr/bin/python3", "-I", "-", "--writer"]:

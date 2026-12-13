@@ -1115,17 +1115,20 @@ the desired mode is already Running prints the waiting message again. The API
 condition carries the operation ID and records `False` after Complete. Attach
 instructions wait for ordinary readiness after a read confirms the same
 operation completed. An older cached read cannot end that wait.
+If a reap arrives during an active stop, resume ends its wait and prints
+“It is being reaped.”
 The Complete marker stays on the Session, so later resumes of that host still
 require PodReady=True before printing attach instructions. If admission blocks
 a pod on one of those resumes, resume waits up to its `--wait` limit and
 prints the readiness refusal without attach instructions.
-([sessions.go:386–389][show-conditions], [lifecycle.go:89–112][resume-text])
+([show rendering](../../../../internal/agentrun/sessions.go#L226-L228),
+[resume rendering](../../../../internal/agentrun/lifecycle.go#L94-L130))
 
 These words belong in the platform's phone-visible session detail and supported
 command result. The native Codex app may show the stopped computer as offline;
 this design does not invent an unsolicited push or claim control of its UI.
 The phone proof must record where Tom actually saw the message.
-([reconciler.go:1767–1801][conditions], [reconciler.go:1986–2009][phase])
+([controller status projection](../../../../internal/controller/codex_stop_status.go#L57-L74))
 
 ## 7. Schema delivery, mixed versions and rollback
 
@@ -1861,7 +1864,8 @@ exception still require the later retention visibility delivery.
   operation and hold pod, including when the failure reason or requested mode
   changes. It starts at 5 seconds and caps at 5 minutes. A confirmed binding,
   admission, termination or removal decision advances the hold and resets its
-  delay. The operator keeps the retry schedule in memory.
+  delay. The operator keeps the retry schedule in memory and prunes entries
+  when it updates the schedule more than five minutes after their deadline.
 - Section 10's commands and private snapshot checks were prepared at source.
   The disposable-host run, installed versions, audit ordering and phone
   acceptance remain separate evidence.
@@ -1974,8 +1978,6 @@ with that story.
 [hold]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/internal/controller/pod.go#L303-L315
 [hold-supervisor]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/internal/agentd/codex_remote_processes.go#L173-L227
 [hold-command]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/cmd/agentd/main.go#L331-L347
-[show-conditions]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/internal/agentrun/sessions.go#L386-L389
-[resume-text]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/internal/agentrun/lifecycle.go#L89-L112
 [removal-latches]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/api/v1alpha1/agentsession_types.go#L807-L814
 [root-latches]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/api/v1alpha1/agentsession_types.go#L2210-L2217
 [version-command]: https://github.com/thaynes43/dev-env/blob/ffb6af5ce118b243c5c6820c235f104f4159c08b/cmd/agentd/main.go#L217-L223
