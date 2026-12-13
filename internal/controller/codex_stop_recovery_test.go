@@ -31,6 +31,7 @@ type codexStopTestClient struct {
 	createPod    func(*corev1.Pod)
 	updateStatus func(*v1alpha1.AgentSession, func() error) error
 	getSession   func(*v1alpha1.AgentSession)
+	getPod       func(*corev1.Pod)
 }
 
 func (c *codexStopTestClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
@@ -43,10 +44,16 @@ func (c *codexStopTestClient) Create(ctx context.Context, obj client.Object, opt
 
 func (c *codexStopTestClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := c.recordingClient.Get(ctx, key, obj, opts...)
-	if s, ok := obj.(*v1alpha1.AgentSession); ok && err == nil && c.getSession != nil {
+	if err != nil {
+		return err
+	}
+	if s, ok := obj.(*v1alpha1.AgentSession); ok && c.getSession != nil {
 		c.getSession(s)
 	}
-	return err
+	if p, ok := obj.(*corev1.Pod); ok && c.getPod != nil {
+		c.getPod(p)
+	}
+	return nil
 }
 
 func (c *codexStopTestClient) Status() client.SubResourceWriter {
@@ -146,14 +153,17 @@ func (f *codexStopFixture) setImageID(image string) {
 
 // Each call constructs a new reconciler and uses direct API storage. Restart
 // tests advance its clock rather than waiting for a real retry or kubelet.
-func (f *codexStopFixture) reconcileError() (ctrl.Result, error) {
-	f.t.Helper()
-	r := &Reconciler{
+func (f *codexStopFixture) reconciler() *Reconciler {
+	return &Reconciler{
 		Client: f.writer, APIReader: f.reader, Templates: templatesKey, SessionNamespace: sessionNS,
 		Now: func() time.Time { return f.now }, CodexRemoteStopHosts: f.names,
 		Rescuer: &ExecRescuer{exec: codexStopExecFunc(f.exec), timeout: RescueTimeout},
 	}
-	return r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.s)})
+}
+
+func (f *codexStopFixture) reconcileError() (ctrl.Result, error) {
+	f.t.Helper()
+	return f.reconciler().Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.s)})
 }
 
 func (f *codexStopFixture) reconcile() ctrl.Result {
@@ -286,9 +296,9 @@ func TestCodexStopRestartBeforeAcknowledgementSendsNoStop(t *testing.T) {
 					return nil // Response claims the write is present, storage disagrees.
 				}
 			}
-			f.reconcile()
+			result := f.reconcile()
 			s := f.retained()
-			if len(f.commands) != 1 || len(f.bound) != 0 || s.Status.CodexRemoteStop != nil {
+			if result.RequeueAfter != time.Second || len(f.commands) != 1 || len(f.bound) != 0 || s.Status.CodexRemoteStop != nil {
 				t.Fatalf("unconfirmed operation admitted stop: commands=%q, operation=%+v", f.commands, s.Status.CodexRemoteStop)
 			}
 			f.writer.updateStatus = nil
@@ -303,16 +313,22 @@ func TestCodexStopRestartBeforeAcknowledgementSendsNoStop(t *testing.T) {
 }
 
 func TestCodexStopCacheBehindBeforeOperationCostsNoReplacement(t *testing.T) {
-	f := newCodexStopFixture(t, true, nil)
-	f.suspend()
-	f.writer.getSession = func(s *v1alpha1.AgentSession) {
-		s.ResourceVersion = "1"
-	}
-	if result := f.reconcile(); result.RequeueAfter != time.Second {
-		t.Fatalf("cache wait = %s", result.RequeueAfter)
-	}
-	if s := f.retained(); s.Status.CodexRemoteStopCapability != nil || s.Status.CodexRemoteStop != nil || len(f.commands) != 0 {
-		t.Fatalf("stale cache wrote intent or executed: %+v %q", s.Status.CodexRemoteStop, f.commands)
+	for _, kind := range []string{"Session", "pod"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.suspend()
+			if kind == "Session" {
+				f.writer.getSession = func(s *v1alpha1.AgentSession) { s.ResourceVersion = "1" }
+			} else {
+				f.writer.getPod = func(p *corev1.Pod) { p.ResourceVersion = "1" }
+			}
+			if result := f.reconcile(); result.RequeueAfter != time.Second {
+				t.Fatalf("cache wait = %s", result.RequeueAfter)
+			}
+			if s := f.retained(); s.Status.CodexRemoteStopCapability != nil || s.Status.CodexRemoteStop != nil || len(f.commands) != 0 {
+				t.Fatalf("stale cache wrote intent or executed: %+v %q", s.Status.CodexRemoteStop, f.commands)
+			}
+		})
 	}
 }
 
@@ -374,10 +390,16 @@ func TestCodexStopRestartAfterLostReplyRetriesSameOperation(t *testing.T) {
 }
 
 func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) {
-	for _, name := range []string{"write absent", "write present, response lost"} {
+	for _, name := range []string{"write absent", "write present, response lost", "rescue missing in response", "rescue missing on reread"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.suspend()
+			var hideRescue bool
+			f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+				if s, ok := obj.(*v1alpha1.AgentSession); ok && hideRescue {
+					s.Status.Rescue = nil
+				}
+			}}
 			f.writer.updateStatus = func(s *v1alpha1.AgentSession, write func() error) error {
 				op := s.Status.CodexRemoteStop
 				if op == nil || op.Phase != v1alpha1.CodexRemoteStopRemovalCommitted {
@@ -392,16 +414,28 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 				if err := write(); err != nil {
 					return err
 				}
-				return errLostCodexStopAck
-			}
-			if result, err := f.reconcileError(); name == "write absent" {
-				if err != nil || result.RequeueAfter != time.Second {
-					t.Fatalf("missing committed decision: result=%+v err=%v", result, err)
+				switch name {
+				case "write present, response lost":
+					return errLostCodexStopAck
+				case "rescue missing in response":
+					s.Status.Rescue = nil
+				case "rescue missing on reread":
+					hideRescue = true
 				}
-				f.pending()
-			} else if !errors.Is(err, errLostCodexStopAck) {
-				t.Fatalf("stored decision lost ACK = %v", err)
+				return nil
 			}
+			result, err := f.reconcileError()
+			if name == "write present, response lost" {
+				if !errors.Is(err, errLostCodexStopAck) {
+					t.Fatalf("stored decision lost ACK = %v", err)
+				}
+			} else if err != nil || result.RequeueAfter != time.Second {
+				t.Fatalf("unconfirmed committed decision: result=%+v err=%v", result, err)
+			}
+			if name == "write absent" {
+				f.pending()
+			}
+			hideRescue = false
 			f.writer.updateStatus = nil
 			f.now = f.now.Add(rescueRetry)
 			f.reconcile()
@@ -716,7 +750,7 @@ func TestCodexStopExplicitCapabilityDoesNotDependOnVersionStamp(t *testing.T) {
 }
 
 func TestCodexStopContradictoryCapabilityRequiresExplicitRepair(t *testing.T) {
-	for _, name := range []string{"decision", "home", "image", "node", "version", "private history"} {
+	for _, name := range []string{"decision", "home", "HOME owner", "image", "node", "version", "private history"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.suspend()
@@ -742,8 +776,11 @@ func TestCodexStopContradictoryCapabilityRequiresExplicitRepair(t *testing.T) {
 						envOf(current.Spec.Containers[0], protocol.CodexRemoteStopEnv).Value = "wrong-uid"
 					}
 				case *corev1.PersistentVolumeClaim:
-					if name == "home" {
+					switch name {
+					case "home":
 						current.UID = "same-name-replacement"
+					case "HOME owner":
+						current.OwnerReferences = nil
 					}
 				case *corev1.Node:
 					if name == "node" {
@@ -910,5 +947,268 @@ func (f *codexStopFixture) legacySuspended(command []string, calls int) {
 	}
 	if home := waitClaim(f.t, f.s.Name); home.UID != f.home.UID || !home.DeletionTimestamp.IsZero() {
 		f.t.Fatal("legacy suspend did not keep HOME")
+	}
+}
+
+func TestCodexStopOperationAcknowledgementRechecksTarget(t *testing.T) {
+	for _, changed := range []string{"pod uid", "HOME uid", "node uid", "pod role", "session generation"} {
+		t.Run(changed, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.suspend()
+			var afterWrite bool
+			f.writer.updateStatus = func(s *v1alpha1.AgentSession, write func() error) error {
+				err := write()
+				afterWrite = err == nil && s.Status.CodexRemoteStop != nil
+				return err
+			}
+			f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+				if !afterWrite {
+					return
+				}
+				switch o := obj.(type) {
+				case *corev1.Pod:
+					switch changed {
+					case "pod uid":
+						o.UID = "same-name-replacement-pod"
+					case "pod role":
+						o.Labels[v1alpha1.LabelHold] = "true"
+					}
+				case *corev1.PersistentVolumeClaim:
+					if changed == "HOME uid" {
+						o.UID = "same-name-replacement-home"
+					}
+				case *corev1.Node:
+					if changed == "node uid" {
+						o.UID = "same-name-replacement-node"
+					}
+				case *v1alpha1.AgentSession:
+					if changed == "session generation" {
+						o.Generation++
+					}
+				}
+			}}
+			f.reconcile()
+			f.pending()
+			if len(f.commands) != 1 || len(f.bound) != 0 {
+				t.Fatalf("confirmation dispatched to a changed target: %q", f.commands)
+			}
+		})
+	}
+}
+
+func TestCodexStopReportCannotCommitAfterTargetChanges(t *testing.T) {
+	for _, changed := range []string{"pod uid", "HOME uid", "node uid"} {
+		t.Run(changed, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.suspend()
+			var afterExec bool
+			f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
+				afterExec = true
+				return f.goodReport(request), nil
+			}
+			f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+				if !afterExec {
+					return
+				}
+				switch o := obj.(type) {
+				case *corev1.Pod:
+					if changed == "pod uid" {
+						o.UID = "replacement"
+					}
+				case *corev1.PersistentVolumeClaim:
+					if changed == "HOME uid" {
+						o.UID = "replacement"
+					}
+				case *corev1.Node:
+					if changed == "node uid" {
+						o.UID = "replacement"
+					}
+				}
+			}}
+			f.reconcile()
+			f.pending()
+			if len(f.bound) != 1 {
+				t.Fatalf("fixture needed a completed report before the target changed: %q", f.commands)
+			}
+			for _, entry := range f.writer.orderLog() {
+				if strings.HasPrefix(entry, "record rescue ") {
+					t.Fatalf("report for a changed target reached a status write: %q", entry)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexStopRejectsReportsWithoutCurrentCompletedStop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*protocol.RescueReport)
+	}{
+		{"missing receipt", func(r *protocol.RescueReport) { r.Agent.CodexRemoteStop = nil }},
+		{"wrong Session UID", func(r *protocol.RescueReport) { r.Agent.CodexRemoteStop.SessionUID = "different-session" }},
+		{"wrong pod UID", func(r *protocol.RescueReport) { r.Agent.CodexRemoteStop.PodUID = "different-pod" }},
+		{"agent still running", func(r *protocol.RescueReport) { r.Agent.Running = true }},
+		{"wrong Session name", func(r *protocol.RescueReport) { r.Session = "different-session" }},
+		{"oversize stamp", func(r *protocol.RescueReport) { r.Stamp = strings.Repeat("a", 129) }},
+		{"contradictory report", func(r *protocol.RescueReport) { r.VolumeEmpty = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.suspend()
+			f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
+				report := f.goodReport(request)
+				tc.edit(&report)
+				return report, nil
+			}
+			f.reconcile()
+			f.pending()
+		})
+	}
+}
+
+func TestCodexStopWithUnresolvedDigestLimitsUnboundFallback(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.setImageID("sha256:" + strings.Repeat("b", 64))
+	f.suspend()
+	// Even a contradictory unbound success must stay in the refusal lane.
+	r := f.reconciler()
+	run := func() ctrl.Result {
+		t.Helper()
+		res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.s)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	run()
+	f.now = f.now.Add(15 * time.Second)
+	if result := run(); result.RequeueAfter != 45*time.Second || len(f.commands) != 3 {
+		t.Fatalf("watch event repeated unbound dispatch: result=%+v argv=%q", result, f.commands)
+	}
+	f.now = f.now.Add(45 * time.Second)
+	run()
+	s := f.retained()
+	if len(f.commands) != 5 || len(f.bound) != 0 || s.Status.Rescue != nil || s.Status.CodexRemoteStop != nil {
+		t.Fatalf("unrecordable digest consumed an unbound report: %q", f.commands)
+	}
+}
+
+func TestCodexStopRequiresOriginalHomeConstructionProof(t *testing.T) {
+	for _, annotation := range []string{"", "another-home"} {
+		t.Run("HOME "+annotation, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, func(pod *corev1.Pod) {
+				pod.Annotations[codexStopHomeUIDAnnotation] = annotation
+			})
+			f.suspend()
+			f.reconcile()
+			s := f.retained()
+			if len(f.commands) != 1 || s.Status.CodexRemoteStopCapability != nil || s.Status.CodexRemoteStop != nil ||
+				condition(&s.Status, ConditionRemovalBlocked).Reason != codexStopConflictReason {
+				t.Fatalf("capability used a claim with no original proof: %q %+v", f.commands, s.Status.CodexRemoteStopCapability)
+			}
+		})
+	}
+}
+
+func TestCodexStopConstructionRefusalCreatesNoPod(t *testing.T) {
+	s := newSession(t, func(s *v1alpha1.AgentSession) {
+		s.Spec.Agent, s.Spec.Mode = v1alpha1.AgentCodex, v1alpha1.ModeRemote
+		s.Spec.Model, s.Spec.Effort, s.Spec.Prompt = "gpt-6.1-sol", "medium", ""
+	})
+	names, err := codexworkbench.ParseRemoteStopHosts(s.Name, s.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &codexStopTestClient{recordingClient: &recordingClient{Client: k8s}}
+	r := &Reconciler{
+		Client: record, Templates: templatesKey, SessionNamespace: sessionNS, CodexRemoteStopHosts: names,
+		APIReader: codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+			if home, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+				home.UID = "replacement-home-uid"
+			}
+		}},
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	s = session(t, s.Name)
+	if c := condition(&s.Status, ConditionRemovalBlocked); c == nil || !strings.Contains(c.Message, errCodexStopOriginalHome.Error()) {
+		t.Fatalf("construction refusal condition = %+v", c)
+	}
+	for _, entry := range record.orderLog() {
+		if strings.HasPrefix(entry, "create *v1.Pod ") {
+			t.Fatalf("construction refusal attempted a pod: %s", entry)
+		}
+	}
+}
+
+func TestCodexStopStoredOperationMustMatchOriginalBinding(t *testing.T) {
+	_, pod := codexStopExecFixture()
+	view := &codexStopView{pod: pod}
+	capability := &v1alpha1.CodexRemoteStopCapability{
+		SessionUID: "session", PodUID: "pod", HomeClaimName: "home", HomeClaimUID: "home-uid",
+		NodeName: "node", NodeUID: "node-uid", ImageDigest: "agent@sha256:" + strings.Repeat("a", 64),
+	}
+	at := metav1.Now()
+	base := &v1alpha1.CodexRemoteStopStatus{
+		Version: 1, Phase: v1alpha1.CodexRemoteStopPending, PodRole: v1alpha1.CodexRemoteStopExecutor,
+		OperationID: "5ab36cf5-ebee-4c2e-972a-eb72ff5599d9", SessionUID: capability.SessionUID, PodUID: capability.PodUID,
+		HomeClaimName: capability.HomeClaimName, HomeClaimUID: capability.HomeClaimUID, NodeName: capability.NodeName,
+		NodeUID: capability.NodeUID, RecoveryImageDigest: capability.ImageDigest, StartedAt: at, LastAttemptAt: at,
+	}
+	if !view.matchesOperation(base, capability) {
+		t.Fatal("original operation does not match its binding")
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*v1alpha1.CodexRemoteStopStatus)
+	}{
+		{"protocol", func(op *v1alpha1.CodexRemoteStopStatus) { op.Version = 2 }},
+		{"phase", func(op *v1alpha1.CodexRemoteStopStatus) { op.Phase = v1alpha1.CodexRemoteStopRecoveryRequired }},
+		{"target role", func(op *v1alpha1.CodexRemoteStopStatus) { op.PodRole = v1alpha1.CodexRemoteStopHold }},
+		{"operation ID", func(op *v1alpha1.CodexRemoteStopStatus) { op.OperationID = "invalid" }},
+		{"Session UID", func(op *v1alpha1.CodexRemoteStopStatus) { op.SessionUID = "other" }},
+		{"pod UID", func(op *v1alpha1.CodexRemoteStopStatus) { op.PodUID = "other" }},
+		{"HOME name", func(op *v1alpha1.CodexRemoteStopStatus) { op.HomeClaimName = "other" }},
+		{"HOME UID", func(op *v1alpha1.CodexRemoteStopStatus) { op.HomeClaimUID = "other" }},
+		{"node name", func(op *v1alpha1.CodexRemoteStopStatus) { op.NodeName = "other" }},
+		{"node UID", func(op *v1alpha1.CodexRemoteStopStatus) { op.NodeUID = "other" }},
+		{"image digest", func(op *v1alpha1.CodexRemoteStopStatus) { op.RecoveryImageDigest = "other" }},
+		{"retry timestamp", func(op *v1alpha1.CodexRemoteStopStatus) { op.LastAttemptAt = metav1.NewTime(at.Add(-time.Second)) }},
+		{"receipt", func(op *v1alpha1.CodexRemoteStopStatus) { op.Receipt = new(v1alpha1.CodexRemoteStopReceipt) }},
+		{"rescue reference", func(op *v1alpha1.CodexRemoteStopStatus) { op.Rescue = new(v1alpha1.CodexRemoteStopRescue) }},
+		{"removal commit", func(op *v1alpha1.CodexRemoteStopStatus) { op.RemovalCommittedAt = &at }},
+		{"termination", func(op *v1alpha1.CodexRemoteStopStatus) { op.Terminated = new(v1alpha1.CodexRemoteStopTermination) }},
+		{"hold admission", func(op *v1alpha1.CodexRemoteStopStatus) { op.RecoveryHoldRescueAttempted = new(bool) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := base.DeepCopy()
+			tc.edit(op)
+			if view.matchesOperation(op, capability) {
+				t.Fatalf("contradictory operation matched the original binding: %+v", op)
+			}
+		})
+	}
+}
+
+func TestCodexStopCapabilityAcknowledgementRechecksProbeObservation(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	var restarted bool
+	f.writer.updateStatus = func(s *v1alpha1.AgentSession, write func() error) error {
+		err := write()
+		restarted = err == nil && s.Status.CodexRemoteStopCapability != nil
+		return err
+	}
+	f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+		if pod, ok := obj.(*corev1.Pod); ok && restarted {
+			pod.Status.ContainerStatuses[0].RestartCount++
+		}
+	}}
+	if result := f.reconcile(); result.RequeueAfter != time.Second || len(f.bound) != 0 {
+		t.Fatalf("container restart before the first capability confirmation admitted a stop: %s %q", result.RequeueAfter, f.commands)
+	}
+	if s := f.retained(); s.Status.CodexRemoteStopCapability == nil || s.Status.CodexRemoteStop != nil {
+		t.Fatalf("inconsistent capability ACK admitted an operation: %+v", s.Status.CodexRemoteStop)
 	}
 }
