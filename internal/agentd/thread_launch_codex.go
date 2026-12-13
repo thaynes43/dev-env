@@ -287,10 +287,14 @@ type codexThreadAdapter struct {
 }
 
 func validCodexThreadRequest(req CodexThreadRequest) bool {
-	h := req.Handoff
 	// codexCoordinatorEntry checks coordinator model and effort with the host fences.
-	return (req.Coordinator || protocol.ValidateCodexEffort(req.Model, req.Effort) == nil && slices.Contains(codexThreadEfforts, req.Effort)) &&
-		codexThreadName.MatchString(req.Name) && (req.Repo == "" || apiv1.ValidRepoName(req.Repo)) &&
+	return slices.Contains(codexThreadEfforts, req.Effort) &&
+		(req.Coordinator || protocol.ValidateCodexEffort(req.Model, req.Effort) == nil) && validCodexThreadFields(req)
+}
+
+func validCodexThreadFields(req CodexThreadRequest) bool {
+	h := req.Handoff
+	return codexThreadName.MatchString(req.Name) && (req.Repo == "" || apiv1.ValidRepoName(req.Repo)) &&
 		len(h) > 0 && len(h) <= codexThreadMaxHandoff && utf8.ValidString(h) && strings.TrimSpace(h) != "" && !strings.ContainsRune(h, 0)
 }
 
@@ -300,15 +304,21 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 		r.Phase(apiv1.ThreadPhaseHostReady, "error", "host_session", "not_codex_host")
 		return threadlaunch.Halt(apiv1.ThreadFailed, "not_codex_host", apiv1.ThreadPhaseHostReady)
 	}
-	if !validCodexThreadRequest(a.req) {
+	// Check coordinator effort after the host fences so their refusal takes precedence.
+	if (a.req.Coordinator && !validCodexThreadFields(a.req)) ||
+		(!a.req.Coordinator && !validCodexThreadRequest(a.req)) {
 		return threadlaunch.Halt(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady)
 	}
 	if err := codexCoordinatorEntry(a.s, a.sess, a.req); errors.Is(err, errCodexCoordinatorRequired) {
 		return threadlaunch.Halt(apiv1.ThreadFailed, "coordinator_required", apiv1.ThreadPhaseHostReady)
 	} else if err != nil {
+		// The pair-specific refusal is only visible to callers who can already exec into the reserved pod.
 		return &threadlaunch.Stop{
 			Outcome: apiv1.ThreadFailed, Code: "invalid_input", Phase: apiv1.ThreadPhaseHostReady, Message: err.Error(),
 		}
+	}
+	if a.req.Coordinator && !validCodexThreadRequest(a.req) {
+		return threadlaunch.Halt(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady)
 	}
 	r.Result.Name, r.Result.RequestedModel = a.req.Name, a.req.Model
 	if err := a.hostReady(ctx, r); err != nil {
