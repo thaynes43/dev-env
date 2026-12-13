@@ -195,14 +195,16 @@ func coordinatorPreflightFixture() (launchPreflightInput, launchPreflightReads, 
 	return in, reads, source
 }
 
-// The follow-up coordinator policy PR flips the Astra/high verdict in this test.
-func TestLaunchPreflightCoordinatorRealPolicyBeforeAstraHighAdmission(t *testing.T) {
+func TestLaunchPreflightCoordinatorRealPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		model, effort string
 		ready         bool
 	}{
 		{"gpt-6.1-sol", "medium", true},
-		{preflightAstra, "high", false},
+		{preflightAstra, "high", true},
+		{preflightAstra, "medium", false},
+		{preflightAstra, "", false},
+		{"gpt-6.2-sol", "high", false},
 	} {
 		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
 			in, reads, source := coordinatorPreflightFixture()
@@ -287,8 +289,10 @@ func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
 		allowed       bool
 	}{
 		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.1-sol", "high", false},
-		{"gpt-6-astra", "max", false},
+		{preflightAstra, "high", true},
+		{preflightAstra, "medium", false},
+		{preflightAstra, "", false},
+		{"gpt-6.2-sol", "high", false},
 	} {
 		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
 			in, reads, source := coordinatorPreflightFixture()
@@ -301,10 +305,7 @@ func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
 
 			h, c := threadAPIHarness(t, serveThread(http.StatusOK, hostResult(t, apiv1.ThreadResponded, "")))
 			h.vars[envWorkbench] = "1"
-			args := coordinatorThreadArgs(h)
-			args[slices.Index(args, "--model")+1] = tc.model
-			args[slices.Index(args, "--effort")+1] = tc.effort
-			h.mustRun(exit, args...)
+			h.mustRun(exit, coordinatorThreadArgs(h, tc.model, tc.effort)...)
 			if c.calls != 0 || len(h.api.requests()) != requests {
 				t.Fatalf("exec calls = %d, API requests = %d, want %d API requests", c.calls, len(h.api.requests()), requests)
 			}

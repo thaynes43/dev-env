@@ -142,6 +142,7 @@ selector, check a new task. Use --host for an existing Codex host and --profile
 to verify its expected profile. --reserved-host is an alias for --coordinator.
 Use --allow-no-workers for a new interactive session where the launch needs it.
 The coordinator line uses the same model and effort check as the launch.
+The source accepts gpt-6.1-sol with medium or gpt-6.3-astra with high.
 
 The command uses an existing operator token, such as the pod's projected token
 or an existing --token-file. Outside the workbench, a session can check only its
@@ -921,7 +922,8 @@ This select command, even with --fresh-host, never creates a host.
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
                          --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
-                         --model gpt-6.1-sol --effort medium --name <fresh-unique-name> --handoff FILE
+                         (--model gpt-6.1-sol --effort medium | --model gpt-6.3-astra --effort high)
+                         --name <fresh-unique-name> --handoff FILE
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
@@ -933,15 +935,17 @@ not blank, no control character but newline and tab. Ask the thread to make its 
 worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --coordinator     explicit purpose for the operator-named workbench host (DESIGN-067).
-                  Requires --host, --name, gpt-6.1-sol and medium. Always uses the
-                  operator API; only Tom, a trusted client or a workbench-by-creation
-                  session with a workbench pod is admitted. Raised sessions cannot
-                  substitute their pod account or profile label. Both target UIDs
+                  Requires --host, a fresh unique --name and an explicit model and effort.
+                  Use gpt-6.1-sol with medium or gpt-6.3-astra with high.
+                  Always uses the operator API. Only Tom, a trusted client
+                  or a workbench-by-creation session with a workbench pod is admitted. Raised
+                  sessions cannot substitute their pod account or profile label. Both target UIDs
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback. After exact-ID
                   binding, native title metadata is set and read back. A lost ACK
-                  stays unconfirmed; never relaunch it. The review by another model
-                  family is done, recorded on story 858 and in DESIGN-067 section 14.
+                  stays unconfirmed. Never relaunch it. The earlier review by another
+                  model family covered the fixed gpt-6.1-sol/medium pair (OP858 and
+                  DESIGN-067 section 14).
                   Nothing is installed or accepted; the setting is empty and no named
                   coordinator host exists.
 

@@ -70,14 +70,16 @@ surfaces below do not promise provider support.
 
 ### Privileged coordinator restrictions stay
 
-The actual entry is `internal/agentd/codex_coordinator.go:22-26`: it requires
-WorkbenchPod, exact host/session/pod identity, Coordinator=true and
+At the November 18 audit pin, `internal/agentd/codex_coordinator.go:22-26`
+required WorkbenchPod, exact host/session/pod identity, Coordinator=true and
 `req.Model == "gpt-6.1-sol" && req.Effort == "medium"`. Matching checks are
 `internal/apiserver/threads.go:171-172` and
 `internal/agentrun/thread.go:105`; help at `internal/agentrun/help.go:821` states it.
 Changing that boundary would touch all three checks, their negative/identity
 regressions, ADR-030/DESIGN-067 policy review and an explicitly authorized
-privileged pilot. Ordinary admission grants no authority to change it.
+privileged pilot. Ordinary admission grants no authority to change it. The later
+OP1088 proposal documents the model and effort pairs for policy review.
+[ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
 
 The separate Meatball front-door coordinator presets also remain:
 `api/v1alpha1/callerpolicy_types.go:77`, its generated CRD,

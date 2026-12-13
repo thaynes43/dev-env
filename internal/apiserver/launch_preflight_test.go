@@ -175,8 +175,10 @@ func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
 		allowed       bool
 	}{
 		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.1-sol", "high", false},
-		{"gpt-6-astra", "max", false},
+		{"gpt-6.3-astra", "high", true},
+		{"gpt-6.3-astra", "medium", false},
+		{"gpt-6.3-astra", "", false},
+		{"gpt-6.2-sol", "high", false},
 	} {
 		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
 			f := newFixture(t)
