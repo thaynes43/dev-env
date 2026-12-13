@@ -127,6 +127,7 @@ type Reconciler struct {
 	CodexWorkbenchHosts codexworkbench.Policy
 	// CodexRemoteStopHosts affects construction only; existing pods are untouched.
 	CodexRemoteStopHosts codexworkbench.RemoteStopHosts
+	codexStopFallback    codexStopFallbackAttempts
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
 	// Client reads from the manager's cache and writes to the API server.
@@ -586,12 +587,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if result, handled, err := r.reconcileCodexStop(ctx, &s, pod.obj); handled {
+		return result, err
+	}
 	t, tErr := r.loadTemplates(ctx)
 	obs := observation{pod: pod, claim: claim, templates: t, templatesErr: tErr, now: time.Now(), homeExpiryOn: r.homeExpiryOn(),
 		taskCleanupOn: r.taskCleanupOn(), taskCleanupGrace: r.taskCleanupGrace()}
-	if result, handled, err := r.reconcileCodexStop(ctx, &s, obs); handled {
-		return result, err
-	}
 	obs.codexHost = r.resolveCodexHost(&s, t)
 	// During a templates outage an owned pod proves its current account.
 	// Ordinary-account pods keep their normal status and reconcile path;

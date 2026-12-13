@@ -182,16 +182,17 @@ func (e *ExecRescuer) ProbeCodexStopRecovery(ctx context.Context, reader client.
 	}
 	observed := codexStopObservedImage(&before)
 	stdout := &cappedBuffer{max: protocol.MaxCodexStopVersionBytes}
-	if err := e.exec.Run(ctx, key.Namespace, key.Name, ContainerName, []string{codexStopAgentd, "version", "--format=json"}, nil, stdout, io.Discard); err != nil || stdout.err != nil {
+	runErr := e.exec.Run(ctx, key.Namespace, key.Name, ContainerName, []string{codexStopAgentd, "version", "--format=json"}, nil, stdout, io.Discard)
+	if err := reader.Get(ctx, key, &after); err != nil || after.UID != before.UID ||
+		!CodexStopPodNamed(s, &after) || !codexStopProtectedExec(&after) || codexStopObservedImage(&after) != observed {
+		return CodexStopProbe{}, errCodexStopExecTarget
+	}
+	if runErr != nil || stdout.err != nil {
 		return CodexStopProbe{}, errors.New("could not read protected agentd recovery capability")
 	}
 	version, err := protocol.ParseCodexStopVersion(stdout.Bytes())
 	if err != nil {
 		return CodexStopProbe{}, err
-	}
-	if err := reader.Get(ctx, key, &after); err != nil || after.UID != before.UID ||
-		!CodexStopPodNamed(s, &after) || !codexStopProtectedExec(&after) || codexStopObservedImage(&after) != observed {
-		return CodexStopProbe{}, errCodexStopExecTarget
 	}
 	return CodexStopProbe{
 		Version: version, PodImage: observed.specImage, ImageID: observed.imageID,
