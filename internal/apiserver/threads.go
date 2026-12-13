@@ -135,9 +135,10 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	// The handoff goes on stdin only, exactly as given: never in argv or a log.
 	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, argv, strings.NewReader(req.Handoff), stdout, stderr)
 	res := hostThreadResult(rec, sess.Name, wait, []byte(stdout.String()), stderr.String(), err)
-	if req.Coordinator && res.Outcome == apiv1.ThreadFailed && res.Error != nil && res.Error.Code == "coordinator_required" {
-		// Older agentd versions use this code for pair refusals and metadata mismatches.
-		res.Error.Message = fmt.Sprintf("The host refused coordinator model %q with effort %q. Check that agentd supports this pair and that the coordinator metadata and target UIDs match.", req.Model, req.Effort)
+	if req.Coordinator && res.Outcome == apiv1.ThreadFailed && res.Error != nil && res.Error.Code == "coordinator_required" &&
+		(req.Model != "gpt-6.1-sol" || req.Effort != "medium") {
+		// agentd uses this code for several coordinator checks. An older host may also reject the newer pair.
+		res.Error.Message = fmt.Sprintf("The host refused the coordinator request. An older agentd may not support the requested pair (model %q, effort %q).", req.Model, req.Effort)
 	}
 	return answer(res)
 }

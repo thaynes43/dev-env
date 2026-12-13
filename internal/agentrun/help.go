@@ -892,7 +892,8 @@ This select command, even with --fresh-host, never creates a host.
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
                          --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
-                         --model <full id> --effort <e> --name <fresh-unique-name> --handoff FILE
+                         (--model gpt-6.1-sol --effort medium | --model gpt-6.3-astra --effort high)
+                         --name <fresh-unique-name> --handoff FILE
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]

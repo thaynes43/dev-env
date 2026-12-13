@@ -11,11 +11,15 @@ Meatball relayed Tom's ruling on 2026-12-13 at 00:57 UTC.
 
 > Start with high and get the dashboard going and then have fable do selectable effort while Astra works independly
 
+Meatball specified the initial scope in the same comment.
+
+> First release slice: exact gpt-6.3-astra / explicit high on the existing guarded workbench path only, preserving Sol/medium, defaults, all access/identity restrictions and rollback.
+
 [OP858 comment 11873](https://work.haynesnetwork.com/work_packages/858/activity#activity-11873)
 
-Selectable effort is a separate follow-up owned by the Dev Env Hardening lead
-under [OP831](https://work.haynesnetwork.com/work_packages/831). It builds on the
-shared predicate. This ADR covers the two pairs below.
+Selectable effort is tracked in [OP1089](https://work.haynesnetwork.com/work_packages/1089)
+under [OP831](https://work.haynesnetwork.com/work_packages/831). The Dev Env
+Hardening lead owns that follow-up, which builds on the shared predicate.
 
 ## Decision
 

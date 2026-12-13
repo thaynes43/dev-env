@@ -396,7 +396,7 @@ Thread start takes its model and effort from the request. The host keeps its own
 proposed pair table. The wrapper passes the requested effort to the native client
 as `model_reasoning_effort`. A provider receipt is needed to identify the served
 model.
-([protocol/session.go][codex-models], [thread_launch_codex.go][thread-validation],
+([internal/agentd/protocol/coordinator_policy.go](../../../../internal/agentd/protocol/coordinator_policy.go),
 [codex-clean-session.py][wrapper-model])
 
 The wrapper starts a fresh `codex --remote` client with
@@ -1509,7 +1509,6 @@ after four changes; HIGH 0, MEDIUM 2, LOW 2. These are the coordinator's rulings
 [caller-session]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/caller.go#L138-L328
 [codex-history]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/historyexport_layout.go#L95-L113
 [codex-image-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/images/agent/Dockerfile#L193-L199
-[codex-models]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/protocol/session.go#L353-L405
 [codex-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/managed_codex.go#L25-L25
 [codex-source-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/.agents/sagas/distributed-dev-env/research/R-05-codex-native-routing.md#L25-L39
 [create-codex]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/validate.go#L152-L170
@@ -1597,7 +1596,6 @@ after four changes; HIGH 0, MEDIUM 2, LOW 2. These are the coordinator's rulings
 [thread-observe]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L446-L528
 [thread-preflight]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L280-L323
 [thread-request]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L22-L60
-[thread-validation]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L50-L277
 [title-access]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/title.go#L139-L158
 [title-compose]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/sessiontitle/title.go#L141-L211
 [title-kind]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/rename.go#L656-L660
