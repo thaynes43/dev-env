@@ -927,6 +927,16 @@ type AgentSessionStatus struct {
 	// +optional
 	Rescue *RescueStatus `json:"rescue,omitempty"`
 
+	// CodexRemoteStopCapability binds the confirmed recovery protocol and
+	// pullable image digest to a pod and its original HOME.
+	// +optional
+	CodexRemoteStopCapability *CodexRemoteStopCapability `json:"codexRemoteStopCapability,omitempty"`
+
+	// CodexRemoteStop retains the current stop operation, including the original
+	// HOME binding after Complete.
+	// +optional
+	CodexRemoteStop *CodexRemoteStopStatus `json:"codexRemoteStop,omitempty"`
+
 	// Restart is the prepare-restart proof for an idle drain (DESIGN-001 5.2).
 	// The operator writes it before deletePod may remove that pod. It names
 	// the conversation the same volume resumes and the pod the proof was taken in.
@@ -2240,6 +2250,11 @@ type RescuedRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.taskOutcome) || (has(self.status) && has(self.status.taskOutcome))",message="original task outcome cannot be erased"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.summon) || (has(self.status) && has(self.status.summon))",message="the summon record cannot be removed, including with status"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.agent) || !has(oldSelf.status.agent.start) || (has(self.status) && has(self.status.agent) && has(self.status.agent.start) && self.status.agent.start == oldSelf.status.agent.start)",message="a summoned task's start record never changes once recorded"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status) && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase == 'StopPending'",message="the first Codex stop record must be StopPending"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStop)",message="Codex stop evidence cannot be removed"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStopCapability)",message="Codex stop capability cannot be removed"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop evidence cannot be erased with status"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop capability cannot be erased with status"
 type AgentSession struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

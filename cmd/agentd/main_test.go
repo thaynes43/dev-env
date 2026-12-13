@@ -15,6 +15,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/version"
 )
 
 var versionLine = regexp.MustCompile(`^agentd \S+ \(commit \S+, go\S+, [a-z0-9]+/[a-z0-9]+\)\n$`)
@@ -413,5 +414,33 @@ func TestCtlThreadStart(t *testing.T) {
 		if err != nil || code != exitFailure || r.Outcome != apiv1.ThreadFailed || r.Error.Code != tc.code {
 			t.Errorf("%s: %d %v %q", name, code, err, out)
 		}
+	}
+}
+
+func TestCodexStopVersionJSONIsOptIn(t *testing.T) {
+	runVersion := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr, func(string) string {
+			t.Fatal("version read settings")
+			return ""
+		}, noRunner{})
+		return code, stdout.String(), stderr.String()
+	}
+
+	plain := version.Get().String("agentd") + "\n"
+	for _, args := range [][]string{{"version"}, {"--version"}} {
+		code, out, stderr := runVersion(args...)
+		if code != exitOK || out != plain || stderr != "" {
+			t.Fatalf("plain version changed: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+	}
+	code, out, stderr := runVersion("version", "--format=json")
+	got, err := protocol.ParseCodexStopVersion([]byte(out))
+	if code != exitOK || stderr != "" || err != nil || got.Version != version.Get().Version || got.CodexStopRecovery != 1 {
+		t.Fatalf("version JSON: code=%d answer=%q stderr=%q err=%v", code, out, stderr, err)
+	}
+	code, out, _ = runArgs([]string{"version", "--format=json", "rescue"}, nil)
+	if code != exitUsage || out != "" {
+		t.Fatalf("version JSON accepted extra argument: code=%d answer=%q", code, out)
 	}
 }
