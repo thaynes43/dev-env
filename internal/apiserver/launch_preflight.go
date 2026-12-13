@@ -160,6 +160,12 @@ func (s *Server) preflightProject(ctx context.Context, c *caller, agent, mode, p
 }
 
 func (s *Server) preflightProfile(ctx context.Context, c *caller, tmpl *templates.Templates, agent, mode, requested string) apiv1.PreflightFact {
+	if s.callerHasTaskBudget(c) {
+		if agent == protocol.AgentCursor {
+			return preflightFact(apiv1.PreflightNotReady, "A budget-bound caller cannot dispatch a Cursor task.")
+		}
+		return preflightFact(apiv1.PreflightNotReady, "A budget-bound session cannot launch child sessions.")
+	}
 	if tmpl == nil {
 		if agent == protocol.AgentCursor {
 			return preflightFact(apiv1.PreflightUnknown, "The operator could not read the deployed profiles or evaluate the Cursor enablement gate.")
@@ -206,9 +212,6 @@ func (s *Server) preflightProfile(ctx context.Context, c *caller, tmpl *template
 		return preflightFact(apiv1.PreflightNotReady, "The caller or requested agent cannot launch with the named coordinator profile %q.", name)
 	}
 	if agent == protocol.AgentCursor {
-		if s.callerHasTaskBudget(c) {
-			return preflightFact(apiv1.PreflightNotReady, "A budget-bound caller cannot dispatch a Cursor task.")
-		}
 		if err := s.cursorEnabled(ctx); err != nil {
 			return preflightGateError(err, "Cursor enablement")
 		}

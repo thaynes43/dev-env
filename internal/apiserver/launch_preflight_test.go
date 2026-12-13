@@ -124,6 +124,50 @@ func TestLaunchPreflightRejectsInvalidProfileSelector(t *testing.T) {
 	}
 }
 
+func TestLaunchPreflightBudgetBoundSessionAgreesWithCreate(t *testing.T) {
+	for _, agent := range []string{protocol.AgentClaude, protocol.AgentCodex} {
+		t.Run(agent, func(t *testing.T) {
+			f := newFixture(t)
+			bindCatalogFixture(t, f)
+			token := f.sessionPod("budget-bound", "dev", 0)
+			sess := f.session("budget-bound")
+			ctx := context.Background()
+			req := coordinatorTask()
+			if agent == protocol.AgentCodex {
+				req.Agent, req.Model, req.Effort = agent, "gpt-6.1-sol", "medium"
+				req.Limits = &apiv1.Limits{Timeout: "1m"}
+			}
+			raw, _, err := f.srv.Projects.snapshot(ctx, f.srv.Live, req.Project, req.Repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess.Spec.Repo = req.Repo
+			sess.Annotations = map[string]string{
+				v1alpha1.AnnotationProjectSnapshot: string(raw),
+				TaskBudgetUIDAnnotation:            "fixture-budget",
+			}
+			if err := f.c.Update(ctx, sess); err != nil {
+				t.Fatal(err)
+			}
+
+			q := url.Values{"agent": {req.Agent}, "mode": {req.Mode}, "model": {req.Model},
+				"effort": {req.Effort}, "project": {req.Project}, "repo": {req.Repo}, "profile": {req.Profile}}
+			w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), token, nil)
+			result := decode[apiv1.LaunchPreflight](t, w)
+			if w.Code != http.StatusOK || result.Model.State != apiv1.PreflightReady || result.Project.State != apiv1.PreflightReady ||
+				result.Profile.State != apiv1.PreflightNotReady || !strings.Contains(result.Profile.Reason, "budget-bound session") {
+				t.Fatalf("budget-bound preflight = %d %+v", w.Code, result)
+			}
+
+			w = f.do(http.MethodPost, apiv1.SessionsPath, token, req)
+			refusal := wantError(t, w, http.StatusForbidden, apiv1.CodeForbidden)
+			if !strings.Contains(refusal.Message, "first task-budget pilot dispatches direct host children only") || f.sessionCount() != 1 {
+				t.Fatalf("create did not refuse at the task-budget gate: %+v", refusal)
+			}
+		})
+	}
+}
+
 func TestLaunchPreflightCursorGates(t *testing.T) {
 	f := cursorEnabledFixture(t)
 	q := url.Values{"agent": {"cursor"}, "model": {"grok-code-fast-1"}, "mode": {"task"},
