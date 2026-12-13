@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -184,6 +185,11 @@ func TestEnvtestCodexStopResumeReportsCompletedOperation(t *testing.T) {
 	if err := l.k8s.Create(ctx, s); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := client.IgnoreNotFound(l.k8s.Delete(context.WithoutCancel(ctx), s, client.Preconditions{UID: &s.UID})); err != nil {
+			t.Errorf("clean up Codex stop Session: %v", err)
+		}
+	})
 	now := metav1.NewTime(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
 	image := "example.com/dev/agent@sha256:" + strings.Repeat("a", 64)
 	capability := &v1alpha1.CodexRemoteStopCapability{
