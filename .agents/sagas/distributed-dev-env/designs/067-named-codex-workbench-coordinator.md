@@ -271,6 +271,11 @@ spec:
   operatingMode: Running
 ```
 
+Ordinary host config retains its `gpt-6-astra` model and `max` effort defaults.
+The planned coordinator Session above retains its declared `gpt-6.1-sol` model
+and `medium` effort. The fresh thread selects its pair explicitly in the launch
+request.
+
 Use a separate Kustomization with the same prerequisites, orphaning behavior and
 nonblocking health policy. Give it a runbook that removes the app from git before
 reap. Do not copy API bookkeeping, project snapshots, refresh credentials,
@@ -281,6 +286,9 @@ Before its manifest is applied, the accountable installer must record:
 - Tom's confirmation of the exact name, account, mounts, always-allow threads,
   persistence, wake plan, costs and stop procedure in sections 5, 10 and 13.
 - Accepted ADR-030 and reviewed build; required CI on every implementation head.
+- For the Astra launch, verify that `agent-run`, the operator and the host's
+  agentd all carry ADR-034's pair checks and that the packaged Codex client
+  supports the requested pair.
 - All operator replicas on the guarded build and the same setting. The agent
   image must contain the reviewed thread and safe-stop support. Watch-dependent
   lanes also require proved wake support from slice (c2). No automatic restart of
@@ -388,11 +396,9 @@ The initial handoff says it owns no lane until OP812 releases one and asks for
 a worktree before repository edits. Never let a missing reserved host fall back
 to selection, creation, a different model or a pool host.
 
-Thread start takes its model and effort from the request. The host keeps its own
-`spec.model` and effort. The CLI, API and agentd coordinator entry share the
-proposed pair table. The wrapper passes the requested effort to the native client
-as `model_reasoning_effort`. A provider receipt is needed to identify the served
-model.
+The CLI, API and agentd coordinator entry share the proposed pair table. The
+wrapper passes the requested effort to the native client as
+`model_reasoning_effort`. A provider receipt is needed to identify the served model.
 ([protocol/session.go][codex-models], [thread_launch_codex.go][thread-validation],
 [codex-clean-session.py][wrapper-model])
 
@@ -1113,6 +1119,8 @@ that the questions reached Tom.
   a provider dependency and extra review? Without it, watch-dependent lanes stay
   with the outgoing coordinator. This is outside the dev-env build and is not
   authorized by accepting this document.
+- **Q-067-05:** Which Astra efforts should the named coordinator route admit?
+  [ADR-034 records the coordinator's proposal and open choices](../adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md#q-067-05).
 
 Before Q-067-01 is delivered, the packet must state the exact operator/agent
 pins, size L resource limits and HOME/retention policy, target name/account/mount

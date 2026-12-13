@@ -912,8 +912,10 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback. After exact-ID
                   binding, native title metadata is set and read back. A lost ACK
-                  stays unconfirmed; never relaunch it. The review by another model
-                  family is done, recorded on story 858 and in DESIGN-067 section 14.
+                  stays unconfirmed. Never relaunch it. The earlier cross-family
+                  review (story 858, DESIGN-067 section 14) covered the fixed
+                  gpt-6.1-sol/medium pair. ADR-034's pair policy is proposed and
+                  awaiting review.
                   Nothing is installed or accepted; the setting is empty and no named
                   coordinator host exists.
 
