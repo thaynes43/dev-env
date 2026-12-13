@@ -30,23 +30,36 @@ type codexStopTestClient struct {
 	*recordingClient
 	createPod    func(*corev1.Pod)
 	deletePod    func(*corev1.Pod, *client.DeleteOptions)
+	podCreateErr error
+	podDeleteErr error
 	updateStatus func(*v1alpha1.AgentSession, func() error) error
 	getSession   func(*v1alpha1.AgentSession)
 	getPod       func(*corev1.Pod)
 }
 
 func (c *codexStopTestClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	if pod, ok := obj.(*corev1.Pod); ok && c.deletePod != nil {
-		options := (&client.DeleteOptions{}).ApplyOptions(opts)
-		c.deletePod(pod, options)
+	if pod, ok := obj.(*corev1.Pod); ok {
+		if c.deletePod != nil {
+			options := (&client.DeleteOptions{}).ApplyOptions(opts)
+			c.deletePod(pod, options)
+		}
+		if c.podDeleteErr != nil {
+			c.note("delete", obj)
+			return c.podDeleteErr
+		}
 	}
 	return c.recordingClient.Delete(ctx, obj, opts...)
 }
 
 func (c *codexStopTestClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	c.note("create", obj)
-	if pod, ok := obj.(*corev1.Pod); ok && c.createPod != nil {
-		c.createPod(pod)
+	if pod, ok := obj.(*corev1.Pod); ok {
+		if c.createPod != nil {
+			c.createPod(pod)
+		}
+		if c.podCreateErr != nil {
+			return c.podCreateErr
+		}
 	}
 	return c.Client.Create(ctx, obj, opts...)
 }
@@ -277,6 +290,18 @@ func (f *codexStopFixture) retained() *v1alpha1.AgentSession {
 		}
 	}
 	return s
+}
+
+func expectCodexStopBlocked(t *testing.T, s *v1alpha1.AgentSession, phase v1alpha1.SessionPhase, reason, prefix string) {
+	t.Helper()
+	blocked, ready := condition(&s.Status, ConditionRemovalBlocked), condition(&s.Status, ConditionPodReady)
+	if s.Status.Phase != phase || blocked == nil || blocked.Status != metav1.ConditionTrue ||
+		blocked.Reason != reason || blocked.ObservedGeneration != s.Generation ||
+		ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reason || ready.ObservedGeneration != s.Generation ||
+		!strings.HasPrefix(s.Status.PendingReason, prefix) || blocked.Message != s.Status.PendingReason || ready.Message != s.Status.PendingReason {
+		t.Fatalf("expected phase %s and consistent block %s with prefix %q, got phase %s, reason %q, blocked=%+v, ready=%+v",
+			phase, reason, prefix, s.Status.Phase, s.Status.PendingReason, blocked, ready)
+	}
 }
 
 func (f *codexStopFixture) pending() *v1alpha1.CodexRemoteStopStatus {

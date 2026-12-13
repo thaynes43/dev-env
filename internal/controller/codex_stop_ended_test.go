@@ -28,7 +28,7 @@ func (f *codexStopFixture) refuseStop() *v1alpha1.CodexRemoteStopStatus {
 	return f.pending()
 }
 
-func (f *codexStopFixture) endOriginalPod() {
+func (f *codexStopFixture) endStopPod() {
 	f.t.Helper()
 	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 0, Reason: "Completed", FinishedAt: metav1.NewTime(f.now),
@@ -109,7 +109,7 @@ func TestCodexStopNodeGoneNeverBecomesExitProof(t *testing.T) {
 	if c := condition(&s.Status, ConditionRemovalBlocked); c == nil || c.Reason != codexStopReadUnavailable || len(f.bound) != 1 {
 		t.Fatalf("lost node was used to dispatch another stop: %+v", s.Status)
 	}
-	f.endOriginalPod()
+	f.endStopPod()
 	f.reconcile()
 	f.expectsUnverifiedExit("executor node")
 	s = session(t, f.s.Name)
@@ -122,7 +122,7 @@ func TestCodexStopCapabilityOnlyEndedPodEntersVerifiedRecovery(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.suspend()
 	f.loseCapabilityResponse()
-	f.endOriginalPod()
+	f.endStopPod()
 	f.reconcile()
 	if s := f.retained(); s.Status.CodexRemoteStop != nil || len(f.bound) != 0 {
 		t.Fatalf("qualification-only state invented exit evidence: %+v", s.Status)
@@ -184,7 +184,7 @@ func TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement(t *testing.T) {
 func TestCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	original := f.refuseStop()
-	f.endOriginalPod()
+	f.endStopPod()
 	f.readyNode()
 	f.stopNodeLease(nil)
 	f.reconcile()
@@ -274,7 +274,7 @@ func TestCodexStopEndedOriginalWithoutReadyTerminationEvidenceWaits(t *testing.T
 		t.Run(kind, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.refuseStop()
-			f.endOriginalPod()
+			f.endStopPod()
 			want := "unready"
 			if kind != "unready" {
 				f.readyNode()
@@ -311,7 +311,7 @@ func TestCodexStopEndedOriginalWithoutReadyTerminationEvidenceWaits(t *testing.T
 func TestCodexStopEndedEvidenceRequiresFreshBoundNodeLease(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.refuseStop()
-	f.endOriginalPod()
+	f.endStopPod()
 	f.readyNode()
 	f.reconcile()
 	f.expectsUnverifiedExit("executor node lease")
@@ -347,7 +347,7 @@ func TestCodexStopEndedEvidenceRequiresFreshBoundNodeLease(t *testing.T) {
 func TestCodexStopEndedEphemeralGapRequiresIncidentEvidence(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.refuseStop()
-	f.endOriginalPod()
+	f.endStopPod()
 	f.readyNode()
 	f.stopNodeLease(nil)
 	f.pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
@@ -363,7 +363,7 @@ func TestCodexStopEndedEphemeralGapRequiresIncidentEvidence(t *testing.T) {
 func TestCodexStopEvictedInitRerunRequiresIncidentEvidence(t *testing.T) {
 	f := newCodexStopFixture(t, true, funcPodWithInit)
 	f.refuseStop()
-	f.endOriginalPod()
+	f.endStopPod()
 	f.readyNode()
 	f.stopNodeLease(nil)
 	c := &f.pod.Status.ContainerStatuses[0]

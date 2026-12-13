@@ -8,8 +8,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/exec"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -48,6 +50,162 @@ func (f *codexStopFixture) failedGitReport(request *protocol.CodexStopBinding) (
 	report.OK, report.CleanAndPushed = false, false
 	report.Repos[0].Error = "test Git rescue failed after stop"
 	return report, exec.CodeExitError{Err: errors.New("Git rescue failed"), Code: 1}
+}
+
+func (f *codexStopFixture) enterRecoveryHold() *v1alpha1.AgentSession {
+	f.t.Helper()
+	f.refuseStop()
+	f.endStopPod()
+	f.readyNode()
+	f.stopNodeLease(nil)
+	f.reconcile() // Record the verified source exit.
+	f.reconcile() // Remove the ended source.
+	f.noPod()
+	f.resume()
+	f.reconcile() // Enter RecoveryHold without a pod.
+	s := session(f.t, f.s.Name)
+	op := s.Status.CodexRemoteStop
+	if op == nil || op.Phase != v1alpha1.CodexRemoteStopRecoveryHold || op.Terminated == nil ||
+		op.RecoveryHoldUID != "" || op.RecoveryHoldRescueAttempted == nil || *op.RecoveryHoldRescueAttempted {
+		f.t.Fatalf("expected an empty unadmitted recovery slot: %+v", op)
+	}
+	return s
+}
+
+func (f *codexStopFixture) bindUnadmittedRecoveryHold() *v1alpha1.CodexRemoteStopStatus {
+	f.t.Helper()
+	f.enterRecoveryHold()
+	f.reconcile()
+	f.markStopPodRunning(waitPod(f.t, f.s.Name))
+	f.reconcile()
+	op := session(f.t, f.s.Name).Status.CodexRemoteStop
+	if op.RecoveryHoldUID != string(f.pod.UID) || op.RecoveryHoldNodeName != f.node.Name ||
+		op.RecoveryHoldNodeUID != string(f.node.UID) || op.RecoveryHoldRescueAttempted == nil || *op.RecoveryHoldRescueAttempted {
+		f.t.Fatalf("expected a bound unadmitted recovery hold: %+v", op)
+	}
+	return op
+}
+
+func TestCodexStopJ18AdmittedRecoveryHoldLossRequiresRecovery(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.bindUnadmittedRecoveryHold()
+	f.reply = f.failedGitReport
+	f.reconcile()
+	before := session(t, f.s.Name).Status.CodexRemoteStop
+	if !codexStopHoldAdmitted(before) || before.Receipt != nil || len(f.bound) != 2 {
+		t.Fatalf("expected admission and an unsuccessful rescue: %+v, requests=%v", before, f.bound)
+	}
+	f.finishPodInEnvtest()
+	f.reconcile()
+	s := session(t, f.s.Name)
+	op := s.Status.CodexRemoteStop
+	if op.Phase != v1alpha1.CodexRemoteStopRecoveryRequired || op.OperationID != before.OperationID ||
+		op.RecoveryHoldUID != before.RecoveryHoldUID || op.RecoveryHoldNodeName != before.RecoveryHoldNodeName ||
+		op.RecoveryHoldNodeUID != before.RecoveryHoldNodeUID || !codexStopHoldAdmitted(op) || op.Receipt != nil {
+		t.Fatalf("admitted loss should retain the hold binding and require recovery: %+v", op)
+	}
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopRecoveryRequired, codexStopTargetMissing)
+	f.now = f.now.Add(2 * rescueRetry)
+	f.reconcile()
+	f.noPod()
+	if f.writes("create *v1.Pod ") != 2 || len(f.bound) != 2 || waitClaim(t, f.s.Name).UID != f.home.UID {
+		t.Fatal("admitted hold loss allowed replacement, another rescue, or HOME substitution")
+	}
+}
+
+func TestCodexStopJ20UnadmittedRecoveryHoldLossClearsSlot(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	before := f.bindUnadmittedRecoveryHold()
+	f.finishPodInEnvtest()
+	f.reconcile()
+	f.noPod()
+	s := session(t, f.s.Name)
+	op := s.Status.CodexRemoteStop
+	if op.Phase != v1alpha1.CodexRemoteStopRecoveryHold || op.OperationID != before.OperationID ||
+		op.RecoveryHoldUID != "" || op.RecoveryHoldNodeName != "" || op.RecoveryHoldNodeUID != "" ||
+		op.RecoveryHoldRescueAttempted == nil || *op.RecoveryHoldRescueAttempted ||
+		!apiequality.Semantic.DeepEqual(op.Terminated, before.Terminated) || f.writes("create *v1.Pod ") != 2 {
+		t.Fatalf("unadmitted loss should clear the slot before creating a new hold: %+v", op)
+	}
+	f.reconcile()
+	hold := waitPod(t, f.s.Name)
+	s = session(t, f.s.Name)
+	if hold.UID == f.pod.UID || !isHoldPod(hold) || hold.Annotations[codexStopHoldAnnotation] != before.OperationID ||
+		hold.Annotations[codexStopHomeUIDAnnotation] != before.HomeClaimUID ||
+		!apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, op) || f.writes("create *v1.Pod ") != 3 || len(f.bound) != 1 {
+		t.Fatalf("expected another unadmitted hold for the same operation: op=%+v pod=%s annotations=%v", s.Status.CodexRemoteStop, hold.UID, hold.Annotations)
+	}
+}
+
+func TestCodexStopRecoveryHoldCreationFailuresStayBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, detail string
+		createAttempts       int
+	}{
+		{"build", "Could not build", `profile "removed-profile" is not in the templates`, 0},
+		{"mark", "Could not prepare", "session document exceeds the bounded transport", 0},
+		{"create", "Could not create", "quota refused the hold", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			before := f.enterRecoveryHold()
+			switch tc.name {
+			case "build":
+				f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+					if s, ok := obj.(*v1alpha1.AgentSession); ok {
+						s.Spec.Profile = "removed-profile"
+					}
+				}}
+			case "mark":
+				// The base document fits exactly. Marking adds the protected
+				// recovery field and pushes it over the transport boundary.
+				candidate := before.DeepCopy()
+				candidate.Spec.Base = "x"
+				doc, err := sessionDocument(candidate, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base := strings.Repeat("x", 1+protocol.MaxSessionBytes-len(doc))
+				f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+					if s, ok := obj.(*v1alpha1.AgentSession); ok {
+						s.Spec.Base = base
+					}
+				}}
+			case "create":
+				f.writer.podCreateErr = apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, f.s.Name,
+					errors.New(tc.detail+": "+strings.Repeat("x", maxMessage)))
+			}
+			if result := f.reconcile(); result != codexStopRetry {
+				t.Fatalf("blocked create retry = %+v, want %+v", result, codexStopRetry)
+			}
+			f.noPod()
+			s := session(t, f.s.Name)
+			expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopHoldCreateFailed, tc.prefix)
+			if msg := s.Status.PendingReason; !strings.Contains(msg, tc.detail) ||
+				tc.name == "create" && (len(msg) != maxMessage || !strings.HasSuffix(msg, "...")) {
+				t.Fatalf("unexpected create detail %q", msg)
+			}
+			if codexStopRecordsChanged(before, s) || f.writes("create *v1.Pod ") != 1+tc.createAttempts ||
+				f.writes("delete *v1.Pod ") != 1 || len(f.bound) != 1 || waitClaim(t, f.s.Name).UID != f.home.UID {
+				t.Fatalf("failed hold creation changed the recovery state: %+v, writes=%v", s.Status, f.writer.writesTo())
+			}
+		})
+	}
+}
+
+func TestCodexStopEndedRecoveryHoldReportsBlocked(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.bindUnadmittedRecoveryHold()
+	before := session(t, f.s.Name)
+	f.endStopPod()
+	f.reconcile()
+	s := session(t, f.s.Name)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopHoldEnded, "The recovery hold pod ended")
+	pod := waitPod(t, f.s.Name)
+	if codexStopRecordsChanged(before, s) || pod.UID != f.pod.UID || !pod.DeletionTimestamp.IsZero() ||
+		f.writes("create *v1.Pod ") != 2 || f.writes("delete *v1.Pod ") != 1 || len(f.commands) != 2 {
+		t.Fatalf("an ended hold advanced recovery: status=%+v writes=%v commands=%q", s.Status, f.writer.writesTo(), f.commands)
+	}
 }
 
 func TestCodexStopUntouchedOrdinaryHoldResumeKeepsD55(t *testing.T) {
@@ -194,9 +352,6 @@ func TestCodexStopLegacyOrdinaryHoldsStillArchive(t *testing.T) {
 			} else if annotated {
 				t.Fatalf("unnamed hold unexpectedly carries HOME annotation %q", annotation)
 			}
-			if !slices.EqualFunc(f.commands, want, slices.Equal[[]string, []string]) {
-				t.Fatalf("hold execs = %q, want %q", f.commands, want)
-			}
 			f.legacySuspended(want[len(want)-1], len(want))
 			f.finishPodInEnvtest()
 			f.reconcile()
@@ -206,6 +361,9 @@ func TestCodexStopLegacyOrdinaryHoldsStillArchive(t *testing.T) {
 			s := session(t, f.s.Name)
 			if err := archived(&s.Status); err != nil || s.Status.CodexRemoteStopCapability != nil || s.Status.CodexRemoteStop != nil {
 				t.Fatalf("legacy hold archive changed: %v status=%+v", err, s.Status)
+			}
+			if !slices.EqualFunc(f.commands, want, slices.Equal[[]string, string]) {
+				t.Fatalf("hold execs = %q, want %q", f.commands, want)
 			}
 		})
 	}
@@ -267,5 +425,30 @@ func TestCodexStopCapabilityOnlyPodLossKeepsHomeAndCanResume(t *testing.T) {
 	if op.Phase != v1alpha1.CodexRemoteStopRemovalCommitted || op.PodUID != string(replacement.UID) ||
 		s.Status.CodexRemoteStopCapability.PodUID != string(replacement.UID) || len(f.bound) != 1 {
 		t.Fatalf("the new pod must qualify and stop under its own UID: %+v", s.Status)
+	}
+}
+
+func TestCodexStopUnannotatedSuccessorCannotReady(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	f.loseCapabilityResponse()
+	before := session(t, f.s.Name)
+	f.finishPodInEnvtest()
+	f.resume()
+	f.writer.createPod = func(pod *corev1.Pod) { delete(pod.Annotations, codexStopHomeUIDAnnotation) }
+	f.reconcile()
+	successor := waitPod(t, f.s.Name)
+	if successor.UID == f.pod.UID || !controlledBySession(successor, before) ||
+		!codexStopUsesHome(before, successor, f.home) || !CodexStopPodNamed(before, successor) {
+		t.Fatal("expected an owned named successor mounting the original claim")
+	}
+	f.markStopPodRunning(successor)
+	// Desired Running bypasses requalification, so the successor guard itself
+	// must block a pod that is Ready but lacks the original HOME UID binding.
+	f.reconcile()
+	s := f.retained()
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason, codexStopConflictMessage)
+	if codexStopRecordsChanged(before, s) || len(f.commands) != 1 || f.writes("create *v1.Pod ") != 2 {
+		t.Fatalf("unannotated successor changed the stop binding or ran exec: status=%+v commands=%q", s.Status, f.commands)
 	}
 }

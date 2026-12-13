@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -100,6 +101,50 @@ func TestCodexStopRestartWhilePodTerminatesKeepsHomeAndWaits(t *testing.T) {
 	if f.writes("delete *v1.Pod ") != 1 || f.writes("create *v1.Pod ") != 1 ||
 		got.Status.Phase != v1alpha1.PhasePending || condition(&got.Status, ConditionPodReady).Status != metav1.ConditionFalse {
 		t.Fatalf("termination was mistaken for absence: status=%+v writes=%v", got.Status, f.writer.writesTo())
+	}
+}
+
+func TestCodexStopPodDeleteFailuresStayBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		phase        v1alpha1.SessionPhase
+	}{
+		{"committed", "Could not remove the recorded pod after rescue", v1alpha1.PhasePending},
+		{"ended", "Could not remove the confirmed ended pod", v1alpha1.PhaseSuspended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			if tc.name == "committed" {
+				f.commitStop()
+				f.resume()
+			} else {
+				f.refuseStop()
+				f.endStopPod()
+				f.readyNode()
+				f.stopNodeLease(nil)
+				f.reconcile() // Save the strict evidence before trying Delete.
+			}
+			before := session(t, f.s.Name)
+			const detail = "admission refused pod deletion"
+			f.writer.podDeleteErr = apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, f.s.Name,
+				errors.New(detail+": "+strings.Repeat("x", maxMessage)))
+			for attempt := 1; attempt <= 2; attempt++ {
+				if result := f.reconcile(); result != codexStopRetry {
+					t.Fatalf("blocked delete retry = %+v, want %+v", result, codexStopRetry)
+				}
+				s := session(t, f.s.Name)
+				expectCodexStopBlocked(t, s, tc.phase, codexStopDeleteFailed, tc.prefix)
+				if msg := s.Status.PendingReason; !strings.Contains(msg, detail) || len(msg) != maxMessage || !strings.HasSuffix(msg, "...") {
+					t.Fatalf("unexpected delete detail %q", msg)
+				}
+				pod, home := waitPod(t, f.s.Name), waitClaim(t, f.s.Name)
+				if codexStopRecordsChanged(before, s) || !apiequality.Semantic.DeepEqual(before.Status.Rescue, s.Status.Rescue) ||
+					pod.UID != f.pod.UID || !pod.DeletionTimestamp.IsZero() || home.UID != f.home.UID || !home.DeletionTimestamp.IsZero() ||
+					f.writes("delete *v1.Pod ") != attempt || f.writes("create *v1.Pod ") != 1 || len(f.bound) != 1 {
+					t.Fatalf("failed Delete advanced recovery: status=%+v writes=%v", s.Status, f.writer.writesTo())
+				}
+			}
+		})
 	}
 }
 

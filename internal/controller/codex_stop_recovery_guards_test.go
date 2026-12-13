@@ -134,7 +134,7 @@ func TestCodexStopLegacyFenceRechecksGeneration(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.suspend()
 	stale := session(t, f.s.Name)
-	f.endOriginalPod()
+	f.endStopPod()
 	f.resume()
 	f.writer.getSession = func(cached *v1alpha1.AgentSession) { *cached = *stale.DeepCopy() }
 	result := f.reconcile()
