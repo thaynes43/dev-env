@@ -2540,6 +2540,17 @@ spec:
                     || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
                     || !has(oldSelf.recoveryHoldRescueAttempted) || !oldSelf.recoveryHoldRescueAttempted
                     || (has(self.recoveryHoldRescueAttempted) && self.recoveryHoldRescueAttempted)
+                - message: Codex recovery hold termination evidence must be retained
+                    for this pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldTerminated)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || (has(self.recoveryHoldTerminated) && self.recoveryHoldTerminated
+                    == oldSelf.recoveryHoldTerminated)
+                - message: Codex recovery hold acknowledgement must be retained for
+                    this pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldAck)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || (has(self.recoveryHoldAck) && self.recoveryHoldAck == oldSelf.recoveryHoldAck)
                 - message: original Codex stop termination evidence must be retained
                   rule: self.operationID != oldSelf.operationID || !has(oldSelf.terminated)
                     || (has(self.terminated) && self.terminated == oldSelf.terminated)
@@ -2565,7 +2576,8 @@ spec:
                     !((has(self.terminated) || has(self.recoveryAck)) || has(self.recoveryHoldUID))
                     || (has(self.receipt) && (has(self.recoveryHoldUID) && self.receipt.podUID
                     == self.recoveryHoldUID) && has(self.rescue) && self.rescue.result
-                    in [''Verified'', ''CleanAndPushed''])'
+                    in [''Verified'', ''CleanAndPushed''] && has(self.recoveryHoldRescueAttempted)
+                    && self.recoveryHoldRescueAttempted)'
                 - message: Codex stop RecoveryHold requires source exit evidence and
                     an explicit rescue admission decision
                   rule: self.phase != 'RecoveryHold' || ((has(self.terminated) ||
