@@ -1115,6 +1115,10 @@ the desired mode is already Running prints the waiting message again. The API
 condition carries the operation ID and records `False` after Complete. Attach
 instructions wait for ordinary readiness after a read confirms the same
 operation completed. An older cached read cannot end that wait.
+The Complete marker stays on the Session, so later resumes of that host still
+require PodReady=True before printing attach instructions. If admission blocks
+a pod on one of those resumes, resume waits up to its `--wait` limit and
+prints the readiness refusal without attach instructions.
 ([sessions.go:386–389][show-conditions], [lifecycle.go:89–112][resume-text])
 
 These words belong in the platform's phone-visible session detail and supported
@@ -1632,6 +1636,7 @@ test "$PROOF_GRACE_READY" = true
 # The helper independently rejects an expired grace marker before signalling.
 kubectl --request-timeout=25s -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 -I - --interrupt --operation "$PROOF_OPERATION" < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/interrupted.json"
 agent-run resume "$PROOF_HOST" --wait 1s -o json > "$PROOF_DIR/resume.json"
+kubectl -n "$PROOF_NS" wait agentsession/"$PROOF_HOST" --for=jsonpath='{.status.phase}'=Pending --timeout=30s
 agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/pending.json"
 kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-pending.json"
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-pending.json"

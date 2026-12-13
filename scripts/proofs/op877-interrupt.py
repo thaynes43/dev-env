@@ -214,7 +214,7 @@ class Proof:
                 try:
                     if self.argv(pid) != expected:
                         continue
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     # No identity ever matched this entry.
                     continue
                 start, _, state = self.process(pid)
@@ -286,7 +286,7 @@ def main():
     except Refused as err:
         print(str(err), file=sys.stderr)
         return 2
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
         print("proof could not verify local identity or state", file=sys.stderr)
         return 2
     finally:

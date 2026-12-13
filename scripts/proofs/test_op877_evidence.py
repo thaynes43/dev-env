@@ -102,12 +102,12 @@ if pathlib.Path(sys.argv[0]).name == "agent-run":
     if args in [["help", c] for c in ("show", "suspend", "resume")]:
         print("fixture usage")
     elif args == ["show", name, "--json", "--once"]:
-        emit(phase + ".json")
+        emit(("stopping" if phase == "resume-requested" else phase) + ".json")
     elif args == ["suspend", name, "-o", "json"] and phase == "before":
         state.write_text("stopping")
         emit("suspend.json")
     elif args == ["resume", name, "--wait", "1s", "-o", "json"] and phase == "stopping":
-        state.write_text("pending")
+        state.write_text("resume-requested")
         emit("resume.json")
     else:
         sys.exit("unexpected fake agent-run arguments")
@@ -121,7 +121,7 @@ else:
         kind = args[1]
         if kind not in ("agentsession", "pod", "pvc") or args[2] != ("home-" + name if kind == "pvc" else name):
             sys.exit("unexpected fake object")
-        if phase == "stopping" and kind == "agentsession":
+        if phase in ("stopping", "resume-requested") and kind == "agentsession":
             emit("stopping-session.json")
         else:
             emit({"agentsession": "session", "pod": "pod", "pvc": "home"}[kind] + "-" + phase + ".json")
@@ -135,6 +135,8 @@ else:
         if args[10:] != ["--operation", os.environ["FIXTURE_OPERATION"]] or not sys.stdin.read():
             sys.exit("wrong interruption binding")
         emit("interrupted.json")
+    elif args == ["wait", "agentsession/" + name, "--for=jsonpath={.status.phase}=Pending", "--timeout=30s"] and phase == "resume-requested":
+        state.write_text("pending")
     elif args == ["wait", "agentsession/" + name, "--for=jsonpath={.status.codexRemoteStop.phase}=Complete", "--timeout=10m"]:
         state.write_text("after")
     elif args != ["wait", "agentsession/" + name, "--for=condition=PodReady", "--timeout=5m"]:

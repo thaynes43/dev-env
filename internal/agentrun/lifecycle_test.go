@@ -98,6 +98,31 @@ func TestCodexStopResumeAndShow(t *testing.T) {
 			contains(t, "resume JSON", h.stdout.String(), `"type": "CodexStopWaiting"`, pending)
 		})
 	}
+	t.Run("reaping during stop", func(t *testing.T) {
+		h := newHarness(t)
+		const pending = "Resume is waiting. Work is being saved."
+		waiting := pendingOn(testSession(name, ""), "CodexStopPending", pending)
+		waiting.Conditions = append(waiting.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "True", Message: "fixture-operation",
+		})
+		var gets atomic.Int32
+		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if r.Method == http.MethodPost {
+				writeTestJSON(w, http.StatusAccepted, waiting)
+				return
+			}
+			gets.Add(1)
+			reaping := waiting
+			reaping.Reaping = true
+			writeTestJSON(w, http.StatusOK, reaping)
+		}
+		h.mustRun(ExitOK, "resume", name, "--wait", "30s")
+		out := h.stdout.String()
+		contains(t, "resume", out, pending, "It is being reaped.")
+		if strings.Contains(out, "Attach to it") || gets.Load() != 1 {
+			t.Fatalf("reap should end the wait without attach: polls=%d, output=%q", gets.Load(), out)
+		}
+	})
 }
 
 func TestCodexStopShowJSONWithoutRecordsKeepsMainKeys(t *testing.T) {
@@ -165,5 +190,38 @@ func TestCodexStopResumeIgnoresCacheBeforeOperation(t *testing.T) {
 		if strings.Contains(out, "original-node") || strings.Contains(out, "Attach to it") != (state == "replacement ready" || state == "completed before post") {
 			t.Fatalf("stale observation ended resume wait: %s", out)
 		}
+	}
+}
+
+func TestCodexStopResumeWaitsForReplacementReadiness(t *testing.T) {
+	h := newHarness(t)
+	const operation = "fixture-operation"
+	waiting := pendingOn(testSession(name, ""), "CodexStopPending", "Resume is waiting. Work is being saved.")
+	waiting.Conditions = append(waiting.Conditions, apiv1.Condition{
+		Type: apiv1.ConditionCodexStopWaiting, Status: "True", Message: operation,
+	})
+	unready := pendingOn(waiting, "AdmissionBlocked", "The replacement computer is waiting for admission.")
+	unready.Phase = "Running"
+	unready.Conditions = append(unready.Conditions, apiv1.Condition{
+		Type: apiv1.ConditionCodexStopWaiting, Status: "False", Reason: "Complete", Message: operation,
+	})
+	ready := runningOn(unready, "replacement-node")
+	ready.Conditions = append(ready.Conditions, unready.Conditions[1])
+	var gets atomic.Int32
+	h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		if r.Method == http.MethodPost {
+			writeTestJSON(w, http.StatusAccepted, waiting)
+			return
+		}
+		if gets.Add(1) == 1 {
+			writeTestJSON(w, http.StatusOK, unready)
+			return
+		}
+		writeTestJSON(w, http.StatusOK, ready)
+	}
+	h.mustRun(ExitOK, "resume", name, "--wait", "30s")
+	contains(t, "resume", h.stdout.String(), "Running on replacement-node.", "agent-run attach "+name)
+	if gets.Load() != 2 {
+		t.Fatalf("expected a poll for each PodReady state, got %d", gets.Load())
 	}
 }

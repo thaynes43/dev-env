@@ -484,6 +484,9 @@ processes are gone and arrange rescue on the original HOME. A manual delete
 alone proves neither exit nor rescue. Thawing or clearing the fence in place is
 unsupported. Named-host recovery remains inactive by default. OP877 tracks
 the separate installation and disposable-host proof.
+A verified rescue hold uses its current process, not the old boot record;
+a never-written hold keeps HOME empty. Host selection and permissions are
+unchanged.
 
 Suspend retains the original private `CODEX_HOME`, including native history,
 enrollment and database journals, on the retained HOME. Git rescue does not copy

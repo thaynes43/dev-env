@@ -894,7 +894,7 @@ func TestCodexStopRecoveryHoldBackoffAcrossFailureReasons(t *testing.T) {
 		if result.RequeueAfter != want || !apiequality.Semantic.DeepEqual(before, got.Status.CodexRemoteStop) {
 			t.Fatalf("failure %d: wait %s want %s; operation %+v", i, result.RequeueAfter, want, got.Status.CodexRemoteStop)
 		}
-		if i == 0 {
+		if i >= 2 {
 			f.suspend()
 			expect := run()
 			st := session(t, f.s.Name)
@@ -916,5 +916,27 @@ func TestCodexStopRecoveryHoldBackoffAcrossFailureReasons(t *testing.T) {
 	view := codexStopView{s: got, pod: f.pod}
 	if !codexStopHoldAdmitted(got.Status.CodexRemoteStop) || r.codexStopBackoff.remaining(view.backoffKey(), f.now.Add(-time.Second)) > 0 {
 		t.Fatal("confirmed writer admission did not clear the old hold backoff")
+	}
+}
+
+func TestCodexStopBackoffPrunesAbandonedHold(t *testing.T) {
+	var backoffs codexStopBackoffs
+	now := time.Unix(1, 0)
+	abandoned := codexStopBackoffKey{pod: "abandoned-pod", holdOperation: "abandoned-stop"}
+	active := codexStopBackoffKey{pod: "active-pod", holdOperation: "active-stop"}
+	backoffs.fail(abandoned, codexStopHoldProbeFailed, now, codexStopBackoffInitial)
+
+	now = now.Add(codexStopBackoffMax + codexStopBackoffInitial)
+	backoffs.fail(active, codexStopHoldProbeFailed, now, codexStopBackoffInitial)
+	if _, ok := backoffs.byKey[abandoned]; !ok {
+		t.Fatal("hold backoff was pruned at the expiry boundary")
+	}
+	now = now.Add(time.Second)
+	backoffs.fail(codexStopBackoffKey{pod: "next-pod", generation: 1}, codexStopImageUnresolved, now, codexStopBackoffInitial)
+	if _, ok := backoffs.byKey[abandoned]; ok {
+		t.Fatal("overdue hold backoff was retained")
+	}
+	if got := backoffs.remaining(active, now); got != codexStopBackoffInitial-time.Second {
+		t.Fatalf("active hold backoff changed: %s", got)
 	}
 }

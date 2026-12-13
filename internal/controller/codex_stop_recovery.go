@@ -74,8 +74,10 @@ func (a *codexStopBackoffs) remaining(key codexStopBackoffKey, now time.Time) ti
 func (a *codexStopBackoffs) fail(key codexStopBackoffKey, reason string, now time.Time, initial time.Duration) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// Reclaim abandoned keys after a full retry window has passed. Hold keys
+	// can outlive their pods, so the same expiry applies to them.
 	for old, retry := range a.byKey {
-		if old.holdOperation == "" && now.Sub(retry.deadline) > codexStopBackoffMax {
+		if now.Sub(retry.deadline) > codexStopBackoffMax {
 			delete(a.byKey, old)
 		}
 	}

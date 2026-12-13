@@ -1852,6 +1852,9 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	meta.SetStatusCondition(&st.Conditions, ready)
 
 	setRescueCondition(s, st, rescueReason(st))
+	// This is the legacy removal path. reconcileCodexStop handles every
+	// pending stop before it reaches this path. If observe receives both
+	// diagnostics, ProjectCodexStopStatus below owns the stop block.
 	if obs.removalBlocked != nil {
 		reason, what := "SuspendNeedsRescue", "suspend waits"
 		switch {
