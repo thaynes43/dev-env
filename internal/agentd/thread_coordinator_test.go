@@ -28,51 +28,53 @@ func coordinatorEntryFixture() (Settings, protocol.Session, CodexThreadRequest) 
 	return s, sess, req
 }
 func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
-	for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "model", "gpt-6.2-sol", "gpt-6.2-astra", "effort", "coordinator-on-pool"} {
-		t.Run(guard, func(t *testing.T) {
-			s, sess, req := coordinatorEntryFixture()
-			if !codexCoordinatorEntry(s, sess, req) {
-				t.Fatal("valid metadata refused")
-			}
-			switch guard {
-			case "ordinary-intent":
-				req.Coordinator = false
-			case "missing-metadata":
-				s.CodexCoordinatorHost = ""
-				s.CodexCoordinatorUID = ""
-			case "metadata-host":
-				s.CodexCoordinatorHost = "other"
-			case "metadata-uid":
-				s.CodexCoordinatorUID = "other"
-			case "session-name":
-				sess.Name = "other"
-			case "session-uid":
-				sess.SessionUID = "other"
-			case "pod-account":
-				s.WorkbenchPod = false
-			case "target-host":
-				req.Host = "other"
-			case "target-session-uid":
-				req.ExpectedSessionUID = "other"
-			case "target-pod-uid":
-				req.ExpectedPodUID = "other"
-			case "missing-session-fence":
-				req.ExpectedSessionUID = ""
-			case "missing-pod-fence":
-				req.ExpectedPodUID = ""
-			case "model":
-				req.Model = "gpt-6-astra"
-			case "gpt-6.2-sol", "gpt-6.2-astra":
-				req.Model = guard
-			case "effort":
-				req.Effort = "high"
-			case "coordinator-on-pool":
-				s.WorkbenchPod = false
-				s.CodexCoordinatorHost = ""
-				s.CodexCoordinatorUID = ""
-			}
-			if codexCoordinatorEntry(s, sess, req) {
-				t.Fatal("removed deciding guard admitted", guard)
+	for _, pair := range []struct{ model, effort string }{
+		{"gpt-6.1-sol", "medium"},
+		{"gpt-6.3-astra", "high"},
+	} {
+		t.Run(pair.model+"/"+pair.effort, func(t *testing.T) {
+			for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "coordinator-on-pool"} {
+				t.Run(guard, func(t *testing.T) {
+					s, sess, req := coordinatorEntryFixture()
+					req.Model, req.Effort = pair.model, pair.effort
+					if !codexCoordinatorEntry(s, sess, req) {
+						t.Fatal("valid metadata refused")
+					}
+					switch guard {
+					case "ordinary-intent":
+						req.Coordinator = false
+					case "missing-metadata":
+						s.CodexCoordinatorHost = ""
+						s.CodexCoordinatorUID = ""
+					case "metadata-host":
+						s.CodexCoordinatorHost = "other"
+					case "metadata-uid":
+						s.CodexCoordinatorUID = "other"
+					case "session-name":
+						sess.Name = "other"
+					case "session-uid":
+						sess.SessionUID = "other"
+					case "pod-account":
+						s.WorkbenchPod = false
+					case "target-host":
+						req.Host = "other"
+					case "target-session-uid":
+						req.ExpectedSessionUID = "other"
+					case "target-pod-uid":
+						req.ExpectedPodUID = "other"
+					case "missing-session-fence":
+						req.ExpectedSessionUID = ""
+					case "missing-pod-fence":
+						req.ExpectedPodUID = ""
+					case "coordinator-on-pool":
+						s.WorkbenchPod = false
+						s.CodexCoordinatorHost = ""
+						s.CodexCoordinatorUID = ""
+					}
+					if codexCoordinatorEntry(s, sess, req) {
+						t.Fatal("removed deciding guard admitted", guard)
+					}
+				})
 			}
 		})
 	}
@@ -85,6 +87,42 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 	req.ExpectedSessionUID = "stale"
 	if codexCoordinatorEntry(s, sess, req) {
 		t.Fatal("partial ordinary UID fence ignored")
+	}
+}
+
+func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.3-astra", "high", true},
+		{"gpt-6.3-astra", "low", false},
+		{"gpt-6.3-astra", "medium", false},
+		{"gpt-6.3-astra", "xhigh", false},
+		{"gpt-6.3-astra", "max", false},
+		{"gpt-6.3-astra", "", false},
+		{"gpt-6.3-astra", "ultra", false},
+		{"gpt-6.3-astra", "persistent", false},
+		{"gpt-6.3-astra", "HIGH", false},
+		{"gpt-6.3-astra", "unknown", false},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6.2-sol", "medium", false},
+		{"gpt-6.2-sol", "high", false},
+		{"gpt-6.2-astra", "medium", false},
+		{"gpt-6-astra", "medium", false},
+		{"gpt-6-astra", "high", false},
+		{"astra", "high", false},
+		{"gpt-6.3", "high", false},
+		{"", "high", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			s, sess, req := coordinatorEntryFixture()
+			req.Model, req.Effort = tc.model, tc.effort
+			if got := codexCoordinatorEntry(s, sess, req); got != tc.allowed {
+				t.Fatalf("coordinator admission = %v, want %v", got, tc.allowed)
+			}
+		})
 	}
 }
 
