@@ -34,8 +34,12 @@ def unique_object(pairs):
     return result
 
 
+def reject_constant(_token):
+    raise Refused("non-JSON numeric constant")
+
+
 def decode(raw):
-    return json.loads(raw, object_pairs_hook=unique_object)
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
 
 
 def identity(value):

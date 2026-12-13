@@ -1611,7 +1611,7 @@ agent-run suspend "$PROOF_HOST" -o json > "$PROOF_DIR/suspend.json"
 PROOF_OPERATION=''
 for PROOF_RECORD_TRY in $(seq 1 25); do
   kubectl --request-timeout=2s -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/stopping-session.json"
-  PROOF_OPERATION=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])).get("status",{}).get("codexRemoteStop",{}); print(r.get("operationID","") if r.get("phase")=="StopPending" else "")' "$PROOF_DIR/stopping-session.json")
+  PROOF_OPERATION=$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])).get("status",{}).get("codexRemoteStop",{}); print(r.get("operationID","") if r.get("phase")=="StopPending" else "")' "$PROOF_DIR/stopping-session.json")
   test -z "$PROOF_OPERATION" || break
   sleep 1
 done

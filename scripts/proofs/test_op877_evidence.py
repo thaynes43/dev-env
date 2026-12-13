@@ -206,6 +206,8 @@ class EvidenceTests(unittest.TestCase):
         path = self.evidence / "agent-version.json"
         path.write_text('{"binary":"agentd","version":"2.115.0","codexStopRecovery":1,"codexStopRecovery":1}')
         self.check("before", status=2)
+        path.write_text('{"binary":"agentd","version":"2.115.0","codexStopRecovery":1,"extra":NaN}')
+        self.check("before", status=2)
         self.write("agent-version.json", self.docs["agent-version.json"])
         path.chmod(0o644)
         self.check("before", status=2)
