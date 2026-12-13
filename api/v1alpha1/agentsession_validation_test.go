@@ -3865,8 +3865,14 @@ func TestCodexStopOperationSchema(t *testing.T) {
 			o.RecoveryHoldAck.OperationID = nextCodexStopID
 		}},
 		{"hold rescue failed", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
-			o.RecoveryHoldUID = "hold"
+			o.RecoveryHoldUID, o.RecoveryHoldNodeName, o.RecoveryHoldNodeUID = "hold", "hold.node", "hold-node"
+			o.RecoveryHoldRescueAttempted = new(true)
 			commitCodexStop(o, o.RecoveryHoldUID, v1alpha1.RescueFailed)
+		}},
+		{"hold rescue unadmitted", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
+			o.RecoveryHoldUID, o.RecoveryHoldNodeName, o.RecoveryHoldNodeUID = "hold", "hold.node", "hold-node"
+			o.RecoveryHoldRescueAttempted = new(false)
+			commitCodexStop(o, o.RecoveryHoldUID, v1alpha1.RescueVerified)
 		}},
 		{"recovery committed with source receipt", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
 			o.Terminated = terminateCodexStop(o, o.PodUID, o.NodeUID)
@@ -3966,10 +3972,13 @@ func TestCodexStopRecoveryHoldTransitions(t *testing.T) {
 	})
 	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
 	stop.RecoveryHoldAck = acknowledgeCodexStop(stop, stop.RecoveryHoldUID, stop.RecoveryHoldNodeUID)
+	stop.RecoveryHoldTerminated = terminateCodexStop(stop, stop.RecoveryHoldUID, stop.RecoveryHoldNodeUID)
 	writeCodexStopStatus(t, s)
+	refuse("hold acknowledgement must be retained for this pod", func(o *v1alpha1.CodexRemoteStopStatus) { o.RecoveryHoldAck = nil })
+	refuse("hold termination evidence must be retained for this pod", func(o *v1alpha1.CodexRemoteStopStatus) { o.RecoveryHoldTerminated = nil })
 	stop.Phase = v1alpha1.CodexRemoteStopRecoveryHold
 	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "replacement-hold", "", ""
-	stop.RecoveryHoldAck = nil
+	stop.RecoveryHoldAck, stop.RecoveryHoldTerminated = nil, nil
 	stop.RecoveryHoldRescueAttempted = new(false)
 	writeCodexStopStatus(t, s)
 	stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "hold.node", "replacement-node"
