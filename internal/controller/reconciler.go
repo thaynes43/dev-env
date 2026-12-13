@@ -85,6 +85,7 @@ const (
 	// ConditionRemovalBlocked is True while the session asks for its pod or
 	// volume to go (suspend, or delete, which is a reap) and 5.1's guard keeps
 	// them: no rescue yet, or none that makes the volume safe (D-45, D-51).
+	// Codex stop also uses it when a fresh read or a record write cannot be confirmed.
 	ConditionRemovalBlocked = "RemovalBlocked"
 	// ConditionRescueFailed is D-10's rescueFailed mark: True when the newest
 	// rescue ran and could not make the work safe, which blocks archive and
@@ -127,6 +128,7 @@ type Reconciler struct {
 	CodexWorkbenchHosts codexworkbench.Policy
 	// CodexRemoteStopHosts affects construction only; existing pods are untouched.
 	CodexRemoteStopHosts codexworkbench.RemoteStopHosts
+	codexStopBackoff     codexStopBackoffs
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
 	// Client reads from the manager's cache and writes to the API server.
@@ -586,6 +588,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if result, handled, err := r.reconcileCodexStop(ctx, &s, pod.obj); handled {
+		return result, err
+	}
 	t, tErr := r.loadTemplates(ctx)
 	obs := observation{pod: pod, claim: claim, templates: t, templatesErr: tErr, now: time.Now(), homeExpiryOn: r.homeExpiryOn(),
 		taskCleanupOn: r.taskCleanupOn(), taskCleanupGrace: r.taskCleanupGrace()}
@@ -876,6 +881,21 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 			return r.holdWait(s, pod, obs), false, nil
 		}
 		return ctrl.Result{}, false, nil
+	}
+	if CodexStopPodNamed(s, pod) {
+		// A pod event can overtake the Session cache. This path can skip
+		// rescue and its cache check when the original pod has already ended.
+		if r.APIReader == nil {
+			return codexStopReread, true, errCodexStopRead
+		}
+		var fresh v1alpha1.AgentSession
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &fresh); err != nil {
+			return codexStopReread, true, client.IgnoreNotFound(err)
+		}
+		if fresh.UID != s.UID || fresh.Generation != s.Generation ||
+			fresh.Status.CodexRemoteStopCapability != nil || fresh.Status.CodexRemoteStop != nil {
+			return codexStopReread, true, nil
+		}
 	}
 	if err := deletePod(ctx, r.Client, s, pod); err != nil {
 		if apierrors.IsConflict(err) {
@@ -1615,6 +1635,10 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 	// Final construction boundary uses the same policy and resolved account.
 	if err := obs.codexHost.check(s); err != nil {
 		obs.codexHostErr = err
+		return nil
+	}
+	if err := r.bindCodexStopPodHome(ctx, s, pod, obs.claim.obj); err != nil {
+		obs.removalBlocked = err
 		return nil
 	}
 	if err := r.create(ctx, "pod", pod); err != nil {
