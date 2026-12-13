@@ -93,9 +93,17 @@ func wantsPodGone(s *v1alpha1.AgentSession) bool {
 // Private history protection retains the original pod regardless of legacy
 // rescue or process state; neither is private stop or preservation proof.
 // A summoned session is not drained (DESIGN-001 3.7, 5.2).
-func podRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod) error {
+func podRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod, stop ...*codexStopView) error {
 	if privateHistoryProtected(s) {
 		return errPrivateHistoryRetained
+	}
+	if codexStopPending(s) {
+		if len(stop) == 1 && stop[0] != nil && stop[0].s == s && stop[0].pod == pod &&
+			s.Status.CodexRemoteStop.Phase == v1alpha1.CodexRemoteStopRemovalCommitted &&
+			codexStopCompletedRescue(s) && stop[0].matchesSourcePod() {
+			return nil
+		}
+		return errCodexStopActive
 	}
 	if s.Spec.Workspace != nil {
 		rec := s.Status.Rescue
@@ -316,6 +324,9 @@ func holdRetryDue(s *v1alpha1.AgentSession, now time.Time, retry time.Duration) 
 // rescue, of the volume's last pod, is verified or proved there was nothing to
 // save. podExists must come from the API server, not the cache.
 func volumeRemovalAllowed(s *v1alpha1.AgentSession, podExists, archiveDue bool) error {
+	if codexStopPending(s) {
+		return errCodexStopActive
+	}
 	if _, exists := s.Annotations[homeguard.Annotation]; exists {
 		return homeguard.ErrUnsafe
 	}
@@ -353,8 +364,8 @@ var errArchiveNotRecorded = errors.New("the archive is not recorded in the sessi
 
 // deletePod deletes the session's pod if the guard allows it. With deleteVolume
 // it is the only delete in the package.
-func deletePod(ctx context.Context, c client.Client, s *v1alpha1.AgentSession, pod *corev1.Pod, reclaim ...terminalTaskPodRemovalProof) error {
-	if err := podRemovalAllowed(s, pod); err != nil {
+func deletePod(ctx context.Context, c client.Client, s *v1alpha1.AgentSession, pod *corev1.Pod, stop *codexStopView, reclaim ...terminalTaskPodRemovalProof) error {
+	if err := podRemovalAllowed(s, pod, stop); err != nil {
 		if len(reclaim) != 1 || !terminalTaskPodRemovalAllowed(s, pod, reclaim[0]) {
 			return err
 		}

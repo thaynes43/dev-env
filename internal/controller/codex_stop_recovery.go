@@ -20,7 +20,6 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
-	"github.com/thaynes43/dev-env/internal/codexworkbench"
 )
 
 type codexStopRescuer interface {
@@ -186,17 +185,17 @@ func (r *Reconciler) codexStopNodeUID(ctx context.Context, name string, recorded
 	return string(node.UID)
 }
 
-// reconcileCodexStop owns the original executor's operation ahead of the
-// legacy lifecycle. Slice B2 consumes RemovalCommitted and handles loss and
-// holds. Until then this lane retains the target even after a completed rescue.
+// reconcileCodexStop owns the recorded operation ahead of the legacy lifecycle.
 func (r *Reconciler) reconcileCodexStop(ctx context.Context, s *v1alpha1.AgentSession, pod *corev1.Pod) (ctrl.Result, bool, error) {
-	if !codexworkbench.IsHost(s) || s.Spec.Workspace != nil {
+	if !codexStopScope(s) {
 		return ctrl.Result{}, false, nil
 	}
 	capability, operation := s.Status.CodexRemoteStopCapability, s.Status.CodexRemoteStop
-	recorded := capability != nil || operation != nil
 	rescuer, hasRescuer := r.Rescuer.(codexStopRescuer)
-	if !recorded && (!hasRescuer || !CodexStopPodNamed(s, pod) || isHoldPod(pod) ||
+	if operation != nil {
+		return r.reconcileCodexStopOperation(ctx, s, rescuer)
+	}
+	if capability == nil && (!hasRescuer || !CodexStopPodNamed(s, pod) || isHoldPod(pod) ||
 		!pod.DeletionTimestamp.IsZero() || !wantsPodGone(s) || !needsRescue(s, pod, r.clock(), r.holdRetry())) {
 		return ctrl.Result{}, false, nil
 	}
@@ -233,9 +232,6 @@ func (r *Reconciler) advanceCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 	if !v.matchesCapability(capability) ||
 		r.codexStopNodeUID(ctx, capability.NodeName, capability.NodeUID) != capability.NodeUID {
 		return r.blockCodexStop(ctx, v.s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
-	}
-	if op != nil && op.Phase == v1alpha1.CodexRemoteStopRemovalCommitted {
-		return r.blockCodexStop(ctx, v.s, codexStopPendingReason, "The stop and rescue are recorded. Replacement is pending.", ctrl.Result{})
 	}
 	if op != nil && !v.matchesOperation(op, capability) {
 		return r.blockCodexStop(ctx, v.s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
@@ -454,7 +450,7 @@ func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer
 	}
 	r.codexStopBackoff.clear(current.pod.UID)
 	r.event(confirmed.s, eventType(record), "Rescue", reason, record.Message)
-	return ctrl.Result{}, true, nil
+	return codexStopReread, true, nil
 }
 
 func (r *Reconciler) reportCodexStopReadError(ctx context.Context, s *v1alpha1.AgentSession, err error) (ctrl.Result, bool, error) {

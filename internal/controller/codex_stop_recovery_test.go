@@ -29,9 +29,18 @@ var errLostCodexStopAck = errors.New("test lost the status write response")
 type codexStopTestClient struct {
 	*recordingClient
 	createPod    func(*corev1.Pod)
+	deletePod    func(*corev1.Pod, *client.DeleteOptions)
 	updateStatus func(*v1alpha1.AgentSession, func() error) error
 	getSession   func(*v1alpha1.AgentSession)
 	getPod       func(*corev1.Pod)
+}
+
+func (c *codexStopTestClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if pod, ok := obj.(*corev1.Pod); ok && c.deletePod != nil {
+		options := (&client.DeleteOptions{}).ApplyOptions(opts)
+		c.deletePod(pod, options)
+	}
+	return c.recordingClient.Delete(ctx, obj, opts...)
 }
 
 func (c *codexStopTestClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
@@ -460,10 +469,12 @@ func TestCodexStopRestartBeforeRescueAcknowledgementDoesNotDelete(t *testing.T) 
 			f.writer.updateStatus = nil
 			f.now = f.now.Add(rescueRetry)
 			f.reconcile()
-			f.committed(session(t, f.s.Name).Generation)
 			want := 1
 			if name == "write absent" {
 				want = 2
+				f.committed(session(t, f.s.Name).Generation)
+			} else {
+				f.terminating()
 			}
 			if len(f.bound) != want {
 				t.Fatalf("restart bound calls=%d, want %d", len(f.bound), want)
@@ -558,9 +569,9 @@ func TestCodexStopResumeRaceHonorsCommitBoundary(t *testing.T) {
 	f.suspend()
 	f.resume()
 	f.reconcile()
-	s := f.retained()
+	s := f.terminating()
 	blocked := condition(&s.Status, ConditionRemovalBlocked)
-	if done.OperationID != old.OperationID || f.committed(generation).OperationID != done.OperationID ||
+	if done.OperationID != old.OperationID || s.Status.CodexRemoteStop.OperationID != done.OperationID ||
 		s.Generation <= generation || len(f.bound) != 2 || s.Status.Phase != v1alpha1.PhasePending ||
 		blocked == nil || blocked.Reason != codexStopPendingReason || !strings.Contains(blocked.Message, "are recorded") {
 		t.Fatalf("later mode change invalidated the committed decision: operation=%+v commands=%q phase=%s", done, f.commands, s.Status.Phase)

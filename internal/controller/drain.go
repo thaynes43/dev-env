@@ -342,5 +342,5 @@ func drainPod(ctx context.Context, c client.Client, s *v1alpha1.AgentSession, po
 	if err := podRemovalAllowed(s, pod); err != nil {
 		return err
 	}
-	return deletePod(ctx, c, s, pod)
+	return deletePod(ctx, c, s, pod, nil)
 }

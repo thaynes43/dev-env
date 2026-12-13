@@ -24,7 +24,9 @@ var (
 // Record the original claim at pod creation. A claim first read at stop
 // could be a same-name replacement.
 func (r *Reconciler) bindCodexStopPodHome(ctx context.Context, s *v1alpha1.AgentSession, pod *corev1.Pod, claim *corev1.PersistentVolumeClaim) error {
-	if !CodexStopPodNamed(s, pod) {
+	op := s.Status.CodexRemoteStop
+	recorded := codexStopScope(s) && op != nil
+	if !recorded && !CodexStopPodNamed(s, pod) {
 		return nil
 	}
 	if r.APIReader == nil || claim == nil || claim.UID == "" {
@@ -33,6 +35,9 @@ func (r *Reconciler) bindCodexStopPodHome(ctx context.Context, s *v1alpha1.Agent
 	var current corev1.PersistentVolumeClaim
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(claim), &current); err != nil ||
 		current.UID != claim.UID || !codexStopUsesHome(s, pod, &current) {
+		return errCodexStopOriginalHome
+	}
+	if recorded && (codexStopPending(s) || !codexStopHomeMatches(s, &current, op.HomeClaimName, op.HomeClaimUID)) {
 		return errCodexStopOriginalHome
 	}
 	if pod.Annotations == nil {

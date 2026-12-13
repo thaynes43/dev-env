@@ -65,6 +65,9 @@ func (r *Reconciler) originalHome(ctx context.Context, s *v1alpha1.AgentSession)
 	if live.UID != s.UID {
 		return nil, homeguard.ErrUnsafe
 	}
+	if codexStopPending(&live) || codexStopRecordsChanged(s, &live) {
+		return nil, errCodexStopActive
+	}
 	b, err := homeguard.Select(r.OriginalHome, live.Namespace, live.Name, string(live.UID), live.Annotations)
 	if err != nil || b == nil {
 		return b, err
