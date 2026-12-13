@@ -54,6 +54,9 @@ func TestCodexStopConstructionHomeRequiresOwnedCurrentClaimAndFullMount(t *testi
 			pod, claim := f.pod.DeepCopy(), f.home.DeepCopy()
 			delete(pod.Annotations, codexStopHomeUIDAnnotation)
 			r := &Reconciler{APIReader: codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+				if name == "missing UID" {
+					t.Fatal("the binding tried to acquire a HOME UID from storage")
+				}
 				current, ok := obj.(*corev1.PersistentVolumeClaim)
 				if !ok {
 					return
