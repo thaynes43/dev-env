@@ -1,6 +1,7 @@
 # ADR-034 | Model and effort pairs on the named Codex workbench coordinator
 
-- **Status:** Proposed.
+- **Status:** Proposed. [ADR-035](035-selectable-codex-coordinator-effort.md)
+  supersedes the fixed launch pairs.
 - **Date:** 2026-12-13.
 - **Tracking:** [OP1088](https://work.haynesnetwork.com/work_packages/1088).
 - **Design:** [DESIGN-067](../designs/067-named-codex-workbench-coordinator.md).

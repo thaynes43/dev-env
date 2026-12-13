@@ -6,6 +6,8 @@
   #91 and the distributed-dev-env saga. Coordinator: `dev-env-fable-coordinator-1109`.
 - **ADRs:** [ADR-030](../adrs/030-named-codex-workbench-coordinator.md) and
   [ADR-035](../adrs/035-selectable-codex-coordinator-effort.md), both Proposed.
+  [ADR-034](../adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+  records the High-first slice. ADR-035 supersedes its fixed launch pairs.
 - **Scope:** one persistent Codex remote host on the existing workbench account;
   admission, threads, pool exclusion, phone use, questions, wake, custody and ending.
   No new credential, grant, account, RBAC right or depth exemption. No installation
