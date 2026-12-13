@@ -133,9 +133,8 @@ func codexStopHomeMatches(s *v1alpha1.AgentSession, home *corev1.PersistentVolum
 
 func (v *codexStopView) matchesSourcePod() bool {
 	op, c := v.s.Status.CodexRemoteStop, v.s.Status.CodexRemoteStopCapability
-	return codexStopSourceCapabilityMatches(v.s) && v.matchesCapability(c) && codexStopUsesHome(v.s, v.pod, v.home) &&
-		op.PodRole == codexStopPodRole(v.pod) &&
-		CodexStopPodNamed(v.s, v.pod) && codexStopProtectedExec(v.pod)
+	return codexStopSourceCapabilityMatches(v.s) && CodexStopPodNamed(v.s, v.pod) && codexStopProtectedExec(v.pod) &&
+		op.PodRole == codexStopPodRole(v.pod) && codexStopUsesHome(v.s, v.pod, v.home) && v.matchesCapability(c)
 }
 
 func (v *codexStopView) matchesRemovalPod() bool {

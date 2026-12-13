@@ -38,7 +38,7 @@ const (
 	codexStopPendingReason     = "CodexStopPending"
 	codexStopPendingMessage    = "Stop and rescue are pending. A resume waits for this pod to be replaced."
 	codexStopConflictReason    = "CodexStopBindingConflict"
-	codexStopConflictMessage   = "The recorded Codex stop target could not be confirmed. The pod and HOME are retained."
+	codexStopConflictMessage   = "The recorded Codex stop binding could not be confirmed. HOME is retained while recovery waits."
 	codexStopImageUnresolved   = "CodexStopImageDigestUnresolved"
 	codexStopRecordUnpersisted = "CodexStopRecordNotPersisted"
 	codexStopReadUnavailable   = "CodexStopTargetReadUnavailable"
@@ -606,9 +606,14 @@ func (r *Reconciler) blockCodexStop(ctx context.Context, s *v1alpha1.AgentSessio
 
 func observeCodexStopPod(s *v1alpha1.AgentSession, pod *corev1.Pod) {
 	s.Status.PodName, s.Status.NodeName, s.Status.Revision = "", "", ""
-	if pod != nil && controlledBySession(pod, s) {
-		s.Status.PodName, s.Status.NodeName = pod.Name, pod.Spec.NodeName
-		s.Status.Revision = pod.Labels[v1alpha1.LabelRevision]
+	if pod == nil || !controlledBySession(pod, s) {
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionOutdated)
+		return
+	}
+	s.Status.PodName, s.Status.NodeName = pod.Name, pod.Spec.NodeName
+	s.Status.Revision = pod.Labels[v1alpha1.LabelRevision]
+	if isHoldPod(pod) {
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionOutdated)
 	}
 }
 

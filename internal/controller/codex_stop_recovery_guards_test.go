@@ -228,11 +228,14 @@ func TestCodexStopReadFailureRefreshesActiveResumePhase(t *testing.T) {
 
 func TestCodexStopStrayRecordsRespectImmutableScope(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
-	f.refuseStop()
+	f.commitStop()
 	recorded := session(t, f.s.Name)
 	other := newSession(t, nil) // Immutable Claude task.
 	other.Status.CodexRemoteStop, other.Status.CodexRemoteStopCapability =
 		recorded.Status.CodexRemoteStop.DeepCopy(), recorded.Status.CodexRemoteStopCapability.DeepCopy()
+	stray := other.Status.CodexRemoteStop
+	stray.Phase = v1alpha1.CodexRemoteStopPending
+	stray.Receipt, stray.Rescue, stray.RemovalCommittedAt = nil, nil, nil
 	if err := k8s.Status().Update(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
@@ -253,12 +256,16 @@ func TestCodexStopStrayRecordsRespectImmutableScope(t *testing.T) {
 	if err := k8s.Status().Update(t.Context(), recorded); err != nil {
 		t.Fatal(err)
 	}
+	f.finishPodInEnvtest()
 	f.resume()
 	f.reconcile()
-	latched := f.retained()
+	f.noPod()
+	latched := session(t, f.s.Name)
 	if latched.Status.CodexRemoteStop == nil || latched.Status.CodexRemoteStop.OperationID != recorded.Status.CodexRemoteStop.OperationID ||
+		latched.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRemovalCommitted ||
 		latched.Status.CodexRemoteStopCapability == nil || latched.Status.PrivateHistory == nil ||
-		condition(&latched.Status, ConditionRemovalBlocked).Reason != codexStopConflictReason || len(f.bound) != 1 {
+		condition(&latched.Status, ConditionRemovalBlocked).Reason != codexStopConflictReason || len(f.bound) != 1 ||
+		waitClaim(t, f.s.Name).UID != f.home.UID {
 		t.Fatalf("private-history contradiction bypassed the active latch: %+v", latched.Status)
 	}
 }

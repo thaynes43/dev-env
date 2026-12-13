@@ -158,6 +158,7 @@ func TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement(t *testing.T) {
 	op := s.Status.CodexRemoteStop
 	if op.Phase != v1alpha1.CodexRemoteStopRecoveryRequired || op.OperationID != before.OperationID ||
 		op.Terminated != nil || op.Receipt != nil || s.Status.PodName != "" || s.Status.NodeName != "" ||
+		condition(&s.Status, ConditionOutdated) != nil ||
 		condition(&s.Status, ConditionRemovalBlocked).Reason != codexStopRecoveryRequired {
 		t.Fatalf("node/pod loss did not retain the unresolved operation: %+v", s.Status)
 	}

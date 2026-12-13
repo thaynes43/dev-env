@@ -104,7 +104,7 @@ func TestCodexStopRestartWhilePodTerminatesKeepsHomeAndWaits(t *testing.T) {
 }
 
 func TestCodexStopCommittedRemovalRejectsChangedLiveTarget(t *testing.T) {
-	for _, change := range []string{"ownership", "original HOME", "HOME mount", "role", "naming", "image", "node UID"} {
+	for _, change := range []string{"ownership", "original HOME", "HOME mount", "role", "naming", "agent container", "image", "node UID"} {
 		t.Run(change, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			decision := f.commitStop()
@@ -120,6 +120,8 @@ func TestCodexStopCommittedRemovalRejectsChangedLiveTarget(t *testing.T) {
 						o.Labels[v1alpha1.LabelHold] = "true"
 					case "naming":
 						envOf(o.Spec.Containers[0], protocol.CodexRemoteStopEnv).Value = "other-session"
+					case "agent container":
+						o.Spec.Containers[0].Name = "other-container"
 					case "image":
 						o.Status.ContainerStatuses[0].ImageID = "sha256:" + strings.Repeat("e", 64)
 					}
@@ -245,7 +247,14 @@ func TestCodexStopPodGoneWithCompletedRescueCompletes(t *testing.T) {
 	committed := f.commitStop()
 	f.finishPodInEnvtest()
 	f.resume()
+	f.writer.updateStatus = func(next *v1alpha1.AgentSession, write func() error) error {
+		if next.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete || next.Status.Rescue.Superseded {
+			t.Fatalf("ordinary lifecycle ran during the Complete write reconcile: %+v", next.Status)
+		}
+		return write()
+	}
 	f.reconcile()
+	f.writer.updateStatus = nil
 	f.noPod()
 	s := session(t, f.s.Name)
 	got := s.Status.CodexRemoteStop
@@ -259,6 +268,25 @@ func TestCodexStopPodGoneWithCompletedRescueCompletes(t *testing.T) {
 	if pod := waitPod(t, f.s.Name); pod.UID == f.pod.UID || pod.Annotations[codexStopHomeUIDAnnotation] != string(f.home.UID) ||
 		f.writes("create *v1.Pod ") != 2 || f.writes("create *v1.PersistentVolumeClaim ") != 1 {
 		t.Fatalf("resume after Complete did not create exactly one replacement on HOME: %v", f.writer.writesTo())
+	}
+}
+
+func TestCodexStopCompleteRetainsUnexpectedOriginalPod(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.commitStop()
+	// Model an inconsistent persisted Complete with the original UID
+	// still present. Normal Complete only runs after confirming absence.
+	s := session(t, f.s.Name)
+	s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopComplete
+	if err := k8s.Status().Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	f.resume()
+	f.reconcile()
+	s = f.retained()
+	if c := condition(&s.Status, ConditionRemovalBlocked); c == nil || c.Reason != codexStopConflictReason ||
+		s.Status.Rescue.Superseded || len(f.bound) != 1 {
+		t.Fatalf("Complete allowed a committed original to return to service: %+v", s.Status)
 	}
 }
 
@@ -281,7 +309,7 @@ func TestCodexStopCompletionRefusesOtherHome(t *testing.T) {
 }
 
 func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
-	for _, tc := range []string{"uncommitted", "different UID", "different rescue"} {
+	for _, tc := range []string{"uncommitted", "different UID", "different rescue", "different receipt"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			var op *v1alpha1.CodexRemoteStopStatus
@@ -309,6 +337,13 @@ func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
 				if err := k8s.Status().Update(t.Context(), s); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc == "different receipt" {
+				f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+					if s, ok := obj.(*v1alpha1.AgentSession); ok && s.Status.CodexRemoteStop.Receipt != nil {
+						s.Status.CodexRemoteStop.Receipt.OperationID = "a7db657a-1655-474c-807e-f010db9e814e"
+					}
+				}}
 			}
 			f.resume()
 			writes := f.writer.writesTo()
@@ -352,9 +387,14 @@ func TestCodexStopActiveRecoveryFencesEveryOrdinaryBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := observation{pod: owned[*corev1.Pod]{missing: true}, claim: owned[*corev1.PersistentVolumeClaim]{obj: f.home}, templates: tmpl, now: f.now}
+	r.APIReader = codexStopTestReader{Reader: f.reader, fail: func(client.Object) error {
+		t.Fatal("ensure performed I/O before refusing a known active operation")
+		return nil
+	}}
 	if err := r.ensure(t.Context(), s, tmpl, &obs); err != nil || !errors.Is(obs.removalBlocked, errCodexStopActive) {
 		t.Fatalf("direct ensure bypassed active recovery: err=%v blocked=%v", err, obs.removalBlocked)
 	}
+	r.APIReader = f.reader
 	if _, err := r.originalHome(t.Context(), stale); !errors.Is(err, errCodexStopActive) {
 		t.Fatalf("stale construction snapshot bypassed the live recovery record: %v", err)
 	}
