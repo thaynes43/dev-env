@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +21,11 @@ func (r codexStopGitFixtureRunner) Run(ctx context.Context, c Cmd) (Result, erro
 	if c.Name != "/usr/bin/git" || !c.ReplaceEnv {
 		r.t.Fatalf("rescue Git invocation = %q, replacement environment=%t", c.Name, c.ReplaceEnv)
 	}
-	for _, required := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false"} {
+	for _, required := range []string{
+		"core.hooksPath=/dev/null", "core.fsmonitor=false", "core.askPass=",
+		"credential.helper=", "protocol.allow=never", "protocol.https.allow=always",
+		"http.followRedirects=false", "fetch.recurseSubmodules=false",
+	} {
 		if !slices.Contains(c.Args, required) {
 			r.t.Errorf("Git call lacks %s", required)
 		}
@@ -38,8 +43,12 @@ func (r codexStopGitFixtureRunner) Run(ctx context.Context, c Cmd) (Result, erro
 		}
 	}
 	args := c.Args[2:]
-	for len(args) > 2 && args[0] == "-c" {
-		args = args[2:]
+	for len(args) > 1 && strings.HasPrefix(args[0], "-") {
+		if args[0] == "-c" {
+			args = args[2:]
+		} else {
+			args = args[1:]
+		}
 	}
 	verb := args[0]
 	r.verbs[verb]++
@@ -64,7 +73,9 @@ func newCodexStopGitFixture(t *testing.T) (gitFixture, *remoteStopRig, string, s
 }
 
 func TestCodexStopGitPreservesSnapshotAndVerifiedBundle(t *testing.T) {
-	g, r, repo, worktree := newCodexStopGitFixture(t)
+	g, r, repo, _ := newCodexStopGitFixture(t)
+	worktree := filepath.Join(t.TempDir(), "linked")
+	gitRun(t, g.env, repo, "worktree", "add", "-q", "-b", "agent/external", worktree)
 	rescueRig{s: r.s}.sharedVolume(t)
 	writeFile(t, filepath.Join(worktree, "untracked.txt"), "text the writer left\n")
 	gitRun(t, g.env, worktree, "commit", "--allow-empty", "-m", "unpublished")
@@ -106,6 +117,116 @@ func TestCodexStopGitPreservesSnapshotAndVerifiedBundle(t *testing.T) {
 	}
 }
 
+func TestCodexStopGitRefusesLegacyRemoteFilesBeforeFetch(t *testing.T) {
+	const remote = "ssh://git@example.invalid/fixture.git"
+	for _, tc := range []struct{ dir, definition string }{
+		{"remotes", "URL: " + remote + "\n"},
+		{"branches", remote + "\n"},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			g, r, repo, worktree := newCodexStopGitFixture(t)
+			gitRun(t, g.env, repo, "remote", "remove", "origin")
+			writeFile(t, filepath.Join(repo, ".git", tc.dir, "origin"), tc.definition)
+			writeFile(t, filepath.Join(r.s.Home, ".ssh", "config"), "Host example.invalid\n  ProxyCommand /usr/bin/false\n")
+			// Real Git resolves the fixture without launching any transport.
+			resolved, err := (ExecRunner{}).Run(t.Context(), Cmd{
+				Name: codexStopGit, Args: []string{"-C", worktree, "remote", "get-url", "origin"},
+				Env: gitTestEnv(r.s.Home), ReplaceEnv: true,
+			})
+			if string(resolved.Stdout) != remote+"\n" || err != nil {
+				t.Fatalf("Git did not read the legacy definition: %q, %v", resolved.Stdout, err)
+			}
+			runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+			safe := newCodexStopGitRunner(runner, r.s)
+			_, err = r.s.git(t.Context(), safe, worktree, originFetchArgs("--quiet")...)
+			if !errors.Is(err, errCodexStopGitPolicy) || !strings.Contains(err.Error(), "legacy remote directory") || len(runner.verbs) != 0 {
+				t.Fatalf("legacy remote reached Git: %v, commands %v", err, runner.verbs)
+			}
+		})
+	}
+}
+
+func TestCodexStopGitRefusesImplicitFetchURL(t *testing.T) {
+	g, r, repo, _ := newCodexStopGitFixture(t)
+	gitRun(t, g.env, repo, "remote", "remove", "origin")
+	runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+	_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), repo, originFetchArgs("--quiet")...)
+	if !errors.Is(err, errCodexStopGitPolicy) || runner.verbs["fetch"] != 0 {
+		t.Fatalf("unconfigured origin reached fetch: %v, commands %v", err, runner.verbs)
+	}
+}
+
+func TestCodexStopGitRefusesObjectRedirections(t *testing.T) {
+	for _, name := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+		t.Run(name, func(t *testing.T) {
+			_, r, repo, worktree := newCodexStopGitFixture(t)
+			writeFile(t, filepath.Join(repo, ".git", name), "")
+			runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+			_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), worktree, "status", "--porcelain")
+			if !errors.Is(err, errCodexStopGitPolicy) || len(runner.verbs) != 0 {
+				t.Fatalf("object redirection reached Git: %v, commands %v", err, runner.verbs)
+			}
+		})
+	}
+}
+
+func TestCodexStopGitRefusesMetadataOutsideHome(t *testing.T) {
+	for _, outside := range []string{"gitdir", "commondir"} {
+		t.Run(outside, func(t *testing.T) {
+			g, r, repo, worktree := newCodexStopGitFixture(t)
+			gitDir := gitRun(t, g.env, worktree, "rev-parse", "--absolute-git-dir")
+			commonDir := filepath.Join(repo, ".git")
+			if outside == "gitdir" {
+				target := filepath.Join(t.TempDir(), "gitdir")
+				if err := os.Rename(gitDir, target); err != nil {
+					t.Fatal(err)
+				}
+				gitDir = target
+				writeFile(t, filepath.Join(worktree, ".git"), "gitdir: "+gitDir+"\n")
+			} else {
+				clone := filepath.Join(t.TempDir(), "clone")
+				gitRun(t, g.env, worktree, "clone", "-q", g.remote, clone)
+				commonDir = filepath.Join(clone, ".git")
+			}
+			writeFile(t, filepath.Join(gitDir, "commondir"), commonDir+"\n")
+			runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+			_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), worktree, "status", "--porcelain")
+			if !errors.Is(err, errCodexStopGitPolicy) || len(runner.verbs) != 0 {
+				t.Fatalf("outside %s reached Git: %v, commands %v", outside, err, runner.verbs)
+			}
+		})
+	}
+}
+
+func TestCodexStopGitConfinesTemporaryIndex(t *testing.T) {
+	_, r, _, worktree := newCodexStopGitFixture(t)
+	for _, index := range []string{
+		filepath.Join(t.TempDir(), "rescue-index-fixture"),
+		filepath.Join(r.s.StateDir, "unrelated-index"),
+		r.s.StateDir + "/unused/../rescue-index-fixture",
+	} {
+		runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+		_, err := newCodexStopGitRunner(runner, r.s).Run(t.Context(), Cmd{
+			Name: "git", Args: []string{"-C", worktree, "status", "--porcelain"}, Env: []string{"GIT_INDEX_FILE=" + index},
+		})
+		if !errors.Is(err, errCodexStopGitPolicy) || runner.verbs["status"] != 0 {
+			t.Fatalf("unconfined index reached Git: %v, commands %v", err, runner.verbs)
+		}
+	}
+}
+
+func TestCodexStopGitDoesNotDiscoverAnUncheckedAncestor(t *testing.T) {
+	_, r, repo, _ := newCodexStopGitFixture(t)
+	nested := filepath.Join(repo, "nested")
+	// The file passes the config check, but the directory isn't a repository.
+	writeFile(t, filepath.Join(nested, ".git", "config"), "")
+	runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+	_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), nested, "status", "--porcelain")
+	if !errors.Is(err, errCodexStopGitPolicy) || runner.verbs["status"] != 0 {
+		t.Fatalf("unchecked ancestor reached status: %v, commands %v", err, runner.verbs)
+	}
+}
+
 func TestCodexStopGitRefusesUntrustedProducers(t *testing.T) {
 	for _, test := range []struct{ key, value string }{
 		{"core.hooksPath", "fixture-hooks"},
@@ -119,6 +240,8 @@ func TestCodexStopGitRefusesUntrustedProducers(t *testing.T) {
 		{"alias.status", "fixture-alias"},
 		{"core.sshCommand", "fixture-ssh"},
 		{"core.editor", "fixture-editor"},
+		{"core.worktree", "../unrelated"},
+		{"pull.rebase", "true"},
 		{"sequence.editor", "fixture-editor"},
 		{"core.pager", "fixture-pager"},
 		{"pager.status", "fixture-pager"},
@@ -138,6 +261,15 @@ func TestCodexStopGitRefusesUntrustedProducers(t *testing.T) {
 			}
 		})
 	}
+	t.Run("diagnostic shows key without its value", func(t *testing.T) {
+		g, r, repo, worktree := newCodexStopGitFixture(t)
+		gitRun(t, g.env, repo, "config", "core.worktree", "../private-fixture-value")
+		runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+		_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), worktree, "status", "--porcelain")
+		if !errors.Is(err, errCodexStopGitPolicy) || !strings.Contains(err.Error(), "core.worktree") || strings.Contains(err.Error(), "private-fixture-value") {
+			t.Fatalf("unexpected refusal diagnostic: %v", err)
+		}
+	})
 	t.Run("filter attributes", func(t *testing.T) {
 		_, r, _, worktree := newCodexStopGitFixture(t)
 		writeFile(t, filepath.Join(worktree, ".gitattributes"), "*.txt filter=fixture\n")

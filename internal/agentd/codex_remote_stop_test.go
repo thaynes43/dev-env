@@ -76,6 +76,7 @@ func newRemoteStopRig(t *testing.T) *remoteStopRig {
 	r.cmdlines = map[int]string{}
 	r.sess = codexRemoteSess
 	r.sess.SessionUID = "session-c1"
+	r.sess.CodexStopRecovery = true
 	r.s.PodUID = "pod-c1"
 	raw, _ := json.Marshal(r.sess)
 	r.s.Getenv = envOf(map[string]string{protocol.SessionEnv: string(raw), protocol.CodexRemoteStopEnv: r.sess.SessionUID})

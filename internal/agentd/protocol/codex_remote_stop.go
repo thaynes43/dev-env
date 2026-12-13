@@ -33,7 +33,7 @@ func (v CodexStopVersion) valid() bool {
 	return v.Binary == "agentd" && agentVersionToken.MatchString(v.Version) && v.CodexStopRecovery == CodexStopRecoveryProtocol
 }
 
-// EncodeCodexStopVersion writes a bounded answer even for a mis-stamped build.
+// EncodeCodexStopVersion writes a bounded answer and rejects an invalid build stamp.
 func EncodeCodexStopVersion(w io.Writer, version string) error {
 	v := CodexStopVersion{Binary: "agentd", Version: version, CodexStopRecovery: CodexStopRecoveryProtocol}
 	if !v.valid() {

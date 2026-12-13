@@ -2503,6 +2503,11 @@ spec:
                     == oldSelf.sessionUID && self.homeClaimName == oldSelf.homeClaimName
                     && self.homeClaimUID == oldSelf.homeClaimUID && self.podUID !=
                     oldSelf.podUID)
+                - message: a new Codex stop cannot carry previous recovery evidence
+                  rule: self.operationID == oldSelf.operationID || !(has(self.terminated)
+                    || has(self.recoveryAck) || has(self.recoveryHoldUID) || has(self.recoveryHoldNodeName)
+                    || has(self.recoveryHoldNodeUID) || has(self.recoveryHoldRescueAttempted)
+                    || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated))
                 - message: Codex stop lastAttemptAt cannot move backwards
                   rule: self.operationID != oldSelf.operationID || self.lastAttemptAt
                     >= oldSelf.lastAttemptAt
@@ -2515,6 +2520,14 @@ spec:
                     in ['RemovalCommitted', 'Complete'] && self.receipt == oldSelf.receipt
                     && self.rescue == oldSelf.rescue && self.removalCommittedAt ==
                     oldSelf.removalCommittedAt)
+                - message: Codex stop RecoveryRequired may only stay in recovery or
+                    enter RecoveryHold
+                  rule: oldSelf.phase != 'RecoveryRequired' || self.phase in ['RecoveryRequired',
+                    'RecoveryHold']
+                - message: Codex stop RecoveryHold may only stay in recovery or commit
+                    removal
+                  rule: oldSelf.phase != 'RecoveryHold' || self.phase in ['RecoveryHold',
+                    'RecoveryRequired', 'RemovalCommitted']
                 - message: Codex stop Complete requires a prior removal decision
                   rule: self.operationID != oldSelf.operationID || self.phase != 'Complete'
                     || oldSelf.phase in ['RemovalCommitted', 'Complete']
@@ -2695,6 +2708,10 @@ spec:
                 x-kubernetes-validations:
                 - message: Codex stop capability is immutable for this pod
                   rule: self.podUID != oldSelf.podUID || self == oldSelf
+                - message: Codex stop capability replacement must keep the same Session
+                    and HOME
+                  rule: self.sessionUID == oldSelf.sessionUID && self.homeClaimName
+                    == oldSelf.homeClaimName && self.homeClaimUID == oldSelf.homeClaimUID
               conditions:
                 description: Conditions are the standard conditions.
                 items:
@@ -5287,10 +5304,6 @@ spec:
                 && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions)
                 && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur,
                 cur.key == old.key)))'
-            - message: Codex stop evidence cannot be removed
-              rule: '!has(oldSelf.codexRemoteStop) || has(self.codexRemoteStop)'
-            - message: Codex stop capability cannot be removed
-              rule: '!has(oldSelf.codexRemoteStopCapability) || has(self.codexRemoteStopCapability)'
         required:
         - spec
         type: object
@@ -5330,12 +5343,22 @@ spec:
           rule: '!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status)
             && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase
             == ''StopPending'''
+        - message: Codex stop evidence cannot be removed
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent
+            != ''codex'' || oldSelf.spec.mode != ''remote'' || has(oldSelf.spec.workspace)
+            || !has(self.status) || has(self.status.codexRemoteStop)'
+        - message: Codex stop capability cannot be removed
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
+            || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
+            || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStopCapability)'
         - message: Codex stop evidence cannot be erased with status
-          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || (has(self.status)
-            && has(self.status.codexRemoteStop))'
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent
+            != ''codex'' || oldSelf.spec.mode != ''remote'' || has(oldSelf.spec.workspace)
+            || has(self.status)'
         - message: Codex stop capability cannot be erased with status
           rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
-            || (has(self.status) && has(self.status.codexRemoteStopCapability))'
+            || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
+            || has(oldSelf.spec.workspace) || has(self.status)'
     served: true
     storage: true
     subresources:
