@@ -473,19 +473,20 @@ restart. A turn in flight when this stop arrives is cut and lost.
 If a launch holds the gate, identity or namespace ownership is uncertain,
 inspection/signaling fails, or a writer cannot stop within budget, the named
 host's rescue refuses before the snapshot. The operator keeps the pod and HOME
-and reports `RemovalBlocked`. Once frozen and fenced, a refused or interrupted
-stop leaves that named host stuck: resume keeps the same pod, even if status
-reports `Running` and clears `RemovalBlocked`. This M4 state can only occur on a
-named host; story **877** owns its recovery design and must close before a named
-host is one the owner relies on. Supported recovery today is suspend again to
-retry the stop. After rescue allows removal, the next resume builds a fresh pod
-on the same HOME. Nothing automatically removes a pod whose writer cannot be
-killed. Tom, or his explicitly authorized custodian, must resolve the writer/node
-problem and arrange rescue/removal while retaining HOME. A manual pod delete
+and reports `RemovalBlocked`. With DESIGN-068 slice D, a recorded stop keeps
+the host unready even when Kubernetes still reports the old pod Ready.
+`agent-run resume` requests Running and says “Resume is waiting” while the
+operator finishes the stop and saves its work. Repeating resume keeps the same
+operation. `agent-run show` and session detail show what is holding recovery.
+If the operator loses evidence of the old computer's exit, they say “Resume
+needs recovery.” Tom or his authorized custodian must confirm the old
+processes are gone and arrange rescue on the original HOME. A manual delete
 alone proves neither exit nor rescue. Thawing or clearing the fence in place is
-unsupported. A verified rescue hold uses its current process, not the old boot
-record; a never-written hold keeps HOME empty. Host selection and permissions
-are unchanged.
+unsupported. Named-host recovery remains inactive by default. OP877 tracks
+the separate installation and disposable-host proof.
+A verified rescue hold uses its current process, not the old boot record;
+a never-written hold keeps HOME empty. Host selection and permissions are
+unchanged.
 
 Suspend retains the original private `CODEX_HOME`, including native history,
 enrollment and database journals, on the retained HOME. Git rescue does not copy

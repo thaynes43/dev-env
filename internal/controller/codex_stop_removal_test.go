@@ -134,7 +134,7 @@ func TestCodexStopPodDeleteFailuresStayBlocked(t *testing.T) {
 				}
 				s := session(t, f.s.Name)
 				expectCodexStopBlocked(t, s, tc.phase, codexStopDeleteFailed, tc.prefix)
-				if msg := s.Status.PendingReason; !strings.Contains(msg, detail) || len(msg) != maxMessage || !strings.HasSuffix(msg, "...") {
+				if msg := condition(&s.Status, ConditionRemovalBlocked).Message; !strings.Contains(msg, detail) || len(msg) != maxMessage || !strings.HasSuffix(msg, "...") {
 					t.Fatalf("unexpected delete detail %q", msg)
 				}
 				pod, home := waitPod(t, f.s.Name), waitClaim(t, f.s.Name)

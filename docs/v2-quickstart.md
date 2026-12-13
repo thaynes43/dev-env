@@ -351,6 +351,11 @@ pair a phone with it once.
 
 - The pairing lives on the session's volume. Suspend and resume keep it;
   reaping the host loses it.
+- If `agent-run resume` says “Resume is waiting,” the recorded stop is still
+  finishing and saving work. `agent-run show <name>` gives the current reason.
+  “Resume needs recovery” means the operator needs confirmation that the old
+  computer has stopped and its work is saved. This named-host recovery is
+  inactive by default.
 - A host never suspends itself, because its daemon counts as busy. Suspend or
   reap it when you are done.
 - Proven on the phone: pairing, a prompt and answer, suspend and resume without

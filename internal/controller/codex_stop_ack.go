@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
@@ -15,6 +16,8 @@ import (
 const (
 	codexStopAckCondition     = "CodexStopRecoveryAcknowledged"
 	codexStopAckRefused       = "CodexStopAcknowledgementRefused"
+	codexStopAckActorUnset    = "No incident identity is configured to accept the recovery acknowledgement. HOME is retained."
+	codexStopAckHoldPresent   = "The acknowledged recovery hold pod is still present. HOME is retained."
 	codexStopAckActorMismatch = "The recovery acknowledgement actor does not match the configured incident identity. HOME is retained."
 	codexStopAckPodPresent    = "The acknowledged source pod is still present. HOME is retained."
 	codexStopAckNameOccupied  = "The recovery acknowledgement is waiting because the pod name is still occupied. HOME is retained."
@@ -40,12 +43,17 @@ func (r *Reconciler) codexStopAckAuthorized(ack *v1alpha1.CodexRemoteStopAck) bo
 
 func (r *Reconciler) codexStopAckRefusal(v *codexStopView, ack *v1alpha1.CodexRemoteStopAck) string {
 	switch {
+	case r.codexStopAckActor == "":
+		return codexStopAckActorUnset
 	case !r.codexStopAckAuthorized(ack):
 		return codexStopAckActorMismatch
 	case v.pod == nil:
 		return codexStopAckBindingWait
-	case ack.PodUID == v.s.Status.CodexRemoteStop.PodUID && ack.PodUID == string(v.pod.UID):
-		return codexStopAckPodPresent
+	case ack.PodUID == string(v.pod.UID):
+		if ack.PodUID == v.s.Status.CodexRemoteStop.PodUID {
+			return codexStopAckPodPresent
+		}
+		return codexStopAckHoldPresent
 	default:
 		return codexStopAckNameOccupied
 	}
@@ -64,17 +72,23 @@ func (r *Reconciler) enterCodexStopRecoveryHold(ctx context.Context, v *codexSto
 	op.RecoveryHoldAck, op.RecoveryHoldTerminated = nil, nil
 	observeCodexStopPod(next, nil)
 	setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
-	if ack == nil {
-		return r.saveCodexStopLifecycle(ctx, v, next)
+	note := ""
+	if ack != nil {
+		note = truncate(fmt.Sprintf("Writer exit for pod %s in operation %s acknowledged by %s. HOME still needs rescue.", ack.PodUID, ack.OperationID, ack.Actor))
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{
+			Type: codexStopAckCondition, Status: metav1.ConditionTrue, Reason: codexStopAckCondition,
+			Message: note, ObservedGeneration: next.Generation,
+		})
 	}
-	note := truncate(fmt.Sprintf("Writer exit for pod %s in operation %s acknowledged by %s. HOME still needs rescue.", ack.PodUID, ack.OperationID, ack.Actor))
-	meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{
-		Type: codexStopAckCondition, Status: metav1.ConditionTrue, Reason: codexStopAckCondition,
-		Message: note, ObservedGeneration: next.Generation,
-	})
 	live, err := r.writeCodexStopLifecycleAcknowledged(ctx, v, next)
 	if err == nil && live != nil {
-		r.event(live.s, corev1.EventTypeNormal, "RecoverCodexStop", codexStopAckCondition, note)
+		old := v.s.Status.CodexRemoteStop
+		if old.RecoveryHoldUID != "" {
+			r.codexStopBackoff.clear(codexStopBackoffKey{pod: types.UID(old.RecoveryHoldUID), holdOperation: old.OperationID})
+		}
+		if ack != nil {
+			r.event(live.s, corev1.EventTypeNormal, "RecoverCodexStop", codexStopAckCondition, note)
+		}
 	}
 	return r.codexStopLifecycleWriteResult(ctx, v, live, err)
 }

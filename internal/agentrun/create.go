@@ -505,6 +505,7 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 	// The deadline is on env's clock, so tests can run it on a fake one.
 	deadline := a.env.Now().Add(wait)
 	seenUnschedulable := false
+	stopOperation, _ := sess.CodexStop()
 	for {
 		if err := a.env.Sleep(ctx, pollInterval); err != nil {
 			return sess, nil
@@ -515,6 +516,18 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 				return sess, nil
 			}
 			return sess, err
+		}
+		operation, _ := cur.CodexStop()
+		if stopOperation != "" && (cur.UID != sess.UID || operation != stopOperation) {
+			// A cached GET can predate the operation in the resume response.
+			// Only an observation of that operation can finish this wait.
+			if !a.env.Now().Before(deadline) {
+				return sess, nil
+			}
+			continue
+		}
+		if operation != "" {
+			stopOperation = operation
 		}
 		sess = cur
 		if settled(sess, resuming) {
@@ -536,6 +549,12 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 
 // settled is a session whose start is over, one way or the other.
 func settled(s apiv1.Session, resuming bool) bool {
+	if s.CodexStopWaiting() {
+		return s.Reaping
+	}
+	if codexStopReplacementUnready(s) {
+		return false
+	}
 	switch s.Phase {
 	case "Running", "Idle", "Failed", "Archived":
 		return true
@@ -543,6 +562,15 @@ func settled(s apiv1.Session, resuming bool) bool {
 		return !resuming
 	}
 	return s.Reaping
+}
+
+func codexStopReplacementUnready(s apiv1.Session) bool {
+	operation, waiting := s.CodexStop()
+	if operation == "" || waiting || (s.Phase != "Running" && s.Phase != "Idle") {
+		return false
+	}
+	ready := podReady(s)
+	return ready == nil || ready.Status != "True"
 }
 
 func podReady(s apiv1.Session) *apiv1.Condition {

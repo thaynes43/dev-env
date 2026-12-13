@@ -308,8 +308,9 @@ func expectCodexStopBlocked(t *testing.T, s *v1alpha1.AgentSession, phase v1alph
 	blocked, ready := condition(&s.Status, ConditionRemovalBlocked), condition(&s.Status, ConditionPodReady)
 	if s.Status.Phase != phase || blocked == nil || blocked.Status != metav1.ConditionTrue ||
 		blocked.Reason != reason || blocked.ObservedGeneration != s.Generation ||
-		ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reason || ready.ObservedGeneration != s.Generation ||
-		!strings.HasPrefix(s.Status.PendingReason, prefix) || blocked.Message != s.Status.PendingReason || ready.Message != s.Status.PendingReason {
+		ready == nil || ready.Status != metav1.ConditionFalse || ready.ObservedGeneration != s.Generation ||
+		!strings.HasPrefix(blocked.Message, prefix) || !strings.Contains(s.Status.PendingReason, prefix) ||
+		(ready.Reason != "HoldPod" && (ready.Reason != reason || ready.Message != s.Status.PendingReason)) {
 		t.Fatalf("expected phase %s and consistent block %s with prefix %q, got phase %s, reason %q, blocked=%+v, ready=%+v",
 			phase, reason, prefix, s.Status.Phase, s.Status.PendingReason, blocked, ready)
 	}
@@ -584,18 +585,24 @@ func TestCodexStopResumeAfterRefusalQueuesFreshPod(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.suspend()
 	f.reply = func(_ *protocol.CodexStopBinding) (protocol.RescueReport, error) {
-		return protocol.RescueReport{}, errors.New("test writers did not quiesce")
+		return protocol.RescueReport{}, errors.New("codex writers did not quiesce within the stop budget; rescue blocked")
 	}
 	f.reconcile()
 	op := f.pending()
 	f.resume()
 	f.reconcile()
 	s := f.retained()
-	if s.Status.Phase != v1alpha1.PhasePending || !strings.Contains(s.Status.PendingReason, "retry") || f.pending().OperationID != op.OperationID {
+	if s.Status.Phase != v1alpha1.PhasePending || !strings.Contains(s.Status.PendingReason, "A process has not stopped. We will try again. Resuming again will keep waiting.") || f.pending().OperationID != op.OperationID {
 		t.Fatalf("resume lost operation or refusal: phase=%s detail=%q", s.Status.Phase, s.Status.PendingReason)
 	}
 	f.now = f.now.Add(rescueRetry)
-	f.reply = nil
+	f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
+		block := condition(&session(t, f.s.Name).Status, ConditionRemovalBlocked)
+		if block == nil || !strings.Contains(block.Message, "A process has not stopped.") {
+			t.Fatalf("retry lost the last refusal while dispatching: %+v", block)
+		}
+		return f.goodReport(request), nil
+	}
 	f.reconcile()
 	f.committed(session(t, f.s.Name).Generation)
 }

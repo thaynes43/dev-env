@@ -86,7 +86,7 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
 	if !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck) {
-		return r.blockCodexStop(ctx, s, codexStopAckRefused, codexStopAckActorMismatch, codexStopRetry, v.pod)
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, r.codexStopAckRefusal(v, op.RecoveryAck), codexStopRetry, v.pod)
 	}
 	if v.pod == nil {
 		if !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op) {
@@ -114,7 +114,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
 	if wait := r.codexStopBackoff.remaining(v.backoffKey(), r.clock()); wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, true, nil
+		_, _, block := codexStopStatus(s, &s.Status)
+		return r.blockCodexStop(ctx, s, block.Reason, block.Message, ctrl.Result{RequeueAfter: wait}, pod)
 	}
 	if op.RecoveryHoldUID == "" || pod.Spec.NodeName != "" && op.RecoveryHoldNodeUID == "" && codexStopHoldUnadmitted(op) {
 		nodeUID := r.codexStopNodeUID(ctx, pod.Spec.NodeName, "")
@@ -132,7 +133,7 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		}
 		observeCodexStopPod(next, pod)
 		setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
-		return r.saveCodexStopLifecycle(ctx, v, next)
+		return r.saveCodexStopHoldProgress(ctx, v, next)
 	}
 	if podEnded(pod) || op.RecoveryHoldTerminated != nil {
 		return r.reconcileCodexStopEndedHold(ctx, v)
@@ -159,6 +160,16 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
 	return r.attemptCodexStopRecoveryHold(ctx, v, rescuer)
+}
+
+// Binding, confirmed termination and a committed removal decision advance
+// this hold. A reason change alone does not restart its retry schedule.
+func (r *Reconciler) saveCodexStopHoldProgress(ctx context.Context, before *codexStopView, next *v1alpha1.AgentSession) (ctrl.Result, bool, error) {
+	live, err := r.writeCodexStopLifecycleAcknowledged(ctx, before, next)
+	if live != nil && err == nil {
+		r.codexStopBackoff.clear(before.backoffKey())
+	}
+	return r.codexStopLifecycleWriteResult(ctx, before, live, err)
 }
 
 func (r *Reconciler) backOffCodexStopHold(ctx context.Context, v *codexStopView, reason, message string) (ctrl.Result, bool, error) {
@@ -198,7 +209,7 @@ func (r *Reconciler) reconcileCodexStopEndedHold(ctx context.Context, v *codexSt
 		next.Status.CodexRemoteStop.RecoveryHoldTerminated = proof
 		observeCodexStopPod(next, v.pod)
 		setCodexStopBlocked(next, codexStopHoldEnded, "The ended recovery hold is confirmed stopped. HOME still needs rescue.")
-		return r.saveCodexStopLifecycle(ctx, v, next)
+		return r.saveCodexStopHoldProgress(ctx, v, next)
 	}
 	v.ended = proof
 	if err := deletePod(ctx, r.Client, s, v.pod, v); err != nil {
@@ -293,7 +304,7 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 			next.Status.CodexRemoteStop.RecoveryHoldRemovalPending = true
 			observeCodexStopPod(next, current.pod)
 			setCodexStopBlocked(next, codexStopHoldImageRepair, codexStopHoldRepairWait)
-			return r.saveCodexStopLifecycle(ctx, current, next)
+			return r.saveCodexStopHoldProgress(ctx, current, next)
 		}
 		next.Status.CodexRemoteStopCapability = current.capability(probe, op.RecoveryImageDigest, op.RecoveryHoldNodeUID)
 		attempted := true
@@ -306,6 +317,7 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 	if err != nil || confirmed == nil {
 		return r.retryCodexStopAcknowledgement(ctx, v, confirmed, err)
 	}
+	r.codexStopBackoff.clear(v.backoffKey())
 	if !confirmed.matchesAttemptTarget() || podEnded(confirmed.pod) {
 		return codexStopRetry, true, nil
 	}

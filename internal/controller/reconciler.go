@@ -1852,6 +1852,9 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	meta.SetStatusCondition(&st.Conditions, ready)
 
 	setRescueCondition(s, st, rescueReason(st))
+	// This is the legacy removal path. reconcileCodexStop handles every
+	// pending stop before it reaches this path. If observe receives both
+	// diagnostics, ProjectCodexStopStatus below owns the stop block.
 	if obs.removalBlocked != nil {
 		reason, what := "SuspendNeedsRescue", "suspend waits"
 		switch {
@@ -1871,12 +1874,13 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	// lastTransitionTime on every reconcile, so every reconcile wrote the
 	// status and the write's own event queued the next one (haynes-ops#4663).
 	removalSet := setPrivateHistoryConditions(s, obs, st)
-	if !removalSet && obs.removalBlocked == nil {
+	if !removalSet && obs.removalBlocked == nil && !codexStopPending(s) {
 		meta.RemoveStatusCondition(&st.Conditions, ConditionRemovalBlocked)
 	}
 	if privateHistoryProtected(s) {
 		setHomeExpiryCondition(s, obs, st)
 	}
+	ProjectCodexStopStatus(s, st)
 
 	// A hold pod runs no agent, so no drain is due for it (D-55).
 	agentPod := hasPod && !isHoldPod(pod)
@@ -1976,6 +1980,12 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	}
 	pod := obs.pod.obj
 	switch {
+	case codexStopPending(s):
+		phase, pending, block := codexStopStatus(s, &s.Status)
+		if pod != nil && obs.pod.foreign == "" && isHoldPod(pod) {
+			return phase, codexStopHoldDetail(s, pod)
+		}
+		return phase, notReady(block.Reason, pending)
 	case obs.codexHostErr != nil && !wantsPodGone(s):
 		var refusal *codexworkbench.Refusal
 		if errors.As(obs.codexHostErr, &refusal) {
@@ -2060,11 +2070,7 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	case isHoldPod(pod):
 		// The 4.1 edge "Failed → Suspended: rescue what is on the volume": no
 		// agent runs, and the pod holds the volume for its rescue (D-55).
-		state := "it is starting"
-		if pod.Status.Phase == corev1.PodRunning {
-			state = "it runs on " + pod.Spec.NodeName
-		}
-		return v1alpha1.PhaseSuspended, notReady("HoldPod", "the hold pod holds the volume for a rescue and runs no agent (D-55); "+state)
+		return v1alpha1.PhaseSuspended, codexStopHoldDetail(s, pod)
 	case !pod.DeletionTimestamp.IsZero():
 		return v1alpha1.PhasePending, notReady("PodTerminating", "the pod is terminating; a new one starts on the same volume once it is gone")
 	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:

@@ -36,7 +36,7 @@ var (
 
 const (
 	codexStopPendingReason     = "CodexStopPending"
-	codexStopPendingMessage    = "Stop and rescue are pending. A resume waits for this pod to be replaced."
+	codexStopPendingMessage    = "Resume is waiting. This computer started stopping and cannot restart in the same running instance. We are finishing its stop and saving its work. Your saved files and history are kept."
 	codexStopConflictReason    = "CodexStopBindingConflict"
 	codexStopConflictMessage   = "The recorded Codex stop binding could not be confirmed. HOME is retained while recovery waits."
 	codexStopImageUnresolved   = "CodexStopImageDigestUnresolved"
@@ -54,8 +54,9 @@ type codexStopBackoffs struct {
 }
 
 type codexStopBackoffKey struct {
-	pod        types.UID
-	generation int64
+	pod           types.UID
+	generation    int64
+	holdOperation string
 }
 
 type codexStopBackoff struct {
@@ -73,6 +74,8 @@ func (a *codexStopBackoffs) remaining(key codexStopBackoffKey, now time.Time) ti
 func (a *codexStopBackoffs) fail(key codexStopBackoffKey, reason string, now time.Time, initial time.Duration) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// Reclaim abandoned keys after a full retry window has passed. Hold keys
+	// can outlive their pods, so the same expiry applies to them.
 	for old, retry := range a.byKey {
 		if now.Sub(retry.deadline) > codexStopBackoffMax {
 			delete(a.byKey, old)
@@ -80,7 +83,7 @@ func (a *codexStopBackoffs) fail(key codexStopBackoffKey, reason string, now tim
 	}
 	previous := a.byKey[key]
 	delay := initial
-	if previous.reason == reason {
+	if previous.delay > 0 && (previous.reason == reason || key.holdOperation != "") {
 		delay = min(2*previous.delay, codexStopBackoffMax)
 	}
 	if a.byKey == nil {
@@ -104,6 +107,9 @@ type codexStopView struct {
 }
 
 func (v *codexStopView) backoffKey() codexStopBackoffKey {
+	if op := v.s.Status.CodexRemoteStop; op != nil && op.Phase == v1alpha1.CodexRemoteStopRecoveryHold {
+		return codexStopBackoffKey{pod: v.pod.UID, holdOperation: op.OperationID}
+	}
 	return codexStopBackoffKey{pod: v.pod.UID, generation: v.s.Generation}
 }
 
@@ -374,16 +380,15 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 	}
 	op := pendingCodexStopOperation(v.s)
 	now := metav1.NewTime(r.clock().Truncate(time.Second))
+	message := codexStopPendingMessage
 	if op != nil {
+		blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked)
+		if blocked != nil && blocked.Reason == codexStopPendingReason {
+			message = blocked.Message
+		}
 		if wait := op.LastAttemptAt.Add(rescueRetry).Sub(r.clock()); wait > 0 {
-			message := codexStopPendingMessage
-			if blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked); blocked != nil {
-				switch blocked.Reason {
-				case codexStopRecordUnpersisted:
-					return r.blockCodexStop(ctx, v.s, blocked.Reason, blocked.Message, ctrl.Result{RequeueAfter: wait})
-				case codexStopPendingReason:
-					message = blocked.Message
-				}
+			if blocked != nil && blocked.Reason == codexStopRecordUnpersisted {
+				return r.blockCodexStop(ctx, v.s, blocked.Reason, blocked.Message, ctrl.Result{RequeueAfter: wait})
 			}
 			return r.blockCodexStop(ctx, v.s, codexStopPendingReason, message, ctrl.Result{RequeueAfter: wait})
 		}
@@ -397,7 +402,7 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 		next.Status.CodexRemoteStop = newCodexStopOperation(next.Status.CodexRemoteStopCapability, codexStopPodRole(v.pod), now)
 	}
 	next.Status.CodexRemoteStop.LastAttemptAt = now
-	setCodexStopBlocked(next, codexStopPendingReason, codexStopPendingMessage)
+	setCodexStopBlocked(next, codexStopPendingReason, message)
 	confirmed, err := r.writeCodexStopAcknowledged(ctx, v, next)
 	if err != nil || confirmed == nil {
 		return r.retryCodexStopAcknowledgement(ctx, v, confirmed, err)
@@ -513,9 +518,12 @@ func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer
 		return r.blockCodexStop(ctx, current.s, codexStopPendingReason,
 			"The Codex stop receipt does not match the recorded operation. Stop will retry.", codexStopRetry)
 	case stopErr != nil:
-		message := "The Codex stop or rescue did not finish. Stop will retry."
-		if strings.Contains(stopErr.Error(), "codex host lifecycle is busy; stop and launch cannot overlap") {
-			message = "The Codex lifecycle is busy. Stop will retry."
+		message := "The stop or rescue did not finish. We will try again. Resuming again will keep waiting."
+		switch {
+		case strings.Contains(stopErr.Error(), "codex host lifecycle is busy; stop and launch cannot overlap"):
+			message = "The computer is busy. We will try again. Resuming again will keep waiting."
+		case strings.Contains(stopErr.Error(), "codex writers did not quiesce within the stop budget"):
+			message = "A process has not stopped. We will try again. Resuming again will keep waiting."
 		}
 		return r.blockCodexStop(ctx, current.s, codexStopPendingReason, message, codexStopRetry)
 	case len(report.Stamp) == 0 || len(report.Stamp) > 128:
@@ -539,7 +547,7 @@ func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer
 		result, err := r.writeStatus(ctx, next, codexStopRetry)
 		return result, true, err
 	}
-	setCodexStopBlocked(next, codexStopPendingReason, "The stop and rescue are recorded. Replacement is pending.")
+	setCodexStopBlocked(next, codexStopPendingReason, "The stop and rescue are recorded. Waiting for the old computer to be removed.")
 	done := next.Status.CodexRemoteStop
 	done.Receipt = &v1alpha1.CodexRemoteStopReceipt{
 		Version: protocol.CodexStopRecoveryProtocol, OperationID: request.OperationID, SessionUID: request.SessionUID, PodUID: request.PodUID,
@@ -612,6 +620,7 @@ func (r *Reconciler) blockCodexStop(ctx context.Context, s *v1alpha1.AgentSessio
 func observeCodexStopPod(s *v1alpha1.AgentSession, pod *corev1.Pod) {
 	s.Status.PodName, s.Status.NodeName, s.Status.Revision = "", "", ""
 	if pod == nil || !controlledBySession(pod, s) {
+		clearCodexStopHoldDetail(&s.Status)
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionOutdated)
 		return
 	}
@@ -619,23 +628,29 @@ func observeCodexStopPod(s *v1alpha1.AgentSession, pod *corev1.Pod) {
 	s.Status.Revision = pod.Labels[v1alpha1.LabelRevision]
 	if isHoldPod(pod) {
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionOutdated)
+		meta.SetStatusCondition(&s.Status.Conditions, codexStopHoldDetail(s, pod))
+	} else {
+		clearCodexStopHoldDetail(&s.Status)
 	}
 }
 
 func setCodexStopBlocked(s *v1alpha1.AgentSession, reason, message string) {
-	s.Status.Phase = v1alpha1.PhasePending
-	if pendingCodexStopOperation(s) != nil && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended && s.DeletionTimestamp.IsZero() {
-		s.Status.Phase = v1alpha1.PhaseSuspended
+	st := &s.Status
+	meta.SetStatusCondition(&st.Conditions, metav1.Condition{
+		Type: ConditionRemovalBlocked, Status: metav1.ConditionTrue,
+		Reason: reason, Message: truncate(message), ObservedGeneration: s.Generation,
+	})
+	if ProjectCodexStopStatus(s, st) {
+		return
 	}
+	// Qualification and contradictory bindings can also block a stop before
+	// there is a recorded operation.
+	st.Phase, st.PendingReason = v1alpha1.PhasePending, message
 	if s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || !s.DeletionTimestamp.IsZero() {
-		s.Status.SuspendedAt = nil
+		st.SuspendedAt = nil
 	}
-	s.Status.PendingReason = message
-	for _, c := range []metav1.Condition{
-		{Type: ConditionPodReady, Status: metav1.ConditionFalse},
-		{Type: ConditionRemovalBlocked, Status: metav1.ConditionTrue},
-	} {
-		c.Reason, c.Message, c.ObservedGeneration = reason, message, s.Generation
-		meta.SetStatusCondition(&s.Status.Conditions, c)
-	}
+	meta.SetStatusCondition(&st.Conditions, metav1.Condition{
+		Type: ConditionPodReady, Status: metav1.ConditionFalse,
+		Reason: reason, Message: truncate(message), ObservedGeneration: s.Generation,
+	})
 }

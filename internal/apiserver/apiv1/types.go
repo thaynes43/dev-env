@@ -299,7 +299,7 @@ type Session struct {
 	Reaping bool `json:"reaping,omitempty"`
 
 	Phase string `json:"phase,omitempty"`
-	// Pending is the scheduler's reason while the session is Pending.
+	// Pending describes scheduling or the active Codex stop.
 	Pending  string `json:"pending,omitempty"`
 	Node     string `json:"node,omitempty"`
 	Revision string `json:"revision,omitempty"`
@@ -519,6 +519,25 @@ type Usage struct {
 	CostUSD      string `json:"costUSD,omitempty"`
 	InputTokens  int64  `json:"inputTokens,omitempty"`
 	OutputTokens int64  `json:"outputTokens,omitempty"`
+}
+
+// ConditionCodexStopWaiting marks the API view of an active stop. It uses
+// the existing condition shape so strict clients can read the whole Session.
+const ConditionCodexStopWaiting = "CodexStopWaiting"
+
+// CodexStop returns the operation observed in the existing conditions view.
+func (s Session) CodexStop() (operation string, waiting bool) {
+	for _, c := range s.Conditions {
+		if c.Type == ConditionCodexStopWaiting {
+			return c.Message, c.Status == "True"
+		}
+	}
+	return "", false
+}
+
+func (s Session) CodexStopWaiting() bool {
+	_, waiting := s.CodexStop()
+	return waiting
 }
 
 // Condition is one of the session's status conditions.
