@@ -9,7 +9,7 @@ Build, installation and runtime acceptance are separate milestones.
 ## Exact source and catalogue
 
 The annotated `rust-v0.177.3` tag peels to
-`58a34cdec07973026e933ce8ee6d436df11d22b9`. The SHA-256 manifest covers 50 files
+`58a34cdec07973026e933ce8ee6d436df11d22b9`. The SHA-256 manifest covers 51 files
 whose bytes were compared between the tag archive and the immutable commit
 archive. The embedded experimental export archive SHA-256 is
 `e1bcb9e0dcd6034d2f05b342c34033b10728124f2d1b0d9ef029c668fcc148b0`.
@@ -22,20 +22,32 @@ persistent for it. Dev-env keeps the existing generic effort set of empty,
 low, medium, high, xhigh, max and ultra. Empty leaves that explicitly named
 model's native effort default in effect. Platform host config and the
 mounted base config provide explicit model and effort values. Managed and
-clean launches also pass the selected model. An agentd regression composes
-host config from a fixture carrying the new bundled model and verifies the
-result sets `gpt-6-astra` and `max`. The protocol, client and API tests cover
-explicit admission, with refusals for aliases, near-misses, wrong case and
-unsupported efforts. [Pinned catalogue](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json) ·
+clean launches also pass the selected model. An agentd regression starts with
+a retained user `config.toml` naming `gpt-6.3-astra` with `low` effort and
+verifies the composed host config sets `gpt-6-astra` and `max`. The protocol,
+client and API tests cover explicit admission, with refusals for aliases,
+near-misses, wrong case and unsupported efforts.
+[Pinned catalogue](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json) ·
 [Native model selection](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/src/manager.rs#L1218)
 
 ## Access-only authentication and refresh
 
-These claims are source-qualified against the 0.169.1 baseline. The offline
-auth writer test uses a made-up API key through app-server stdio to exercise
-file layout. Live ChatGPT authentication, the authority's response to an empty
-grant and a running daemon's adoption of a keeper generation are open runtime
-checks.
+The source comparison uses 0.169.1 as the baseline. The offline auth writer
+test exercises file layout with a synthetic API key through app-server stdio.
+The agent image job also runs `TestPinnedCodexCatalogueRefreshDoesNotRotateProjectedAuth`
+with the real 0.177.3 binary. It installs a synthetic keeper projection through
+agentd and runs `codex debug models` while the access token is valid but within
+the five-minute refresh window. The loopback token endpoint requires the empty
+proactive refresh grant, checks for credential-bearing headers and responds
+with `invalid_grant`. The test requires the subsequent catalogue fetch to use
+the original access token and checks that the projected `auth.json` is
+byte-identical after exit.
+
+The catalogue test exercises the native fetch and refresh path. The separate
+`auth_requires_resolution()` check that can make an initialized catalogue
+resolve auth is source-qualified. Live ChatGPT authentication, the authority's
+response to an empty grant and a running daemon's adoption of a keeper
+generation are open runtime checks.
 
 | Claim | Source evidence |
 | --- | --- |
@@ -56,10 +68,30 @@ Image smoke repeats the comparison with its installed standalone CLI.
 | --- | --- |
 | Project discovery | `ProjectListResponse` removes the previously required `position`. The decoder selects the exact wire shape by version. 0.160.1 and 0.169.1 still require `position`, and 0.177.3 refuses it. Tests check both retained versions, the new shape, cross-version refusal, and unknown versions. `RemoteControlStatusReadResponse` is byte-identical. Live inventory and pairing are read-only qualifications. |
 | Thread list, turns, items and title | `ThreadListParams` adds `includedThreadIds`. `ThreadListResponse` adds thread and turn fields and updates nested item definitions. `ThreadTurnsListParams` describes optional summary metadata. `ThreadTurnsListResponse` uses `ThreadTurnsListTurn` with optional metadata and retains `id` and `status`. `ThreadItemsListResponse` changes nested moderation and image definitions and keeps the `ThreadItemEntry` wrapper and agent-message text. `ThreadItemsListParams` and both `ThreadSetName` exports are byte-identical. Schema tests and synthetic RPC tests cover the consumed fields. Real-daemon reconnect uses `thread/read` and `thread/resume`. Title write/readback and list/turns/items against an enrolled daemon remain source and synthetic evidence. |
-| One-use start | `ThreadStartParams` adds optional enrollment and search selections and tool output schemas. `TurnStartParams` clarifies optional context and environment behavior. `ThreadStartResponse` and `TurnStartResponse` update nested turn/item definitions. The local observer consumes the same thread, turn, model, directory and environment fields. The platform checks a sole local environment where needed. The real loopback test exercises `thread/start` and `turn/start` on the owned native control path. One-use authorization and unconfirmed-result handling are tested with synthetic RPC. |
+| One-use start | `ThreadStartParams` adds the optional Daybreak propagation and search selections and tool output schemas. `TurnStartParams` clarifies optional context and environment behavior. `ThreadStartResponse` and `TurnStartResponse` update nested turn/item definitions. The local observer consumes the same thread, turn, model, directory and environment fields. The platform checks a sole local environment where needed. The real loopback test exercises `thread/start` and `turn/start` on the owned native control path. One-use authorization and unconfirmed-result handling are tested with synthetic RPC. |
 | Folder trust and wrapper policy | Both `config/value/write` exports are byte-identical. User-layer versions still use `sha256:` plus 64 lowercase hex digits, and the service checks the expected version before applying edits. Synthetic tests exercise conflict refusal and write/readback. Upstream describes a changed default approval reviewer for eligible OpenAI sessions. Dev-env's explicit approval policy and image smoke continue to cover the mounted policy and wrapper flags. [Config fingerprint](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/config/src/fingerprint.rs) · [Version-checked writes](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server/src/config_manager_service.rs#L317) |
 | Retained history and allowance | The portal rollout reader and remote allowance helper accept only 0.160.1, 0.169.1 and 0.177.3. Tests include adjacent version refusals. The consumed `session_meta` identity fields, turn context and cumulative token events still exist. The audited `account/read` flag and quota fields retain their shape, including nullable `ordinaryUsageAllowed`. The allowance RPC uses `refreshToken=false`. Live quota capture and full retained history are separate runtime checks. |
 | Remote control and stop | DisabledEphemeral and the managed Unix listener still support local operation with enrollment suppressed. The explicit remote start/pair contract, account binding and status were read at source. The stop subcommand still returns `stopped` with backend `pid` and no PID or app-server version after a graceful managed stop. `notRunning` supplies no stop proof. The isolated package fixture verifies the real stop acknowledgment and fresh absence. Platform stop also requires its already bound process and explicit lifecycle checks. Live relay, enrollment, TUI pairing and production stop remain open runtime checks. [Remote-control command](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/cli/src/remote_control_cmd.rs#L123) · [Native stop](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server-daemon/src/lib.rs#L700) |
+
+`thread/start.daybreakProgramPropagationEnrolled` controls whether the new
+root thread is eligible to pass its saved, account-bound Daybreak preference
+to native helpers. Omitted, null and true defer to the configured enrollment
+rule. The upstream `daybreak_program_propagation` feature defaults to disabled.
+False opts out unless managed policy requires the feature. Enrollment alone
+grants no access. Dev-env's thread-start requests omit the field.
+[Thread-start field](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L142-L152) ·
+[Feature default](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/features/src/lib.rs#L1795-L1800) ·
+[Upstream enrollment cases](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server/tests/suite/v2/thread_start.rs#L108-L156)
+
+The hostexecutor reconnect test checks that the helper passes
+`CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1` and exercises the
+native Unix listener on a fresh HOME. The pinned transport source defines
+and consumes the variable. A real-binary launch with an account-bound
+retained enrollment still needs a fixture with that enrollment in native
+state. The retained-package test disables the saved setting before daemon
+argument construction.
+[Suppression marker](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server-transport/src/transport/remote_control/mod.rs#L90-L100) ·
+[Native startup mode selection](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/cli/src/main.rs#L1381-L1392)
 
 ## Retained package replacement
 
@@ -147,7 +179,9 @@ fixtures cover the exclusion and unknown names keep refusing export.
   cover exact model and version admission, strict project decoding, config
   defaults and lifecycle refusals. The digest-checked standalone passed local
   reconnect, provider trace, both retained replacements, local stop proof
-  and names-only layout.
+  and names-only layout. The follow-up adds a real-binary loopback catalogue
+  refresh regression for projected access-only auth and individual refusals
+  for the four prior-launch stderr log names.
 - **Built.** Final-head agent image smoke and the separate helper image at
   0.160.1 are tracked by [PR #1298](https://github.com/thaynes43/dev-env/pull/1298).
 - **Installed and accepted.** Pending separately authorized rollout and live

@@ -191,6 +191,25 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 	}
 }
 
+func TestCodexHostPackageRefusesMissingSelectionWithLaunchLog(t *testing.T) {
+	for _, name := range []string{"daemon.stderr.log", "daemon-updater.stderr.log", "app-server.stderr.log", "app-server-updater.stderr.log"} {
+		t.Run(name, func(t *testing.T) {
+			s := Settings{CodexHome: t.TempDir()}
+			writeHostFixture(t, filepath.Join(s.CodexHome, "app-server-daemon", name), "prior launch\n")
+			native := func(context.Context, Settings, string, []string, io.Writer) ([]byte, error) {
+				t.Fatal("missing selection with a prior launch log reached native")
+				return nil, nil
+			}
+			for _, pendingStalePIDCleanup := range []bool{false, true} {
+				err := prepareCodexHostPackage(context.Background(), s, native, nil, pendingStalePIDCleanup)
+				if !errors.Is(err, errCodexHostUnknown) {
+					t.Errorf("pending stale PID cleanup %t: got %v, want refusal", pendingStalePIDCleanup, err)
+				}
+			}
+		})
+	}
+}
+
 func TestCodexRemotePreviousPackage(t *testing.T) {
 	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion, "0.168.0"} {
 		t.Run(version, func(t *testing.T) {
