@@ -26,6 +26,8 @@ type Cmd struct {
 	// UnsetEnv removes these keys from the inherited environment before Env
 	// is applied. Private Git commands use it to prevent storage redirection.
 	UnsetEnv []string
+	// ReplaceEnv sets the complete child environment from Env.
+	ReplaceEnv bool
 	// Stdin is the command's input; nil means /dev/null.
 	Stdin io.Reader
 }
@@ -128,7 +130,10 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
 	base := r.BaseEnv
-	if base == nil {
+	switch {
+	case c.ReplaceEnv:
+		base = nil
+	case base == nil:
 		base = os.Environ()
 	}
 	cmd.Env = make([]string, 0, len(base)+len(c.Env))
