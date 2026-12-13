@@ -1617,6 +1617,10 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.codexHostErr = err
 		return nil
 	}
+	if err := r.bindCodexStopPodHome(ctx, s, pod, obs.claim.obj); err != nil {
+		obs.removalBlocked = err
+		return nil
+	}
 	if err := r.create(ctx, "pod", pod); err != nil {
 		return err
 	}
