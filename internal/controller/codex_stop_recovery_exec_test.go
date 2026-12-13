@@ -432,3 +432,30 @@ func TestCodexStopRejectsTrailingRescueData(t *testing.T) {
 		t.Fatalf("accepted additional rescue data: report=%+v, error=%v", got, err)
 	}
 }
+
+type codexStopProbeDeadlineReader struct {
+	client.Reader
+	pod *corev1.Pod
+}
+
+func (r codexStopProbeDeadlineReader) Get(ctx context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.pod.DeepCopyInto(obj.(*corev1.Pod))
+	return nil
+}
+
+func TestCodexStopProbeTimeoutStillConfirmsFallbackTarget(t *testing.T) {
+	s, pod := codexStopExecFixture()
+	e := &ExecRescuer{exec: codexStopExecFunc(func(ctx context.Context, _, _, _ string, _ []string, _ io.Reader, _, _ io.Writer) error {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			t.Fatal("the protected version command had no deadline")
+		}
+		return context.DeadlineExceeded
+	})}
+	_, err := e.ProbeCodexStopRecovery(t.Context(), codexStopProbeDeadlineReader{pod: pod}, s, pod)
+	if err == nil || errors.Is(err, errCodexStopExecTarget) {
+		t.Fatalf("a timed-out probe misclassified its unchanged fallback target: %v", err)
+	}
+}

@@ -172,8 +172,6 @@ type CodexStopProbe struct {
 // caller resolves the pullable manifest and confirms the durable binding before
 // it can dispatch a stop.
 func (e *ExecRescuer) ProbeCodexStopRecovery(ctx context.Context, reader client.Reader, s *v1alpha1.AgentSession, pod *corev1.Pod) (CodexStopProbe, error) {
-	ctx, cancel := context.WithTimeout(ctx, codexStopProbeTimeout)
-	defer cancel()
 	var before, after corev1.Pod
 	key := client.ObjectKeyFromObject(pod)
 	if err := reader.Get(ctx, key, &before); err != nil || pod.UID == "" || before.UID != pod.UID ||
@@ -182,7 +180,10 @@ func (e *ExecRescuer) ProbeCodexStopRecovery(ctx context.Context, reader client.
 	}
 	observed := codexStopObservedImage(&before)
 	stdout := &cappedBuffer{max: protocol.MaxCodexStopVersionBytes}
-	runErr := e.exec.Run(ctx, key.Namespace, key.Name, ContainerName, []string{codexStopAgentd, "version", "--format=json"}, nil, stdout, io.Discard)
+	probeCtx, cancel := context.WithTimeout(ctx, codexStopProbeTimeout)
+	runErr := e.exec.Run(probeCtx, key.Namespace, key.Name, ContainerName, []string{codexStopAgentd, "version", "--format=json"}, nil, stdout, io.Discard)
+	cancel()
+	// Use the reconcile context to confirm the target even when exec timed out.
 	if err := reader.Get(ctx, key, &after); err != nil || after.UID != before.UID ||
 		!CodexStopPodNamed(s, &after) || !codexStopProtectedExec(&after) || codexStopObservedImage(&after) != observed {
 		return CodexStopProbe{}, errCodexStopExecTarget
