@@ -11,7 +11,11 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 )
 
-const codexStopHoldAnnotation = v1alpha1.LabelPrefix + "codex-stop-recovery-hold"
+const (
+	codexStopHoldAnnotation   = v1alpha1.LabelPrefix + "codex-stop-recovery-hold"
+	codexStopHoldCreateFailed = "CodexStopRecoveryHoldCreateFailed"
+	codexStopHoldEnded        = "CodexStopRecoveryHoldEnded"
+)
 
 var codexStopHoldCommand = []string{codexStopTini, "--", codexStopAgentd}
 
@@ -76,7 +80,11 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if !v.isRecoveryHold() || op.RecoveryHoldUID != "" && string(pod.UID) != op.RecoveryHoldUID {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
-	if podEnded(pod) || !pod.DeletionTimestamp.IsZero() || pod.Spec.NodeName == "" || podNeverStarted(pod) || rescuer == nil {
+	if podEnded(pod) {
+		return r.blockCodexStop(ctx, s, codexStopHoldEnded,
+			"The recovery hold pod ended before recovery completed. HOME is retained.", codexStopRetry, pod)
+	}
+	if !pod.DeletionTimestamp.IsZero() || pod.Spec.NodeName == "" || podNeverStarted(pod) || rescuer == nil {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
 	if op.RecoveryHoldUID == "" {
@@ -110,10 +118,12 @@ func (r *Reconciler) createCodexStopRecoveryHold(ctx context.Context, v *codexSt
 	}
 	hold, err := buildHoldPod(s, t)
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return r.blockCodexStop(ctx, s, codexStopHoldCreateFailed,
+			truncate("Could not build the Codex recovery hold. HOME is retained. "+err.Error()), codexStopRetry, nil)
 	}
 	if err := markCodexRemoteStopPod(hold, s); err != nil {
-		return ctrl.Result{}, true, err
+		return r.blockCodexStop(ctx, s, codexStopHoldCreateFailed,
+			truncate("Could not prepare the Codex recovery hold for protected exec. HOME is retained. "+err.Error()), codexStopRetry, nil)
 	}
 	c := codexStopAgentContainer(hold)
 	c.Image = op.RecoveryImageDigest
@@ -121,7 +131,8 @@ func (r *Reconciler) createCodexStopRecoveryHold(ctx context.Context, v *codexSt
 	annotateCodexStopHome(hold, op.HomeClaimUID)
 	hold.Annotations[codexStopHoldAnnotation] = op.OperationID
 	if err := r.create(ctx, "Codex recovery hold", hold); err != nil {
-		return ctrl.Result{}, true, err
+		return r.blockCodexStop(ctx, s, codexStopHoldCreateFailed,
+			truncate("Could not create the Codex recovery hold. HOME is retained. "+err.Error()), codexStopRetry, nil)
 	}
 	return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, nil)
 }

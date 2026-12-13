@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,13 +181,23 @@ func TestCodexStopLegacyOrdinaryHoldsStillArchive(t *testing.T) {
 				return report, nil
 			}
 			f.reconcile()
-			want := RescueCommand
-			calls := 1
+			want := [][]string{{"agentd", "ctl", "rescue", "--stop-agent"}}
+			annotation, annotated := f.pod.Annotations[codexStopHomeUIDAnnotation]
 			if named {
-				want = []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}
-				calls = 2
+				want = [][]string{
+					{"/usr/local/bin/agentd", "version", "--format=json"},
+					{"/usr/local/bin/agentd", "ctl", "rescue", "--stop-agent"},
+				}
+				if !annotated || annotation != string(f.home.UID) {
+					t.Fatalf("named hold HOME annotation = %q, want %q", annotation, f.home.UID)
+				}
+			} else if annotated {
+				t.Fatalf("unnamed hold unexpectedly carries HOME annotation %q", annotation)
 			}
-			f.legacySuspended(want, calls)
+			if !slices.EqualFunc(f.commands, want, slices.Equal[[]string, []string]) {
+				t.Fatalf("hold execs = %q, want %q", f.commands, want)
+			}
+			f.legacySuspended(want[len(want)-1], len(want))
 			f.finishPodInEnvtest()
 			f.reconcile()
 			f.reconcile()

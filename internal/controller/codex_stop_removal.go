@@ -21,6 +21,7 @@ const (
 	codexStopRecoveryRequired = "CodexStopRecoveryRequired"
 	codexStopTargetMissing    = "The recorded pod or its completed rescue could not be confirmed. Recovery is required before another pod can start."
 	codexStopRemovalWaiting   = "Stop and rescue are recorded. Waiting for the recorded pod to finish removal."
+	codexStopDeleteFailed     = "CodexStopPodDeleteFailed"
 )
 
 var errCodexStopActive = errors.New("the active Codex stop must finish before ordinary lifecycle work")
@@ -312,7 +313,8 @@ func (r *Reconciler) finishCodexStopRemoval(ctx context.Context, v *codexStopVie
 			if apierrors.IsConflict(err) {
 				return codexStopReread, true, nil
 			}
-			return ctrl.Result{}, true, err
+			return r.blockCodexStop(ctx, s, codexStopDeleteFailed,
+				truncate("Could not remove the recorded pod after rescue. HOME is retained. "+err.Error()), codexStopRetry, pod)
 		}
 	}
 	return r.blockCodexStop(ctx, s, codexStopPendingReason, codexStopRemovalWaiting, codexStopRetry, pod)

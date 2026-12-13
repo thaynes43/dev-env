@@ -1059,6 +1059,13 @@ the lifecycle step. `CodexStopBindingConflict` names a contradictory binding.
 points to the AgentSession CRD copy. `CodexStopTargetReadUnavailable` names an
 unavailable fresh Session, pod, HOME or node read. `CodexStopExitUnverified`
 names the missing container termination or node/Lease evidence.
+`CodexStopRecoveryHoldCreateFailed` reports a failure building, preparing or
+creating the recovery hold. `CodexStopPodDeleteFailed` reports a failure removing
+the recorded pod after rescue or verified termination. Both include a bounded
+error message and retain the current operation and HOME for retry.
+`CodexStopRecoveryHoldEnded` reports a terminal recovery hold while the
+operation still needs recovery. Evidence and removal for that hold stay in
+slice C (J31).
 RemovalBlocked=True explains the step and last refusal.
 `status.pending` repeats the plain message. Suspended desired mode and deletion
 still display their requested intent alongside this pending work. Complete
@@ -1710,6 +1717,15 @@ Slice B carry-over from the slice A review:
 | Observed pod status | Refresh pod name, node and revision from the confirmed target. Clear them when the target is absent or conflicting. Slice D owns the phone detail. |
 | Named ordinary hold | Qualify before dispatching a stop-bearing rescue. A suspended ordinary hold must rescue successfully to finish, including the empty-HOME verdict. Qualification refusals keep its existing D-62 archive clock. An untouched hold retains D-55's resume shortcut. ([agentd rescue gate][agentd-rescue-gate]) |
 | Legacy delete fence | An uncached identity and generation check retains an active operation and the still-qualified original. Only the operation lane consumes its receipt and rescue. The verified-ended source path in section 5.1 has its own exit-evidence guard. |
+
+The coordinator accepted the older-image named ordinary-hold behavior
+(OP1092, 2026-12-13) under section 2 and carry-over (j). On the successful legacy
+archive route the named hold carries the `codex-stop-home-uid` annotation and
+execs `agentd version --format=json` first, then `agentd ctl rescue --stop-agent`.
+Transient target read mismatches can surface the B1 diagnostics
+`CodexStopBindingConflict` or `CodexStopTargetReadUnavailable`. Main sent one
+legacy rescue exec. With the default empty list the ordinary hold still sends
+exactly one legacy rescue exec and has no HOME UID annotation.
 
 B2 covers J5–J8, J10–J13, J19, J23, J24, J26, J32 and J38–J40. Its
 verified-ended original source path builds a hold on the saved image and

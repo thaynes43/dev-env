@@ -110,7 +110,8 @@ func (r *Reconciler) removeCodexStopEndedPod(ctx context.Context, v *codexStopVi
 			if apierrors.IsConflict(err) {
 				return codexStopReread, true, nil
 			}
-			return ctrl.Result{}, true, err
+			return r.blockCodexStop(ctx, v.s, codexStopDeleteFailed,
+				truncate("Could not remove the confirmed ended pod. HOME still needs rescue. "+err.Error()), codexStopRetry, v.pod)
 		}
 	}
 	return r.blockCodexStop(ctx, v.s, codexStopRecoveryRequired,
@@ -183,7 +184,8 @@ func clearCodexStopBlock(s *v1alpha1.AgentSession) {
 	}
 	switch c.Reason {
 	case codexStopPendingReason, codexStopConflictReason, codexStopRecordUnpersisted, codexStopReadUnavailable,
-		codexStopRecoveryRequired, codexStopExitUnverified, codexStopRecoveryHolding:
+		codexStopRecoveryRequired, codexStopExitUnverified, codexStopRecoveryHolding,
+		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded:
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionRemovalBlocked)
 	}
 }
