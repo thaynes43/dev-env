@@ -3766,6 +3766,8 @@ func TestCodexStopCapabilitySchema(t *testing.T) {
 
 func TestCodexStopOperationSchema(t *testing.T) {
 	s, _, stop := codexStopFixture(t)
+	s.Status.CodexRemoteStop = stop
+	writeCodexStopStatus(t, s)
 	for _, tc := range []struct {
 		name string
 		want string
@@ -3881,12 +3883,19 @@ func TestCodexStopOperationSchema(t *testing.T) {
 		}},
 		{"hold rescue failed", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
 			o.RecoveryHoldUID, o.RecoveryHoldNodeName, o.RecoveryHoldNodeUID = "hold", "hold.node", "hold-node"
+			o.Terminated = terminateCodexStop(o, o.PodUID, o.NodeUID)
 			o.RecoveryHoldRescueAttempted = new(true)
 			commitCodexStop(o, o.RecoveryHoldUID, v1alpha1.RescueFailed)
 		}},
 		{"hold rescue unadmitted", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
 			o.RecoveryHoldUID, o.RecoveryHoldNodeName, o.RecoveryHoldNodeUID = "hold", "hold.node", "hold-node"
+			o.Terminated = terminateCodexStop(o, o.PodUID, o.NodeUID)
 			o.RecoveryHoldRescueAttempted = new(false)
+			commitCodexStop(o, o.RecoveryHoldUID, v1alpha1.RescueVerified)
+		}},
+		{"hold commit without source exit", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
+			o.RecoveryHoldUID, o.RecoveryHoldNodeName, o.RecoveryHoldNodeUID = "hold", "hold.node", "hold-node"
+			o.RecoveryHoldRescueAttempted = new(true)
 			commitCodexStop(o, o.RecoveryHoldUID, v1alpha1.RescueVerified)
 		}},
 		{"recovery committed with source receipt", "requires a successful rescue in the recovery hold", func(o *v1alpha1.CodexRemoteStopStatus) {
@@ -4002,5 +4011,39 @@ func TestCodexStopRecoveryHoldTransitions(t *testing.T) {
 	commitCodexStop(stop, stop.RecoveryHoldUID, v1alpha1.RescueCleanAndPushed)
 	writeCodexStopStatus(t, s)
 	stop.Phase = v1alpha1.CodexRemoteStopComplete
+	writeCodexStopStatus(t, s)
+}
+
+// API insertion cannot skip the acknowledged stop intent (J1).
+func TestCodexStopInitialRecordMustBeStopPending(t *testing.T) {
+	s, _, stop := codexStopFixture(t)
+	for _, phase := range []v1alpha1.CodexRemoteStopPhase{
+		v1alpha1.CodexRemoteStopComplete, v1alpha1.CodexRemoteStopRemovalCommitted, v1alpha1.CodexRemoteStopRecoveryRequired,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			bad := get(t, s)
+			bad.Status.CodexRemoteStop = stop.DeepCopy()
+			if phase != v1alpha1.CodexRemoteStopRecoveryRequired {
+				commitCodexStop(bad.Status.CodexRemoteStop, stop.PodUID, v1alpha1.RescueVerified)
+			}
+			bad.Status.CodexRemoteStop.Phase = phase
+			wantInvalid(t, k8s.Status().Update(ctx(t), bad), "the first Codex stop record must be StopPending")
+		})
+	}
+	s.Status.CodexRemoteStop = stop
+	writeCodexStopStatus(t, s)
+}
+
+// J11 retains the source bindings when live evidence contradicts an earlier
+// removal decision. The later controller is responsible for proving the
+// inconsistency before writing the fallback.
+func TestCodexStopInconsistentRemovalCanRequireRecovery(t *testing.T) {
+	s, _, stop := codexStopFixture(t)
+	s.Status.CodexRemoteStop = stop
+	writeCodexStopStatus(t, s)
+	commitCodexStop(stop, stop.PodUID, v1alpha1.RescueVerified)
+	writeCodexStopStatus(t, s)
+	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	stop.Receipt, stop.Rescue, stop.RemovalCommittedAt = nil, nil, nil
 	writeCodexStopStatus(t, s)
 }

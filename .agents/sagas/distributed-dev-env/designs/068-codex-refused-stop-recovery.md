@@ -261,10 +261,8 @@ about preservation. This exposure predates this feature.
 [clone.go:101–107,189–202][git-policy],
 [codex_remote_processes.go:568–592][final-inventory])
 
-**Open build point G-068-01 — blocks activation.** The code does not supply a
-complete neutralisation policy for these rescue calls. The later build must
-name and test the exact environment/config for *every* call; this inventory is
-not a claim that they are protected today:
+**G-068-01 at the source pin.** This table records the producer paths and
+requirements that preceded the Slice A Git policy below.
 
 | Surface | Current code and required build closure |
 | --- | --- |
@@ -284,6 +282,59 @@ rescue policy. Close G-068-01 with source and adversarial fixtures (J42) before
 activation. No HOME script produces an accepted receipt. Raw exec, mutable
 repository data and a false human exit assertion remain trust limits; this is
 not independent kernel attestation.
+
+#### Slice A recovery Git policy
+
+A bound stop installs this policy after the final c1 inventory and fence check.
+Every rescue Git call uses `/usr/bin/git`, including fetch, worktree and
+submodule inspection, WIP, temporary-ref and bundle commands. Git inherits no
+ambient environment. Its child PATH is `/usr/bin:/bin`, HOME and
+XDG_CONFIG_HOME are the session HOME and its `.config` directory, and LC_ALL
+is C. The allowlist fixes GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM to
+`/dev/null`, GIT_ATTR_NOSYSTEM and GIT_NO_REPLACE_OBJECTS to 1, and
+GIT_TERMINAL_PROMPT and GIT_OPTIONAL_LOCKS to 0. The commit author and committer
+come from Settings. GIT_INDEX_FILE is supplied only for the rescue-owned
+`rescue-index-*` under the session state directory.
+
+Every invocation disables hooks and fsmonitor, clears askpass and resets the
+credential helper. HTTPS transport is allowed. Every other transport is
+disabled, as are redirects, recursive fetch and automatic maintenance.
+The existing protected project sync helper reads the keeper projection only
+for github.com. It runs with the fixed child PATH. The source fixtures use a
+simulated fetch and exercise the real snapshot and bundle verifier.
+
+The Git runner checks its repository and worktree metadata before operative
+Git. It reads regular config files of at most 64 KiB through the protected
+`git config --file --no-includes` parser. Linked worktree Git and common
+directories must stay under the original HOME without symlink components.
+Initialized index submodules pass the same checks before recursive inspection.
+Object alternate files and grafts cause refusal.
+
+- Repository config allows the ordinary clone and checkout keys
+  `core.repositoryformatversion`, `core.filemode`, `core.bare`,
+  `core.logallrefupdates`, `core.ignorecase`, `core.precomposeunicode`,
+  `core.autocrlf`, `core.eol` and `core.symlinks`. An explicit
+  `core.worktree` must resolve to the same checked worktree.
+- The allowed extensions are `extensions.worktreeconfig` and
+  `extensions.objectformat`. Remote sections allow `url`, `fetch`,
+  `promisor`, `partialclonefilter` and `tagopt`. Remote URLs require HTTPS
+  without embedded credentials, a query or a fragment. Branch sections allow
+  `remote`, `merge` and `rebase`. Submodule sections allow `path`, `url`
+  and `active`. The submodule URL is used as data for inspection.
+- Other local keys, including includes, filters, helpers, aliases,
+  `remote.*.pushurl`, LFS keys and repo-local commit identities, cause
+  refusal. A nondefault XDG_CONFIG_HOME causes refusal. The normal global
+  config files are inspected only for includes or overrides that would change
+  ignore rules, attributes or the saved file representation after isolation.
+  The usual XDG ignore and attribute files still apply. An active filter
+  attribute on a candidate file causes refusal before it can be staged.
+
+A policy refusal blocks a successful rescue report. A completed stop can still
+report a failed Git rescue under section 3.2. The original HOME stays available
+under the existing failed-preservation rules. J42 covers the protected argv,
+configuration refusals, initialized submodule inspection, and a verified
+bundle containing the preserved snapshot. The source worktree and index keep
+their original contents.
 
 ## 3. Cost of an undelivered stop and the durable contract
 

@@ -25,7 +25,7 @@ const (
 	codexStopProbeTimeout = 15 * time.Second
 )
 
-var errCodexStopExecTarget = errors.New("Codex stop recovery exec requires an owned, explicitly named pod with protected image paths")
+var errCodexStopExecTarget = errors.New("recovery exec requires an owned, explicitly named Codex stop pod with protected image paths")
 
 // CodexStopPodNamed reads the construction decision from the actual pod. The
 // live stop-name flag has no bearing on this already constructed pod.
@@ -166,7 +166,7 @@ func (e *ExecRescuer) RescueCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 		return protocol.RescueReport{}, err
 	}
 	if rep.Agent == nil || rep.Agent.Running || rep.Agent.CodexRemoteStop == nil || *rep.Agent.CodexRemoteStop != binding.Receipt() {
-		return protocol.RescueReport{}, errors.New("Codex stop rescue receipt does not match the operation and pod")
+		return protocol.RescueReport{}, errors.New("the Codex stop rescue receipt does not match the operation and pod")
 	}
 	return rep, nil
 }
