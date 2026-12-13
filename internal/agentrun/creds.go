@@ -20,8 +20,6 @@ import (
 	"sync"
 	"time"
 
-	"k8s.io/client-go/tools/clientcmd"
-
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
@@ -123,13 +121,9 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 	}
 	base = strings.TrimSuffix(base, "/")
 	if o.existingTokenOnly && forward && o.kubeconfig != "" {
-		config, err := clientcmd.LoadFromFile(o.kubeconfig)
-		if err != nil {
+		info, err := os.Stat(o.kubeconfig)
+		if err != nil || !info.Mode().IsRegular() {
 			return nil, usageError("--kubeconfig must name a readable Kubernetes configuration file")
-		}
-		contextName := firstOf(o.context, config.CurrentContext)
-		if config.Contexts[contextName] == nil {
-			return nil, usageError("--kubeconfig must declare the chosen context")
 		}
 	}
 

@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -327,8 +328,18 @@ func TestLaunchPreflightConnectionUsageErrors(t *testing.T) {
 	delete(h.vars, envTokenFile)
 	h.mustRun(ExitUsage, "preflight", "--kubeconfig", filepath.Join(h.dir, "missing"))
 	contains(t, "missing kubeconfig", h.stderr.String(), "--kubeconfig", "readable")
+	h.vars[envTokenFile] = h.write("existing-token", testToken)
+	h.kubectl = func([]string) int { return 0 }
+	h.env.Output = func(_ context.Context, argv []string) ([]byte, error) {
+		if !slices.Contains(argv, "config") {
+			t.Errorf("unexpected subprocess: %q", argv)
+		}
+		return nil, errors.New("invalid config fixture")
+	}
 	h.mustRun(ExitUsage, "preflight", "--kubeconfig", h.write("bad-config", "["))
 	contains(t, "malformed kubeconfig", h.stderr.String(), "--kubeconfig", "readable")
+	h.mustRun(ExitUsage, "preflight", "--kubeconfig", h.write("bad-context", "["), "--context", "missing")
+	contains(t, "bad explicit context", h.stderr.String(), "--kubeconfig", "declare the chosen context")
 	if h.stdout.Len() != 0 || len(h.api.requests()) != 0 || len(h.ran) != 0 {
 		t.Fatal("invalid connection setup produced a report or started a read")
 	}
