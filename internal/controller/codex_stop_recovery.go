@@ -181,7 +181,7 @@ func (v *codexStopView) matchesOperation(op *v1alpha1.CodexRemoteStopStatus, c *
 		op.Receipt == nil && op.Rescue == nil && op.RemovalCommittedAt == nil &&
 		op.Terminated == nil && op.RecoveryAck == nil && op.RecoveryHoldUID == "" &&
 		op.RecoveryHoldNodeName == "" && op.RecoveryHoldNodeUID == "" && op.RecoveryHoldRescueAttempted == nil &&
-		op.RecoveryHoldTerminated == nil && op.RecoveryHoldAck == nil
+		!op.RecoveryHoldRemovalPending && op.RecoveryHoldTerminated == nil && op.RecoveryHoldAck == nil
 }
 
 func codexStopRequest(op *v1alpha1.CodexRemoteStopStatus) protocol.CodexStopBinding {
@@ -563,7 +563,7 @@ func (v *codexStopView) matchesAttemptTarget() bool {
 	}
 	if op != nil && op.Phase == v1alpha1.CodexRemoteStopRecoveryHold {
 		return codexStopSourceExitRecorded(op) && op.RecoveryHoldTerminated == nil && op.RecoveryHoldAck == nil &&
-			!codexStopHoldRemovalRequested(v.s) && v.matchesRecoveryHold() && codexStopHoldAdmitted(op) && v.matchesRecoveryHoldCapability()
+			!op.RecoveryHoldRemovalPending && v.matchesRecoveryHold() && codexStopHoldAdmitted(op) && v.matchesRecoveryHoldCapability()
 	}
 	return v.matchesOperation(op, c)
 }

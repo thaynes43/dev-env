@@ -86,7 +86,7 @@ func codexStopSourceCapabilityMatches(s *v1alpha1.AgentSession) bool {
 }
 
 func codexStopDecisionRecorded(s *v1alpha1.AgentSession) bool {
-	if !codexStopSourceBound(s) {
+	if !codexStopSourceBound(s) || s.Status.CodexRemoteStop.RecoveryHoldRemovalPending {
 		return false
 	}
 	op := s.Status.CodexRemoteStop
@@ -151,7 +151,7 @@ func (v *codexStopView) removalProved() bool {
 	case v1alpha1.CodexRemoteStopRemovalCommitted:
 		return codexStopCompletedRescue(s) && v.matchesRemovalPod()
 	case v1alpha1.CodexRemoteStopRecoveryHold:
-		if codexStopHoldUnadmitted(op) && codexStopHoldRemovalRequested(s) {
+		if codexStopHoldUnadmitted(op) && op.RecoveryHoldRemovalPending {
 			return v.matchesRecoveryHold()
 		}
 		return v.ended != nil && codexStopHoldTerminationMatches(op) && v.matchesRecoveryHold() &&

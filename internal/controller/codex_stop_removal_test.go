@@ -157,6 +157,30 @@ func TestCodexStopPodDeleteFailuresStayBlocked(t *testing.T) {
 	}
 }
 
+func TestCodexStopCompleteClearsRecoveryDiagnostics(t *testing.T) {
+	for _, reason := range []string{
+		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded,
+		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.commitStop()
+			f.finishPodInEnvtest()
+			s := session(t, f.s.Name)
+			setCodexStopBlocked(s, reason, "Waiting for the recorded recovery.")
+			if err := k8s.Status().Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			f.reconcile()
+			s = session(t, f.s.Name)
+			if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete ||
+				condition(&s.Status, ConditionRemovalBlocked) != nil || s.Status.PendingReason != "" {
+				t.Fatalf("Complete retained %s: %+v", reason, s.Status)
+			}
+		})
+	}
+}
+
 func TestCodexStopCommittedRemovalRejectsChangedLiveTarget(t *testing.T) {
 	for _, change := range []string{"ownership", "original HOME", "HOME mount", "role", "naming", "agent container", "image", "node UID"} {
 		t.Run(change, func(t *testing.T) {

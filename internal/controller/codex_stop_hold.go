@@ -2,13 +2,11 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -35,17 +33,6 @@ func codexStopHoldAdmitted(op *v1alpha1.CodexRemoteStopStatus) bool {
 
 func codexStopHoldUnadmitted(op *v1alpha1.CodexRemoteStopStatus) bool {
 	return op.RecoveryHoldRescueAttempted != nil && !*op.RecoveryHoldRescueAttempted
-}
-
-func codexStopHoldDiscardNote(op *v1alpha1.CodexRemoteStopStatus) string {
-	return fmt.Sprintf("Recovery hold %s for operation %s is marked for ordinary removal after reporting a different image from the saved digest.", op.RecoveryHoldUID, op.OperationID)
-}
-
-func codexStopHoldRemovalRequested(s *v1alpha1.AgentSession) bool {
-	op := s.Status.CodexRemoteStop
-	c := meta.FindStatusCondition(s.Status.Conditions, codexStopHoldImageRepair)
-	return op.RecoveryHoldUID != "" && c != nil && c.Status == metav1.ConditionTrue &&
-		c.Reason == codexStopHoldImageRepair && c.Message == codexStopHoldDiscardNote(op)
 }
 
 func codexStopHoldPullBlocked(pod *corev1.Pod) bool {
@@ -100,12 +87,11 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck, r.clock()) {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopAckWait, codexStopRetry, v.pod)
 	}
-	discard := codexStopHoldRemovalRequested(s)
 	if v.pod == nil {
 		if !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op) {
 			return r.requireCodexStopRecovery(ctx, v)
 		}
-		if discard {
+		if op.RecoveryHoldRemovalPending {
 			return r.blockCodexStop(ctx, s, codexStopHoldImageRepair, codexStopHoldRepairWait, codexStopRetry, nil)
 		}
 		if op.RecoveryHoldUID != "" {
@@ -117,7 +103,7 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if !v.isRecoveryHold() || op.RecoveryHoldUID != "" && string(pod.UID) != op.RecoveryHoldUID {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
-	if discard {
+	if op.RecoveryHoldRemovalPending {
 		if codexStopHoldUnadmitted(op) {
 			return r.removeCodexStopUnadmittedHold(ctx, v)
 		}
@@ -166,8 +152,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 }
 
 func (r *Reconciler) removeCodexStopUnadmittedHold(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
-	s, op := v.s, v.s.Status.CodexRemoteStop
-	if !v.matchesRecoveryHold() || r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+	s := v.s
+	if !v.matchesRecoveryHold() {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
 	if v.pod.DeletionTimestamp.IsZero() {
@@ -277,10 +263,7 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 		if codexStopPullableImage(probe.PodImage, probe.ImageID) != op.RecoveryImageDigest {
 			// Commit a removal decision from the same Session resourceVersion
 			// used for false-to-true admission. Only one can win the write.
-			meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{
-				Type: codexStopHoldImageRepair, Status: metav1.ConditionTrue, Reason: codexStopHoldImageRepair,
-				Message: codexStopHoldDiscardNote(op), ObservedGeneration: next.Generation,
-			})
+			next.Status.CodexRemoteStop.RecoveryHoldRemovalPending = true
 			observeCodexStopPod(next, current.pod)
 			setCodexStopBlocked(next, codexStopHoldImageRepair, codexStopHoldRepairWait)
 			return r.saveCodexStopLifecycle(ctx, current, next)

@@ -154,7 +154,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryRequired(ctx context.Context, v *
 			return r.enterCodexStopRecoveryHold(ctx, v, op.RecoveryAck)
 		}
 	}
-	if v.pod == nil && op.RecoveryHoldUID != "" && op.RecoveryHoldNodeName != "" && codexStopSourceExitRecorded(op) {
+	if v.pod == nil && op.RecoveryHoldUID != "" && op.RecoveryHoldNodeName != "" && codexStopSourceExitRecorded(op) &&
+		(codexStopTerminationMatches(op) || r.codexStopAckAuthorized(op.RecoveryAck, r.clock())) {
 		switch {
 		case codexStopHoldTerminationMatches(op):
 			return r.enterCodexStopRecoveryHold(ctx, v, nil)

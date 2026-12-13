@@ -438,6 +438,7 @@ All object members are listed; there are no unbounded lists or maps.
 | `recoveryHoldTerminated` | optional object, same shape | Separate termination evidence for the current recovery hold. |
 | `recoveryAck` | optional object, exact shape below | Authorized human assertion of the old writer's exit when machine evidence is unavailable. |
 | `recoveryHoldRescueAttempted` | optional boolean; required for RecoveryHold, explicitly initialized false before hold Create | Durable writer-admission bit; set true before any hold rescue dispatch. Absence is unknown. |
+| `recoveryHoldRemovalPending` | optional boolean, true if present | Ordinary removal decision for this exact and explicitly unadmitted recovery hold. A retained decision prevents writer admission for the same hold UID, including after a lost Delete reply. It proves neither exit nor rescue. |
 | `recoveryHoldUID` | optional string, min 1, max 128 | Distinct current rescue hold; cannot equal original pod UID. |
 | `recoveryHoldNodeName` | optional DNS subdomain string, min 1, max 253 | Current recovery hold's node name. |
 | `recoveryHoldNodeUID` | optional string, min 1, max 128 | Current recovery hold's node UID. |
@@ -893,8 +894,13 @@ false** may also be removed by the ordinary path even while running: only the
 no-write hold entrypoint and read-only version probe were admitted, never rescue.
 Confirm the false bit, exact operation/hold UID, HOME and unchanged admission
 uncached at deletion; use UID/resourceVersion preconditions and normal grace.
-The operation lane serialises this with the false-to-true dispatch decision;
-no racing reconcile may admit rescue after removal starts. Removal completes
+Before Delete, persist `recoveryHoldRemovalPending` in the same protected
+operation as the false bit. The Session resourceVersion orders this write and
+the false-to-true dispatch decision, and the schema prevents clearing it or
+admitting rescue for the same hold. Ordinary conditions display the reason.
+The operator retains a removed, image-conflicting hold's binding and decision
+pending reviewed repair under Q-068-03. No automatic retry starts a replacement
+for that recorded conflict. Removal completes
 nothing and starts no executor. True/absent/unknown admission does not qualify:
 use successful rescue, positive termination (J31), or lost-writer evidence (J18).
 The existing hold entrypoint starts and writes nothing
@@ -1063,11 +1069,14 @@ unavailable fresh Session, pod, HOME or node read. `CodexStopExitUnverified`
 names the missing container termination or node/Lease evidence.
 `CodexStopRecoveryHoldCreateFailed` reports a failure building, preparing or
 creating the recovery hold. `CodexStopPodDeleteFailed` reports a failure removing
-the recorded pod after rescue or verified termination. Both include a bounded
+the recorded pod after rescue, verified termination or explicit non-admission. Both include a bounded
 error message and retain the current operation and HOME for retry.
 `CodexStopRecoveryHoldEnded` reports a terminal recovery hold while the
-operation still needs recovery. Evidence and removal for that hold stay in
-slice C (J31).
+operation verifies exit or waits for removal. `CodexStopRecoveryImagePullFailed`
+reports a saved image the kubelet cannot pull. `CodexStopRecoveryHoldProbeFailed`
+reports a failed hold capability probe. `CodexStopRecoveryHoldImageRepair`
+reports an image conflict that needs repair. `CodexStopRecoveryAcknowledged`
+records the most recent human acknowledgement consumed by the operation.
 RemovalBlocked=True explains the step and last refusal.
 `status.pending` repeats the plain message. Suspended desired mode and deletion
 still display their requested intent alongside this pending work. Complete

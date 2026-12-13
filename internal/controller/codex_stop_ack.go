@@ -42,6 +42,7 @@ func (r *Reconciler) enterCodexStopRecoveryHold(ctx context.Context, v *codexSto
 	op := next.Status.CodexRemoteStop
 	op.Phase = v1alpha1.CodexRemoteStopRecoveryHold
 	op.RecoveryHoldRescueAttempted = new(false)
+	op.RecoveryHoldRemovalPending = false
 	op.RecoveryHoldUID, op.RecoveryHoldNodeName, op.RecoveryHoldNodeUID = "", "", ""
 	op.RecoveryHoldAck, op.RecoveryHoldTerminated = nil, nil
 	observeCodexStopPod(next, nil)

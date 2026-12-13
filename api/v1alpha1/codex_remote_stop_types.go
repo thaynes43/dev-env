@@ -83,7 +83,7 @@ const (
 // independently of schema validation.
 // +kubebuilder:validation:XValidation:rule="self.operationID != oldSelf.operationID || (self.sessionUID == oldSelf.sessionUID && self.podUID == oldSelf.podUID && self.podRole == oldSelf.podRole && self.homeClaimName == oldSelf.homeClaimName && self.homeClaimUID == oldSelf.homeClaimUID && self.nodeName == oldSelf.nodeName && self.nodeUID == oldSelf.nodeUID && self.recoveryImageDigest == oldSelf.recoveryImageDigest && self.startedAt == oldSelf.startedAt)",message="Codex stop source binding is immutable"
 // +kubebuilder:validation:XValidation:rule="self.operationID == oldSelf.operationID || (oldSelf.phase == 'Complete' && self.phase == 'StopPending' && self.sessionUID == oldSelf.sessionUID && self.homeClaimName == oldSelf.homeClaimName && self.homeClaimUID == oldSelf.homeClaimUID && self.podUID != oldSelf.podUID)",message="a new Codex stop requires Complete, the same HOME and Session, and a different pod"
-// +kubebuilder:validation:XValidation:rule="self.operationID == oldSelf.operationID || !(has(self.terminated) || has(self.recoveryAck) || has(self.recoveryHoldUID) || has(self.recoveryHoldNodeName) || has(self.recoveryHoldNodeUID) || has(self.recoveryHoldRescueAttempted) || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated))",message="a new Codex stop cannot carry previous recovery evidence"
+// +kubebuilder:validation:XValidation:rule="self.operationID == oldSelf.operationID || !(has(self.terminated) || has(self.recoveryAck) || has(self.recoveryHoldUID) || has(self.recoveryHoldNodeName) || has(self.recoveryHoldNodeUID) || has(self.recoveryHoldRescueAttempted) || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated) || has(self.recoveryHoldRemovalPending))",message="a new Codex stop cannot carry previous recovery evidence"
 // +kubebuilder:validation:XValidation:rule="self.operationID != oldSelf.operationID || self.lastAttemptAt >= oldSelf.lastAttemptAt",message="Codex stop lastAttemptAt cannot move backwards"
 // +kubebuilder:validation:XValidation:rule="self.operationID != oldSelf.operationID || oldSelf.phase != 'Complete' || self == oldSelf",message="completed Codex stop evidence is immutable"
 // +kubebuilder:validation:XValidation:rule="self.operationID != oldSelf.operationID || oldSelf.phase != 'RemovalCommitted' || self.phase == 'RecoveryRequired' || (self.phase in ['RemovalCommitted', 'Complete'] && self.receipt == oldSelf.receipt && self.rescue == oldSelf.rescue && self.removalCommittedAt == oldSelf.removalCommittedAt)",message="committed Codex stop removal evidence cannot change"
@@ -104,6 +104,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.phase != 'RecoveryHold' || ((has(self.terminated) || has(self.recoveryAck)) && has(self.recoveryHoldRescueAttempted))",message="Codex stop RecoveryHold requires source exit evidence and an explicit rescue admission decision"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryHoldUID) || self.recoveryHoldUID != self.podUID",message="Codex stop recovery hold must differ from the original pod"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryHoldRescueAttempted) || !self.recoveryHoldRescueAttempted || (has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID) && has(self.recoveryHoldNodeName))",message="Codex stop recovery hold rescue requires the hold pod and node bindings"
+// +kubebuilder:validation:XValidation:rule="!has(self.recoveryHoldRemovalPending) || (self.phase == 'RecoveryHold' && has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID) && has(self.recoveryHoldNodeName) && has(self.recoveryHoldRescueAttempted) && !self.recoveryHoldRescueAttempted && !has(self.recoveryHoldTerminated) && !has(self.recoveryHoldAck))",message="ordinary Codex recovery hold removal requires an exact hold with explicit non-admission"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.recoveryHoldRemovalPending) || self.operationID != oldSelf.operationID || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID || has(self.recoveryHoldRemovalPending)",message="Codex recovery hold removal must stay recorded for the bound pod"
 // +kubebuilder:validation:XValidation:rule="!has(self.terminated) || (self.terminated.podUID == self.podUID && self.terminated.nodeUID == self.nodeUID)",message="Codex stop termination evidence must match the original pod and node"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryHoldTerminated) || (has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID) && self.recoveryHoldTerminated.podUID == self.recoveryHoldUID && self.recoveryHoldTerminated.nodeUID == self.recoveryHoldNodeUID)",message="Codex stop hold termination evidence must match the recovery hold pod and node"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryAck) || (self.recoveryAck.podUID == self.podUID && self.recoveryAck.nodeUID == self.nodeUID)",message="Codex stop acknowledgement must match the original pod and node"
@@ -190,6 +192,13 @@ type CodexRemoteStopStatus struct {
 
 	// +optional
 	RecoveryHoldRescueAttempted *bool `json:"recoveryHoldRescueAttempted,omitempty"`
+
+	// RecoveryHoldRemovalPending orders ordinary deletion against writer
+	// admission for this exact, explicitly unadmitted hold. It does not
+	// establish writer exit or a rescue verdict.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self",message="a recovery hold removal decision must be true"
+	RecoveryHoldRemovalPending bool `json:"recoveryHoldRemovalPending,omitempty"`
 
 	// +optional
 	// +kubebuilder:validation:MinLength=1

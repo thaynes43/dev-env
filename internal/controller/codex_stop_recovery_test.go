@@ -131,6 +131,7 @@ type codexStopFixture struct {
 	reader    client.Reader
 	qualified string
 	probeErr  error
+	onProbe   func()
 	ackActor  string
 	commands  [][]string
 	bound     []protocol.CodexStopBinding
@@ -228,6 +229,9 @@ func (f *codexStopFixture) exec(_ context.Context, ns, pod, container string, ar
 		f.t.Fatalf("unexpected exec destination %s/%s/%s", ns, pod, container)
 	}
 	if slices.Equal(argv, []string{codexStopAgentd, "version", "--format=json"}) {
+		if f.onProbe != nil {
+			f.onProbe()
+		}
 		if f.probeErr != nil {
 			return f.probeErr
 		}

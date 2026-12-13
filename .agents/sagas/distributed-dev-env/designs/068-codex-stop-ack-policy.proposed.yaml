@@ -164,6 +164,8 @@ spec:
        (!has(variables.oldStop.recoveryHoldTerminated) || variables.oldStop.recoveryHoldTerminated == variables.newStop.recoveryHoldTerminated)) &&
       (has(variables.oldStop.recoveryHoldRescueAttempted) == has(variables.newStop.recoveryHoldRescueAttempted) &&
        (!has(variables.oldStop.recoveryHoldRescueAttempted) || variables.oldStop.recoveryHoldRescueAttempted == variables.newStop.recoveryHoldRescueAttempted)) &&
+      (has(variables.oldStop.recoveryHoldRemovalPending) == has(variables.newStop.recoveryHoldRemovalPending) &&
+       (!has(variables.oldStop.recoveryHoldRemovalPending) || variables.oldStop.recoveryHoldRemovalPending == variables.newStop.recoveryHoldRemovalPending)) &&
       (has(variables.oldStop.recoveryHoldUID) == has(variables.newStop.recoveryHoldUID) &&
        (!has(variables.oldStop.recoveryHoldUID) || variables.oldStop.recoveryHoldUID == variables.newStop.recoveryHoldUID)) &&
       (has(variables.oldStop.recoveryHoldNodeName) == has(variables.newStop.recoveryHoldNodeName) &&
