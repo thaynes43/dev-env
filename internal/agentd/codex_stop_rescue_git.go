@@ -16,7 +16,7 @@ import (
 // stop's trust boundary.
 const codexStopGit = "/usr/bin/git"
 
-var errCodexStopGitPolicy = errors.New("Codex stop rescue refused an unverified Git configuration or worktree")
+var errCodexStopGitPolicy = errors.New("the Codex stop rescue refused an unverified Git configuration or worktree")
 
 type codexStopGitRunner struct {
 	Runner
@@ -228,6 +228,12 @@ func (r *codexStopGitRunner) checkConfig(ctx context.Context, config, gitDir, di
 // Refuse overrides that would otherwise silently change which files are saved
 // or their conversion when the source's config is isolated.
 func (r *codexStopGitRunner) checkGlobalSnapshotConfig(ctx context.Context) error {
+	if r.settings.Getenv != nil {
+		xdg := r.settings.Getenv("XDG_CONFIG_HOME")
+		if xdg != "" && filepath.Clean(xdg) != filepath.Join(r.settings.Home, ".config") {
+			return errCodexStopGitPolicy
+		}
+	}
 	for _, name := range []string{".gitconfig", ".config/git/config"} {
 		if err := r.checkOptionalConfig(ctx, filepath.Join(r.settings.Home, name), "", ""); err != nil {
 			return err

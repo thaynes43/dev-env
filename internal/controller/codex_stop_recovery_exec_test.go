@@ -109,7 +109,9 @@ func TestCodexStopFeatureExecNeverResolvesHomeShims(t *testing.T) {
 		invoke func(*ExecRescuer) error
 	}{
 		{"legacy named", []string{"/usr/local/bin/agentd", "ctl", "rescue", "--stop-agent"}, func(e *ExecRescuer) error {
-			_, err := e.Rescue(t.Context(), pod)
+			withChangedLabels := pod.DeepCopy()
+			withChangedLabels.Labels = nil
+			_, err := e.Rescue(t.Context(), withChangedLabels)
 			return err
 		}},
 		{"bound", []string{"/usr/local/bin/agentd", "ctl", "rescue", "--stop-agent", "--codex-stop-operation", binding.OperationID, "--expected-session-uid", binding.SessionUID, "--expected-pod-uid", binding.PodUID}, func(e *ExecRescuer) error {
@@ -201,6 +203,10 @@ func TestCodexStopProbeRequiresProtectedSameTarget(t *testing.T) {
 			}}
 			e := &ExecRescuer{exec: codexStopExecFunc(func(ctx context.Context, _, _, _ string, got []string, stdin io.Reader, stdout, stderr io.Writer) error {
 				due, ok := ctx.Deadline()
+				buf, capped := stdout.(*cappedBuffer)
+				if !capped || buf.max != 4096 {
+					t.Fatalf("probe output writer does not enforce the 4 KiB cap")
+				}
 				if !ok || time.Until(due) > 15*time.Second || reads != 1 || !slices.Equal(got, []string{"/usr/local/bin/agentd", "version", "--format=json"}) || stdin != nil || stderr != io.Discard {
 					t.Fatalf("probe target=%q, reads=%d, timeout=%v", got, reads, time.Until(due))
 				}
@@ -272,5 +278,24 @@ func TestCodexStopBoundRescueRequiresMatchingReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCodexStopRejectsTrailingRescueData(t *testing.T) {
+	s, pod := codexStopExecFixture()
+	binding := protocol.CodexStopBinding{
+		OperationID: "62cd2664-1c33-4c7f-9d3a-048a5cdc25ae", SessionUID: string(s.UID), PodUID: string(pod.UID),
+	}
+	e := &ExecRescuer{timeout: RescueTimeout, exec: codexStopExecFunc(func(_ context.Context, _, _, _ string, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+		receipt := binding.Receipt()
+		report := protocol.RescueReport{Session: s.Name, Stamp: "fixture", Agent: &protocol.AgentStop{CodexRemoteStop: &receipt}}
+		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+			return err
+		}
+		_, err := io.WriteString(stdout, "{}")
+		return err
+	})}
+	if got, err := e.RescueCodexStop(t.Context(), s, pod, binding); err == nil || got.Agent != nil {
+		t.Fatalf("accepted additional rescue data: report=%+v, error=%v", got, err)
 	}
 }

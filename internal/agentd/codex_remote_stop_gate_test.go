@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -234,7 +235,7 @@ func TestCodexStopUnboundRequestCannotFreezeUnrecordedPod(t *testing.T) {
 				return Result{}, nil
 			}}
 			rep, err := Rescue(t.Context(), runner, r.s, r.sess.Name, rescueNow, opt)
-			if err != errCodexStopBinding || !reflect.DeepEqual(rep, protocol.RescueReport{}) || len(r.attempts) != 0 {
+			if !errors.Is(err, errCodexStopBinding) || !reflect.DeepEqual(rep, protocol.RescueReport{}) || len(r.attempts) != 0 {
 				t.Fatalf("refusal = %+v, %v; signals=%v", rep, err, r.attempts)
 			}
 			for _, p := range []string{

@@ -195,3 +195,30 @@ func TestCodexStopGitGlobalConfigurationPreservesIgnoreBoundary(t *testing.T) {
 		t.Fatalf("alternate ignore file was silently dropped: %v, commands=%v", err, runner.verbs)
 	}
 }
+
+func TestCodexStopGitRefusesNondefaultXDGConfig(t *testing.T) {
+	for _, change := range []struct{ key, value string }{
+		{"core.excludesFile", "fixture-ignore"},
+		{"core.attributesFile", "fixture-attributes"},
+		{"core.autocrlf", "true"},
+	} {
+		t.Run(change.key, func(t *testing.T) {
+			g, r, _, worktree := newCodexStopGitFixture(t)
+			xdg := filepath.Join(r.s.Home, "nondefault-config")
+			writeFile(t, filepath.Join(xdg, "git", "config"), "")
+			gitRun(t, g.env, worktree, "config", "--file", filepath.Join(xdg, "git", "config"), change.key, change.value)
+			original := r.s.Getenv
+			r.s.Getenv = func(name string) string {
+				if name == "XDG_CONFIG_HOME" {
+					return xdg
+				}
+				return original(name)
+			}
+			runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+			safe := newCodexStopGitRunner(runner, r.s)
+			if _, err := r.s.git(t.Context(), safe, worktree, "status", "--porcelain"); !errors.Is(err, errCodexStopGitPolicy) || len(runner.verbs) != 0 {
+				t.Fatalf("nondefault config was silently dropped: %v, commands=%v", err, runner.verbs)
+			}
+		})
+	}
+}

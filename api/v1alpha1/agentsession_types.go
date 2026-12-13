@@ -2252,6 +2252,7 @@ type RescuedRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.taskOutcome) || (has(self.status) && has(self.status.taskOutcome))",message="original task outcome cannot be erased"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.summon) || (has(self.status) && has(self.status.summon))",message="the summon record cannot be removed, including with status"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.agent) || !has(oldSelf.status.agent.start) || (has(self.status) && has(self.status.agent) && has(self.status.agent.start) && self.status.agent.start == oldSelf.status.agent.start)",message="a summoned task's start record never changes once recorded"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status) && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase == 'StopPending'",message="the first Codex stop record must be StopPending"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || (has(self.status) && has(self.status.codexRemoteStop))",message="Codex stop evidence cannot be erased with status"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || (has(self.status) && has(self.status.codexRemoteStopCapability))",message="Codex stop capability cannot be erased with status"
 type AgentSession struct {
