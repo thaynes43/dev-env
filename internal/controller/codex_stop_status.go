@@ -8,7 +8,12 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 )
 
-const codexStopRecoveryMessage = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept that confirmation yet."
+const (
+	codexStopSourceRecoveryMessage = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept."
+	codexStopManualConfirmation    = " This build cannot accept a manual confirmation yet."
+	codexStopRecoveryMessage       = codexStopSourceRecoveryMessage + codexStopManualConfirmation
+	codexStopHoldRecoveryMessage   = "Resume needs recovery. We cannot confirm the recovery computer stopped. Your saved files and history are kept." + codexStopManualConfirmation
+)
 
 func isCodexStopBlock(reason string) bool {
 	switch reason {
@@ -28,12 +33,17 @@ func codexStopStatus(s *v1alpha1.AgentSession, st *v1alpha1.AgentSessionStatus) 
 	}
 	reason, plain := codexStopPendingReason, codexStopPendingMessage
 	op := s.Status.CodexRemoteStop
+	sourceExitRecorded := codexStopSourceExitRecorded(op)
+	holdExitUnverified := op.RecoveryHoldUID != "" && !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op)
+	recoveryMessage := codexStopRecoveryMessage
+	if sourceExitRecorded && holdExitUnverified {
+		recoveryMessage = codexStopHoldRecoveryMessage
+	}
 	switch op.Phase {
 	case v1alpha1.CodexRemoteStopRecoveryRequired, v1alpha1.CodexRemoteStopComplete:
 		reason = codexStopRecoveryRequired
-		if !codexStopSourceExitRecorded(op) ||
-			(op.RecoveryHoldUID != "" && !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op)) {
-			plain = codexStopRecoveryMessage
+		if !sourceExitRecorded || holdExitUnverified {
+			plain = recoveryMessage
 		}
 	case v1alpha1.CodexRemoteStopRecoveryHold:
 		reason = codexStopRecoveryHolding
@@ -47,9 +57,16 @@ func codexStopStatus(s *v1alpha1.AgentSession, st *v1alpha1.AgentSessionStatus) 
 		previous.Status == metav1.ConditionTrue && isCodexStopBlock(previous.Reason) {
 		block = *previous
 		if previous.Reason == codexStopExitUnverified || previous.Reason == codexStopAckRefused {
-			plain = codexStopRecoveryMessage
+			plain = recoveryMessage
 		}
-		if previous.Message != "" && previous.Message != plain && previous.Message != codexStopPendingMessage && previous.Message != codexStopRecoveryMessage {
+		// Refresh older summary text instead of appending it as condition detail.
+		switch previous.Message {
+		case codexStopSourceRecoveryMessage + " This build cannot accept that confirmation yet.":
+			block.Message = recoveryMessage
+		case codexStopHoldRepairBase:
+			block.Message = codexStopHoldRepairWait
+		case "", plain, codexStopPendingMessage, codexStopRecoveryMessage, codexStopHoldRecoveryMessage:
+		default:
 			plain = truncate(plain + " " + previous.Message)
 		}
 	}

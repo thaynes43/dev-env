@@ -58,11 +58,14 @@ func TestCodexStopObserveProjectsIntentAndReadiness(t *testing.T) {
 
 func TestCodexStopProjectPendingMessages(t *testing.T) {
 	const (
-		waiting    = "Resume is waiting. This computer started stopping and cannot restart in the same running instance. We are finishing its stop and saving its work. Your saved files and history are kept."
-		recovery   = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept that confirmation yet."
-		imageWait  = "Resume is waiting for image repair. The recovery computer reported a different image than the one saved for this stop. Your saved files and history are kept."
-		exitDetail = "Container termination could not be verified."
-		ackDetail  = "No incident identity is configured to accept the recovery acknowledgement. HOME is retained."
+		waiting      = "Resume is waiting. This computer started stopping and cannot restart in the same running instance. We are finishing its stop and saving its work. Your saved files and history are kept."
+		recovery     = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept a manual confirmation yet."
+		holdLost     = "Resume needs recovery. We cannot confirm the recovery computer stopped. Your saved files and history are kept. This build cannot accept a manual confirmation yet."
+		imageWait    = "Resume is waiting for image repair. The recovery computer reported a different image than the one saved for this stop. Your saved files and history are kept. This build cannot repair it yet."
+		oldRecovery  = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept that confirmation yet."
+		oldImageWait = "Resume is waiting for image repair. The recovery computer reported a different image than the one saved for this stop. Your saved files and history are kept."
+		exitDetail   = "Container termination could not be verified."
+		ackDetail    = "No incident identity is configured to accept the recovery acknowledgement. HOME is retained."
 	)
 	now := metav1.NewTime(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
 	proof := func(podUID string) *v1alpha1.CodexRemoteStopTermination {
@@ -92,11 +95,14 @@ func TestCodexStopProjectPendingMessages(t *testing.T) {
 		{"missing source evidence", v1alpha1.CodexRemoteStopStatus{Phase: v1alpha1.CodexRemoteStopRecoveryRequired}, "", "", recovery},
 		{"verified source termination", verified, "", "", waiting},
 		{"acknowledgement refused", verified, codexStopAckRefused, ackDetail, recovery + " " + ackDetail},
-		{"lost admitted hold", lostHold, "", "", recovery},
+		{"lost admitted hold", lostHold, "", "", holdLost},
+		{"lost admitted hold acknowledgement refused", lostHold, codexStopAckRefused, ackDetail, holdLost + " " + ackDetail},
+		{"lost admitted hold with prior wording", lostHold, codexStopRecoveryRequired, oldRecovery, holdLost},
 		{"verified hold termination", endedHold, "", "", waiting},
 		{"lost unadmitted hold", unadmittedHold, "", "", waiting},
 		{"image repair", repair, codexStopHoldImageRepair, imageWait, imageWait},
 		{"image repair without prior condition", repair, "", "", imageWait},
+		{"image repair with prior wording", repair, codexStopHoldImageRepair, oldImageWait, imageWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &v1alpha1.AgentSession{
