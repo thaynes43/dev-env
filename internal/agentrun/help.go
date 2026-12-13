@@ -727,7 +727,11 @@ who suspended it.
 Starts a suspended session again: a new pod on its volume, where the agent
 resumes the same conversation in its TUI (claude --resume). A task's prompt is
 never run again. agent-run waits up to --wait (default 30s) for the pod, then
-prints how to attach. A reaped session cannot be resumed.
+prints how to attach when it is ready. A reaped session cannot be resumed.
+
+For a Codex host with a recorded stop in progress, resume requests Running and
+shows what is still waiting. Repeating resume keeps the same stop operation.
+The host is ready after recovery finishes and its replacement becomes ready.
 `,
 	"log": `Usage: agent-run log <name> [--tail N] [-o json] [--once]
 

@@ -536,6 +536,9 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 
 // settled is a session whose start is over, one way or the other.
 func settled(s apiv1.Session, resuming bool) bool {
+	if s.CodexStopWaiting {
+		return s.Reaping
+	}
 	switch s.Phase {
 	case "Running", "Idle", "Failed", "Archived":
 		return true

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,19 +82,69 @@ func TestCodexStopRecordsPreserveStrictSessionViewsAndHeartbeat(t *testing.T) {
 		{"list", apiv1.SessionsPath, false, listBefore},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := get(tc.path, tc.usage)
-			if !bytes.Equal(body, tc.before) {
-				t.Fatalf("stored stop records changed the session wire view: %s", body)
-			}
-			if tc.path == detail {
+			strict := func(body []byte) apiv1.Session {
+				t.Helper()
 				var got apiv1.Session
 				dec := json.NewDecoder(bytes.NewReader(body))
 				dec.DisallowUnknownFields()
 				if err := dec.Decode(&got); err != nil || dec.Decode(new(any)) != io.EOF || got.Name != name || got.UID != string(s.UID) {
 					t.Fatalf("strict session decode failed: %v", err)
 				}
+				return got
+			}
+			before, after := tc.before, get(tc.path, tc.usage)
+			if tc.path == apiv1.SessionsPath {
+				before = unmarshal[struct{ Sessions []json.RawMessage }](t, before).Sessions[0]
+				after = unmarshal[struct{ Sessions []json.RawMessage }](t, after).Sessions[0]
+			}
+			// Freeze the 2b9a2dc4 keys for this fixture, including the usage
+			// export variant. A strict old client expects this shape.
+			keys := slices.Sorted(maps.Keys(unmarshal[map[string]json.RawMessage](t, before)))
+			want := []string{"agent", "createdAt", "mode", "model", "name", "parent", "phase", "repo", "uid"}
+			if tc.usage {
+				want = append(want, "capturedUsage")
+				slices.Sort(want)
+			}
+			if !slices.Equal(keys, want) || strict(before).CodexStopWaiting {
+				t.Fatalf("no-operation keys %v, want %v", keys, want)
+			}
+			got := strict(after)
+			if !got.CodexStopWaiting || got.Phase != "Pending" || !strings.HasPrefix(got.Pending, "Resume is waiting.") ||
+				!strings.Contains(string(after), `"type":"PodReady","status":"False"`) {
+				t.Fatalf("active stop not projected: %s", after)
+			}
+			keys = slices.Sorted(maps.Keys(unmarshal[map[string]json.RawMessage](t, after)))
+			want = append(want, "codexStopWaiting", "conditions", "pending")
+			slices.Sort(want)
+			if !slices.Equal(keys, want) {
+				t.Fatalf("operation keys %v, want %v", keys, want)
 			}
 		})
+	}
+
+	// A stale kubelet observation cannot escape either resume response.
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := f.c.Update(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase = v1alpha1.PhaseRunning
+	s.Status.Conditions = []metav1.Condition{{Type: "PodReady", Status: metav1.ConditionTrue, Reason: "PodReady", Message: "stale kubelet readiness"}}
+	if err := f.c.Status().Update(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []int{http.StatusAccepted, http.StatusOK, http.StatusOK} {
+		w := f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil)
+		if w.Code != code {
+			t.Fatalf("resume: %d want %d: %s", w.Code, code, w.Body)
+		}
+		v := unmarshal[apiv1.Session](t, w.Body.Bytes())
+		if v.OperatingMode != "Running" || v.Phase != "Pending" || !v.CodexStopWaiting || !strings.HasPrefix(v.Pending, "Resume is waiting.") ||
+			strings.Contains(w.Body.String(), "stale kubelet readiness") {
+			t.Fatalf("resume: %s", w.Body)
+		}
+	}
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&s), &s); err != nil || !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, operation) {
+		t.Fatalf("resume changed operation: %v", err)
 	}
 
 	// The same API server can accept new heartbeat fields while ignoring any

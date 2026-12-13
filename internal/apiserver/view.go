@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -136,7 +137,14 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 	if issue := s.Status.UsageConflict; issue != nil {
 		v.UsageConflict = &apiv1.UsageConflict{State: issue.State, Reason: issue.Reason, IncomingSHA256: issue.IncomingSHA256, ObservedAt: issue.ObservedAt.UTC()}
 	}
-	for _, c := range s.Status.Conditions {
+	status := s.Status
+	if status.CodexRemoteStop != nil {
+		status.Conditions = slices.Clone(status.Conditions)
+		if controller.ProjectCodexStopStatus(s, &status) {
+			v.Phase, v.Pending, v.CodexStopWaiting = string(status.Phase), status.PendingReason, true
+		}
+	}
+	for _, c := range status.Conditions {
 		v.Conditions = append(v.Conditions, apiv1.Condition{
 			Type: c.Type, Status: string(c.Status), Reason: c.Reason, Message: c.Message,
 		})

@@ -1815,6 +1815,10 @@ exception still require the later retention visibility delivery.
   resourceVersion orders that decision and writer admission. After ordinary
   removal, recovery waits on image repair with the original evidence and saved
   digest retained. Q-068-03 still holds incident replacement.
+- Automatic removal on a confirmed image conflict assumes one plain manifest
+  per published agent image, as `publish-agent.yml` pushes today. An OCI index
+  beside its platform manifest would count as a different image and take the
+  image repair path.
 - The [proposed acknowledgement admission policy and binding](068-codex-stop-ack-policy.proposed.yaml)
   live beside this design, outside installation and manifest-copy inputs.
   The policy and controller both ship with the actor unset. Q-068-01 holds

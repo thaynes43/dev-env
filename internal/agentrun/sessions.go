@@ -223,7 +223,7 @@ func (a *app) printSession(s apiv1.Session) {
 	if s.SuspendedBy != "" && s.OperatingMode == "Suspended" {
 		row("suspended by", "%s", s.SuspendedBy)
 	}
-	if s.Pending != "" && s.Phase == "Pending" {
+	if s.Pending != "" && (s.Phase == "Pending" || s.CodexStopWaiting) {
 		row("pending", "%s", s.Pending)
 	}
 	if o := s.Outcome; o != nil {

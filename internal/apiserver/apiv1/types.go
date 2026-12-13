@@ -299,10 +299,12 @@ type Session struct {
 	Reaping bool `json:"reaping,omitempty"`
 
 	Phase string `json:"phase,omitempty"`
-	// Pending is the scheduler's reason while the session is Pending.
-	Pending  string `json:"pending,omitempty"`
-	Node     string `json:"node,omitempty"`
-	Revision string `json:"revision,omitempty"`
+	// Pending describes scheduling or the active Codex stop.
+	Pending string `json:"pending,omitempty"`
+	// CodexStopWaiting is set only for a recorded stop that still blocks service.
+	CodexStopWaiting bool   `json:"codexStopWaiting,omitempty"`
+	Node             string `json:"node,omitempty"`
+	Revision         string `json:"revision,omitempty"`
 	// Outdated is set when the pod runs an older template revision.
 	Outdated         bool                  `json:"outdated,omitempty"`
 	AgentStatus      *AgentStatus          `json:"agentStatus,omitempty"`

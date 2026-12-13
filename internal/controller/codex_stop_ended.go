@@ -135,7 +135,7 @@ func (r *Reconciler) waitForCodexStopExit(ctx context.Context, v *codexStopView,
 	// The details come from the bound kubelet evidence verifier. The status
 	// stays bounded when the read itself returns an API error.
 	msg := truncate(fmt.Sprintf("Waiting to verify that every original container stopped. HOME is retained. %v", err))
-	if op := v.s.Status.CodexRemoteStop; op != nil && codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt) {
+	if op := pendingCodexStopOperation(v.s); op != nil && codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt) {
 		return r.blockCodexStop(ctx, v.s, codexStopAckRefused,
 			truncate(r.codexStopAckRefusal(v, op.RecoveryAck)+" "+msg), codexStopRetry, v.pod)
 	}
@@ -222,11 +222,7 @@ func clearCodexStopBlock(s *v1alpha1.AgentSession) {
 	if c == nil {
 		return
 	}
-	switch c.Reason {
-	case codexStopPendingReason, codexStopConflictReason, codexStopRecordUnpersisted, codexStopReadUnavailable,
-		codexStopRecoveryRequired, codexStopExitUnverified, codexStopRecoveryHolding,
-		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded,
-		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair, codexStopAckRefused:
+	if isCodexStopBlock(c.Reason) {
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionRemovalBlocked)
 	}
 }

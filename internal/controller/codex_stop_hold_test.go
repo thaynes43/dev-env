@@ -596,7 +596,7 @@ func TestCodexStopRecoveryHoldCreationFailuresStayBlocked(t *testing.T) {
 			f.noPod()
 			s := session(t, f.s.Name)
 			expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopHoldCreateFailed, tc.prefix)
-			if msg := s.Status.PendingReason; !strings.Contains(msg, tc.detail) ||
+			if msg := condition(&s.Status, ConditionRemovalBlocked).Message; !strings.Contains(msg, tc.detail) ||
 				tc.name == "create" && (len(msg) != maxMessage || !strings.HasSuffix(msg, "...")) {
 				t.Fatalf("unexpected create detail %q", msg)
 			}
@@ -866,5 +866,42 @@ func TestCodexStopUnannotatedSuccessorCannotReady(t *testing.T) {
 	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason, codexStopConflictMessage)
 	if codexStopRecordsChanged(before, s) || len(f.commands) != 1 || f.writes("create *v1.Pod ") != 2 {
 		t.Fatalf("unannotated successor changed the stop binding or ran exec: status=%+v commands=%q", s.Status, f.commands)
+	}
+}
+
+func TestCodexStopRecoveryHoldBackoffAcrossFailureReasons(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	before := f.bindUnadmittedRecoveryHold()
+	nodeChanged := false
+	f.qualified = "unsupported version output"
+	f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+		if node, ok := obj.(*corev1.Node); ok && nodeChanged {
+			node.UID = "different-node"
+		}
+	}}
+	r := f.reconciler()
+	run := f.runWith(r)
+	for i, want := range []time.Duration{5, 10, 20, 40, 80, 160, 300, 300} {
+		want *= time.Second
+		nodeChanged = i%2 == 0
+		reason := codexStopHoldProbeFailed
+		if nodeChanged {
+			reason = codexStopConflictReason
+		}
+		result := run()
+		got := session(t, f.s.Name)
+		expectCodexStopBlocked(t, got, v1alpha1.PhasePending, reason, "The ")
+		if result.RequeueAfter != want || !apiequality.Semantic.DeepEqual(before, got.Status.CodexRemoteStop) {
+			t.Fatalf("failure %d: wait %s want %s; operation %+v", i, result.RequeueAfter, want, got.Status.CodexRemoteStop)
+		}
+		f.now = f.now.Add(want)
+	}
+	nodeChanged = false
+	f.qualified = codexStopCapableAnswer
+	run()
+	got := session(t, f.s.Name)
+	view := codexStopView{s: got, pod: f.pod}
+	if !codexStopHoldAdmitted(got.Status.CodexRemoteStop) || r.codexStopBackoff.remaining(view.backoffKey(), f.now.Add(-time.Second)) > 0 {
+		t.Fatal("confirmed writer admission did not clear the old hold backoff")
 	}
 }

@@ -1,7 +1,11 @@
 package agentrun
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -58,4 +62,62 @@ func TestResume(t *testing.T) {
 	}
 	h.mustRun(ExitUsage, "resume")
 	h.mustRun(ExitUsage, "resume", "a", "b")
+}
+
+func TestCodexStopResumeAndShow(t *testing.T) {
+	for _, code := range []int{http.StatusAccepted, http.StatusOK} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			h := newHarness(t)
+			const pending = "Resume needs recovery. We cannot confirm the old computer stopped."
+			s := runningOn(testSession(name, "Running"), "stale-node")
+			s.CodexStopWaiting, s.Pending = true, pending
+			h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+				if r.Method == http.MethodPost {
+					writeTestJSON(w, code, s)
+					return
+				}
+				read := s
+				read.Phase = "Suspended"
+				writeTestJSON(w, http.StatusOK, read)
+			}
+			h.mustRun(ExitOK, "resume", name, "--wait", "1s")
+			out := h.stdout.String()
+			if strings.Count(out, pending) != 1 || strings.Contains(out, "not suspended") ||
+				strings.Contains(out, "new pod") || strings.Contains(out, "Running") || strings.Contains(out, "attach") {
+				t.Fatalf("misleading resume text: %s", out)
+			}
+			h.mustRun(ExitOK, "show", name)
+			contains(t, "show", h.stdout.String(), "Suspended", "pending:", pending)
+			h.mustRun(ExitOK, "show", name, "--json")
+			contains(t, "show JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+			h.mustRun(ExitOK, "show", name, "--json", "--once")
+			contains(t, "strict show JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+
+			h.mustRun(ExitOK, "resume", name, "--wait", "0", "-o", "json")
+			contains(t, "resume JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+		})
+	}
+}
+
+func TestCodexStopShowJSONWithoutRecordsKeepsMainKeys(t *testing.T) {
+	h := newHarness(t)
+	s := testSession(name, "Running")
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		writeTestJSON(w, http.StatusOK, s)
+	}
+	for _, flags := range [][]string{{"--json"}, {"--json", "--once"}} {
+		h.mustRun(ExitOK, append([]string{"show", name}, flags...)...)
+		var v map[string]json.RawMessage
+		if err := json.Unmarshal(h.stdout.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Sorted(maps.Keys(v))
+		want := []string{"agent", "createdAt", "effort", "mode", "model", "name", "parent", "phase", "repo", "size"}
+		if len(flags) == 1 {
+			want = append(want, "taskClaims")
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("show %v keys %v, want %v", flags, got, want)
+		}
+	}
 }
