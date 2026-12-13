@@ -56,6 +56,10 @@ const SessionInputAnnotation = "dev-env.haynesops.com/retained-session-input"
 // the spec's (DESIGN-001 3.3), plus the session's name. Unknown fields are
 // ignored, so a newer operator can add fields an older agentd does not read.
 type Session struct {
+	// CodexStopRecovery is written only into a named, eligible pod's
+	// operator-owned session document. The resolved c1 environment alone
+	// cannot identify where Kubernetes obtained its value.
+	CodexStopRecovery bool `json:"codexStopRecovery,omitempty"`
 	// PrivateHistoryRetained is the operator-owned retention latch; workspace absence alone is insufficient.
 	PrivateHistoryRetained bool            `json:"privateHistoryRetained,omitempty"`
 	CommonRules            json.RawMessage `json:"commonRules,omitempty"`

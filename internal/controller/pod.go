@@ -194,10 +194,9 @@ func (r *Reconciler) sessionPod(s *v1alpha1.AgentSession, t *templates.Templates
 	if err != nil {
 		return nil, err
 	}
-	if r.CodexRemoteStopHosts.Names(s) && s.UID == "" {
-		return nil, errors.New("codex remote stop requires its Session UID")
+	if err := r.applyCodexRemoteStop(pod, s); err != nil {
+		return nil, err
 	}
-	r.applyCodexRemoteStop(pod, s)
 	templatesImage := agentImage(pod)
 	if _, scheduled := s.Annotations[v1alpha1.AnnotationScheduledWorkStartDeadline]; scheduled && (s.Spec.CoordinatorInstructions || s.Spec.CoordinatorInstructionPublisher) {
 		return nil, sessionInvalidError{errScheduledInstructions}

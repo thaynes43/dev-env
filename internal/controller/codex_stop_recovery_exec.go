@@ -30,7 +30,7 @@ var errCodexStopExecTarget = errors.New("recovery exec requires an owned, explic
 // CodexStopPodNamed reads the construction decision from the actual pod. The
 // live stop-name flag has no bearing on this already constructed pod.
 func CodexStopPodNamed(s *v1alpha1.AgentSession, p *corev1.Pod) bool {
-	if s == nil || !codexworkbench.IsHost(s) || s.Spec.Workspace != nil || s.Status.PrivateHistory != nil ||
+	if !codexStopRecoveryEligible(s) ||
 		s.UID == "" || p == nil || p.Namespace != s.Namespace || p.Name != s.Name {
 		return false
 	}
@@ -38,7 +38,50 @@ func CodexStopPodNamed(s *v1alpha1.AgentSession, p *corev1.Pod) bool {
 	if owner == nil || owner.APIVersion != v1alpha1.GroupVersion.String() || owner.Kind != "AgentSession" || owner.Name != s.Name || owner.UID != s.UID {
 		return false
 	}
-	return codexStopDecision(p, string(s.UID))
+	if !codexStopDecision(p, string(s.UID)) {
+		return false
+	}
+	session := codexStopInlineSession(codexStopAgentContainer(p))
+	if session == nil {
+		return false
+	}
+	doc, err := protocol.ParseSession([]byte(session.Value))
+	return err == nil && doc.CodexStopRecovery && codexStopEligibleDocument(doc, string(s.UID))
+}
+
+func codexStopRecoveryEligible(s *v1alpha1.AgentSession) bool {
+	return s != nil && codexworkbench.IsHost(s) && s.Spec.Workspace == nil && s.Status.PrivateHistory == nil
+}
+
+func codexStopEligibleDocument(doc protocol.Session, uid string) bool {
+	return doc.SessionUID == uid && doc.Agent == protocol.AgentCodex && doc.Mode == protocol.ModeRemote &&
+		doc.Workspace == nil && !doc.PrivateHistoryRetained
+}
+
+// The empty file selector keeps envFrom from redirecting agentd away from the
+// same explicit inline document the controller observes.
+func codexStopInlineSession(c *corev1.Container) *corev1.EnvVar {
+	var session *corev1.EnvVar
+	fileDisabled := false
+	for i := range c.Env {
+		entry := &c.Env[i]
+		switch entry.Name {
+		case protocol.SessionEnv:
+			if session != nil || entry.ValueFrom != nil {
+				return nil
+			}
+			session = entry
+		case protocol.SessionFileEnv:
+			if fileDisabled || entry.ValueFrom != nil || entry.Value != "" {
+				return nil
+			}
+			fileDisabled = true
+		}
+	}
+	if !fileDisabled {
+		return nil
+	}
+	return session
 }
 
 func codexStopDecision(p *corev1.Pod, uid string) bool {

@@ -251,6 +251,32 @@ func TestCodexStopUnboundRequestCannotFreezeUnrecordedPod(t *testing.T) {
 	}
 }
 
+func TestCodexStopLegacyResolvedDecisionCanStillSuspend(t *testing.T) {
+	for _, name := range []string{"no recovery construction decision", "retained history"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRemoteStopRig(t)
+			r.install(t)
+			switch name {
+			case "no recovery construction decision":
+				// The resolved UID could come from envFrom, valueFrom, duplicate
+				// entries or a pod constructed by the old operator.
+				r.sess.CodexStopRecovery = false
+			case "retained history":
+				r.sess.PrivateHistoryRetained = true
+			}
+			doc, err := json.Marshal(r.sess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.s.Getenv = envOf(map[string]string{protocol.SessionEnv: string(doc), protocol.CodexRemoteStopEnv: r.sess.SessionUID})
+			report, err := Rescue(t.Context(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+			if err != nil || report.Agent == nil || report.Agent.CodexRemoteStop != nil || !r.quiesced() {
+				t.Fatalf("legacy stop failed: %+v, %v; quiesced=%t", report, err, r.quiesced())
+			}
+		})
+	}
+}
+
 // J43: a synthetic same-pod retry produces only the receipt for the request
 // that ran. Its older receipt cannot match a new operator operation.
 func TestCodexStopSamePodRetryReturnsOnlyItsOwnReceipt(t *testing.T) {

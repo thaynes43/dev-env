@@ -59,24 +59,27 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		if err != nil {
 			return protocol.RescueReport{}, err
 		}
-		if opt.CodexStop != nil && !enabled {
+		recovery := enabled && sess.CodexStopRecovery && sess.Workspace == nil &&
+			s.WorkspaceID == "" && !sess.PrivateHistoryRetained
+		if opt.CodexStop != nil && (!recovery || opt.WorkspaceStopProof != nil ||
+			opt.CodexStop.SessionUID != sess.SessionUID || opt.CodexStop.PodUID != s.PodUID) {
+			return protocol.RescueReport{}, errCodexStopBinding
+		}
+		if recovery && opt.CodexStop == nil {
 			return protocol.RescueReport{}, errCodexStopBinding
 		}
 		if enabled {
-			if opt.CodexStop == nil ||
-				opt.CodexStop.SessionUID != sess.SessionUID || opt.CodexStop.PodUID != s.PodUID ||
-				sess.Workspace != nil || s.WorkspaceID != "" || opt.WorkspaceStopProof != nil || sess.PrivateHistoryRetained {
-				return protocol.RescueReport{}, errCodexStopBinding
-			}
 			var unlock func()
 			remoteStop, unlock, err = stopCodexRemoteForRescue(ctx, s, sess, opt.StopGrace)
 			if err != nil {
 				return protocol.RescueReport{}, err
 			}
 			defer unlock()
-			receipt := opt.CodexStop.Receipt()
-			remoteStop.CodexRemoteStop = &receipt
-			r = newCodexStopGitRunner(r, s)
+			if opt.CodexStop != nil {
+				receipt := opt.CodexStop.Receipt()
+				remoteStop.CodexRemoteStop = &receipt
+				r = newCodexStopGitRunner(r, s)
+			}
 		}
 	}
 	if s.WorkspaceID != "" {
@@ -309,6 +312,9 @@ func rescueWorktree(ctx context.Context, r Runner, s Settings, wt, stamp string)
 	head, err := s.git(ctx, r, wt, "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil {
 		w.Refused = "no HEAD commit"
+		if errors.Is(err, errCodexStopGitPolicy) {
+			w.Refused = err.Error()
+		}
 		return w
 	}
 	w.Head = head

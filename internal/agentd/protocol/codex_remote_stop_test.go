@@ -62,9 +62,9 @@ func TestCodexStopRefusesInvalidVersionAnswer(t *testing.T) {
 	}
 }
 
-// DESIGN-068 §2.1 pins these three old binaries. Both image-style and
-// distributable CLI stamps use the plain formatter and cannot qualify.
-func TestCodexStopHistoricalPlainVersionFixtures(t *testing.T) {
+// These synthetic lines exercise the parser using the formatter shapes pinned
+// in DESIGN-068 §2.1. No historical executable runs here.
+func TestCodexStopRejectsHistoricalPlainVersionShapes(t *testing.T) {
 	for _, fixture := range []struct{ release, commit string }{
 		{"2.103.0", "3cb7bc19c2e3"},
 		{"2.104.0", "fc895515aa00"},

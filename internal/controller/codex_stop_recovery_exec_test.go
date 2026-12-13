@@ -41,6 +41,10 @@ func codexStopExecFixture() (*v1alpha1.AgentSession, *corev1.Pod) {
 		ObjectMeta: metav1.ObjectMeta{Name: "proof-host", Namespace: "dev-agents", UID: "source-session"},
 		Spec:       v1alpha1.AgentSessionSpec{Agent: v1alpha1.AgentCodex, Mode: v1alpha1.ModeRemote},
 	}
+	doc, _ := json.Marshal(protocol.Session{
+		CodexStopRecovery: true, SessionUID: string(s.UID), Name: s.Name,
+		Repo: "dev-env", Agent: protocol.AgentCodex, Mode: protocol.ModeRemote, Model: "gpt-6.3-astra",
+	})
 	p := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: s.Name, Namespace: s.Namespace, UID: "source-pod", OwnerReferences: []metav1.OwnerReference{ownerRef(s)},
@@ -48,7 +52,11 @@ func codexStopExecFixture() (*v1alpha1.AgentSession, *corev1.Pod) {
 		},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: ContainerName, Image: "agent:v2.114.0",
-			Env:             []corev1.EnvVar{{Name: protocol.CodexRemoteStopEnv, Value: string(s.UID)}},
+			Env: []corev1.EnvVar{
+				{Name: protocol.CodexRemoteStopEnv, Value: string(s.UID)},
+				{Name: protocol.SessionEnv, Value: string(doc)},
+				{Name: protocol.SessionFileEnv, Value: ""},
+			},
 			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: ptr.To(true), AllowPrivilegeEscalation: ptr.To(false)},
 			VolumeMounts:    []corev1.VolumeMount{{MountPath: "/home/dev"}},
 		}}},
@@ -79,6 +87,12 @@ func TestCodexStopPodConstructionDecision(t *testing.T) {
 			p.Spec.Containers[0].Env[0].ValueFrom = &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"}}
 		}},
 		{"mismatched UID", func(_ *v1alpha1.AgentSession, p *corev1.Pod) { p.Spec.Containers[0].Env[0].Value = "other" }},
+		{"legacy construction without recovery document", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
+			p.Spec.Containers[0].Env = p.Spec.Containers[0].Env[:1]
+		}},
+		{"nonempty session file selector", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
+			p.Spec.Containers[0].Env[2].Value = "/fixture/session.json"
+		}},
 		{"duplicate", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
 			c := &p.Spec.Containers[0]
 			c.Env = append(c.Env, c.Env[0])
@@ -160,6 +174,12 @@ func TestCodexStopFeatureExecNeverResolvesHomeShims(t *testing.T) {
 		{"Git shadow", func(c *corev1.Container) {
 			c.VolumeDevices = []corev1.VolumeDevice{{DevicePath: "/usr/bin/git"}}
 		}},
+		{"library directory shadow", func(c *corev1.Container) {
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{MountPath: "/usr/lib"})
+		}},
+		{"preload file shadow", func(c *corev1.Container) {
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{MountPath: "/etc/ld.so.preload", SubPath: "preload"})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mounted := pod.DeepCopy()
@@ -187,6 +207,10 @@ func TestCodexStopProbeRequiresProtectedSameTarget(t *testing.T) {
 		{name: "different pod", change: func(p *corev1.Pod) { p.UID = "replacement" }},
 		{name: "decision changed", change: func(p *corev1.Pod) { p.Spec.Containers[0].Env = nil }},
 		{name: "image changed", change: func(p *corev1.Pod) { p.Status.ContainerStatuses[0].ImageID = "other" }},
+		{name: "protected mount changed", change: func(p *corev1.Pod) {
+			c := &p.Spec.Containers[0]
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{MountPath: "/usr/lib"})
+		}},
 		{name: "legacy plain answer", answer: "agentd v2.109.0 (commit 4576341cafd2, go1.27.1, linux/amd64)"},
 		{name: "legacy extra-argument rejection", err: exec.CodeExitError{Code: 2, Err: errors.New("old agent usage")}},
 		{name: "oversize", answer: `{"binary":"agentd","version":"dev","codexStopRecovery":1}` + strings.Repeat(" ", 4096)},

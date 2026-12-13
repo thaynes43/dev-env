@@ -3607,6 +3607,12 @@ const (
 func codexStopFixture(t *testing.T) (*v1alpha1.AgentSession, *v1alpha1.CodexRemoteStopCapability, *v1alpha1.CodexRemoteStopStatus) {
 	t.Helper()
 	s := remoteSession()
+	s.Spec.Agent, s.Spec.Model = v1alpha1.AgentCodex, "gpt-6.3-astra"
+	return createCodexStopFixture(t, s)
+}
+
+func createCodexStopFixture(t *testing.T, s *v1alpha1.AgentSession) (*v1alpha1.AgentSession, *v1alpha1.CodexRemoteStopCapability, *v1alpha1.CodexRemoteStopStatus) {
+	t.Helper()
 	if err := k8s.Create(ctx(t), s); err != nil {
 		t.Fatal(err)
 	}
@@ -3722,6 +3728,32 @@ func TestCodexStopRemovalLatchesRejectOldWriterAndStatusErase(t *testing.T) {
 	}
 }
 
+func TestCodexStopOperatorCanRemoveStrayRecordsFromIneligibleSession(t *testing.T) {
+	for _, name := range []string{"other agent", "task", "shared workspace"} {
+		t.Run(name, func(t *testing.T) {
+			s := remoteSession()
+			if name != "other agent" {
+				s.Spec.Agent, s.Spec.Model = v1alpha1.AgentCodex, "gpt-6.3-astra"
+			}
+			switch name {
+			case "task":
+				s.Spec.Mode, s.Spec.Prompt = v1alpha1.ModeTask, "fixture"
+			case "shared workspace":
+				s.Spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "projects-v2"}
+			}
+			s, capability, stop := createCodexStopFixture(t, s)
+			s.Status.CodexRemoteStopCapability, s.Status.CodexRemoteStop = capability, stop
+			s.Status.Phase = v1alpha1.PhaseRunning
+			writeCodexStopStatus(t, s)
+			s.Status.CodexRemoteStopCapability, s.Status.CodexRemoteStop = nil, nil
+			writeCodexStopStatus(t, s)
+			if get(t, s).Status.Phase != v1alpha1.PhaseRunning {
+				t.Fatal("stray record cleanup changed the session phase")
+			}
+		})
+	}
+}
+
 func TestCodexStopCapabilitySchema(t *testing.T) {
 	s, capability, _ := codexStopFixture(t)
 	for _, tc := range []struct {
@@ -3761,6 +3793,15 @@ func TestCodexStopCapabilitySchema(t *testing.T) {
 	bad.Status.CodexRemoteStopCapability.ImageDigest = "agent@sha256:" + strings.Repeat("b", 64)
 	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "capability is immutable for this pod")
 	bad.Status.CodexRemoteStopCapability.PodUID = "later-owned-pod"
+	for _, change := range []func(*v1alpha1.CodexRemoteStopCapability){
+		func(c *v1alpha1.CodexRemoteStopCapability) { c.SessionUID = "other-session" },
+		func(c *v1alpha1.CodexRemoteStopCapability) { c.HomeClaimUID = "other-home-uid" },
+		func(c *v1alpha1.CodexRemoteStopCapability) { c.HomeClaimName = "other-home" },
+	} {
+		rebound := bad.DeepCopy()
+		change(rebound.Status.CodexRemoteStopCapability)
+		wantInvalid(t, k8s.Status().Update(ctx(t), rebound), "capability replacement must keep the same Session and HOME")
+	}
 	writeCodexStopStatus(t, bad)
 }
 
@@ -4046,4 +4087,52 @@ func TestCodexStopInconsistentRemovalCanRequireRecovery(t *testing.T) {
 	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
 	stop.Receipt, stop.Rescue, stop.RemovalCommittedAt = nil, nil, nil
 	writeCodexStopStatus(t, s)
+}
+
+func TestCodexStopLostSourceMustEnterRecoveryHoldBeforeRemoval(t *testing.T) {
+	s, _, stop := codexStopFixture(t)
+	s.Status.CodexRemoteStop = stop
+	writeCodexStopStatus(t, s)
+	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	writeCodexStopStatus(t, s)
+	for _, phase := range []v1alpha1.CodexRemoteStopPhase{
+		v1alpha1.CodexRemoteStopPending, v1alpha1.CodexRemoteStopRemovalCommitted, v1alpha1.CodexRemoteStopComplete,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			bad := s.DeepCopy()
+			candidate := bad.Status.CodexRemoteStop
+			if phase != v1alpha1.CodexRemoteStopPending {
+				commitCodexStop(candidate, stop.PodUID, v1alpha1.RescueFailed)
+			}
+			candidate.Phase = phase
+			wantInvalid(t, k8s.Status().Update(ctx(t), bad), "RecoveryRequired may only stay in recovery or enter RecoveryHold")
+		})
+	}
+	stop.RecoveryAck = acknowledgeCodexStop(stop, stop.PodUID, stop.NodeUID)
+	writeCodexStopStatus(t, s)
+
+	stop.Phase = v1alpha1.CodexRemoteStopRecoveryHold
+	stop.RecoveryHoldRescueAttempted = new(false)
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	bad.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopPending
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "RecoveryHold may only stay in recovery or commit removal")
+
+	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "hold", stop.NodeName, stop.NodeUID
+	stop.RecoveryHoldRescueAttempted = new(true)
+	writeCodexStopStatus(t, s)
+	commitCodexStop(stop, stop.RecoveryHoldUID, v1alpha1.RescueVerified)
+	writeCodexStopStatus(t, s)
+	stop.Phase = v1alpha1.CodexRemoteStopComplete
+	writeCodexStopStatus(t, s)
+
+	next := s.DeepCopy()
+	nextStop := next.Status.CodexRemoteStop
+	nextStop.OperationID, nextStop.PodUID = nextCodexStopID, "next-pod"
+	nextStop.Phase = v1alpha1.CodexRemoteStopPending
+	nextStop.Receipt, nextStop.Rescue, nextStop.RemovalCommittedAt, nextStop.RecoveryAck = nil, nil, nil, nil
+	wantInvalid(t, k8s.Status().Update(ctx(t), next), "a new Codex stop cannot carry previous recovery evidence")
+	nextStop.RecoveryHoldUID, nextStop.RecoveryHoldNodeName, nextStop.RecoveryHoldNodeUID = "", "", ""
+	nextStop.RecoveryHoldRescueAttempted = nil
+	writeCodexStopStatus(t, next)
 }
