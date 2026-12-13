@@ -36,6 +36,8 @@ func (r *Reconciler) bindCodexStopPodHome(ctx context.Context, s *v1alpha1.Agent
 		current.UID != claim.UID || !codexStopUsesHome(s, pod, &current) {
 		return errCodexStopOriginalHome
 	}
+	// ensure and startHoldPod already fence active operations. Check again
+	// here at construction before binding the recorded claim.
 	if recorded && (codexStopPending(s) || !codexStopHomeMatches(s, &current, name, uid)) {
 		return errCodexStopOriginalHome
 	}

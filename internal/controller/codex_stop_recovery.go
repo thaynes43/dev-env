@@ -347,7 +347,7 @@ func (r *Reconciler) qualifyCodexStop(ctx context.Context, v *codexStopView, res
 		_, _ = r.Rescuer.Rescue(ctx, current.pod)
 		wait := r.codexStopBackoff.fail(current.backoffKey(), codexStopImageUnresolved, r.clock(), rescueRetry)
 		return r.blockCodexStop(ctx, current.s, codexStopImageUnresolved,
-			"Stop is waiting for a verified recovery image digest. HOME is retained.", ctrl.Result{RequeueAfter: wait})
+			"Stop is waiting. We cannot verify the recovery image digest for this computer. Your saved files are kept.", ctrl.Result{RequeueAfter: wait})
 	}
 	nodeUID := r.codexStopNodeUID(ctx, current.pod.Spec.NodeName, "")
 	observed := codexStopObservedImage(current.pod)
@@ -570,6 +570,8 @@ func (v *codexStopView) matchesAttemptTarget() bool {
 		return false
 	}
 	if op != nil && op.Phase == v1alpha1.CodexRemoteStopRecoveryHold {
+		// The CRD only permits removal pending for an explicitly unadmitted hold.
+		// Keep the two checks together at the rescue boundary.
 		return codexStopSourceExitRecorded(op) && op.RecoveryHoldTerminated == nil && op.RecoveryHoldAck == nil &&
 			!op.RecoveryHoldRemovalPending && v.matchesRecoveryHold() && codexStopHoldAdmitted(op) && v.matchesRecoveryHoldCapability()
 	}

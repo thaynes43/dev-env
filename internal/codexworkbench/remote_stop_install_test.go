@@ -2,9 +2,9 @@ package codexworkbench
 
 import "testing"
 
-func TestCodexStopInstallerHoldsUntilReleaseFloorAssigned(t *testing.T) {
+func TestCodexStopRecoveryInstallMinimum(t *testing.T) {
 	floor, assigned := CodexStopRecoveryInstallMinimum()
-	if assigned != (floor != "") {
-		t.Fatalf("installer floor %q reported assigned=%t", floor, assigned)
+	if floor != "2.116.0" || !assigned {
+		t.Fatalf("installer floor = %q, assigned = %t, want 2.116.0 and true", floor, assigned)
 	}
 }

@@ -155,7 +155,7 @@ Missing field or any parse/transport failure means **not capable** before a
 binding, never a guessed capability from a semver or diagnostic string.
 
 Keep one `minimumCodexStopRecoveryVersion` constant for the **installer**
-(section 7.2), assigned by the later build to the first complete release. It is
+(section 7.2), set to `2.116.0`, the first release with slices A–D. It is
 not a per-stop veto of a truthful capability field: a capable development or
 prerelease binary can still be stopped. The installer separately requires a
 qualified released image before naming hosts. Neither assertion is independent
@@ -1031,10 +1031,9 @@ fence/freeze/Git. Attempt that fallback once per normal retry and expose its
 clean refusal plus the missing-digest reason; never claim the host suspended or
 invent a digest. No stop operation or new freeze has been admitted.
 
-The owner sees: “Stop is waiting. We cannot identify the recovery image for
-this computer. Its files are kept. Tom must name who will repair its image
-record before stopping can continue.” Show `CodexStopImageDigestUnresolved` in
-the pending detail. Resume with no recorded stop can retain the untouched
+The owner sees “Stop is waiting. We cannot verify the recovery image digest for
+this computer. Your saved files are kept.” Show `CodexStopImageDigestUnresolved`
+in the pending detail. Resume with no recorded stop can retain the untouched
 instance; no active-stop rule is bypassed. A new capability answer alone does
 not clear it.
 
@@ -1043,22 +1042,17 @@ recovery-aware operator, authenticated as
 `system:serviceaccount:dev-env-system:dev-env-operator`. It reruns qualification
 and records that binding only when the same actual image's pullable manifest is
 proved. It neither accepts a human-supplied guessed digest nor patches the pod's
-image. If restoring registry evidence or fixing the image resolver is needed,
-**Q-068-04 holds the exact incident responder and repair target**: the owner must
-name the identity, registry record or reviewed resolver code change, allowed
-write and evidence before that repair. There is no assumed installer/custodian
-role. If the original mapping cannot be restored, Q-068-04 also holds any
-separate audited image migration, retaining original files and rescue gates.
-This design grants no repair access, pod deletion or live image replacement.
-Once evidence is repaired, the operator confirms the capability record and
-ordinary bound stop proceeds. Until then the owner sees the missing evidence
-and pending incident decision, rather than “can never be suspended”. Section
-7.2 prevents installing such a named image.
+image. Q-068-04 assigns no new responder. Record the visible repair reason in
+the incident. Once valid evidence is available, the operator confirms the
+capability record and ordinary bound stop proceeds. Any change to registry
+evidence, the resolver or the image follows its own approval and review. Any
+audited image migration must retain the original files and rescue gates.
+Section 7.2 prevents installing such a named image.
 
 ## 6. What Tom sees on the phone
 
-Session detail and `agent-run show` use this wording while a named host's stop
-blocks service:
+`agent-run show` and `agent-run resume` use this wording while a named host's
+stop blocks service:
 
 > Resume is waiting. This computer started stopping and cannot restart in the
 > same running instance. We are finishing its stop and saving its work. Your
@@ -1071,8 +1065,16 @@ On refusal append a bounded plain reason, for example:
 For lost evidence:
 
 > Resume needs recovery. We cannot confirm the old computer stopped. Your saved
-> files and history are kept. Tom must arrange confirmation that its processes
-> are gone and its work is saved before a new computer starts.
+> files and history are kept. This build cannot accept that confirmation yet.
+
+Tom has no confirmation role. Meatball confirmed on 2026-12-13 that the
+confirmer stays unset (Q-068-01). The lost-evidence message also applies when an
+admitted recovery hold disappears without verified termination. While an
+unadmitted hold awaits image repair, show:
+
+> Resume is waiting for image repair. The recovery computer reported a
+> different image than the one saved for this stop. Your saved files and
+> history are kept.
 
 While active, PodReady=False regardless of kubelet readiness. When desired mode
 is Running and recovery blocks service, phase is Pending. When Suspended, retain
@@ -1115,20 +1117,18 @@ the desired mode is already Running prints the waiting message again. The API
 condition carries the operation ID and records `False` after Complete. Attach
 instructions wait for ordinary readiness after a read confirms the same
 operation completed. An older cached read cannot end that wait.
-If a reap arrives during an active stop, resume ends its wait and prints
-“It is being reaped.”
+If a reap arrives during an active stop or after Complete while the replacement
+is unready, resume ends its wait and prints “It is being reaped.”
 The Complete marker stays on the Session, so later resumes of that host still
 require PodReady=True before printing attach instructions. If admission blocks
 a pod on one of those resumes, resume waits up to its `--wait` limit and
 prints the readiness refusal without attach instructions.
-([show rendering](../../../../internal/agentrun/sessions.go#L226-L228),
-[resume rendering](../../../../internal/agentrun/lifecycle.go#L94-L130))
+([show rendering](../../../../internal/agentrun/sessions.go),
+[resume rendering](../../../../internal/agentrun/lifecycle.go))
 
-These words belong in the platform's phone-visible session detail and supported
-command result. The native Codex app may show the stopped computer as offline;
-this design does not invent an unsolicited push or claim control of its UI.
-The phone proof must record where Tom actually saw the message.
-([controller status projection](../../../../internal/controller/codex_stop_status.go#L57-L74))
+For phone proof, read `agent-run show` and `agent-run resume` through Remote
+Control. The web portal shows only the phase. Record where Tom saw the message.
+([controller status projection](../../../../internal/controller/codex_stop_status.go))
 
 ## 7. Schema delivery, mixed versions and rollback
 
@@ -1236,15 +1236,12 @@ this design does not claim which writes pass live admission, or that a session
 can or cannot free itself under all policy. A later access review must prove
 that boundary before manual use. No status patch or impersonation probe ran.
 
-No new role is taken by this design. Q-068-01 asks whether Tom will acknowledge
-with his own administrator login, or approve a separate narrow right for one
-named account. **Either option also needs owner approval of an admission rule**
-letting only that exact identity add an acknowledgement. The operator may
-preserve it or remove a consumed acknowledgement, never add or change it.
-This is a security-policy decision, even when the chosen identity is Tom's
-existing administrator login. Cluster-admin through Flux or Headlamp must not
-be able to set an acknowledgement merely because RBAC permits status updates.
-An actor string is no fence. No such admission rule is claimed installed.
+Q-068-01 leaves the confirmer unset. First manual use needs a separate actor
+decision and owner approval of an admission rule letting only that exact
+identity add an acknowledgement. The operator may preserve it or remove a
+consumed acknowledgement, never add or change it. The admission rule must
+exclude cluster-admin through Flux or Headlamp even where RBAC permits status
+updates. The proposed rule is still awaiting approval and installation.
 
 There is **no acknowledgement write path today**: neither proposed ACK field
 exists in the current API type or production code. In particular the operator
@@ -1393,7 +1390,10 @@ pulls the exact candidate digest, runs the protected probe in an isolated CI
 container and produces the digest-bound evidence in its trusted run. A file or
 claimed probe result supplied in the PR is not evidence. It parses
 both the explicit capability field and a released semver (optional leading `v`)
-at/above minimumCodexStopRecoveryVersion. It refuses a missing/failed probe,
+at or above `minimumCodexStopRecoveryVersion`. The floor is `2.116.0`
+(`48440101`), the first release with all of slices A–D. The haynes-ops file
+`.github/codex-stop-installer-minimum.json` mirrors the source floor for
+installer validation. The gate refuses a missing/failed probe,
 absent capability, unrecognised/dev/prerelease version, below-minimum version,
 unresolved digest or evidence for a different digest. No host may be named
 until it passes. This release-install gate does not disable runtime recovery
@@ -1477,7 +1477,7 @@ may be created. No table entry authorizes force removal or volume deletion.
 | J45 Acknowledgement write under either owner option | Active bound recovery operation and approved ACK_ACTOR policy | Only bound actor add passes; nobody changes present ACK. Operator preserves or removes consumed ACK only; other callers/non-ACK actor edits denied. No actor means manual hold. Validation error denies protected changes; correctly skipped unchanged-record heartbeat/status still pass. J47 covers matching errors. | `TestCodexStopAcknowledgementAdmissionNamesExactWriters` |
 | J46 Session API or controller adds an ACK through operator account | Active operation, ACK absent, otherwise valid transition | Admission refuses add/set by operator identity on main/status Update or patch-to-update. Existing ACK preserved or validly consumed may pass; present-value edit is denied for every identity. | `TestCodexStopOperatorAccountCannotAddAcknowledgement` |
 | J47 Change-detection matchCondition errors | Matching dev-agents UPDATE, no condition false | Fail rejects unchanged heartbeat, suspend/resume and operator ordinary/recovery status writes before validation. No deletion/creation progress from rejected evidence; other namespace skips. Reviewed policy repair restores writes; no fail-open. | `TestCodexStopMatchConditionErrorStallsSessionUpdatesSafely` |
-| J48 Valid capable answer but pullable digest cannot be recorded | Named pod, no confirmed binding or operation | Unbound fallback is cleanly refused under R1; no freeze, guessed digest or false suspended status. Show section 5.5's image-record reason. Q-068-04 holds the exact repair identity/target or separate image migration. Only the operator then confirms status.codexRemoteStopCapability from repaired evidence; full qualification and bound stop follow. | `TestCodexStopUnresolvedCapableImageDigestShowsRepairExit` |
+| J48 Valid capable answer but pullable digest cannot be recorded | Named pod, no confirmed binding or operation | Unbound fallback is cleanly refused under R1; no freeze, guessed digest or false suspended status. Show section 5.5's image-record reason. Q-068-04 assigns no new responder. Only the operator then confirms status.codexRemoteStopCapability from repaired evidence; full qualification and bound stop follow. | `TestCodexStopUnresolvedCapableImageDigestShowsRepairExit` |
 
 Keep the old M4 characterization for **unnamed/unsupported** fixtures and add
 J15 for the qualified fixture; do not rewrite the old-host expectation globally.
@@ -1818,6 +1818,9 @@ exactly one legacy rescue exec and has no HOME UID annotation.
 An older-image named ordinary hold also gets an uncached HOME claim read at
 build time. A failed or mismatched read prevents construction and sets ordinary
 `RemovalBlocked` with “the pod's original HOME claim could not be confirmed”.
+Named executors also read the HOME claim uncached and record its UID annotation
+at construction, with `RemovalBlocked` on a failed read and no change for the
+default-empty host list.
 Qualification rereads after one second when the Session changes.
 
 B2 covers J5–J8, J10–J13, J19, J23, J24, J26, J32 and J38–J40. Its
@@ -1870,13 +1873,19 @@ exception still require the later retention visibility delivery.
   The disposable-host run, installed versions, audit ordering and phone
   acceptance remain separate evidence.
 
-[agentd-rescue-gate]: ../../../../internal/agentd/rescue.go#L62-L70
+[agentd-rescue-gate]: ../../../../internal/agentd/rescue.go
+
+### Slice E source handling
+
+The installer floor is `2.116.0` (`48440101`), the first release containing
+slices A–D. The haynes-ops `.github/codex-stop-installer-minimum.json` mirrors
+this value for installer validation. Slice E updates the source floor and
+integrated review findings while the feature remains inactive.
 
 Installation carry-over from slice A:
 
 - A-ops owns J44, the required haynes-ops installer check and its trusted CI
   evidence for the exact candidate digest, including Renovate image bumps.
-  Set the installer minimum to the first complete release.
 - Before installation, run released 2.103.0, 2.104.0 and 2.109.0 agentd binaries
   to prove historical version handling and their unnamed empty-HOME rescues.
   Run the released 2.109.0 controller decoder against the new rescue report.
@@ -1884,27 +1893,22 @@ Installation carry-over from slice A:
 Required CI must pass on the final source head. The coordinator arranges
 another-model-family review before any merge.
 
-## 12. Owner-only open questions
+## 12. Owner decisions and open questions
 
-These questions are recorded for the coordinator; this worker does not ask Tom.
-No answer is assumed, and no pending question authorizes an installation.
+Q-068-01 and Q-068-04 record the decisions. The coordinator handles the remaining
+open questions. Installation requires separate approval.
 
-- **Q-068-01 — Will you confirm a missing computer's processes have stopped
-  yourself, using your administrator login, or approve a new narrow right for
-  one named account to record that confirmation?** Recommendation: use Tom's own
-  administrator login for the first incident, after verifying its access. Giving
-  a named account that right is a separate access decision with its own review;
-  this design takes neither choice. The live RBAC read found no existing session
-  or workbench custodian right; infrastructure wildcard accounts are not a route
-  to borrow. Either choice still needs verified exit evidence and a successful
-  save of the original files in the recovery hold. **Whichever identity you
-  choose, will you also approve the admission rule in section 7.1 that lets
-  only that one identity add the confirmation, lets the operator keep it or
-  remove a used confirmation, and lets nobody change it?** This is a
-  third required element, a separate security-policy approval, including when
-  Tom uses his administrator login. Recommend the exact fail-closed rule above;
-  this design neither approves nor installs it. Hold first manual use until
-  the owner decides identity and policy, and effective enforcement is verified.
+- **Q-068-01 — Who records confirmation after a missing computer's processes
+  have stopped, and what admission rule enforces that identity?** On
+  2026-12-13, Tom said “They run in dev-env pods what are you even talking about
+  agents control those” (OP877 comment 12000). Tom has no confirmation role and
+  the confirmer stays unset (Meatball, OP858 comment 12005). This build says it
+  cannot accept that confirmation yet and keeps the saved files and history
+  (section 6). First manual use still needs a chosen identity, approved access
+  and admission policy, and verified enforcement of section 7.1. The live RBAC
+  read found no existing session or workbench custodian right. The confirmation
+  requires verified exit evidence and the recovery hold must successfully save
+  the original files before recovery can complete.
   A faulty matching expression can stop all session updates in the namespace,
   including heartbeats and the operator's recovery writes; policy repair would
   be needed before work can continue (section 7.1).
@@ -1932,17 +1936,12 @@ No answer is assumed, and no pending question authorizes an installation.
   Hold replacement while unanswered; a false-admission hold can still be removed
   safely without completing recovery (J35/J36).
 
-- **Q-068-04 — If a capable computer's exact image cannot be identified, who
-  will you appoint to repair it, and which record or reviewed code may they
-  change?** Recommend one named incident responder, a precise registry-record
-  restoration or reviewed image-resolver fix, and proof that the result names
-  the same actual image. The operator alone then records the confirmed
-  capability; the responder cannot invent or directly set that binding. If
-  proof is impossible, any image migration needs a separate incident approval
-  preserving the files and rescue checks. This lets stopping continue after a
-  bounded repair; a wrong mapping risks using the wrong recovery program.
-  Identity, target, write authority and any migration remain pending. No generic
-  custodian right is assumed (section 5.5/J48).
+- **Q-068-04 — What happens when a capable computer's exact image cannot be
+  identified?** Record the visible repair reason and assign no new responder
+  (Meatball, OP858 comment 12005, 2026-12-13). The operator records the capability
+  after it verifies the same actual image. Any incident-specific image migration
+  needs separate approval and must preserve the files and rescue checks
+  (section 5.5/J48).
 
 The conservative replacement cost and named-only compatibility rules are proposed
 engineering decisions for review in ADR-031. They do not request broader access.

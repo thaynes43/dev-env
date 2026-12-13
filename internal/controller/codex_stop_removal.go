@@ -33,6 +33,8 @@ func codexStopScope(s *v1alpha1.AgentSession) bool {
 
 func codexStopPending(s *v1alpha1.AgentSession) bool {
 	op := s.Status.CodexRemoteStop
+	// The CRD requires a prior removal decision and bound evidence for Complete.
+	// Recheck the decision before releasing the latch.
 	return codexStopScope(s) && op != nil &&
 		(op.Phase != v1alpha1.CodexRemoteStopComplete || !codexStopDecisionRecorded(s))
 }
@@ -99,6 +101,8 @@ func codexStopDecisionRecorded(s *v1alpha1.AgentSession) bool {
 		return false
 	}
 	if op.RecoveryHoldUID != "" {
+		// The CRD requires admission for recovery removal. The hold reconcile
+		// also excludes terminated or acknowledged holds before committing rescue.
 		return codexStopSourceExitRecorded(op) && op.RecoveryHoldAck == nil &&
 			op.RecoveryHoldTerminated == nil && codexStopHoldAdmitted(op) &&
 			receipt.PodUID != op.PodUID && receipt.PodUID == op.RecoveryHoldUID &&
