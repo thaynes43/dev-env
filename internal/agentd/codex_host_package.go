@@ -54,7 +54,7 @@ func prepareCodexHostPackage(ctx context.Context, s Settings, native func(contex
 	switch version(managed) {
 	case "codex-cli " + managedCodexVersion:
 		return nil
-	case "codex-cli " + legacyPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:
+	case "codex-cli " + retainedPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:
 		if version(s.CodexBin) != "codex-cli "+managedCodexVersion || absent() != nil {
 			return errCodexHostUnknown
 		}

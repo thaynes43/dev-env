@@ -12,4 +12,12 @@ The source is upstream tag `rust-v0.177.3`, commit
 has SHA-256 `e1bcb9e0dcd6034d2f05b342c34033b10728124f2d1b0d9ef029c668fcc148b0`.
 The agent image smoke test compares the installed standalone binary's output
 with these bytes. Go tests check the schema hashes and consumed fields.
+
+- `ThreadStartParams.json`
+- `ThreadStartResponse.json`
+- `TurnStartParams.json`
+- `TurnStartResponse.json`
+
+These fixtures describe protocol contracts. Live rollout, model entitlement,
+phone pairing and acceptance require separate evidence.
 [Upgrade audit](../../../../docs/codex-177-upgrade-audit.md)

@@ -10,7 +10,7 @@ if not Path(os.environ["DEV_ENV_PINNED_NATIVE_BINARY"]).is_file():
 cases = []
 for version, remaining in [
     ("0.160.1", "previousPinnedCodexVersion"),
-    ("0.169.1", "legacyPinnedCodexVersion"),
+    ("0.169.1", "retainedPinnedCodexVersion"),
 ]:
     pattern = version.replace(".", r"\.")
     test = f"^TestPinnedCodexPreviousHostStarts$/^receipt-{pattern}$/^package-{pattern}$"
@@ -18,7 +18,7 @@ for version, remaining in [
         (
             f"{version} receipt admission",
             Path("internal/agentd/codex_host.go"),
-            "case managedCodexVersion, legacyPinnedCodexVersion, previousPinnedCodexVersion:",
+            "case managedCodexVersion, retainedPinnedCodexVersion, previousPinnedCodexVersion:",
             f"case managedCodexVersion, {remaining}:",
             test,
             "previous host: starts=0 updates=0",
@@ -26,7 +26,7 @@ for version, remaining in [
         (
             f"{version} package admission",
             Path("internal/agentd/codex_host_package.go"),
-            'case "codex-cli " + legacyPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:',
+            'case "codex-cli " + retainedPinnedCodexVersion, "codex-cli " + previousPinnedCodexVersion:',
             f'case "codex-cli " + {remaining}:',
             test,
             "previous host: starts=0 updates=0",
