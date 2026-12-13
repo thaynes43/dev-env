@@ -161,7 +161,10 @@ func TestCodexRCThreadAndHandoffExistingDaemonFixture(t *testing.T) {
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestCodexRCTurnPinnedSchema(t *testing.T) {
-	for name, digest := range map[string]string{"TurnStartParams": "b64078d4310cb1fa591c7f63344bed6b8c08d216f9f81d86c00045136187a2b6", "TurnStartResponse": "e08d29ed53ac18395874d68c1b35c41e77dfc815a8aee09950462ff8098c240d"} {
+	for name, digest := range map[string]string{
+		"TurnStartParams":   "6624fbfa2a279ff5979bc82c4ed01c6f266e2600467437772d55a6845df6e7b6",
+		"TurnStartResponse": "09d4f0161412b914ccb5a5f96db2fc9446222242a56ada66b479f6ceb1ee1df3",
+	} {
 		data, err := os.ReadFile(filepath.Join("testdata", "codex_rc_create", name+".json"))
 		if err != nil || projectcatalog.Digest(data) != digest {
 			t.Fatal("pinned schema changed", name, err)

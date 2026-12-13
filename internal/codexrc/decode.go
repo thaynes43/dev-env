@@ -33,15 +33,39 @@ type projectResponse struct {
 	ID        string            `json:"id"`
 	Metadata  map[string]string `json:"metadata"`
 	Name      string            `json:"name"`
+	RecencyAt *int64            `json:"recencyAt,omitempty"`
+	Roots     []projectRoot     `json:"roots"`
+	UpdatedAt int64             `json:"updatedAt"`
+}
+
+// The retained 0.160.1 and 0.169.1 schemas require position. 0.177.3 removed it.
+type retainedProjectResponse struct {
+	CreatedAt int64             `json:"createdAt"`
+	ID        string            `json:"id"`
+	Metadata  map[string]string `json:"metadata"`
+	Name      string            `json:"name"`
 	Position  int64             `json:"position"`
 	RecencyAt *int64            `json:"recencyAt,omitempty"`
 	Roots     []projectRoot     `json:"roots"`
 	UpdatedAt int64             `json:"updatedAt"`
 }
 
-type projectsResponse struct {
-	Data       []projectResponse `json:"data"`
-	NextCursor *string           `json:"nextCursor,omitempty"`
+type projectsResponse[T any] struct {
+	Data       []T     `json:"data"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+}
+
+type projectIdentity struct {
+	ID    string
+	Roots []projectRoot
+}
+
+func (p projectResponse) identity() projectIdentity {
+	return projectIdentity{ID: p.ID, Roots: p.Roots}
+}
+
+func (p retainedProjectResponse) identity() projectIdentity {
+	return projectIdentity{ID: p.ID, Roots: p.Roots}
 }
 
 func decodeStatus(raw []byte) (statusResponse, error) {
@@ -57,16 +81,27 @@ func decodeStatus(raw []byte) (statusResponse, error) {
 	}
 }
 
-func decodeProjects(pages []json.RawMessage) ([]projectResponse, error) {
+func decodeProjects(version string, pages []json.RawMessage) ([]projectIdentity, error) {
+	switch version {
+	case SupportedCLIVersion:
+		return decodeProjectPages[projectResponse](pages)
+	case "0.160.1", "0.169.1":
+		return decodeProjectPages[retainedProjectResponse](pages)
+	default:
+		return nil, errProtocol
+	}
+}
+
+func decodeProjectPages[T interface{ identity() projectIdentity }](pages []json.RawMessage) ([]projectIdentity, error) {
 	if len(pages) == 0 || len(pages) > 16 {
 		return nil, errProtocol
 	}
-	var projects []projectResponse
+	var projects []projectIdentity
 	seenIDs, seenCursors := map[string]bool{}, map[string]bool{}
 	total := 0
 	for i, raw := range pages {
 		total += len(raw)
-		var page projectsResponse
+		var page projectsResponse[T]
 		if total > maxResponseBytes || strictDecode(raw, &page) != nil || len(projects)+len(page.Data) > 1024 {
 			return nil, errProtocol
 		}
@@ -80,7 +115,8 @@ func decodeProjects(pages []json.RawMessage) ([]projectResponse, error) {
 			}
 			seenCursors[*page.NextCursor] = true
 		}
-		for _, project := range page.Data {
+		for _, entry := range page.Data {
+			project := entry.identity()
 			if !identifier(project.ID) || seenIDs[project.ID] || len(project.Roots) > 128 {
 				return nil, errProtocol
 			}

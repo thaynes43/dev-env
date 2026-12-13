@@ -167,7 +167,7 @@ promotion, signed-image publication or installed/accepted claim is made.
 Source documentation cannot prove account entitlement. CI/image and advisory
 review status belong to the corresponding PR/head, recorded in the story
 handoff. The initial CLI delivery held its auth claim for review; the fix-round
-ruling and current qualification are in the [0.169.1 audit](codex-169-upgrade-audit.md). Model-admission tests exercise each source-rule caller
+ruling and 0.169.1 qualification are in the [0.169.1 audit](codex-169-upgrade-audit.md). Model-admission tests exercise each source-rule caller
 and still refuse an unknown ID. No CRD, defaults or privileged policy changes.
 
 ### Later evidence from the separately assigned newest-client worker

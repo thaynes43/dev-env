@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const schemaDir = "testdata/schema/codex-cli-0.169.1/"
+const schemaDir = "testdata/schema/codex-cli-" + SupportedCLIVersion + "/"
 
 func TestSchemaProvenance(t *testing.T) {
 	raw, err := os.ReadFile(schemaDir + "provenance.json")
@@ -51,14 +51,17 @@ func TestSchemaProvenance(t *testing.T) {
 
 func TestWireShapesMatchGeneratedSchemas(t *testing.T) {
 	for _, tc := range []struct {
+		dir  string
 		file string
 		wire any
 	}{
-		{"ProjectListResponse.json", projectsResponse{}},
-		{"RemoteControlStatusReadResponse.json", statusResponse{}},
+		{schemaDir, "ProjectListResponse.json", projectsResponse[projectResponse]{}},
+		{schemaDir, "RemoteControlStatusReadResponse.json", statusResponse{}},
+		{"testdata/schema/codex-cli-0.169.1/", "ProjectListResponse.json", projectsResponse[retainedProjectResponse]{}},
+		{"testdata/schema/codex-cli-0.160.1/", "ProjectListResponse.json", projectsResponse[retainedProjectResponse]{}},
 	} {
-		t.Run(tc.file, func(t *testing.T) {
-			raw, err := os.ReadFile(schemaDir + tc.file)
+		t.Run(tc.dir+tc.file, func(t *testing.T) {
+			raw, err := os.ReadFile(tc.dir + tc.file)
 			if err != nil {
 				t.Fatal(err)
 			}

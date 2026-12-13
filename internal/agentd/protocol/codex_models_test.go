@@ -10,11 +10,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 )
 
-// This is an independent list of what the original switch accepted. It also
-// checks every current table entry that the original switch would refuse.
+// This is an independent list of what main's switch accepted after PR 1298.
+// It also checks every current table entry that the switch would refuse.
 func TestCodexModelAdmissionUnchanged(t *testing.T) {
 	prior := map[string]bool{
-		"gpt-6.2-sol": true, "gpt-6.2-astra": true,
+		"gpt-6.3-astra": true, "gpt-6.2-sol": true, "gpt-6.2-astra": true,
 		"gpt-6-astra": true, "gpt-6.1-sol": true, "gpt-6.1-terra": true,
 		"gpt-6-sol": true, "gpt-6-luna": false, "gpt-5.6-sol": true,
 		"gpt-5.6-terra": true, "gpt-5.6-luna": false, "gpt-5.5": false,
@@ -25,7 +25,7 @@ func TestCodexModelAdmissionUnchanged(t *testing.T) {
 		if got := ValidateCodexModel(id) == nil; got != permitted {
 			t.Errorf("model %q permitted = %v, want %v", id, got, permitted)
 		}
-		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "minimal", "Medium"} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "minimal", "Medium", "ultracode", "none", "persistent"} {
 			supported := effort == "" || effort == "low" || effort == "medium" || effort == "high" ||
 				effort == "xhigh" || effort == "max" && id != "gpt-5.5" || effort == "ultra" && ultra
 			if got := ValidateCodexEffort(id, effort) == nil; got != (permitted && supported) {
@@ -39,7 +39,7 @@ func TestCodexModelAdmissionUnchanged(t *testing.T) {
 	for id := range codexModels {
 		check(id)
 	}
-	for _, id := range []string{"", " ", "gpt-6.3-astra", "astra", "gpt-6.1-sol ", "GPT-6.1-SOL"} {
+	for _, id := range []string{"", " ", "gpt-6.3", "gpt-6.3-astra-latest", "astra", "gpt-6.1-sol ", "GPT-6.1-SOL"} {
 		check(id)
 	}
 }

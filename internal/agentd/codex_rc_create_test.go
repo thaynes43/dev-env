@@ -20,8 +20,8 @@ import (
 
 func TestCodexRCStartPinnedSchema(t *testing.T) {
 	for name, digest := range map[string]string{
-		"ThreadStartParams":   "80a40a7fac15b4bf70efb7f893fb353acc0a0d30c68f54aee4f01923deca85de",
-		"ThreadStartResponse": "98e815ee1ac1f0c840c8140ffffeb5f90dc9d78a3f62916b45261262cce0bb45",
+		"ThreadStartParams":   "e32a9ebe79425619b1cc541768cf0ac199294f4106a86e9cc08e74e1e5139b30",
+		"ThreadStartResponse": "9faf240aa726a8401e6d9f3ceba4061ab4ee05f97fe51959e87acc8b2cf04104",
 	} {
 		raw, err := os.ReadFile(filepath.Join("testdata", "codex_rc_create", name+".json"))
 		if err != nil {

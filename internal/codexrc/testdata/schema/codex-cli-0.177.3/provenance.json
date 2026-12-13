@@ -1,0 +1,14 @@
+{
+  "cliVersion": "codex-cli 0.177.3",
+  "sourceTag": "rust-v0.177.3",
+  "sourceCommit": "58a34cdec07973026e933ce8ee6d436df11d22b9",
+  "extractedOn": "2026-12-12",
+  "command": "codex app-server generate-json-schema --experimental --out <scratch-directory>",
+  "method": "Exact offline v2 exports from the user-local @openai/codex@0.177.3 npm binary, checked against standalone CLI by agent-image smoke",
+  "offline": true,
+  "files": {
+    "ProjectListResponse.json": "5585deb94aa0238fb1393f3fc316f8bd627bdaf8d508fbc7795a46a687c6cd5d",
+    "RemoteControlStatusReadResponse.json": "6504a09081b79fc0c222ff72be6a983bd553bf4712151e37a77daf106e04be90"
+  },
+  "schemaSHA256": "469a38032ecaee3524be0c5f02befb1c6e2fa2a10f37498e7ec233b0fbe957d6"
+}

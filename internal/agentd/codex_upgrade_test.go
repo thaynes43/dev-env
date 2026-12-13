@@ -30,7 +30,7 @@ func writeVersionedHostReceipt(t *testing.T, s Settings, phase, version string) 
 }
 
 func TestCodexHostReceiptVersions(t *testing.T) {
-	for _, version := range []string{previousPinnedCodexVersion, managedCodexVersion, "0.168.0"} {
+	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion, "0.168.0"} {
 		for _, private := range []bool{false, true} {
 			for _, phase := range []string{"Preparing", "Attempting", "Confirming", "Confirmed", "Stopping", "Stopped"} {
 				name := version + "/shared/" + phase
@@ -75,7 +75,7 @@ func TestCodexHostReceiptVersions(t *testing.T) {
 }
 
 func TestCodexHostReceiptVersionDoesNotRelaxBinding(t *testing.T) {
-	for _, version := range []string{previousPinnedCodexVersion, managedCodexVersion} {
+	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion} {
 		for _, fault := range []string{"workspace", "private-binding", "malformed", "live", "unknown-process"} {
 			t.Run(version+"/"+fault, func(t *testing.T) {
 				s, o := hostFixture(t)
@@ -108,12 +108,15 @@ func TestCodexHostReceiptVersionDoesNotRelaxBinding(t *testing.T) {
 }
 
 func TestCodexHostPackageReplacement(t *testing.T) {
-	for _, mode := range []string{"previous", "current", "other", "live", "unknown", "failed-update", "wrong-result", "wrong-image", "became-live", "broken-current"} {
+	for _, mode := range []string{"legacy", "previous", "current", "other", "live", "unknown", "failed-update", "wrong-result", "wrong-image", "became-live", "broken-current", "missing-after-launch", "missing-with-stale-pid"} {
 		t.Run(mode, func(t *testing.T) {
 			s, o := hostFixture(t)
 			hostLiveConfig(t, s, o)
 			before := writeVersionedHostReceipt(t, s, "Stopped", previousPinnedCodexVersion)
 			version := previousPinnedCodexVersion
+			if mode == "legacy" {
+				version = "0.160.1"
+			}
 			if mode == "current" {
 				version = managedCodexVersion
 			}
@@ -124,6 +127,16 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 				if err := os.Remove(filepath.Join(s.CodexHome, "packages", "app-server-daemon", "current", "bin", "codex")); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if mode == "missing-after-launch" || mode == "missing-with-stale-pid" {
+				if err := os.RemoveAll(filepath.Join(s.CodexHome, "packages", "app-server-daemon", "current")); err != nil {
+					t.Fatal(err)
+				}
+				artifact := "daemon.stderr.log"
+				if mode == "missing-with-stale-pid" {
+					artifact = "daemon.pid"
+				}
+				writeHostFixture(t, filepath.Join(s.CodexHome, "app-server-daemon", artifact), "prior launch\n")
 			}
 			updates, checks := 0, 0
 			native := func(_ context.Context, _ Settings, bin string, args []string, _ io.Writer) ([]byte, error) {
@@ -159,12 +172,12 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 				}
 				return nil
 			}
-			err := prepareCodexHostPackage(context.Background(), s, native, absent)
-			if (err == nil) != (mode == "previous" || mode == "current") {
+			err := prepareCodexHostPackage(context.Background(), s, native, absent, false)
+			if (err == nil) != (mode == "legacy" || mode == "previous" || mode == "current") {
 				t.Fatalf("result %v", err)
 			}
 			wantUpdates := 0
-			if mode == "previous" || mode == "failed-update" || mode == "wrong-result" || mode == "became-live" {
+			if mode == "legacy" || mode == "previous" || mode == "failed-update" || mode == "wrong-result" || mode == "became-live" {
 				wantUpdates = 1
 			}
 			if updates != wantUpdates {
@@ -179,7 +192,7 @@ func TestCodexHostPackageReplacement(t *testing.T) {
 }
 
 func TestCodexRemotePreviousPackage(t *testing.T) {
-	for _, version := range []string{previousPinnedCodexVersion, managedCodexVersion, "0.168.0"} {
+	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion, "0.168.0"} {
 		t.Run(version, func(t *testing.T) {
 			w := newFakeCodexWorld(t)
 			_, o := hostFixture(t)
@@ -209,7 +222,7 @@ func TestCodexRemotePreviousPackage(t *testing.T) {
 				t.Fatalf("remote start %v", err)
 			}
 			want := 0
-			if version == previousPinnedCodexVersion {
+			if version == "0.160.1" || version == "0.169.1" {
 				want = 1
 			}
 			if updates != want || version == "0.168.0" && w.starts() != 0 {
@@ -220,7 +233,7 @@ func TestCodexRemotePreviousPackage(t *testing.T) {
 }
 
 func TestCodexHostLiveReceiptVersions(t *testing.T) {
-	for _, version := range []string{previousPinnedCodexVersion, managedCodexVersion, "0.168.0"} {
+	for _, version := range []string{"0.160.1", "0.169.1", managedCodexVersion, "0.168.0"} {
 		for _, phase := range []string{"Preparing", "Attempting", "Confirming", "Confirmed", "Stopping", "Stopped"} {
 			t.Run(version+"/"+phase, func(t *testing.T) {
 				s, o := hostFixture(t)
