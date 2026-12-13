@@ -106,8 +106,7 @@ func NewExecRescuer(cfg *rest.Config) (*ExecRescuer, error) {
 func (e *ExecRescuer) Rescue(ctx context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
 	owner := metav1.GetControllerOf(pod)
 	if owner != nil && owner.APIVersion == v1alpha1.GroupVersion.String() && owner.Kind == "AgentSession" &&
-		owner.Name == pod.Name && pod.Labels[v1alpha1.LabelAgent] == string(v1alpha1.AgentCodex) &&
-		pod.Labels[v1alpha1.LabelMode] == string(v1alpha1.ModeRemote) && codexStopDecision(pod, string(owner.UID)) {
+		owner.Name == pod.Name && codexStopDecision(pod, string(owner.UID)) {
 		return e.rescueCodexStop(ctx, pod, []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"})
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)

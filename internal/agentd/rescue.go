@@ -206,7 +206,7 @@ func volumeEmpty(s Settings) (bool, error) {
 	return true, nil
 }
 
-var errCodexStopBinding = errors.New("Codex stop requires an eligible operation bound to this Session and pod")
+var errCodexStopBinding = errors.New("a Codex stop requires an eligible operation bound to this Session and pod")
 
 // RescueOptions are `agentd ctl rescue`'s flags.
 type RescueOptions struct {

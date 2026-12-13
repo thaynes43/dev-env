@@ -2511,9 +2511,10 @@ spec:
                     'Complete' || self == oldSelf
                 - message: committed Codex stop removal evidence cannot change
                   rule: self.operationID != oldSelf.operationID || oldSelf.phase !=
-                    'RemovalCommitted' || (self.phase in ['RemovalCommitted', 'Complete']
-                    && self.receipt == oldSelf.receipt && self.rescue == oldSelf.rescue
-                    && self.removalCommittedAt == oldSelf.removalCommittedAt)
+                    'RemovalCommitted' || self.phase == 'RecoveryRequired' || (self.phase
+                    in ['RemovalCommitted', 'Complete'] && self.receipt == oldSelf.receipt
+                    && self.rescue == oldSelf.rescue && self.removalCommittedAt ==
+                    oldSelf.removalCommittedAt)
                 - message: Codex stop Complete requires a prior removal decision
                   rule: self.operationID != oldSelf.operationID || self.phase != 'Complete'
                     || oldSelf.phase in ['RemovalCommitted', 'Complete']
@@ -2576,7 +2577,8 @@ spec:
                     !((has(self.terminated) || has(self.recoveryAck)) || has(self.recoveryHoldUID))
                     || (has(self.receipt) && (has(self.recoveryHoldUID) && self.receipt.podUID
                     == self.recoveryHoldUID) && has(self.rescue) && self.rescue.result
-                    in [''Verified'', ''CleanAndPushed''] && has(self.recoveryHoldRescueAttempted)
+                    in [''Verified'', ''CleanAndPushed''] && (has(self.terminated)
+                    || has(self.recoveryAck)) && has(self.recoveryHoldRescueAttempted)
                     && self.recoveryHoldRescueAttempted)'
                 - message: Codex stop RecoveryHold requires source exit evidence and
                     an explicit rescue admission decision
@@ -5324,6 +5326,10 @@ spec:
           rule: '!has(oldSelf.status) || !has(oldSelf.status.agent) || !has(oldSelf.status.agent.start)
             || (has(self.status) && has(self.status.agent) && has(self.status.agent.start)
             && self.status.agent.start == oldSelf.status.agent.start)'
+        - message: the first Codex stop record must be StopPending
+          rule: '!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status)
+            && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase
+            == ''StopPending'''
         - message: Codex stop evidence cannot be erased with status
           rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || (has(self.status)
             && has(self.status.codexRemoteStop))'
