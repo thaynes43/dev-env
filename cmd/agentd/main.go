@@ -215,6 +215,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("component", binaryName)
 	switch args[0] {
 	case "version", "--version":
+		if len(args) == 2 && args[0] == "version" && args[1] == "--format=json" {
+			if err := protocol.EncodeCodexStopVersion(stdout, version.Get().Version); err != nil {
+				_, _ = fmt.Fprintf(stderr, "%s: version JSON: %v\n", binaryName, err)
+				return exitFailure
+			}
+			return exitOK
+		}
 		if len(args) > 1 {
 			_, _ = fmt.Fprintf(stderr, "%s: version takes no arguments, got %q\n", binaryName, args[1:])
 			return exitUsage
@@ -847,6 +854,7 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	stopAgent := false
+	var codexStop *protocol.CodexStopBinding
 	proofStdin := false
 	strictHome := false
 	dryRun := false
@@ -854,6 +862,10 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case len(args) == 1:
 	case len(args) == 2 && args[0] == "rescue" && args[1] == "--stop-agent":
 		stopAgent = true
+	case len(args) == 8 && args[0] == "rescue" && args[1] == "--stop-agent" &&
+		args[2] == "--codex-stop-operation" && args[4] == "--expected-session-uid" && args[6] == "--expected-pod-uid":
+		stopAgent = true
+		codexStop = &protocol.CodexStopBinding{OperationID: args[3], SessionUID: args[5], PodUID: args[7]}
 	case len(args) == 3 && args[0] == "rescue" && args[1] == "--stop-agent" && args[2] == "--workspace-stop-proof-stdin":
 		stopAgent, proofStdin = true, true
 	case len(args) > 1 && args[0] == "rescue" && strictHomeFlags(args[1:], &stopAgent):
@@ -895,7 +907,7 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if sess, err := agentd.LoadSession(getenv); err == nil {
 			name = sess.Name
 		}
-		opt := agentd.RescueOptions{StopAgent: stopAgent, StopGrace: stopGrace, StrictHome: strictHome}
+		opt := agentd.RescueOptions{StopAgent: stopAgent, StopGrace: stopGrace, StrictHome: strictHome, CodexStop: codexStop}
 		if proofStdin {
 			proof, err := protocol.ReadWorkspaceStopProof(stdin)
 			if err != nil {

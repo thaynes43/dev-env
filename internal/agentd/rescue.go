@@ -51,18 +51,32 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	// their whole dedicated container before even inspecting Git for rescue.
 	// A refusal returns no snapshot, rather than an apparently stopped CLI.
 	var remoteStop *protocol.AgentStop
+	if opt.CodexStop != nil && (!opt.StopAgent || !opt.CodexStop.Valid()) {
+		return protocol.RescueReport{}, errCodexStopBinding
+	}
 	if opt.StopAgent {
 		sess, enabled, err := codexRemoteStopDecision(s)
 		if err != nil {
 			return protocol.RescueReport{}, err
 		}
+		if opt.CodexStop != nil && !enabled {
+			return protocol.RescueReport{}, errCodexStopBinding
+		}
 		if enabled {
+			if opt.CodexStop == nil ||
+				opt.CodexStop.SessionUID != sess.SessionUID || opt.CodexStop.PodUID != s.PodUID ||
+				sess.Workspace != nil || s.WorkspaceID != "" || opt.WorkspaceStopProof != nil || sess.PrivateHistoryRetained {
+				return protocol.RescueReport{}, errCodexStopBinding
+			}
 			var unlock func()
 			remoteStop, unlock, err = stopCodexRemoteForRescue(ctx, s, sess, opt.StopGrace)
 			if err != nil {
 				return protocol.RescueReport{}, err
 			}
 			defer unlock()
+			receipt := opt.CodexStop.Receipt()
+			remoteStop.CodexRemoteStop = &receipt
+			r = newCodexStopGitRunner(r, s)
 		}
 	}
 	if s.WorkspaceID != "" {
@@ -192,8 +206,12 @@ func volumeEmpty(s Settings) (bool, error) {
 	return true, nil
 }
 
+var errCodexStopBinding = errors.New("Codex stop requires an eligible operation bound to this Session and pod")
+
 // RescueOptions are `agentd ctl rescue`'s flags.
 type RescueOptions struct {
+	// CodexStop binds a stop to the named remote Session and this exact pod.
+	CodexStop *protocol.CodexStopBinding
 	// WorkspaceStopProof is fresh controller input for a distinct hold Pod,
 	// supplied through bounded stdin on every shared rescue attempt.
 	WorkspaceStopProof *protocol.WorkspaceStopProof
