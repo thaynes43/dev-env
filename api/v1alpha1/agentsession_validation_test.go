@@ -4055,6 +4055,53 @@ func TestCodexStopRecoveryHoldTransitions(t *testing.T) {
 	writeCodexStopStatus(t, s)
 }
 
+func TestCodexStopRecoveryHoldRemovalDecisionExcludesAdmission(t *testing.T) {
+	s, _, stop := codexStopFixture(t)
+	s.Status.CodexRemoteStop = stop
+	writeCodexStopStatus(t, s)
+	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	stop.Terminated = terminateCodexStop(stop, stop.PodUID, stop.NodeUID)
+	writeCodexStopStatus(t, s)
+	stop.Phase = v1alpha1.CodexRemoteStopRecoveryHold
+	stop.RecoveryHoldRescueAttempted = new(false)
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	bad.Status.CodexRemoteStop.RecoveryHoldRemovalPending = true
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "ordinary Codex recovery hold removal requires an exact hold with explicit non-admission")
+
+	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "unadmitted-hold", "hold.node", "hold-node-uid"
+	writeCodexStopStatus(t, s)
+	stop.RecoveryHoldRemovalPending = true
+	writeCodexStopStatus(t, s)
+	bad = s.DeepCopy()
+	bad.Status.CodexRemoteStop.RecoveryHoldRescueAttempted = new(true)
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "ordinary Codex recovery hold removal requires an exact hold with explicit non-admission")
+	bad = s.DeepCopy()
+	bad.Status.CodexRemoteStop.RecoveryHoldRemovalPending = false
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "Codex recovery hold removal must stay recorded for the bound pod")
+	bad = s.DeepCopy()
+	bad.Status.CodexRemoteStop.RecoveryHoldUID = "different-hold"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "Codex recovery hold removal requires a previously bound pod")
+	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "", "", ""
+	stop.RecoveryHoldRemovalPending = false
+	writeCodexStopStatus(t, s)
+}
+
+func TestRescueStatusBoundsPodUIDAndStamp(t *testing.T) {
+	s := taskSession()
+	if err := k8s.Create(ctx(t), s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Rescue = &v1alpha1.RescueStatus{PodUID: strings.Repeat("p", 128), Stamp: strings.Repeat("s", 128)}
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	bad.Status.Rescue.PodUID += "p"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "status.rescue.podUID: Too long")
+	bad = s.DeepCopy()
+	bad.Status.Rescue.Stamp += "s"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "status.rescue.stamp: Too long")
+}
+
 // API insertion cannot skip the acknowledged stop intent (J1).
 func TestCodexStopInitialRecordMustBeStopPending(t *testing.T) {
 	s, _, stop := codexStopFixture(t)
@@ -4083,6 +4130,17 @@ func TestCodexStopInconsistentRemovalCanRequireRecovery(t *testing.T) {
 	s.Status.CodexRemoteStop = stop
 	writeCodexStopStatus(t, s)
 	commitCodexStop(stop, stop.PodUID, v1alpha1.RescueVerified)
+	s.Status.Rescue = &v1alpha1.RescueStatus{
+		PodUID: stop.Rescue.PodUID, Generation: stop.Rescue.Generation, Stamp: stop.Rescue.Stamp,
+		Result: v1alpha1.RescueResult(stop.Rescue.Result), At: stop.RemovalCommittedAt,
+	}
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	badStop := bad.Status.CodexRemoteStop
+	badStop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	badStop.Receipt, badStop.Rescue, badStop.RemovalCommittedAt = nil, nil, nil
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "a consistent committed Codex stop removal cannot return to recovery")
+	s.Status.Rescue.Stamp = "unrelated-rescue"
 	writeCodexStopStatus(t, s)
 	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
 	stop.Receipt, stop.Rescue, stop.RemovalCommittedAt = nil, nil, nil

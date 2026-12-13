@@ -129,6 +129,9 @@ type Reconciler struct {
 	// CodexRemoteStopHosts affects construction only; existing pods are untouched.
 	CodexRemoteStopHosts codexworkbench.RemoteStopHosts
 	codexStopBackoff     codexStopBackoffs
+	// Slice C leaves this unset in production. First use requires the same
+	// exact identity in the approved admission policy and the controller.
+	codexStopAckActor string
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
 	// Client reads from the manager's cache and writes to the API server.

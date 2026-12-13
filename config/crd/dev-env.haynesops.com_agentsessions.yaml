@@ -2300,6 +2300,15 @@ spec:
                     maxLength: 128
                     minLength: 1
                     type: string
+                  recoveryHoldRemovalPending:
+                    description: |-
+                      RecoveryHoldRemovalPending orders ordinary deletion against writer
+                      admission for this exact, explicitly unadmitted hold. It does not
+                      establish writer exit or a rescue verdict.
+                    type: boolean
+                    x-kubernetes-validations:
+                    - message: a recovery hold removal decision must be true
+                      rule: self
                   recoveryHoldRescueAttempted:
                     type: boolean
                   recoveryHoldTerminated:
@@ -2507,7 +2516,8 @@ spec:
                   rule: self.operationID == oldSelf.operationID || !(has(self.terminated)
                     || has(self.recoveryAck) || has(self.recoveryHoldUID) || has(self.recoveryHoldNodeName)
                     || has(self.recoveryHoldNodeUID) || has(self.recoveryHoldRescueAttempted)
-                    || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated))
+                    || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated)
+                    || has(self.recoveryHoldRemovalPending))
                 - message: Codex stop lastAttemptAt cannot move backwards
                   rule: self.operationID != oldSelf.operationID || self.lastAttemptAt
                     >= oldSelf.lastAttemptAt
@@ -2605,6 +2615,22 @@ spec:
                   rule: '!has(self.recoveryHoldRescueAttempted) || !self.recoveryHoldRescueAttempted
                     || (has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID)
                     && has(self.recoveryHoldNodeName))'
+                - message: ordinary Codex recovery hold removal requires an exact
+                    hold with explicit non-admission
+                  rule: '!has(self.recoveryHoldRemovalPending) || (self.phase == ''RecoveryHold''
+                    && has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID)
+                    && has(self.recoveryHoldNodeName) && has(self.recoveryHoldRescueAttempted)
+                    && !self.recoveryHoldRescueAttempted && !has(self.recoveryHoldTerminated)
+                    && !has(self.recoveryHoldAck))'
+                - message: Codex recovery hold removal must stay recorded for the
+                    bound pod
+                  rule: '!has(oldSelf.recoveryHoldRemovalPending) || self.operationID
+                    != oldSelf.operationID || !has(self.recoveryHoldUID) || self.recoveryHoldUID
+                    != oldSelf.recoveryHoldUID || has(self.recoveryHoldRemovalPending)'
+                - message: Codex recovery hold removal requires a previously bound
+                    pod
+                  rule: '!has(self.recoveryHoldRemovalPending) || (has(oldSelf.recoveryHoldUID)
+                    && self.recoveryHoldUID == oldSelf.recoveryHoldUID)'
                 - message: Codex stop termination evidence must match the original
                     pod and node
                   rule: '!has(self.terminated) || (self.terminated.podUID == self.podUID
@@ -4161,6 +4187,7 @@ spec:
                     description: |-
                       PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
                       other, on this record.
+                    maxLength: 128
                     type: string
                   preservationKind:
                     description: PreservationKind records the distinct shared preparation
@@ -4243,6 +4270,7 @@ spec:
                     description: |-
                       Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
                       recorded it.
+                    maxLength: 128
                     type: string
                   superseded:
                     description: |-
@@ -5304,6 +5332,18 @@ spec:
                 && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions)
                 && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur,
                 cur.key == old.key)))'
+            - message: a consistent committed Codex stop removal cannot return to
+                recovery
+              rule: '!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) ||
+                oldSelf.codexRemoteStop.phase != ''RemovalCommitted'' || self.codexRemoteStop.phase
+                != ''RecoveryRequired'' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at)
+                || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation)
+                || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded)
+                && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID
+                || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation
+                || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp ||
+                oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result ||
+                oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt'
         required:
         - spec
         type: object

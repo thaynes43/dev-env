@@ -814,6 +814,7 @@ type CoordinatorInstructionStatus struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructionAttempt) || has(self.coordinatorInstructionAttempt)",message="instruction attempt evidence cannot be removed"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructionEndedAttempts) || (has(self.coordinatorInstructionEndedAttempts) && size(self.coordinatorInstructionEndedAttempts) >= size(oldSelf.coordinatorInstructionEndedAttempts) && oldSelf.coordinatorInstructionEndedAttempts.all(old, self.coordinatorInstructionEndedAttempts.exists(cur, cur.attemptID == old.attemptID && cur.sessionUID == old.sessionUID && cur.podUID == old.podUID)))",message="ended instruction attempts cannot be removed or rewritten"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructions) || (has(self.coordinatorInstructions) && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions) && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur, cur.key == old.key)))",message="instruction delivery records cannot be removed or replaced"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) || oldSelf.codexRemoteStop.phase != 'RemovalCommitted' || self.codexRemoteStop.phase != 'RecoveryRequired' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at) || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation) || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded) && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp || oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result || oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt",message="a consistent committed Codex stop removal cannot return to recovery"
 type AgentSessionStatus struct {
 	// +optional
 	SessionDirectory *SessionDirectoryReceipt `json:"sessionDirectory,omitempty"`
@@ -2126,12 +2127,14 @@ type RescueStatus struct {
 	// Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
 	// recorded it.
 	// +optional
+	// +kubebuilder:validation:MaxLength=128
 	Stamp string `json:"stamp,omitempty"`
 	// +optional
 	At *metav1.Time `json:"at,omitempty"`
 
 	// PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
 	// other, on this record.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	PodUID string `json:"podUID,omitempty"`
 

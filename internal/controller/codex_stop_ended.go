@@ -24,9 +24,16 @@ const (
 )
 
 func codexStopTerminationMatches(op *v1alpha1.CodexRemoteStopStatus) bool {
-	evidence := op.Terminated
+	return codexStopTerminationBound(op.Terminated, op.PodUID, op.NodeUID)
+}
+
+func codexStopHoldTerminationMatches(op *v1alpha1.CodexRemoteStopStatus) bool {
+	return codexStopTerminationBound(op.RecoveryHoldTerminated, op.RecoveryHoldUID, op.RecoveryHoldNodeUID)
+}
+
+func codexStopTerminationBound(evidence *v1alpha1.CodexRemoteStopTermination, podUID, nodeUID string) bool {
 	return evidence != nil && evidence.Version == protocol.CodexStopRecoveryProtocol &&
-		evidence.PodUID == op.PodUID && evidence.NodeUID == op.NodeUID &&
+		podUID != "" && nodeUID != "" && evidence.PodUID == podUID && evidence.NodeUID == nodeUID &&
 		evidence.PodResourceVersion != "" && evidence.NodeResourceVersion != "" && evidence.LeaseResourceVersion != "" &&
 		!evidence.ObservedAt.IsZero() && !evidence.LeaseRenewedAt.IsZero() &&
 		!evidence.LeaseRenewedAt.After(evidence.ObservedAt.Time) &&
@@ -36,14 +43,20 @@ func codexStopTerminationMatches(op *v1alpha1.CodexRemoteStopStatus) bool {
 
 func (r *Reconciler) codexStopEndedEvidence(ctx context.Context, v *codexStopView) (*v1alpha1.CodexRemoteStopTermination, error) {
 	op := v.s.Status.CodexRemoteStop
-	if !v.matchesSourcePod() || !podEnded(v.pod) {
-		return nil, errors.New("the original terminal pod and HOME binding could not be confirmed")
+	nodeName, nodeUID := op.NodeName, op.NodeUID
+	matches := v.matchesSourcePod
+	if op.RecoveryHoldUID != "" {
+		nodeName, nodeUID = op.RecoveryHoldNodeName, op.RecoveryHoldNodeUID
+		matches = v.matchesRecoveryHold
 	}
-	node, lease, now, err := executorNodeLive(ctx, r.APIReader, op.NodeName, r.clock)
+	if !podEnded(v.pod) || !matches() {
+		return nil, errors.New("the terminal pod and HOME binding could not be confirmed")
+	}
+	node, lease, now, err := executorNodeLive(ctx, r.APIReader, nodeName, r.clock)
 	if err != nil {
 		return nil, err
 	}
-	if string(node.UID) != op.NodeUID {
+	if string(node.UID) != nodeUID {
 		return nil, errors.New("the node UID differs from the recorded node")
 	}
 	if err := allContainersTerminated(v.pod); err != nil {
@@ -59,7 +72,7 @@ func (r *Reconciler) codexStopEndedEvidence(ctx context.Context, v *codexStopVie
 		}
 	}
 	return &v1alpha1.CodexRemoteStopTermination{
-		Version: protocol.CodexStopRecoveryProtocol, PodUID: op.PodUID, NodeUID: op.NodeUID,
+		Version: protocol.CodexStopRecoveryProtocol, PodUID: string(v.pod.UID), NodeUID: nodeUID,
 		PodResourceVersion: v.pod.ResourceVersion, NodeResourceVersion: node.ResourceVersion, LeaseResourceVersion: lease.ResourceVersion,
 		LeaseRenewedAt: metav1.NewTime(lease.Spec.RenewTime.UTC().Truncate(time.Second)), ObservedAt: metav1.NewTime(now.Truncate(time.Second)),
 		NodeReady: true, AllContainersTerminated: true,
@@ -122,24 +135,47 @@ func (r *Reconciler) waitForCodexStopExit(ctx context.Context, v *codexStopView,
 	// The details come from the bound kubelet evidence verifier. The status
 	// stays bounded when the read itself returns an API error.
 	msg := truncate(fmt.Sprintf("Waiting to verify that every original container stopped. HOME is retained. %v", err))
+	if op := v.s.Status.CodexRemoteStop; op != nil && codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt) {
+		return r.blockCodexStop(ctx, v.s, codexStopAckRefused,
+			truncate(r.codexStopAckRefusal(v, op.RecoveryAck)+" "+msg), codexStopRetry, v.pod)
+	}
 	return r.blockCodexStop(ctx, v.s, codexStopExitUnverified, msg, codexStopRetry, v.pod)
 }
 
 func (r *Reconciler) reconcileCodexStopRecoveryRequired(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
 	s, op := v.s, v.s.Status.CodexRemoteStop
-	if op.RecoveryAck == nil && op.RecoveryHoldUID == "" && op.RecoveryHoldRescueAttempted == nil && codexStopSourceCapabilityMatches(s) {
+	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
+		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
+	}
+	sourceAckBound := codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt)
+	holdAckBound := codexStopAckBound(op, op.RecoveryHoldAck, op.RecoveryHoldUID, op.RecoveryHoldNodeUID, op.LastAttemptAt)
+	if op.RecoveryHoldUID == "" && op.RecoveryHoldRescueAttempted == nil && codexStopSourceCapabilityMatches(s) {
 		switch {
 		case v.pod != nil && string(v.pod.UID) == op.PodUID && podEnded(v.pod):
 			return r.reconcileCodexStopEndedSource(ctx, v)
-		case v.pod == nil && codexStopTerminationMatches(op) && codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID):
-			next := s.DeepCopy()
-			next.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopRecoveryHold
-			attempted := false
-			next.Status.CodexRemoteStop.RecoveryHoldRescueAttempted = &attempted
-			observeCodexStopPod(next, nil)
-			setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
-			return r.saveCodexStopLifecycle(ctx, v, next)
+		case v.pod == nil && codexStopTerminationMatches(op):
+			return r.enterCodexStopRecoveryHold(ctx, v, nil)
+		case v.pod == nil && sourceAckBound && r.codexStopAckAuthorized(op.RecoveryAck):
+			return r.enterCodexStopRecoveryHold(ctx, v, op.RecoveryAck)
 		}
+	}
+	if v.pod == nil && op.RecoveryHoldUID != "" && op.RecoveryHoldNodeName != "" && codexStopSourceExitRecorded(op) &&
+		(codexStopTerminationMatches(op) || r.codexStopAckAuthorized(op.RecoveryAck)) {
+		switch {
+		case codexStopHoldTerminationMatches(op):
+			return r.enterCodexStopRecoveryHold(ctx, v, nil)
+		case !codexStopHoldUnadmitted(op) && holdAckBound && r.codexStopAckAuthorized(op.RecoveryHoldAck):
+			return r.enterCodexStopRecoveryHold(ctx, v, op.RecoveryHoldAck)
+		}
+	}
+	switch {
+	case holdAckBound:
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, r.codexStopAckRefusal(v, op.RecoveryHoldAck), codexStopRetry, v.pod)
+	case sourceAckBound && (op.RecoveryHoldRescueAttempted == nil || !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck)):
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, r.codexStopAckRefusal(v, op.RecoveryAck), codexStopRetry, v.pod)
+	}
+	if op.RecoveryAck != nil || op.RecoveryHoldAck != nil {
+		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopAckWait, codexStopRetry, v.pod)
 	}
 	return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopTargetMissing, codexStopRetry, v.pod)
 }
@@ -166,6 +202,10 @@ func (r *Reconciler) writeCodexStopLifecycleAcknowledged(ctx context.Context, be
 
 func (r *Reconciler) saveCodexStopLifecycle(ctx context.Context, before *codexStopView, next *v1alpha1.AgentSession) (ctrl.Result, bool, error) {
 	live, err := r.writeCodexStopLifecycleAcknowledged(ctx, before, next)
+	return r.codexStopLifecycleWriteResult(ctx, before, live, err)
+}
+
+func (r *Reconciler) codexStopLifecycleWriteResult(ctx context.Context, before, live *codexStopView, err error) (ctrl.Result, bool, error) {
 	switch {
 	case errors.Is(err, errCodexStopUnpersisted):
 		return r.reportCodexStopCondition(ctx, live.s, codexStopRecordUnpersisted,
@@ -185,7 +225,8 @@ func clearCodexStopBlock(s *v1alpha1.AgentSession) {
 	switch c.Reason {
 	case codexStopPendingReason, codexStopConflictReason, codexStopRecordUnpersisted, codexStopReadUnavailable,
 		codexStopRecoveryRequired, codexStopExitUnverified, codexStopRecoveryHolding,
-		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded:
+		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded,
+		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair, codexStopAckRefused:
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionRemovalBlocked)
 	}
 }
