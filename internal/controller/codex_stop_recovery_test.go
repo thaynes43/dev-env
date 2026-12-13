@@ -942,7 +942,9 @@ func TestCodexStopUnresolvedCapableImageDigestShowsRepairExit(t *testing.T) {
 	}
 	f.reconcile()
 	s := f.retained()
+	const repairMessage = "Stop is waiting. We cannot verify the recovery image digest for this computer. Your saved files are kept."
 	if c := condition(&s.Status, ConditionRemovalBlocked); c == nil || c.Reason != codexStopImageUnresolved ||
+		c.Message != repairMessage || s.Status.PendingReason != repairMessage ||
 		s.Status.Phase != v1alpha1.PhasePending || s.Status.Rescue != nil || s.Status.CodexRemoteStop != nil ||
 		s.Status.CodexRemoteStopCapability != nil || len(f.commands) != 2 ||
 		!slices.Equal(f.commands[1], []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}) {

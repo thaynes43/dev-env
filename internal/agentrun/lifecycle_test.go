@@ -123,6 +123,35 @@ func TestCodexStopResumeAndShow(t *testing.T) {
 			t.Fatalf("reap should end the wait without attach: polls=%d, output=%q", gets.Load(), out)
 		}
 	})
+	t.Run("reaping after stop with replacement unready", func(t *testing.T) {
+		h := newHarness(t)
+		const operation = "fixture-operation"
+		const pending = "Resume is waiting. Work is being saved."
+		waiting := pendingOn(testSession(name, ""), "CodexStopPending", pending)
+		waiting.Conditions = append(waiting.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "True", Message: operation,
+		})
+		reaping := pendingOn(waiting, "AdmissionBlocked", "The replacement computer is waiting for admission.")
+		reaping.Phase, reaping.Reaping = "Running", true
+		reaping.Conditions = append(reaping.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "False", Reason: "Complete", Message: operation,
+		})
+		var gets atomic.Int32
+		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if r.Method == http.MethodPost {
+				writeTestJSON(w, http.StatusAccepted, waiting)
+				return
+			}
+			gets.Add(1)
+			writeTestJSON(w, http.StatusOK, reaping)
+		}
+		h.mustRun(ExitOK, "resume", name, "--wait", "30s")
+		out := h.stdout.String()
+		contains(t, "resume", out, pending, "It is being reaped.")
+		if strings.Contains(out, "Attach to it") || strings.Contains(out, "waiting for admission") || gets.Load() != 1 {
+			t.Fatalf("reap should end the wait without attach or readiness text: polls=%d, output=%q", gets.Load(), out)
+		}
+	})
 }
 
 func TestCodexStopShowJSONWithoutRecordsKeepsMainKeys(t *testing.T) {

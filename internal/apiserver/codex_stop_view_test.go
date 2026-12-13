@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -166,4 +167,68 @@ func TestCodexStopRecordsPreserveStrictSessionViewsAndHeartbeat(t *testing.T) {
 		!apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStopCapability, capability) || !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, operation) {
 		t.Fatalf("heartbeat did not preserve operator-owned records: %+v", s.Status)
 	}
+}
+
+func TestEnvtestCodexStopResumeReportsCompletedOperation(t *testing.T) {
+	l := startLive(t)
+	ctx := t.Context()
+	const name = "codex-stop-resume-complete"
+	const operationID = "4c3eeaa1-3c42-4440-918f-b16cee651f57"
+	s := &v1alpha1.AgentSession{
+		ObjectMeta: metav1.ObjectMeta{Namespace: sessionNS, Name: name},
+		Spec: v1alpha1.AgentSessionSpec{
+			Agent: v1alpha1.AgentCodex, Mode: v1alpha1.ModeRemote, Model: "gpt-6.1-sol", Repo: "dev-env",
+			OperatingMode: v1alpha1.OperatingModeSuspended, Parent: humanSA,
+		},
+	}
+	if err := l.k8s.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.NewTime(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	image := "example.com/dev/agent@sha256:" + strings.Repeat("a", 64)
+	capability := &v1alpha1.CodexRemoteStopCapability{
+		Version: 1, SessionUID: string(s.UID), PodUID: "pod-uid", HomeClaimName: "home-" + name,
+		HomeClaimUID: "home-uid", NodeName: "node", NodeUID: "node-uid", AgentVersion: "dev",
+		ImageID: image, ImageDigest: image, VerifiedAt: now,
+	}
+	s.Status.CodexRemoteStopCapability = capability
+	s.Status.CodexRemoteStop = &v1alpha1.CodexRemoteStopStatus{
+		Version: capability.Version, OperationID: operationID, SessionUID: capability.SessionUID,
+		PodUID: capability.PodUID, HomeClaimName: capability.HomeClaimName, HomeClaimUID: capability.HomeClaimUID,
+		NodeName: capability.NodeName, NodeUID: capability.NodeUID, PodRole: v1alpha1.CodexRemoteStopExecutor,
+		RecoveryImageDigest: image, StartedAt: now, LastAttemptAt: now, Phase: v1alpha1.CodexRemoteStopPending,
+	}
+	if err := l.k8s.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	resume := func(code int, status, reason string) {
+		t.Helper()
+		b := l.want(http.MethodPost, apiv1.SessionResumePath(name), human, nil, code)
+		got := unmarshal[apiv1.Session](t, b)
+		want := apiv1.Condition{Type: "CodexStopWaiting", Status: status, Reason: reason, Message: operationID}
+		conditions := slices.DeleteFunc(slices.Clone(got.Conditions), func(c apiv1.Condition) bool { return c.Type != want.Type })
+		if got.UID != capability.SessionUID || !slices.Equal(conditions, []apiv1.Condition{want}) {
+			t.Fatalf("resume returned %s, want Session %s and condition %+v", b, capability.SessionUID, want)
+		}
+	}
+	resume(http.StatusAccepted, "True", "Active")
+	if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	op := s.Status.CodexRemoteStop
+	op.Phase = v1alpha1.CodexRemoteStopRemovalCommitted
+	op.Receipt = &v1alpha1.CodexRemoteStopReceipt{Version: op.Version, OperationID: op.OperationID, SessionUID: op.SessionUID, PodUID: op.PodUID}
+	op.Rescue = &v1alpha1.CodexRemoteStopRescue{PodUID: op.PodUID, Generation: s.Generation, Stamp: "fixture-rescue", Result: string(v1alpha1.RescueVerified)}
+	op.RemovalCommittedAt = &now
+	s.Status.Rescue = &v1alpha1.RescueStatus{PodUID: op.PodUID, Generation: op.Rescue.Generation, Stamp: op.Rescue.Stamp, Result: v1alpha1.RescueVerified, At: &now}
+	if err := l.k8s.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	resume(http.StatusOK, "True", "Active")
+	s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopComplete
+	if err := l.k8s.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	resume(http.StatusOK, "False", "Complete")
 }

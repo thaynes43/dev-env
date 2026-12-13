@@ -468,6 +468,31 @@ func TestCodexStopCommittedRemovalWaitsForForeignSameNamePod(t *testing.T) {
 	}
 }
 
+func TestCodexStopUnadmittedHoldNeedsRemovalDecision(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.bindUnadmittedRecoveryHold()
+	v, err := f.reconciler().readCodexStopLifecycle(t.Context(), session(t, f.s.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v == nil || !v.matchesRecoveryHold() || v.pod.Status.Phase != corev1.PodRunning || !v.pod.DeletionTimestamp.IsZero() ||
+		!codexStopHoldUnadmitted(v.s.Status.CodexRemoteStop) || v.s.Status.CodexRemoteStop.RecoveryHoldRemovalPending ||
+		v.s.Status.CodexRemoteStop.RecoveryHoldTerminated != nil || v.ended != nil {
+		t.Fatal("fixture must be a live, exact unadmitted hold without deletion or termination evidence")
+	}
+	if err := podRemovalAllowed(v.s, v.pod, v); !errors.Is(err, errCodexStopActive) {
+		t.Errorf("podRemovalAllowed = %v, want %v", err, errCodexStopActive)
+	}
+	f.writer.podDeleteErr = errors.New("unexpected pod Delete")
+	before := f.writes("delete *v1.Pod ")
+	if err := deletePod(t.Context(), f.writer, v.s, v.pod, v); !errors.Is(err, errCodexStopActive) {
+		t.Errorf("deletePod = %v, want %v", err, errCodexStopActive)
+	}
+	if after := f.writes("delete *v1.Pod "); after != before {
+		t.Errorf("deletePod sent %d Delete requests", after-before)
+	}
+}
+
 func TestCodexStopActiveRecoveryFencesEveryOrdinaryBoundary(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	stale := session(t, f.s.Name)

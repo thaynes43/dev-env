@@ -4,11 +4,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
 func TestCodexStopObserveProjectsIntentAndReadiness(t *testing.T) {
@@ -49,6 +51,64 @@ func TestCodexStopObserveProjectsIntentAndReadiness(t *testing.T) {
 				ready == nil || ready.Status != metav1.ConditionFalse || (ready.Reason == "HoldPod") != tc.hold ||
 				block == nil || block.Status != metav1.ConditionTrue || block.Reason != tc.reason {
 				t.Fatalf("observed status: phase=%s pending=%q ready=%+v block=%+v", st.Phase, st.PendingReason, ready, block)
+			}
+		})
+	}
+}
+
+func TestCodexStopProjectPendingMessages(t *testing.T) {
+	const (
+		waiting    = "Resume is waiting. This computer started stopping and cannot restart in the same running instance. We are finishing its stop and saving its work. Your saved files and history are kept."
+		recovery   = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept that confirmation yet."
+		imageWait  = "Resume is waiting for image repair. The recovery computer reported a different image than the one saved for this stop. Your saved files and history are kept."
+		exitDetail = "Container termination could not be verified."
+		ackDetail  = "No incident identity is configured to accept the recovery acknowledgement. HOME is retained."
+	)
+	now := metav1.NewTime(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	proof := func(podUID string) *v1alpha1.CodexRemoteStopTermination {
+		return &v1alpha1.CodexRemoteStopTermination{
+			Version: protocol.CodexStopRecoveryProtocol, PodUID: podUID, NodeUID: "node",
+			PodResourceVersion: "1", NodeResourceVersion: "2", LeaseResourceVersion: "3",
+			LeaseRenewedAt: now, ObservedAt: now, NodeReady: true, AllContainersTerminated: true,
+		}
+	}
+	verified := v1alpha1.CodexRemoteStopStatus{
+		Phase: v1alpha1.CodexRemoteStopRecoveryRequired, PodUID: "source", NodeUID: "node", Terminated: proof("source"),
+	}
+	lostHold := verified
+	lostHold.RecoveryHoldUID, lostHold.RecoveryHoldNodeUID, lostHold.RecoveryHoldRescueAttempted = "hold", "node", new(true)
+	endedHold := lostHold
+	endedHold.RecoveryHoldTerminated = proof("hold")
+	unadmittedHold := lostHold
+	unadmittedHold.RecoveryHoldRescueAttempted = new(false)
+	repair := unadmittedHold
+	repair.Phase, repair.RecoveryHoldRemovalPending = v1alpha1.CodexRemoteStopRecoveryHold, true
+	for _, tc := range []struct {
+		name                 string
+		op                   v1alpha1.CodexRemoteStopStatus
+		reason, detail, want string
+	}{
+		{"unverified exit during stop", v1alpha1.CodexRemoteStopStatus{Phase: v1alpha1.CodexRemoteStopPending}, codexStopExitUnverified, exitDetail, recovery + " " + exitDetail},
+		{"missing source evidence", v1alpha1.CodexRemoteStopStatus{Phase: v1alpha1.CodexRemoteStopRecoveryRequired}, "", "", recovery},
+		{"verified source termination", verified, "", "", waiting},
+		{"acknowledgement refused", verified, codexStopAckRefused, ackDetail, recovery + " " + ackDetail},
+		{"lost admitted hold", lostHold, "", "", recovery},
+		{"verified hold termination", endedHold, "", "", waiting},
+		{"lost unadmitted hold", unadmittedHold, "", "", waiting},
+		{"image repair", repair, codexStopHoldImageRepair, imageWait, imageWait},
+		{"image repair without prior condition", repair, "", "", imageWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &v1alpha1.AgentSession{
+				Spec:   v1alpha1.AgentSessionSpec{Agent: v1alpha1.AgentCodex, Mode: v1alpha1.ModeRemote, OperatingMode: v1alpha1.OperatingModeRunning},
+				Status: v1alpha1.AgentSessionStatus{CodexRemoteStop: &tc.op},
+			}
+			if tc.reason != "" {
+				s.Status.Conditions = []metav1.Condition{{Type: ConditionRemovalBlocked, Status: metav1.ConditionTrue, Reason: tc.reason, Message: tc.detail}}
+			}
+			st := s.Status.DeepCopy()
+			if !ProjectCodexStopStatus(s, st) || st.PendingReason != tc.want {
+				t.Fatalf("projected pending = %q, want %q", st.PendingReason, tc.want)
 			}
 		})
 	}
