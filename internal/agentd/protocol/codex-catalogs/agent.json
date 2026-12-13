@@ -1,7 +1,7 @@
 {
-  "version": "0.169.1",
-  "commit": "c376cf7396eff83ce4c6ac61b9553df142e7a0be",
-  "sha256": "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068",
+  "version": "0.177.3",
+  "commit": "58a34cdec07973026e933ce8ee6d436df11d22b9",
+  "sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb",
   "models": [
     "codex-auto-review",
     "gpt-5.5",
@@ -15,11 +15,8 @@
     "gpt-6.1-terra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
     "gpt-daybreak-blue-latest",
     "gpt-daybreak-red-latest"
-  ],
-  "agentImageDigests": [
-    "sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7",
-    "sha256:eac1a8a7e88f6968f5c12f6491ae6eb49016a2a8fc459eb8d06c165ebd5992b5"
   ]
 }
