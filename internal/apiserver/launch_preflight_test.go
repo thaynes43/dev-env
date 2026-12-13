@@ -97,6 +97,19 @@ func TestLaunchPreflightDoesNotWidenProjectScopeOrProfile(t *testing.T) {
 	}
 }
 
+func TestLaunchPreflightRepoOnlyProjectIsUnknown(t *testing.T) {
+	f := newFixture(t)
+	bindCatalogFixture(t, f)
+	for _, mode := range []string{protocol.ModeTask, protocol.ModeLocal, protocol.ModeRemote} {
+		q := url.Values{"agent": {"claude"}, "mode": {mode}, "repo": {"alias"}}
+		w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+		got := decode[apiv1.LaunchPreflight](t, w).Project
+		if w.Code != http.StatusOK || got.State != apiv1.PreflightUnknown || !strings.Contains(got.Reason, "without a project") {
+			t.Errorf("repo-only %s = %d %+v, want unknown project lookup", mode, w.Code, got)
+		}
+	}
+}
+
 func TestLaunchPreflightRejectsInvalidProfileSelector(t *testing.T) {
 	f := newFixture(t)
 	for _, mode := range []string{"thread", "task"} {

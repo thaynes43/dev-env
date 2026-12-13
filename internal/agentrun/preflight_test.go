@@ -175,9 +175,15 @@ func TestLaunchPreflightRealSol62Catalogs(t *testing.T) {
 func TestLaunchPreflightClaudeApplicability(t *testing.T) {
 	in, reads, source := preflightFixture()
 	in.agent, in.model = protocol.AgentClaude, DefaultClaudeModel
+	in.repo = "hass-sandbox"
 	for _, mode := range []string{protocol.ModeTask, protocol.ModeLocal, protocol.ModeRemote} {
 		t.Run(mode, func(t *testing.T) {
-			in.mode, in.project = mode, ""
+			in, reads := in, reads
+			in.mode = mode
+			if mode == protocol.ModeRemote {
+				in.project = ""
+				reads.operator.Project = launchFact(apiv1.PreflightUnknown, "There is no accepted catalog lookup for a repository without a project.")
+			}
 			report := buildLaunchPreflight(in, reads, source)
 			requirePreflightCheck(t, report, "model.installed", apiv1.PreflightNotApplicable, "only to Codex")
 			requirePreflightCheck(t, report, "host", apiv1.PreflightNotApplicable, "requires no existing host")

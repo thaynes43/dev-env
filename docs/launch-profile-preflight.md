@@ -167,7 +167,8 @@ evidence that every applicable check is ready. Exit 1 means a prerequisite is
 not ready. Exit 2 means invalid usage, and exit 3 means authentication or
 authorization failed. Exit 8 means an applicable check is unknown with no
 definite refusal. The command checks no provider availability and changes no
-platform state. See [the model pin checklist](cli-model-upgrades.md)
+platform state. A new session naming only a repository has no accepted project
+catalog lookup, so its project check is unknown. See [the model pin checklist](cli-model-upgrades.md)
 and [the report contract](../.agents/sagas/distributed-dev-env/designs/072-launch-readiness-preflight.md).
 
 Run this before a native task/thread start or before asking another launcher to create a session:

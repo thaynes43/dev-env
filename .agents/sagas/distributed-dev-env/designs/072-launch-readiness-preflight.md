@@ -15,7 +15,9 @@ The operator's accepted catalog has no read that resolves a proposed project and
 repo. Existing create errors combine unknown projects, ambiguous repo selection
 and unreadable catalog data. An additive authenticated GET at
 `/v1/launch-preflight` supplies those distinctions, the running operator's model
-validation, and the template image and profile. For a selected host, the operator
+validation, and the template image and profile. A new session naming only a
+repository cannot reach exit 0 because it has no accepted project catalog lookup.
+For a selected host, the operator
 uses the existing host policy and reports the running pod's configured image.
 The host check verifies that the operator has pod exec support without running
 any commands. The thread task budget gate stays unknown for a budget-bound
