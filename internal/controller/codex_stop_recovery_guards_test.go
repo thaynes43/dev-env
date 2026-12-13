@@ -143,6 +143,32 @@ func TestCodexStopLegacyFenceRechecksGeneration(t *testing.T) {
 	}
 }
 
+func TestCodexStopLegacyFenceRetainsDifferentPodDuringStaleActiveStop(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	stale := session(t, f.s.Name)
+	f.refuseStop()
+	original := f.pod
+	f.finishPodInEnvtest()
+	replacement := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: original.Name, Namespace: original.Namespace,
+			OwnerReferences: original.OwnerReferences, Annotations: original.Annotations},
+		Spec: original.Spec,
+	}
+	envOf(replacement.Spec.Containers[0], protocol.CodexRemoteStopEnv).Value = ""
+	replacement.Spec.NodeName = ""
+	if err := k8s.Create(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(t.Context(), replacement) })
+	f.writer.getSession = func(cached *v1alpha1.AgentSession) { *cached = *stale.DeepCopy() }
+	result := f.reconcile()
+	if result.RequeueAfter != time.Second || f.writes("delete *v1.Pod ") != 0 ||
+		waitPod(t, f.s.Name).UID != replacement.UID {
+		t.Fatalf("the legacy shortcut deleted a different same-name pod while the Session cache lagged: %v", f.writer.writesTo())
+	}
+}
+
 func TestCodexStopQualificationBackoffDoesNotSilenceResuspend(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	image := f.pod.Status.ContainerStatuses[0].ImageID

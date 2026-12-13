@@ -118,6 +118,32 @@ func TestCodexStopNodeGoneNeverBecomesExitProof(t *testing.T) {
 	}
 }
 
+func TestCodexStopCapabilityOnlyEndedPodEntersVerifiedRecovery(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	f.loseCapabilityResponse()
+	f.endOriginalPod()
+	f.reconcile()
+	if s := f.retained(); s.Status.CodexRemoteStop != nil || len(f.bound) != 0 {
+		t.Fatalf("qualification-only state invented exit evidence: %+v", s.Status)
+	}
+	f.readyNode()
+	f.stopNodeLease(nil)
+	f.reconcile()
+	s := f.retained()
+	if op := s.Status.CodexRemoteStop; op == nil || op.Phase != v1alpha1.CodexRemoteStopPending || op.PodUID != string(f.pod.UID) {
+		t.Fatalf("verified ended qualified pod did not enter recovery: %+v", s.Status)
+	}
+	f.reconcile()
+	s = f.retained()
+	if op := s.Status.CodexRemoteStop; op.Phase != v1alpha1.CodexRemoteStopRecoveryRequired || op.Terminated == nil ||
+		op.Receipt != nil || len(f.commands) != 1 {
+		t.Fatalf("recording the ended pod's proof dispatched exec or recorded success: %+v commands=%q", op, f.commands)
+	}
+	f.reconcile()
+	f.noPod()
+}
+
 func TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	before := f.refuseStop()
@@ -202,6 +228,13 @@ func TestCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T) {
 		codexStopHoldAdmitted(op) || len(f.bound) != 1 {
 		t.Fatalf("hold identity must be persisted separately before admission: %+v", op)
 	}
+	f.probeErr = errors.New("hold could not report its protected version")
+	f.reconcile()
+	op = session(t, f.s.Name).Status.CodexRemoteStop
+	if codexStopHoldAdmitted(op) || len(f.bound) != 1 || f.writes("delete *v1.Pod ") != 1 {
+		t.Fatalf("hold received rescue or was deleted after an unconfirmed capability probe: %+v", op)
+	}
+	f.probeErr = nil
 	f.reply = f.failedGitReport
 	f.reconcile()
 	s = session(t, f.s.Name)
@@ -236,7 +269,7 @@ func TestCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T) {
 }
 
 func TestCodexStopEndedOriginalWithoutReadyTerminationEvidenceWaits(t *testing.T) {
-	for _, kind := range []string{"unready", "unreadable", "unknown"} {
+	for _, kind := range []string{"unready", "unreadable", "unknown", "replacement node"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			f.refuseStop()
@@ -244,8 +277,8 @@ func TestCodexStopEndedOriginalWithoutReadyTerminationEvidenceWaits(t *testing.T
 			want := "unready"
 			if kind != "unready" {
 				f.readyNode()
-				f.stopNodeLease(nil)
 			}
+			f.stopNodeLease(nil)
 			switch kind {
 			case "unreadable":
 				f.reader = codexStopTestReader{Reader: k8s, fail: func(obj client.Object) error {
@@ -259,6 +292,14 @@ func TestCodexStopEndedOriginalWithoutReadyTerminationEvidenceWaits(t *testing.T
 				f.pod.Status.ContainerStatuses[0].State.Terminated.Reason = containerStatusUnknown
 				f.updatePodStatus()
 				want = "unknown container termination"
+			case "replacement node":
+				f.stopNodeLease(func(l *coordinationv1.Lease) { l.OwnerReferences[0].UID = "other-node" })
+				f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+					if node, ok := obj.(*corev1.Node); ok {
+						node.UID = "other-node"
+					}
+				}}
+				want = "node UID differs"
 			}
 			f.reconcile()
 			f.expectsUnverifiedExit(want)

@@ -882,9 +882,10 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		}
 		return ctrl.Result{}, false, nil
 	}
-	if CodexStopPodNamed(s, pod) {
+	if codexStopScope(s) && (CodexStopPodNamed(s, pod) || pod.Annotations[codexStopHomeUIDAnnotation] != "") {
 		// A pod event can overtake the Session cache. This path can skip
 		// rescue and its cache check when the original pod has already ended.
+		// A same-HOME successor is still bound even after the name was removed.
 		if r.APIReader == nil {
 			return codexStopReread, true, errCodexStopRead
 		}
@@ -893,9 +894,10 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 			return codexStopReread, true, client.IgnoreNotFound(err)
 		}
 		capability, operation := fresh.Status.CodexRemoteStopCapability, fresh.Status.CodexRemoteStop
+		qualified := capability != nil && capability.PodUID == string(pod.UID)
+		untouchedHoldResume := isHoldPod(pod) && !wantsPodGone(&fresh)
 		if fresh.UID != s.UID || fresh.Generation != s.Generation || codexStopPending(&fresh) ||
-			capability != nil && capability.PodUID == string(pod.UID) && !(isHoldPod(pod) && !wantsPodGone(&fresh)) ||
-			operation != nil && operation.PodUID == string(pod.UID) {
+			qualified && !untouchedHoldResume || operation != nil && operation.PodUID == string(pod.UID) {
 			return codexStopReread, true, nil
 		}
 	}

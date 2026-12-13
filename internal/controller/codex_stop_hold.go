@@ -48,16 +48,18 @@ func (v *codexStopView) matchesRecoveryHoldCapability() bool {
 
 func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *codexStopView, rescuer codexStopRescuer) (ctrl.Result, bool, error) {
 	s, op := v.s, v.s.Status.CodexRemoteStop
+	admitted := codexStopHoldAdmitted(op)
 	if !codexStopTerminationMatches(op) || op.RecoveryAck != nil || op.RecoveryHoldAck != nil ||
 		op.RecoveryHoldTerminated != nil || op.RecoveryHoldRescueAttempted == nil ||
+		!admitted && !codexStopSourceCapabilityMatches(s) || admitted && !codexStopHoldCapabilityMatches(s) ||
 		!codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
+	if admitted && (v.pod == nil || string(v.pod.UID) != op.RecoveryHoldUID) {
+		return r.requireCodexStopRecovery(ctx, v)
+	}
 	if v.pod == nil {
-		switch {
-		case codexStopHoldAdmitted(op):
-			return r.requireCodexStopRecovery(ctx, v)
-		case op.RecoveryHoldUID != "":
+		if op.RecoveryHoldUID != "" {
 			// The only supported command admitted to this hold was the read-only
 			// startup and probe. Retain the source proof and clear the absent slot.
 			next := s.DeepCopy()
@@ -67,9 +69,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 			observeCodexStopPod(next, nil)
 			setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
 			return r.saveCodexStopLifecycle(ctx, v, next)
-		default:
-			return r.createCodexStopRecoveryHold(ctx, v)
 		}
+		return r.createCodexStopRecoveryHold(ctx, v)
 	}
 	pod := v.pod
 	if !v.isRecoveryHold() || op.RecoveryHoldUID != "" && string(pod.UID) != op.RecoveryHoldUID {

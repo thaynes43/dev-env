@@ -194,6 +194,9 @@ func (r *Reconciler) reconcileCodexStopSuccessor(ctx context.Context, v *codexSt
 		if !v.matchesCapability(c) || !CodexStopPodNamed(s, pod) || !codexStopProtectedExec(pod) {
 			return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 		}
+		if podEnded(pod) && wantsPodGone(s) && pod.DeletionTimestamp.IsZero() {
+			return r.recordCodexStopEndedIntent(ctx, v)
+		}
 		if pod.DeletionTimestamp.IsZero() && wantsPodGone(s) && needsRescue(s, pod, r.clock(), r.holdRetry()) {
 			return r.advanceCodexStop(ctx, s, pod, rescuer)
 		}

@@ -394,13 +394,7 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 	}
 	next := v.s.DeepCopy()
 	if op == nil {
-		c := next.Status.CodexRemoteStopCapability
-		next.Status.CodexRemoteStop = &v1alpha1.CodexRemoteStopStatus{
-			Version: protocol.CodexStopRecoveryProtocol, OperationID: uuid.NewString(), SessionUID: c.SessionUID,
-			PodUID: c.PodUID, PodRole: codexStopPodRole(v.pod), HomeClaimName: c.HomeClaimName, HomeClaimUID: c.HomeClaimUID,
-			NodeName: c.NodeName, NodeUID: c.NodeUID, RecoveryImageDigest: c.ImageDigest,
-			StartedAt: now, Phase: v1alpha1.CodexRemoteStopPending,
-		}
+		next.Status.CodexRemoteStop = newCodexStopOperation(next.Status.CodexRemoteStopCapability, codexStopPodRole(v.pod), now)
 	}
 	next.Status.CodexRemoteStop.LastAttemptAt = now
 	setCodexStopBlocked(next, codexStopPendingReason, codexStopPendingMessage)
@@ -413,6 +407,15 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 		return codexStopRetry, true, nil
 	}
 	return r.runCodexStop(ctx, confirmed, rescuer)
+}
+
+func newCodexStopOperation(c *v1alpha1.CodexRemoteStopCapability, role v1alpha1.CodexRemoteStopPodRole, now metav1.Time) *v1alpha1.CodexRemoteStopStatus {
+	return &v1alpha1.CodexRemoteStopStatus{
+		Version: protocol.CodexStopRecoveryProtocol, OperationID: uuid.NewString(), SessionUID: c.SessionUID,
+		PodUID: c.PodUID, PodRole: role, HomeClaimName: c.HomeClaimName, HomeClaimUID: c.HomeClaimUID,
+		NodeName: c.NodeName, NodeUID: c.NodeUID, RecoveryImageDigest: c.ImageDigest,
+		StartedAt: now, LastAttemptAt: now, Phase: v1alpha1.CodexRemoteStopPending,
+	}
 }
 
 func codexStopHoldRetryWait(s *v1alpha1.AgentSession, pod *corev1.Pod, now time.Time, retry time.Duration) time.Duration {

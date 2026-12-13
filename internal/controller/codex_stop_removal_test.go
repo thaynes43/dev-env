@@ -103,6 +103,48 @@ func TestCodexStopRestartWhilePodTerminatesKeepsHomeAndWaits(t *testing.T) {
 	}
 }
 
+func TestCodexStopCommittedRemovalRejectsChangedLiveTarget(t *testing.T) {
+	for _, change := range []string{"ownership", "original HOME", "HOME mount", "role", "naming", "image", "node UID"} {
+		t.Run(change, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			decision := f.commitStop()
+			f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+				switch o := obj.(type) {
+				case *corev1.Pod:
+					switch change {
+					case "ownership":
+						o.OwnerReferences = nil
+					case "HOME mount":
+						o.Spec.Containers[0].VolumeMounts = nil
+					case "role":
+						o.Labels[v1alpha1.LabelHold] = "true"
+					case "naming":
+						envOf(o.Spec.Containers[0], protocol.CodexRemoteStopEnv).Value = "other-session"
+					case "image":
+						o.Status.ContainerStatuses[0].ImageID = "sha256:" + strings.Repeat("e", 64)
+					}
+				case *corev1.PersistentVolumeClaim:
+					if change == "original HOME" {
+						o.UID = "other-home"
+					}
+				case *corev1.Node:
+					if change == "node UID" {
+						o.UID = "other-node"
+					}
+				}
+			}}
+			f.resume()
+			f.reconcile()
+			s := f.retained()
+			if s.Status.CodexRemoteStop.OperationID != decision.OperationID ||
+				s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRemovalCommitted ||
+				condition(&s.Status, ConditionRemovalBlocked).Reason != codexStopConflictReason {
+				t.Fatalf("changed target was not retained: %+v", s.Status)
+			}
+		})
+	}
+}
+
 func TestCodexStopRestartBeforeCompleteAcknowledgementStartsNothing(t *testing.T) {
 	for _, kind := range []string{"conflict", "pruned", "lost response"} {
 		t.Run(kind, func(t *testing.T) {
@@ -217,6 +259,24 @@ func TestCodexStopPodGoneWithCompletedRescueCompletes(t *testing.T) {
 	if pod := waitPod(t, f.s.Name); pod.UID == f.pod.UID || pod.Annotations[codexStopHomeUIDAnnotation] != string(f.home.UID) ||
 		f.writes("create *v1.Pod ") != 2 || f.writes("create *v1.PersistentVolumeClaim ") != 1 {
 		t.Fatalf("resume after Complete did not create exactly one replacement on HOME: %v", f.writer.writesTo())
+	}
+}
+
+func TestCodexStopCompletionRefusesOtherHome(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	op := f.commitStop()
+	f.finishPodInEnvtest()
+	f.reader = codexStopTestReader{Reader: k8s, get: func(obj client.Object) {
+		if claim, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+			claim.UID = "same-name-other-home"
+		}
+	}}
+	f.reconcile()
+	f.noPod()
+	s := session(t, f.s.Name)
+	if s.Status.CodexRemoteStop.OperationID != op.OperationID ||
+		s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRemovalCommitted {
+		t.Fatalf("absence allowed completion on a different HOME: %+v", s.Status.CodexRemoteStop)
 	}
 }
 

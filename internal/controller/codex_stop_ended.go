@@ -66,6 +66,22 @@ func (r *Reconciler) codexStopEndedEvidence(ctx context.Context, v *codexStopVie
 	}, nil
 }
 
+// A capability may have been stored immediately before the pod ended. Start
+// the verified-exit path without dispatching into its terminated container.
+func (r *Reconciler) recordCodexStopEndedIntent(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
+	next := v.s.DeepCopy()
+	now := metav1.NewTime(r.clock().Truncate(time.Second))
+	next.Status.CodexRemoteStop = newCodexStopOperation(next.Status.CodexRemoteStopCapability, codexStopPodRole(v.pod), now)
+	candidate := *v
+	candidate.s = next
+	if _, err := r.codexStopEndedEvidence(ctx, &candidate); err != nil {
+		return r.waitForCodexStopExit(ctx, v, err)
+	}
+	observeCodexStopPod(next, v.pod)
+	setCodexStopBlocked(next, codexStopPendingReason, "The ended pod's HOME is waiting for recovery rescue.")
+	return r.saveCodexStopLifecycle(ctx, v, next)
+}
+
 func (r *Reconciler) reconcileCodexStopEndedSource(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
 	op := v.s.Status.CodexRemoteStop
 	if op.Terminated != nil {

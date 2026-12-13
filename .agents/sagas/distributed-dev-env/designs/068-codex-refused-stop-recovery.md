@@ -1704,7 +1704,7 @@ Slice B2 source handling of the B1 review carry-overs:
 | Phase can go stale on early return | An active operation publishes current desired phase and PodReady=False even when the fresh target read fails. |
 | Reason list and condition wording | Section 6 lists the bounded reasons used by the operator. |
 | Old pruned-commit fixture | The pre-commit test uses a real resource-version conflict. The B1 synthetic acknowledgement tests model response/readback disagreement. Supported CRD validation does not store a report-only commit. |
-| Capability-only pod loss | An uncached absent pod with capability alone has no admitted bound stop. Preserve the capability slot and original HOME until a replacement is qualified. An active operation still requires its own writer-exit evidence. |
+| Capability-only pod loss | An uncached absent pod with capability alone has no admitted bound stop. Preserve the capability slot and original HOME until a replacement is qualified. If the qualified pod is still present and positively ended, record its operation before entering verified-exit recovery. An active operation still requires its own writer-exit evidence. |
 | Stray records | Clear records only on immutably ineligible Sessions after a fresh read. A record contradicting an eligible host's construction or private-history status stays fenced. |
 | Rollback target | Section 7 requires a B2-compatible revision once B2 has written a later phase. |
 | Observed pod status | Refresh pod name, node and revision from the confirmed target. Clear them when the target is absent or conflicting. Slice D owns the phone detail. |
