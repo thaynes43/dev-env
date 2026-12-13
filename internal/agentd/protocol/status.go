@@ -57,6 +57,12 @@ const (
 	RemoteRegistered = "registered"
 	// RemoteOffline: the CLI is not running.
 	RemoteOffline = "offline"
+
+	// A connected Codex daemon either has or has not issued a pairing code.
+	// Issuance alone gives no observation of the phone.
+	CodexRemoteUnpaired   = "unpaired"
+	CodexRemoteCodeIssued = "pair-code-issued"
+	CodexRemoteErrored    = "errored"
 )
 
 // RemoteControl is a remote session's Remote Control entry, read from the

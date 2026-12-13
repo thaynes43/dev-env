@@ -27,15 +27,19 @@ func (b CatalogBinding) Validate() error {
 	return nil
 }
 
-func (b CatalogBinding) snapshot(ctx context.Context, live client.Reader, project, repo string) ([]byte, projectcatalog.Repository, error) {
+func (b CatalogBinding) catalog(ctx context.Context, live client.Reader) (*projectcatalog.Catalog, error) {
 	if live == nil || b.Validate() != nil {
-		return nil, projectcatalog.Repository{}, errors.New("accepted project catalog is unavailable")
+		return nil, errors.New("accepted project catalog is unavailable")
 	}
 	var cm corev1.ConfigMap
 	if err := live.Get(ctx, b.Key, &cm); err != nil || !cm.DeletionTimestamp.IsZero() {
-		return nil, projectcatalog.Repository{}, errors.New("accepted project catalog is unavailable")
+		return nil, errors.New("accepted project catalog is unavailable")
 	}
-	catalog, err := projectcatalog.Parse([]byte(cm.Data["catalog.json"]))
+	return projectcatalog.Parse([]byte(cm.Data["catalog.json"]))
+}
+
+func (b CatalogBinding) snapshot(ctx context.Context, live client.Reader, project, repo string) ([]byte, projectcatalog.Repository, error) {
+	catalog, err := b.catalog(ctx, live)
 	if err != nil {
 		return nil, projectcatalog.Repository{}, err
 	}

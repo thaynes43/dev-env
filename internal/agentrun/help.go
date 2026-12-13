@@ -13,6 +13,8 @@ Usage:
   agent-run [--repo] <repo> --local [flags]       start an interactive session (a TUI)
   agent-run list [--repo <r>] [--state <s>] [--mine]
                                                   list sessions, newest first
+  agent-run preflight --agent <agent> --model <id> [flags]
+                                                  check an exact launch without creating anything
   agent-run rc start|status|fresh -o json         launch or observe Remote Control
   agent-run coordinator start|status|stop|brief|wait   run bounded work on a tracker item
   agent-run thread start --agent <provider> ...   start a fresh phone-visible thread (Codex on a host, Claude as a session)
@@ -116,8 +118,8 @@ kubeconfig context for that same cluster before attach or detach.
 
 Exit codes:
   0  done
-  1  failed: the API refused the request, or the session failed to start
-  2  usage error: nothing was sent
+  1  failed: API or session start failed, or preflight found a definite refusal
+  2  usage error: invalid arguments or selectors
   3  not authenticated or not allowed: no credentials, a 401 or a 403
   4  no such session
   5  try again later: a limit was reached (429), or the API was unavailable
@@ -127,9 +129,38 @@ Exit codes:
      may have taken effect: observe it, do not repeat it. A one-shot request
      exits 5 only when nothing was sent
   7  rc accepted/pending, timed out with a handle, or owner action required
+  8  preflight found an unknown prerequisite with no definite refusal
 `
 
 var commandHelp = map[string]string{
+	"preflight": `Usage: agent-run preflight --agent <agent> --model <id> [--effort <effort>]
+       [--project <project>] [--repo <repo>] [--profile <profile>] [-o json]
+       [--local | --interactive | --host <name> [--coordinator --name <thread>]]
+
+Check an exact launch using source and read-only operator facts. With no mode
+selector, check a new task. Use --host for an existing Codex host and --profile
+to verify its expected profile. --reserved-host is an alias for --coordinator.
+Use --allow-no-workers for a new interactive session where the launch needs it.
+The coordinator line uses the same model and effort check as the launch.
+The source accepts gpt-6.1-sol with medium or gpt-6.3-astra with high.
+
+The command uses an existing operator token, such as the pod's projected token
+or an existing --token-file. Outside the workbench, a session can check only its
+own accepted project, even when create can launch in other projects.
+
+Exit 0 requires evidence that every applicable check is ready. The login
+helper catalog is informational because the helper signs in and the agent
+serves the model. Informational and not applicable checks do not affect the
+exit code. Exit 1 means a definite refusal, 2 means invalid usage, and 3 means
+an authentication or authorization failure. Exit 5 reports an unavailable
+operator connection or failed read on stderr. Exit 8 means an applicable check
+is unknown with no definite refusal. Interactive Remote Control launches and
+existing-host threads cannot reach exit 0 today because the operator cannot
+read phone visibility. New sessions that specify only a repository also cannot
+reach exit 0 because there is no accepted catalog lookup without --project.
+JSON uses launch-preflight.v1. Provider availability is not checked here.
+`,
+
 	"raise": `Usage: agent-run raise <session> --profile <name> --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --start-sessions --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --take-back

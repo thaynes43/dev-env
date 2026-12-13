@@ -24,13 +24,9 @@ func (a *app) leadPreflight(ctx context.Context, c *conn) (int, string, error) {
 	if !projectName.MatchString(name) {
 		return 0, "", fail(ExitFailed, "could not check the new session's level without this session pod's name")
 	}
-	var self apiv1.Session
-	query := url.Values{apiv1.SessionDispatchQuery: {apiv1.SessionDispatchV1}}
-	if _, err := a.call(ctx, c, http.MethodGet, apiv1.SessionPath(name), query, nil, &self); err != nil {
+	self, err := a.readSessionDispatch(ctx, c, name)
+	if err != nil {
 		return 0, "", err
-	}
-	if self.Name != name {
-		return 0, "", fail(ExitFailed, "the operator did not return this session's details")
 	}
 	dispatch := self.Dispatch
 	if dispatch == nil {
@@ -55,4 +51,16 @@ func (a *app) leadPreflight(ctx context.Context, c *conn) (int, string, error) {
 		return level, fmt.Sprintf("The new session will be at level %d and will not be able to start workers, so pass --%s to create it anyway.", level, allowNoWorkersFlag), nil
 	}
 	return level, "", nil
+}
+
+func (a *app) readSessionDispatch(ctx context.Context, c *conn, name string) (apiv1.Session, error) {
+	var self apiv1.Session
+	query := url.Values{apiv1.SessionDispatchQuery: {apiv1.SessionDispatchV1}}
+	if _, err := a.call(ctx, c, http.MethodGet, apiv1.SessionPath(name), query, nil, &self); err != nil {
+		return apiv1.Session{}, err
+	}
+	if self.Name != name {
+		return apiv1.Session{}, fail(ExitFailed, "the operator did not return this session's details")
+	}
+	return self, nil
 }
