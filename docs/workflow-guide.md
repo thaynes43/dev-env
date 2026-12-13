@@ -3762,9 +3762,8 @@ Every refusal is logged with the caller, the lane and the reason, never a
 data value. A 422 logs the names of its fields only.
 
 
-The agent-only [Codex 0.169.1 candidate](codex-169-upgrade-audit.md) records the
-new source pin, schema/flag audit and closed refresh concern. Retained-host and
-layout qualification in CI is separate from installation and acceptance.
-Dated 0.160.1 observations above
-remain historical evidence. The codex-login helper stays at 0.160.1; its keeper
-compatibility prerequisite and every existing default/policy remain separate.
+The agent image pins [Codex 0.177.3](codex-177-upgrade-audit.md). The
+audit records source, offline tests and the pending runtime gates. The login
+helper keeps its separate 0.160.1 pin. Ordinary Codex requests can explicitly choose
+`gpt-6.3-astra` using the existing platform effort range. The host
+default remains `gpt-6-astra` with `max` effort.

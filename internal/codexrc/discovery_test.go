@@ -323,16 +323,28 @@ func withPages(host HostInventory, pages []json.RawMessage) HostInventory {
 
 func TestDiscoveryQualifiedCLIVersions(t *testing.T) {
 	target := targetFixture(t)
-	for _, version := range []string{"0.160.1", SupportedCLIVersion, "0.169.0", "0.170.0", "unknown"} {
-		host := hostFixture(t, target)
-		host.CLIVersion = version
-		got := Discover(target, []HostInventory{host})
-		if version == "0.160.1" || version == SupportedCLIVersion {
-			if got.Outcome != Matched {
-				t.Fatalf("%s outcome=%s", version, got.Outcome)
+	for _, test := range []struct {
+		version, response string
+		want              Outcome
+	}{
+		{"0.160.1", "projects-one-retained", Matched},
+		{"0.169.1", "projects-one-retained", Matched},
+		{SupportedCLIVersion, "projects-one", Matched},
+		{"0.160.1", "projects-one", InvalidInventory},
+		{"0.169.1", "projects-one", InvalidInventory},
+		{SupportedCLIVersion, "projects-one-retained", InvalidInventory},
+		{"0.169.0", "projects-one-retained", UnsupportedVersion},
+		{"0.170.0", "projects-one", UnsupportedVersion},
+		{"0.177.2", "projects-one", UnsupportedVersion},
+		{"unknown", "projects-one", UnsupportedVersion},
+	} {
+		t.Run(test.version+"/"+test.response, func(t *testing.T) {
+			host := hostFixture(t, target)
+			host.CLIVersion = test.version
+			host.ProjectPages = []json.RawMessage{fixture(t, test.response)}
+			if got := Discover(target, []HostInventory{host}); got.Outcome != test.want {
+				t.Fatalf("outcome=%s, want %s", got.Outcome, test.want)
 			}
-		} else if got.Outcome != UnsupportedVersion {
-			t.Fatalf("%s outcome=%s", version, got.Outcome)
-		}
+		})
 	}
 }
