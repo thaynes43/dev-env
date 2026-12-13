@@ -1067,8 +1067,8 @@ For lost evidence:
 > Resume needs recovery. We cannot confirm the old computer stopped. Your saved
 > files and history are kept. This build cannot accept that confirmation yet.
 
-Tom's 2026-12-13 ruling leaves the confirmer unset and assigns Tom no
-confirmation role (Q-068-01). The lost-evidence message also applies when an
+Tom has no confirmation role. Meatball confirmed on 2026-12-13 that the
+confirmer stays unset (Q-068-01). The lost-evidence message also applies when an
 admitted recovery hold disappears without verified termination. While an
 unadmitted hold awaits image repair, show:
 
@@ -1895,8 +1895,8 @@ another-model-family review before any merge.
 
 ## 12. Owner decisions and open questions
 
-These questions are recorded for the coordinator; this worker does not ask Tom.
-No answer is assumed, and no pending question authorizes an installation.
+Q-068-01 and Q-068-04 record the decisions. The coordinator handles the remaining
+open questions. Installation requires separate approval.
 
 - **Q-068-01 — Who records confirmation after a missing computer's processes
   have stopped, and what admission rule enforces that identity?** On
