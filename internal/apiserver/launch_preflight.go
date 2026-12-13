@@ -67,6 +67,11 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 		result.TemplateRevision, result.AgentImage = tmpl.Revision(), tmpl.Image
 	}
 	if mode == "thread" {
+		if q.Get("coordinator") == "true" {
+			if err := protocol.CoordinatorModelEffort(q.Get("model"), q.Get("effort")); err != nil {
+				result.Model = preflightFact(apiv1.PreflightNotReady, "The coordinator launch %s.", err)
+			}
+		}
 		s.preflightThreadHost(ctx, c, q, &result)
 	} else {
 		result.Profile = s.preflightProfile(ctx, c, tmpl, agent, mode, q.Get("profile"))

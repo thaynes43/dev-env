@@ -30,7 +30,7 @@ func TestLaunchPreflightAcceptedCatalogAndProfile(t *testing.T) {
 		{"sample", "arbitrary", apiv1.PreflightNotReady, "requested repository is ineligible"},
 		{"sample", "alias", apiv1.PreflightReady, "repository \"alias\" are eligible"},
 	} {
-		q := url.Values{"agent": {"codex"}, "mode": {"task"}, "model": {protocol.CodexCoordinatorModel},
+		q := url.Values{"agent": {"codex"}, "mode": {"task"}, "model": {"gpt-6.1-sol"},
 			"effort": {"medium"}, "project": {tc.project}, "repo": {tc.repo}, "profile": {"workbench"}}
 		w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
 		if w.Code != http.StatusOK {
@@ -65,7 +65,7 @@ func TestLaunchPreflightDoesNotWidenProjectScopeOrProfile(t *testing.T) {
 	f := newFixture(t)
 	bindCatalogFixture(t, f)
 	tok := f.sessionPod("ordinary", "dev", 0)
-	q := url.Values{"agent": {"codex"}, "mode": {"task"}, "model": {protocol.CodexCoordinatorModel},
+	q := url.Values{"agent": {"codex"}, "mode": {"task"}, "model": {"gpt-6.1-sol"},
 		"project": {"sample"}, "profile": {"workbench"}}
 	w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tok, nil)
 	if w.Code != http.StatusOK {
@@ -169,11 +169,49 @@ func TestLaunchPreflightNamedCodexRemoteProfileUsesHostPolicy(t *testing.T) {
 	}
 }
 
+func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6-astra", "max", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			f := newFixture(t)
+			const host = "reserved"
+			ex := coordinatorHostFixture(t, f, host)
+			q := url.Values{"agent": {"codex"}, "mode": {"thread"}, "model": {tc.model},
+				"effort": {tc.effort}, "host": {host}, "coordinator": {"true"}}
+			w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+			if w.Code != http.StatusOK || ex.calls() != 0 {
+				t.Fatalf("preflight status = %d, exec calls = %d", w.Code, ex.calls())
+			}
+			model := decode[apiv1.LaunchPreflight](t, w).Model
+			req := coordinatorRequest()
+			req.Model, req.Effort = tc.model, tc.effort
+			w = f.do(http.MethodPost, apiv1.SessionThreadsPath(host), tokHuman, req)
+			if tc.allowed {
+				if model.State != apiv1.PreflightReady || w.Code != http.StatusOK || ex.calls() != 1 {
+					t.Fatalf("allowed pair: model = %+v, launch status = %d, exec calls = %d", model, w.Code, ex.calls())
+				}
+				return
+			}
+			refusal := protocol.CoordinatorModelEffort(tc.model, tc.effort)
+			if refusal == nil || model.State != apiv1.PreflightNotReady || !strings.Contains(model.Reason, refusal.Error()) ||
+				w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), refusal.Error()) || ex.calls() != 0 {
+				t.Fatalf("refused pair: model = %+v, launch status = %d, exec calls = %d, response = %s", model, w.Code, ex.calls(), w.Body)
+			}
+		})
+	}
+}
+
 func TestLaunchPreflightReservedHostReadsWithoutExec(t *testing.T) {
 	f := newFixture(t)
 	const host = "reserved"
-	q := url.Values{"agent": {"codex"}, "mode": {"thread"}, "model": {protocol.CodexCoordinatorModel},
-		"effort": {protocol.CodexCoordinatorEffort}, "host": {host}, "coordinator": {"true"}}
+	q := url.Values{"agent": {"codex"}, "mode": {"thread"}, "model": {"gpt-6.1-sol"},
+		"effort": {"medium"}, "host": {host}, "coordinator": {"true"}}
 	path := apiv1.LaunchPreflightPath + "?" + q.Encode()
 	f.srv.CodexWorkbenchHosts = codexworkbench.Policy{Name: host, Namespace: sessionNS}
 	w := f.do(http.MethodGet, path, tokHuman, nil)

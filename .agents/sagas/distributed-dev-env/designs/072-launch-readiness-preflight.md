@@ -30,6 +30,8 @@ caller's scope. Outside the workbench, a session can check only its own accepted
 project, a narrower scope than create. The CLI uses the existing fleet and
 opt-in session dispatch views.
 
+The coordinator line uses the same model and effort check as the launch.
+
 Legacy responses keep their current shape. The endpoint reads no Secrets and
 creates no session, host, thread, lease, pairing code or approval. The client uses
 an existing token file. The report describes the platform at the time of the reads.

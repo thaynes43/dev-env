@@ -135,7 +135,7 @@ func checkCodexCatalogSnapshot(t *testing.T, catalog CodexCatalog) {
 }
 
 func TestStaleCodexCatalogNamesNewID(t *testing.T) {
-	catalog := CodexCatalog{Version: "0.169.1", Models: []string{CodexCoordinatorModel, "gpt-test-unclassified"}}
+	catalog := CodexCatalog{Version: "0.169.1", Models: []string{"gpt-6.1-sol", "gpt-test-unclassified"}}
 	err := checkCodexCatalogCoverage(catalog)
 	if err == nil || !strings.Contains(err.Error(), "unclassified model IDs: gpt-test-unclassified;") {
 		t.Fatalf("stale catalog error = %v", err)
@@ -144,16 +144,17 @@ func TestStaleCodexCatalogNamesNewID(t *testing.T) {
 }
 
 func TestCodexCatalogCoverageNamesMissingQualifiedID(t *testing.T) {
-	for _, catalog := range []CodexCatalog{CodexAgentCatalog(), CodexLoginHelperCatalog(), readCodexCatalog("agent-0.160.1.json")} {
-		catalog.Models = slices.DeleteFunc(catalog.Models, func(id string) bool { return id == CodexCoordinatorModel })
+	const model = "gpt-6.1-sol"
+	for _, catalog := range []CodexCatalog{CodexAgentCatalog(), CodexLoginHelperCatalog(), readCodexCatalog("agent-0.160.1.json"), readCodexCatalog("agent-0.169.1.json")} {
+		catalog.Models = slices.DeleteFunc(catalog.Models, func(id string) bool { return id == model })
 		err := checkCodexCatalogCoverage(catalog)
-		if err == nil || !strings.Contains(err.Error(), "missing qualified model IDs: "+CodexCoordinatorModel+";") {
+		if err == nil || !strings.Contains(err.Error(), "missing qualified model IDs: "+model+";") {
 			t.Errorf("catalog %s missing-model error = %v", catalog.Version, err)
 		}
 	}
 }
 
-func TestRecordedAgentImageDigestsSeparateOldAndCurrentCatalogs(t *testing.T) {
+func TestRecordedAgentImageDigestsResolveRetainedCatalogs(t *testing.T) {
 	for _, tc := range []struct {
 		digest, version string
 		hasAstra62      bool

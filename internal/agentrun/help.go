@@ -141,6 +141,7 @@ Check an exact launch using source and read-only operator facts. With no mode
 selector, check a new task. Use --host for an existing Codex host and --profile
 to verify its expected profile. --reserved-host is an alias for --coordinator.
 Use --allow-no-workers for a new interactive session where the launch needs it.
+The coordinator line uses the same model and effort check as the launch.
 
 The command uses an existing operator token, such as the pod's projected token
 or an existing --token-file. Outside the workbench, a session can check only its

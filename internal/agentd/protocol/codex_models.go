@@ -1,12 +1,5 @@
 package protocol
 
-// CodexCoordinatorModel and CodexCoordinatorEffort are the exact model and
-// effort for the privileged, reserved-host coordinator thread.
-const (
-	CodexCoordinatorModel  = "gpt-6.1-sol"
-	CodexCoordinatorEffort = "medium"
-)
-
 // CodexDriverModel and CodexDriverEffort are the bounded driver preset.
 const (
 	CodexDriverModel  = "gpt-6-astra"
@@ -26,7 +19,7 @@ var codexModels = map[string]codexModel{
 	"gpt-6.2-sol":              {qualifiedSince: "0.169.1"},
 	"gpt-6.2-astra":            {qualifiedSince: "0.169.1"},
 	CodexDriverModel:           {qualifiedSince: "0.160.1"},
-	CodexCoordinatorModel:      {qualifiedSince: "0.160.1"},
+	"gpt-6.1-sol":              {qualifiedSince: "0.160.1"},
 	"gpt-6.1-terra":            {qualifiedSince: "0.169.1"},
 	"gpt-6-sol":                {qualifiedSince: "0.160.1"},
 	"gpt-6-luna":               {qualifiedSince: "0.160.1", noUltra: true},

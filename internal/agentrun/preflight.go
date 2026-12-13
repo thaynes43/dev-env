@@ -127,6 +127,8 @@ type launchPreflightReads struct {
 	fleet    apiv1.Fleet
 	caller   apiv1.Session
 	host     apiv1.Session
+	// Phone visibility needs its own observation. No production read supplies it today.
+	phoneVisibility apiv1.PreflightFact
 }
 
 func preflightReadError(err error) error {
@@ -200,16 +202,18 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 }
 
 type launchPreflightSource struct {
-	client           version.Info
-	validateCodex    func(string, string) error
-	agent, helper    protocol.CodexCatalog
-	installedCatalog func(string) protocol.CodexCatalog
+	client              version.Info
+	validateCodex       func(string, string) error
+	validateCoordinator func(string, string) error
+	agent, helper       protocol.CodexCatalog
+	installedCatalog    func(string) protocol.CodexCatalog
 }
 
 func productionPreflightSource() launchPreflightSource {
 	return launchPreflightSource{
 		client: version.Get(), validateCodex: protocol.ValidateCodexEffort,
-		agent: protocol.CodexAgentCatalog(), helper: protocol.CodexLoginHelperCatalog(),
+		validateCoordinator: protocol.CoordinatorModelEffort,
+		agent:               protocol.CodexAgentCatalog(), helper: protocol.CodexLoginHelperCatalog(),
 		installedCatalog: protocol.CodexCatalogForAgentDigest,
 	}
 }
@@ -224,7 +228,7 @@ func buildLaunchPreflight(in launchPreflightInput, live launchPreflightReads, so
 		clientState = apiv1.PreflightUnknown
 	}
 	add("client", launchFact(clientState, "agent-run %s reports commit %s.", source.client.Version, source.client.Commit))
-	add("launch", preflightLaunchPath(in))
+	add("launch", preflightLaunchPath(in, source.validateCoordinator))
 	add("model.permitted", preflightPermission(in, live.operator.Model, source.validateCodex))
 	if in.agent == protocol.AgentCodex {
 		add("model.qualified.agent", preflightAgentCatalog(in.model, source.agent))
@@ -246,6 +250,9 @@ func buildLaunchPreflight(in launchPreflightInput, live launchPreflightReads, so
 		add("host", launchFact(apiv1.PreflightNotApplicable, "A new session requires no existing host."))
 	}
 	pairing, phone := preflightPhone(in, live.host)
+	if in.mode == "thread" {
+		phone = knownPreflightFact(live.phoneVisibility, phone.Reason)
+	}
 	add("pairing", pairing)
 	add("phone", phone)
 	return report
@@ -262,16 +269,16 @@ func knownPreflightFact(fact apiv1.PreflightFact, missing string) apiv1.Prefligh
 	return launchFact(apiv1.PreflightUnknown, "%s", missing)
 }
 
-func preflightLaunchPath(in launchPreflightInput) apiv1.PreflightFact {
+func preflightLaunchPath(in launchPreflightInput, validateCoordinator func(string, string) error) apiv1.PreflightFact {
 	if in.coordinator {
-		match := !in.allowNoWorkers && in.agent == protocol.AgentCodex && in.model == protocol.CodexCoordinatorModel &&
-			in.effort == protocol.CodexCoordinatorEffort && projectName.MatchString(in.host) &&
-			apiv1.ValidThreadName(in.name) && in.project == ""
-		if !match {
-			return launchFact(apiv1.PreflightNotReady, "A privileged coordinator thread requires Codex %s at %s effort, an explicit reserved workbench host, a thread name and no project.",
-				protocol.CodexCoordinatorModel, protocol.CodexCoordinatorEffort)
+		if err := validateCoordinator(in.model, in.effort); err != nil {
+			return launchFact(apiv1.PreflightNotReady, "The coordinator launch %s.", err)
 		}
-		return launchFact(apiv1.PreflightReady, "The coordinator selectors specify Codex %s at %s effort and an explicit host and thread name.", protocol.CodexCoordinatorModel, protocol.CodexCoordinatorEffort)
+		if in.allowNoWorkers || in.agent != protocol.AgentCodex || !projectName.MatchString(in.host) ||
+			!apiv1.ValidThreadName(in.name) || in.project != "" {
+			return launchFact(apiv1.PreflightNotReady, "A privileged coordinator thread requires Codex, an explicit reserved workbench host, a valid thread name and no project or --allow-no-workers.")
+		}
+		return launchFact(apiv1.PreflightReady, "The coordinator check accepts the requested model and effort, host selector and thread name.")
 	}
 	switch {
 	case in.allowNoWorkers && (in.mode == protocol.ModeTask || in.mode == "thread"):
@@ -312,7 +319,11 @@ func preflightPermission(in launchPreflightInput, operator apiv1.PreflightFact, 
 	case apiv1.PreflightReady:
 		return launchFact(apiv1.PreflightReady, "This client and the running operator accept exact model %q with the requested effort.", in.model)
 	case apiv1.PreflightNotReady:
-		return launchFact(apiv1.PreflightNotReady, "The running operator refuses exact model %q or its requested effort %q.", in.model, in.effort)
+		refusal := launchFact(apiv1.PreflightNotReady, "The running operator refuses exact model %q or its requested effort %q.", in.model, in.effort)
+		if in.coordinator && operator.Reason != "" && !strings.ContainsAny(operator.Reason, "\r\n") {
+			refusal.Reason = operator.Reason
+		}
+		return refusal
 	default:
 		return launchFact(apiv1.PreflightUnknown, "This client accepts exact model %q, but the running operator's model validator read is unavailable.", in.model)
 	}

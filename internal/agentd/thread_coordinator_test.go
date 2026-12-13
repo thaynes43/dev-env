@@ -280,3 +280,25 @@ func TestCodexCoordinatorTitleInvalidBindingDoesNotConnect(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCoordinatorEntryAgreesWithPreflightPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6-astra", "max", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			s, sess, req := coordinatorEntryFixture()
+			req.Model, req.Effort = tc.model, tc.effort
+			if policy := protocol.CoordinatorModelEffort(tc.model, tc.effort) == nil; policy != tc.allowed {
+				t.Fatalf("shared policy allowed = %t, want %t", policy, tc.allowed)
+			}
+			if host := codexCoordinatorEntry(s, sess, req); host != tc.allowed {
+				t.Fatalf("agentd gate allowed = %t, want %t", host, tc.allowed)
+			}
+		})
+	}
+}

@@ -36,7 +36,8 @@ func preflightFixture() (launchPreflightInput, launchPreflightReads, launchPrefl
 		fleet: apiv1.Fleet{Revision: "current"},
 	}
 	source := launchPreflightSource{
-		client: version.Info{Version: "fixture", Commit: "abcdef"},
+		client:              version.Info{Version: "fixture", Commit: "abcdef"},
+		validateCoordinator: protocol.CoordinatorModelEffort,
 		validateCodex: func(id, effort string) error {
 			if id != preflightAstra || effort != "medium" {
 				return errors.New("refused by fixture")
@@ -85,9 +86,9 @@ func TestLaunchPreflightExactAstraFixtures(t *testing.T) {
 		allModel bool
 	}{
 		{
-			name: "today refuses the exact model", exit: ExitFailed,
+			name: "client refuses the exact model", exit: ExitFailed,
 			mutate: func(_ *launchPreflightInput, _ *launchPreflightReads, s *launchPreflightSource) {
-				s.validateCodex = protocol.ValidateCodexEffort
+				s.validateCodex = func(string, string) error { return errors.New("fixture client refuses the model") }
 			},
 			id: "model.permitted", state: apiv1.PreflightNotReady, reasons: []string{preflightAstra},
 		},
@@ -105,15 +106,6 @@ func TestLaunchPreflightExactAstraFixtures(t *testing.T) {
 				r.operator.TemplateRevision, r.fleet.Revision = "old", "old"
 			},
 			id: "model.installed", state: apiv1.PreflightNotReady, reasons: []string{preflightAstra, "fixture-old"},
-		},
-		{
-			name: "model facts ready but reserved host absent", exit: ExitFailed, allModel: true,
-			mutate: func(in *launchPreflightInput, r *launchPreflightReads, _ *launchPreflightSource) {
-				in.mode, in.host, in.name, in.coordinator = "thread", "reserved-workbench", "design", true
-				r.operator.HostImage = r.operator.AgentImage // A fixture reports model evidence independently of reservation.
-				r.operator.Host = launchFact(apiv1.PreflightNotReady, "The requested workbench host reservation is absent.")
-			},
-			id: "host", state: apiv1.PreflightNotReady, reasons: []string{"reservation is absent"},
 		},
 		{
 			name: "agent pin qualified and helper pin lacks the model", exit: ExitOK,
@@ -170,6 +162,168 @@ func TestLaunchPreflightRealSol62Catalogs(t *testing.T) {
 	requirePreflightCheck(t, report, "model.installed", apiv1.PreflightReady, in.model)
 	if report.exitCode() != ExitOK {
 		t.Fatalf("qualified Codex task did not pass: %+v", report)
+	}
+}
+
+func TestLaunchPreflightAstra63SourceAndRetainedAgentCatalog(t *testing.T) {
+	in, reads, _ := preflightFixture()
+	source := productionPreflightSource()
+	source.client = version.Info{Version: "fixture", Commit: "abcdef"}
+	reads.operator.AgentImage = "ghcr.io/thaynes43/dev-env@sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7"
+	report := buildLaunchPreflight(in, reads, source)
+	requirePreflightCheck(t, report, "model.permitted", apiv1.PreflightReady, preflightAstra)
+	requirePreflightCheck(t, report, "model.qualified.agent", apiv1.PreflightReady, "0.177.3", preflightAstra)
+	requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, "0.160.1", preflightAstra)
+	requirePreflightCheck(t, report, "model.installed", apiv1.PreflightNotReady, "0.169.1", preflightAstra)
+	if report.exitCode() != ExitFailed {
+		t.Fatalf("retained image should refuse the new model: %+v", report)
+	}
+}
+
+func coordinatorPreflightFixture() (launchPreflightInput, launchPreflightReads, launchPreflightSource) {
+	in, reads, source := preflightFixture()
+	in.mode, in.project, in.host, in.name, in.coordinator = "thread", "", threadHostName, "coordinator-unique-1", true
+	reads.operator.HostImage = reads.operator.AgentImage
+	reads.operator.Project = launchFact(apiv1.PreflightReady, "The thread uses the existing host's repository.")
+	reads.operator.Host = launchFact(apiv1.PreflightReady, "The selected host is the reserved workbench host.")
+	reads.host = apiv1.Session{
+		Name: in.host, Agent: protocol.AgentCodex, Mode: protocol.ModeRemote, Phase: "Running",
+		Dispatch:      &apiv1.SessionDispatch{Level: 1, MayStartSessions: true},
+		RemoteControl: &apiv1.RemoteControl{State: protocol.CodexRemoteCodeIssued},
+	}
+	source.validateCodex = protocol.ValidateCodexEffort
+	return in, reads, source
+}
+
+// The follow-up coordinator policy PR flips the Astra/high verdict in this test.
+func TestLaunchPreflightCoordinatorRealPolicyBeforeAstraHighAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		ready         bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{preflightAstra, "high", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			in, reads, source := coordinatorPreflightFixture()
+			in.model, in.effort = tc.model, tc.effort
+			source.validateCoordinator = productionPreflightSource().validateCoordinator
+			report := buildLaunchPreflight(in, reads, source)
+			if tc.ready {
+				requirePreflightCheck(t, report, "launch", apiv1.PreflightReady)
+				return
+			}
+			refusal := protocol.CoordinatorModelEffort(tc.model, tc.effort)
+			if refusal == nil {
+				t.Fatal("update the expected verdict for the revised coordinator policy")
+			}
+			requirePreflightCheck(t, report, "launch", apiv1.PreflightNotReady, refusal.Error())
+		})
+	}
+}
+
+func TestLaunchPreflightCoordinatorWithInjectedAstraHighPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, check, state, reason string
+		mutate                     func(*launchPreflightReads)
+		exit                       int
+	}{
+		{name: "every prerequisite observed", exit: ExitOK},
+		{
+			name: "stale host image", check: "model.installed", state: apiv1.PreflightNotReady, reason: "fixture-old",
+			mutate: func(reads *launchPreflightReads) {
+				reads.operator.HostImage = "ghcr.io/thaynes43/dev-env:2.199.0@" + preflightOldDigest
+			},
+			exit: ExitFailed,
+		},
+		{
+			name: "reserved host absent", check: "host", state: apiv1.PreflightNotReady, reason: "reservation is absent",
+			mutate: func(reads *launchPreflightReads) {
+				reads.operator.Host = launchFact(apiv1.PreflightNotReady, "The requested workbench host reservation is absent.")
+			},
+			exit: ExitFailed,
+		},
+		{
+			name: "phone visibility unknown after code issued", check: "phone", state: apiv1.PreflightUnknown, reason: "no read for what the phone can see",
+			mutate: func(reads *launchPreflightReads) { reads.phoneVisibility = apiv1.PreflightFact{} },
+			exit:   exitPreflightUnknown,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, reads, source := coordinatorPreflightFixture()
+			in.model, in.effort = preflightAstra, "high"
+			source.validateCoordinator = func(model, effort string) error {
+				if model == preflightAstra && effort == "high" {
+					return nil
+				}
+				return errors.New("coordinator pair refused by fixture")
+			}
+			reads.phoneVisibility = launchFact(apiv1.PreflightReady, "The fixture observes phone visibility.")
+			if tc.mutate != nil {
+				tc.mutate(&reads)
+			}
+			report := buildLaunchPreflight(in, reads, source)
+			requirePreflightCheck(t, report, "launch", apiv1.PreflightReady)
+			requirePreflightCheck(t, report, "pairing", apiv1.PreflightReady, "code was issued")
+			if tc.check != "" {
+				requirePreflightCheck(t, report, tc.check, tc.state, tc.reason)
+			}
+			for _, check := range report.Checks {
+				if check.ID != tc.check && check.State != apiv1.PreflightReady &&
+					check.State != apiv1.PreflightInfo && check.State != apiv1.PreflightNotApplicable {
+					t.Errorf("independent fixture also failed %s: %+v", check.ID, check.PreflightFact)
+				}
+			}
+			if report.exitCode() != tc.exit {
+				t.Fatalf("exit = %d, want %d: %+v", report.exitCode(), tc.exit, report)
+			}
+		})
+	}
+}
+
+func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort string
+		allowed       bool
+	}{
+		{"gpt-6.1-sol", "medium", true},
+		{"gpt-6.1-sol", "high", false},
+		{"gpt-6-astra", "max", false},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			in, reads, source := coordinatorPreflightFixture()
+			in.model, in.effort = tc.model, tc.effort
+			state, exit, requests := apiv1.PreflightNotReady, ExitUsage, 0
+			if tc.allowed {
+				state, exit, requests = apiv1.PreflightReady, ExitOK, 1
+			}
+			requirePreflightCheck(t, buildLaunchPreflight(in, reads, source), "launch", state)
+
+			h, c := threadAPIHarness(t, serveThread(http.StatusOK, hostResult(t, apiv1.ThreadResponded, "")))
+			h.vars[envWorkbench] = "1"
+			args := coordinatorThreadArgs(h)
+			args[slices.Index(args, "--model")+1] = tc.model
+			args[slices.Index(args, "--effort")+1] = tc.effort
+			h.mustRun(exit, args...)
+			if c.calls != 0 || len(h.api.requests()) != requests {
+				t.Fatalf("exec calls = %d, API requests = %d, want %d API requests", c.calls, len(h.api.requests()), requests)
+			}
+		})
+	}
+}
+
+func TestLaunchPreflightCoordinatorReportsOperatorPolicyRefusal(t *testing.T) {
+	in, reads, source := coordinatorPreflightFixture()
+	in.model, in.effort = preflightAstra, "high"
+	source.validateCoordinator = func(string, string) error { return nil }
+	// Simulate an older operator even if this client's policy has advanced.
+	const refusal = "requires gpt-6.1-sol with medium effort"
+	reads.operator.Model = launchFact(apiv1.PreflightNotReady, "The coordinator launch %s.", refusal)
+	report := buildLaunchPreflight(in, reads, source)
+	requirePreflightCheck(t, report, "launch", apiv1.PreflightReady)
+	requirePreflightCheck(t, report, "model.permitted", apiv1.PreflightNotReady, refusal)
+	if report.exitCode() != ExitFailed {
+		t.Fatalf("operator policy refusal should fail preflight: %+v", report)
 	}
 }
 
@@ -237,6 +391,7 @@ func TestLaunchPreflightUsesOnlyReadsAndFormatsResults(t *testing.T) {
 			h := newHarness(t)
 			_, reads, _ := preflightFixture()
 			reads.operator.CallerSession = callerSession
+			reads.operator.Model = launchFact(apiv1.PreflightNotReady, "The fixture's older operator refuses the model.")
 			h.api.handle = func(w http.ResponseWriter, r *http.Request, body []byte) {
 				if r.Method != http.MethodGet || len(body) != 0 {
 					t.Errorf("non-read request: %s %s", r.Method, r.URL.Path)
@@ -302,7 +457,7 @@ func TestLaunchPreflightAuthErrorsStopReads(t *testing.T) {
 			}
 			writeTestJSON(w, http.StatusOK, struct{}{})
 		}
-		h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel,
+		h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", "gpt-6.1-sol",
 			"--host", "selected-host", "--effort", "medium")
 		var paths []string
 		for _, req := range h.api.requests() {
@@ -348,7 +503,7 @@ func TestLaunchPreflightConnectionUsageErrors(t *testing.T) {
 func TestLaunchPreflightRequiresExistingToken(t *testing.T) {
 	h := newHarness(t)
 	delete(h.vars, envTokenFile)
-	h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel, "--project", "hass-sandbox")
+	h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", "gpt-6.1-sol", "--project", "hass-sandbox")
 	contains(t, "existing token", h.stderr.String(), "requires an existing operator token", "kubeconfig")
 	if len(h.api.requests()) > 0 || len(h.ran) > 0 {
 		t.Fatal("preflight tried to acquire credentials")
@@ -375,6 +530,6 @@ func TestLaunchPreflightOlderOperatorStillReadsHostStatus(t *testing.T) {
 		}
 	}
 	h.mustRun(exitPreflightUnknown, "preflight", "--agent", "codex", "--host", host,
-		"--model", protocol.CodexCoordinatorModel, "--effort", protocol.CodexCoordinatorEffort)
+		"--model", "gpt-6.1-sol", "--effort", "medium")
 	contains(t, "legacy host status", h.stdout.String(), "dispatch: ready", "pairing: ready", "phone: unknown", "model.installed: unknown")
 }
