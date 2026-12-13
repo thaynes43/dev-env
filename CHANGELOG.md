@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.115.0](https://github.com/thaynes43/dev-env/compare/v2.114.0...v2.115.0) (2026-12-13)
+
+
+### Features
+
+* **codex:** gpt-6.3-astra at high effort on the guarded coordinator route (OP1088) ([#1303](https://github.com/thaynes43/dev-env/issues/1303)) ([5634fbc](https://github.com/thaynes43/dev-env/commit/5634fbc6ae3a84baa4ed73b1cc0b181adce437c9))
+
 ## [2.114.0](https://github.com/thaynes43/dev-env/compare/v2.113.0...v2.114.0) (2026-12-13)
 
 
