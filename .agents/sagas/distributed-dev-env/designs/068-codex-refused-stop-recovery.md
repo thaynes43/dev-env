@@ -1708,7 +1708,7 @@ Slice B carry-over from the slice A review:
 | Stray records | Clear records only on immutably ineligible Sessions after a fresh read. A record contradicting an eligible host's construction or private-history status stays fenced. |
 | Rollback target | Section 7 requires a B2-compatible revision once B2 has written a later phase. |
 | Observed pod status | Refresh pod name, node and revision from the confirmed target. Clear them when the target is absent or conflicting. Slice D owns the phone detail. |
-| Named ordinary hold | Qualify before dispatching a stop-bearing rescue. A suspended ordinary hold must rescue successfully to finish, including the empty-HOME verdict. An untouched hold retains D-55's resume shortcut. ([agentd rescue gate][agentd-rescue-gate]) |
+| Named ordinary hold | Qualify before dispatching a stop-bearing rescue. A suspended ordinary hold must rescue successfully to finish, including the empty-HOME verdict. Qualification refusals keep its existing D-62 archive clock. An untouched hold retains D-55's resume shortcut. ([agentd rescue gate][agentd-rescue-gate]) |
 | Legacy delete fence | An uncached identity and generation check retains an active operation and the still-qualified original. Only the operation lane consumes its receipt and rescue. The verified-ended source path in section 5.1 has its own exit-evidence guard. |
 
 B2 covers J5–J8, J10–J13, J19, J23, J24, J26, J32 and J38–J40. Its

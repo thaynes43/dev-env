@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,9 @@ func TestCodexStopOrdinaryHoldResumeDoesNotRequireSuccessfulGitRescue(t *testing
 func TestCodexStopNamedOrdinaryHoldArchivesEmptyHome(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.ordinaryArchiveHold()
+	suspendedAt := session(t, f.s.Name).Status.SuspendedAt
+	imageID := f.pod.Status.ContainerStatuses[0].ImageID
+	f.setImageID("sha256:" + strings.Repeat("e", 64))
 	f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
 		if request == nil {
 			return protocol.RescueReport{}, errors.New("the capable hold refuses an unbound rescue")
@@ -126,6 +130,15 @@ func TestCodexStopNamedOrdinaryHoldArchivesEmptyHome(t *testing.T) {
 		report.Repos, report.VolumeEmpty = nil, true
 		return report, nil
 	}
+	f.reconcile()
+	s := f.retained()
+	blocked := condition(&s.Status, ConditionRemovalBlocked)
+	if blocked == nil || blocked.Reason != codexStopImageUnresolved || s.Status.CodexRemoteStop != nil ||
+		s.Status.Phase != v1alpha1.PhasePending || suspendedAt == nil || !s.Status.SuspendedAt.Equal(suspendedAt) {
+		t.Fatalf("a qualification refusal must keep the ordinary hold's archive clock: %+v", s.Status)
+	}
+	f.setImageID(imageID)
+	f.now = f.now.Add(rescueRetry)
 	f.reconcile()
 	op := f.committed(session(t, f.s.Name).Generation)
 	if op.PodRole != v1alpha1.CodexRemoteStopHold || op.Rescue.Result != string(v1alpha1.RescueCleanAndPushed) {
@@ -139,7 +152,7 @@ func TestCodexStopNamedOrdinaryHoldArchivesEmptyHome(t *testing.T) {
 	f.reconcile() // Finish the PVC finalizer patch after deletion changes its resource version.
 	finishClaimDelete(t, f.s.Name)
 	f.reconcile()
-	s := session(t, f.s.Name)
+	s = session(t, f.s.Name)
 	if s.Status.ArchivedAt == nil || s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete ||
 		!apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKeyFromObject(f.home), &corev1.PersistentVolumeClaim{})) ||
 		len(f.bound) != 1 {

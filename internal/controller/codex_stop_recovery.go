@@ -622,7 +622,7 @@ func setCodexStopBlocked(s *v1alpha1.AgentSession, reason, message string) {
 	if pendingCodexStopOperation(s) != nil && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended && s.DeletionTimestamp.IsZero() {
 		s.Status.Phase = v1alpha1.PhaseSuspended
 	}
-	if s.Status.Phase != v1alpha1.PhaseSuspended {
+	if s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || !s.DeletionTimestamp.IsZero() {
 		s.Status.SuspendedAt = nil
 	}
 	s.Status.PendingReason = message
