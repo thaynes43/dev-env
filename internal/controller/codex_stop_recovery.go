@@ -347,7 +347,7 @@ func (r *Reconciler) qualifyCodexStop(ctx context.Context, v *codexStopView, res
 		_, _ = r.Rescuer.Rescue(ctx, current.pod)
 		wait := r.codexStopBackoff.fail(current.backoffKey(), codexStopImageUnresolved, r.clock(), rescueRetry)
 		return r.blockCodexStop(ctx, current.s, codexStopImageUnresolved,
-			"Stop is waiting. We cannot verify the recovery image digest for this computer. Your saved files are kept.", ctrl.Result{RequeueAfter: wait})
+			"Stop is waiting. We cannot verify the exact recovery image for this computer. Your saved files are kept.", ctrl.Result{RequeueAfter: wait})
 	}
 	nodeUID := r.codexStopNodeUID(ctx, current.pod.Spec.NodeName, "")
 	observed := codexStopObservedImage(current.pod)
