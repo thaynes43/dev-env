@@ -3855,6 +3855,21 @@ func TestCodexStopOperationSchema(t *testing.T) {
 			o.RecoveryHoldUID, o.RecoveryHoldNodeUID = "hold", "hold-node"
 			o.RecoveryHoldTerminated = terminateCodexStop(o, o.PodUID, o.NodeUID)
 		}},
+		{"hold termination unready node", "nodeReady must be true", func(o *v1alpha1.CodexRemoteStopStatus) {
+			o.RecoveryHoldUID, o.RecoveryHoldNodeUID = "hold", "hold-node"
+			o.RecoveryHoldTerminated = terminateCodexStop(o, o.RecoveryHoldUID, o.RecoveryHoldNodeUID)
+			o.RecoveryHoldTerminated.NodeReady = false
+		}},
+		{"hold termination incomplete", "allContainersTerminated must be true", func(o *v1alpha1.CodexRemoteStopStatus) {
+			o.RecoveryHoldUID, o.RecoveryHoldNodeUID = "hold", "hold-node"
+			o.RecoveryHoldTerminated = terminateCodexStop(o, o.RecoveryHoldUID, o.RecoveryHoldNodeUID)
+			o.RecoveryHoldTerminated.AllContainersTerminated = false
+		}},
+		{"unsafe hold acknowledgement", "writerExit must be true", func(o *v1alpha1.CodexRemoteStopStatus) {
+			o.RecoveryHoldUID, o.RecoveryHoldNodeUID = "hold", "hold-node"
+			o.RecoveryHoldAck = acknowledgeCodexStop(o, o.RecoveryHoldUID, o.RecoveryHoldNodeUID)
+			o.RecoveryHoldAck.WriterExit = false
+		}},
 		{"hold acknowledgement wrong target", "hold acknowledgement must match the recovery hold pod and node", func(o *v1alpha1.CodexRemoteStopStatus) {
 			o.RecoveryHoldUID, o.RecoveryHoldNodeUID = "hold", "hold-node"
 			o.RecoveryHoldAck = acknowledgeCodexStop(o, o.PodUID, o.NodeUID)

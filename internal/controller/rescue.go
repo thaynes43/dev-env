@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path"
 	"slices"
@@ -86,7 +87,9 @@ type WorkspaceRescuer interface {
 // ExecRescuer runs the rescue through the API server's pods/exec subresource,
 // which the operator's RBAC allows in dev-agents (DESIGN-001 6.11).
 type ExecRescuer struct {
-	exec    *podexec.Executor
+	exec interface {
+		Run(context.Context, string, string, string, []string, io.Reader, io.Writer, io.Writer) error
+	}
 	timeout time.Duration
 }
 
@@ -101,6 +104,12 @@ func NewExecRescuer(cfg *rest.Config) (*ExecRescuer, error) {
 
 // Rescue implements Rescuer.
 func (e *ExecRescuer) Rescue(ctx context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
+	owner := metav1.GetControllerOf(pod)
+	if owner != nil && owner.APIVersion == v1alpha1.GroupVersion.String() && owner.Kind == "AgentSession" &&
+		owner.Name == pod.Name && pod.Labels[v1alpha1.LabelAgent] == string(v1alpha1.AgentCodex) &&
+		pod.Labels[v1alpha1.LabelMode] == string(v1alpha1.ModeRemote) && codexStopDecision(pod, string(owner.UID)) {
+		return e.rescueCodexStop(ctx, pod, []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"})
+	}
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	stdout, stderr := &cappedBuffer{max: maxReport}, &cappedBuffer{max: 64 << 10}
