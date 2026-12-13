@@ -266,42 +266,48 @@ func TestLaunchPreflightNamedCodexRemoteProfileUsesHostPolicy(t *testing.T) {
 }
 
 func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
-	for _, tc := range []struct {
-		model, effort string
-		allowed       bool
-	}{
-		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.3-astra", "high", true},
-		{"gpt-6.3-astra", "medium", false},
-		{"gpt-6.3-astra", "", false},
-		{"gpt-6.2-sol", "high", false},
-	} {
-		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
-			f := newFixture(t)
-			const host = "reserved"
-			ex := coordinatorHostFixture(t, f, host)
-			q := url.Values{"agent": {"codex"}, "mode": {"thread"}, "model": {tc.model},
-				"effort": {tc.effort}, "host": {host}, "coordinator": {"true"}}
-			w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
-			if w.Code != http.StatusOK || ex.calls() != 0 {
-				t.Fatalf("preflight status = %d, exec calls = %d", w.Code, ex.calls())
-			}
-			model := decode[apiv1.LaunchPreflight](t, w).Model
-			req := coordinatorRequest()
-			req.Model, req.Effort = tc.model, tc.effort
-			w = f.do(http.MethodPost, apiv1.SessionThreadsPath(host), tokHuman, req)
-			if tc.allowed {
-				if model.State != apiv1.PreflightReady || w.Code != http.StatusOK || ex.calls() != 1 {
-					t.Fatalf("allowed pair: model = %+v, launch status = %d, exec calls = %d", model, w.Code, ex.calls())
+	models := append(protocol.CodexAgentCatalog().Models, "", "astra", "gpt-6.3", "gpt-test-unknown")
+	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "unknown"}
+	for _, modelID := range models {
+		for _, effort := range efforts {
+			t.Run(modelID+"/"+effort, func(t *testing.T) {
+				f := newFixture(t)
+				const host = "reserved"
+				ex := coordinatorHostFixture(t, f, host)
+				q := url.Values{"agent": {"codex"}, "mode": {"thread"}, "model": {modelID},
+					"effort": {effort}, "host": {host}, "coordinator": {"true"}}
+				w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+				if w.Code != http.StatusOK || ex.calls() != 0 {
+					t.Fatalf("preflight status = %d, exec calls = %d", w.Code, ex.calls())
 				}
-				return
-			}
-			refusal := protocol.CoordinatorModelEffort(tc.model, tc.effort)
-			if refusal == nil || model.State != apiv1.PreflightNotReady || !strings.Contains(model.Reason, refusal.Error()) ||
-				w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), refusal.Error()) || ex.calls() != 0 {
-				t.Fatalf("refused pair: model = %+v, launch status = %d, exec calls = %d, response = %s", model, w.Code, ex.calls(), w.Body)
-			}
-		})
+				model := decode[apiv1.LaunchPreflight](t, w).Model
+				refusal := protocol.CoordinatorModelEffort(modelID, effort)
+
+				req := coordinatorRequest()
+				req.Model, req.Effort = modelID, effort
+				w = f.do(http.MethodPost, apiv1.SessionThreadsPath(host), tokHuman, req)
+				if refusal == nil {
+					if model.State != apiv1.PreflightReady {
+						t.Fatalf("allowed pair: preflight verdict = %+v, shared policy = %v", model, refusal)
+					}
+					if w.Code != http.StatusOK || ex.calls() != 1 {
+						t.Fatalf("allowed pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
+					}
+					if !strings.Contains(ex.cmds[0], " --model "+modelID+" --effort "+effort+" --name ") {
+						t.Fatalf("coordinator pair changed in host args: %s", ex.cmds[0])
+					}
+					return
+				}
+				if model.State != apiv1.PreflightNotReady || model.Reason != refusal.Error() {
+					t.Fatalf("refused pair: preflight verdict = %+v, shared policy = %v", model, refusal)
+				}
+				body := decode[apiv1.ErrorResponse](t, w)
+				if w.Code != http.StatusUnprocessableEntity || ex.calls() != 0 || len(body.Error.Fields) != 1 ||
+					body.Error.Fields[0].Field != "coordinator" || body.Error.Fields[0].Message != refusal.Error() {
+					t.Fatalf("refused pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
+				}
+			})
+		}
 	}
 }
 

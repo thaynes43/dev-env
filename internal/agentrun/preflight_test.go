@@ -206,35 +206,6 @@ func coordinatorPreflightFixture() (launchPreflightInput, launchPreflightReads, 
 	return in, reads, source
 }
 
-func TestLaunchPreflightCoordinatorRealPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		model, effort string
-		ready         bool
-	}{
-		{"gpt-6.1-sol", "medium", true},
-		{preflightAstra, "high", true},
-		{preflightAstra, "medium", false},
-		{preflightAstra, "", false},
-		{"gpt-6.2-sol", "high", false},
-	} {
-		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
-			in, reads, source := coordinatorPreflightFixture()
-			in.model, in.effort = tc.model, tc.effort
-			source.validateCoordinator = productionPreflightSource().validateCoordinator
-			report := buildLaunchPreflight(in, reads, source)
-			if tc.ready {
-				requirePreflightCheck(t, report, "launch", apiv1.PreflightReady)
-				return
-			}
-			refusal := protocol.CoordinatorModelEffort(tc.model, tc.effort)
-			if refusal == nil {
-				t.Fatal("update the expected verdict for the revised coordinator policy")
-			}
-			requirePreflightCheck(t, report, "launch", apiv1.PreflightNotReady, refusal.Error())
-		})
-	}
-}
-
 func TestLaunchPreflightCoordinatorWithInjectedAstraHighPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, check, state, reason string
@@ -295,32 +266,47 @@ func TestLaunchPreflightCoordinatorWithInjectedAstraHighPolicy(t *testing.T) {
 }
 
 func TestLaunchPreflightCoordinatorPairAgreesWithThreadStart(t *testing.T) {
-	for _, tc := range []struct {
-		model, effort string
-		allowed       bool
-	}{
-		{"gpt-6.1-sol", "medium", true},
-		{preflightAstra, "high", true},
-		{preflightAstra, "medium", false},
-		{preflightAstra, "", false},
-		{"gpt-6.2-sol", "high", false},
-	} {
-		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
-			in, reads, source := coordinatorPreflightFixture()
-			in.model, in.effort = tc.model, tc.effort
-			state, exit, requests := apiv1.PreflightNotReady, ExitUsage, 0
-			if tc.allowed {
-				state, exit, requests = apiv1.PreflightReady, ExitOK, 1
-			}
-			requirePreflightCheck(t, buildLaunchPreflight(in, reads, source), "launch", state)
+	models := append(protocol.CodexAgentCatalog().Models, "", "astra", "gpt-6.3", "gpt-test-unknown")
+	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "unknown"}
+	for _, modelID := range models {
+		for _, effort := range efforts {
+			t.Run(modelID+"/"+effort, func(t *testing.T) {
+				in, reads, source := coordinatorPreflightFixture()
+				in.model, in.effort = modelID, effort
+				source.validateCoordinator = productionPreflightSource().validateCoordinator
+				report := buildLaunchPreflight(in, reads, source)
+				refusal := protocol.CoordinatorModelEffort(modelID, effort)
 
-			h, c := threadAPIHarness(t, serveThread(http.StatusOK, hostResult(t, apiv1.ThreadResponded, "")))
-			h.vars[envWorkbench] = "1"
-			h.mustRun(exit, coordinatorThreadArgs(h, tc.model, tc.effort)...)
-			if c.calls != 0 || len(h.api.requests()) != requests {
-				t.Fatalf("exec calls = %d, API requests = %d, want %d API requests", c.calls, len(h.api.requests()), requests)
-			}
-		})
+				h, c := threadAPIHarness(t, serveThread(http.StatusOK, hostResult(t, apiv1.ThreadResponded, "")))
+				h.vars[envWorkbench] = "1"
+				args := coordinatorThreadArgs(h, modelID, effort)
+				if refusal != nil {
+					h.mustRun(ExitUsage, args...)
+					requirePreflightCheck(t, report, "launch", apiv1.PreflightNotReady)
+					for _, check := range report.Checks {
+						if check.ID == "launch" && check.Reason != refusal.Error() {
+							t.Fatalf("preflight reason = %q, want %q", check.Reason, refusal)
+						}
+					}
+					if result := threadResult(t, h); result.Error == nil || result.Error.Code != "invalid_input" || result.Error.Message != refusal.Error() {
+						t.Fatalf("expected invalid_input with %q, got %+v", refusal, result.Error)
+					}
+					if c.calls != 0 || len(h.api.requests()) != 0 {
+						t.Fatal("refused coordinator pair reached the API or host")
+					}
+					return
+				}
+				requirePreflightCheck(t, report, "launch", apiv1.PreflightReady)
+				h.mustRun(ExitOK, args...)
+				if c.calls != 0 || len(h.api.requests()) != 1 {
+					t.Fatalf("want one API request and no direct exec, got %d and %d", len(h.api.requests()), c.calls)
+				}
+				var req apiv1.ThreadStartRequest
+				if err := json.Unmarshal(h.api.requests()[0].body, &req); err != nil || req.Model != modelID || req.Effort != effort || !req.Coordinator {
+					t.Fatalf("coordinator pair changed: %+v (%v)", req, err)
+				}
+			})
+		}
 	}
 }
 

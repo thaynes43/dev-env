@@ -104,8 +104,16 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
-	if t.coordinator && (p.Name != "codex" || t.host == "" || t.name == "" || protocol.CoordinatorModelEffort(t.model, t.effort) != nil) {
-		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+	if t.coordinator {
+		if p.Name != "codex" || t.host == "" || t.name == "" {
+			return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+		}
+		if err := protocol.CoordinatorModelEffort(t.model, t.effort); err != nil {
+			rec := threadlaunch.NewRecorder("codex", a.env.Now)
+			result := rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
+			result.Error.Message = err.Error()
+			return a.threadEmit(result, ExitUsage)
+		}
 	}
 	if t.allowNoWorkers && p.Route != threadlaunch.RouteSession {
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
@@ -146,7 +154,10 @@ func threadReadHandoff(path string) ([]byte, bool) {
 // is added on either path.
 func (a *app) threadOnHost(ctx context.Context, cmd *command, t threadArgs) error {
 	invalid := func() error { return a.threadRefuse("codex", apiv1.ThreadFailed, "invalid_input", ExitUsage) }
-	if t.project != "" || t.key != "" || (t.repo != "" && !apiv1.ValidRepoName(t.repo)) || protocol.ValidateCodexEffort(t.model, t.effort) != nil || t.effort == "" {
+	if t.project != "" || t.key != "" || (t.repo != "" && !apiv1.ValidRepoName(t.repo)) {
+		return invalid()
+	}
+	if !t.coordinator && (protocol.ValidateCodexEffort(t.model, t.effort) != nil || t.effort == "") {
 		return invalid()
 	}
 	if t.host == "" {

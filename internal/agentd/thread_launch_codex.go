@@ -288,7 +288,8 @@ type codexThreadAdapter struct {
 
 func validCodexThreadRequest(req CodexThreadRequest) bool {
 	h := req.Handoff
-	return protocol.ValidateCodexEffort(req.Model, req.Effort) == nil && slices.Contains(codexThreadEfforts, req.Effort) &&
+	// codexCoordinatorEntry checks coordinator model and effort with the host fences.
+	return (req.Coordinator || protocol.ValidateCodexEffort(req.Model, req.Effort) == nil && slices.Contains(codexThreadEfforts, req.Effort)) &&
 		codexThreadName.MatchString(req.Name) && (req.Repo == "" || apiv1.ValidRepoName(req.Repo)) &&
 		len(h) > 0 && len(h) <= codexThreadMaxHandoff && utf8.ValidString(h) && strings.TrimSpace(h) != "" && !strings.ContainsRune(h, 0)
 }
@@ -302,8 +303,12 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	if !validCodexThreadRequest(a.req) {
 		return threadlaunch.Halt(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady)
 	}
-	if !codexCoordinatorEntry(a.s, a.sess, a.req) {
+	if err := codexCoordinatorEntry(a.s, a.sess, a.req); errors.Is(err, errCodexCoordinatorRequired) {
 		return threadlaunch.Halt(apiv1.ThreadFailed, "coordinator_required", apiv1.ThreadPhaseHostReady)
+	} else if err != nil {
+		return &threadlaunch.Stop{
+			Outcome: apiv1.ThreadFailed, Code: "invalid_input", Phase: apiv1.ThreadPhaseHostReady, Message: err.Error(),
+		}
 	}
 	r.Result.Name, r.Result.RequestedModel = a.req.Name, a.req.Model
 	if err := a.hostReady(ctx, r); err != nil {
@@ -475,7 +480,7 @@ func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Record
 			}
 			// One mutation only, after exact new-ID binding. A lost ACK cannot
 			// turn into a fresh launch or a second setter attempt.
-			if !codexCoordinatorEntry(a.s, a.sess, a.req) || a.d.title == nil || a.d.title(ctx, a.s, a.pid, id, a.cwd) != nil {
+			if codexCoordinatorEntry(a.s, a.sess, a.req) != nil || a.d.title == nil || a.d.title(ctx, a.s, a.pid, id, a.cwd) != nil {
 				return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_unconfirmed", apiv1.ThreadPhaseThreadCreated)
 			}
 		}

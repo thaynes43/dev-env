@@ -2,28 +2,33 @@ package agentd
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
+var errCodexCoordinatorRequired = errors.New("coordinator intent or host identity did not match")
+
 // This metadata checks the supported exec route only. A workbench process can
 // forge its environment; construction and API authorization remain the trust root.
-func codexCoordinatorEntry(s Settings, sess protocol.Session, req CodexThreadRequest) bool {
+func codexCoordinatorEntry(s Settings, sess protocol.Session, req CodexThreadRequest) error {
 	if req.ExpectedSessionUID != "" || req.ExpectedPodUID != "" {
 		if req.ExpectedSessionUID == "" || req.ExpectedPodUID == "" || req.ExpectedSessionUID != sess.SessionUID || req.ExpectedPodUID != s.PodUID {
-			return false
+			return errCodexCoordinatorRequired
 		}
 	}
 	privileged := s.WorkbenchPod || s.CodexCoordinatorHost != "" || s.CodexCoordinatorUID != ""
-	if !privileged {
-		return !req.Coordinator
+	if !privileged && !req.Coordinator {
+		return nil
 	}
-	return req.Coordinator && s.WorkbenchPod &&
+	if req.Coordinator && s.WorkbenchPod &&
 		s.CodexCoordinatorHost == sess.Name && s.CodexCoordinatorUID != "" && s.CodexCoordinatorUID == sess.SessionUID &&
 		req.Host == sess.Name && req.ExpectedSessionUID == sess.SessionUID &&
-		req.ExpectedPodUID != "" && req.ExpectedPodUID == s.PodUID &&
-		protocol.CoordinatorModelEffort(req.Model, req.Effort) == nil
+		req.ExpectedPodUID != "" && req.ExpectedPodUID == s.PodUID {
+		return protocol.CoordinatorModelEffort(req.Model, req.Effort)
+	}
+	return errCodexCoordinatorRequired
 }
 
 const codexCoordinatorTitle = "GPT | Dev-env coordinator 2"

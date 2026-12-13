@@ -301,7 +301,7 @@ func knownPreflightFact(fact apiv1.PreflightFact, missing string) apiv1.Prefligh
 func preflightLaunchPath(in launchPreflightInput, validateCoordinator func(string, string) error) apiv1.PreflightFact {
 	if in.coordinator {
 		if err := validateCoordinator(in.model, in.effort); err != nil {
-			return launchFact(apiv1.PreflightNotReady, "The coordinator launch %s.", err)
+			return launchFact(apiv1.PreflightNotReady, "%s", err)
 		}
 		if in.allowNoWorkers || in.agent != protocol.AgentCodex || !projectName.MatchString(in.host) ||
 			!apiv1.ValidThreadName(in.name) || in.project != "" {

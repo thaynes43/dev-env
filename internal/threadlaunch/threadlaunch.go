@@ -144,9 +144,10 @@ var messages = map[string]string{
 // Message is the fixed diagnostic for a code; an unknown code has none.
 func Message(code string) string { return messages[code] }
 
-// Stop ends a run with an outcome and a fixed code at a phase.
+// Stop ends a run with an outcome and a fixed code at a phase. Message can
+// carry a specific diagnostic in place of the code's default.
 type Stop struct {
-	Outcome, Code, Phase string
+	Outcome, Code, Phase, Message string
 }
 
 func (s *Stop) Error() string { return s.Code }
@@ -290,7 +291,11 @@ func Run(ctx context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadL
 		var stop *Stop
 		switch {
 		case errors.As(err, &stop):
-			return rec.Finish(stop.Outcome, stop.Code, firstNonEmpty(stop.Phase, phase), o.Wait)
+			result := rec.Finish(stop.Outcome, stop.Code, firstNonEmpty(stop.Phase, phase), o.Wait)
+			if stop.Message != "" && result.Error != nil {
+				result.Error.Message = stop.Message
+			}
+			return result
 		case errors.Is(err, errDeadline) || ctx.Err() != nil:
 			return deadline(phase)
 		}

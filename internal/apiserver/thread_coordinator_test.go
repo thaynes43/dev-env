@@ -2,7 +2,6 @@ package apiserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -347,57 +346,6 @@ func TestCoordinatorThreadHostRefusalMessage(t *testing.T) {
 			}
 			if res.Error.Message != tc.wantMessage {
 				t.Fatalf("refusal message: got %q, want %q", res.Error.Message, tc.wantMessage)
-			}
-		})
-	}
-}
-
-func TestCoordinatorAPIModelEffortPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		model, effort string
-		allowed       bool
-	}{
-		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.3-astra", "high", true},
-		{"gpt-6.3-astra", "low", false},
-		{"gpt-6.3-astra", "medium", false},
-		{"gpt-6.3-astra", "xhigh", false},
-		{"gpt-6.3-astra", "max", false},
-		{"gpt-6.3-astra", "", false},
-		{"gpt-6.3-astra", "ultra", false},
-		{"gpt-6.3-astra", "persistent", false},
-		{"gpt-6.3-astra", "HIGH", false},
-		{"gpt-6.3-astra", "unknown", false},
-		{"gpt-6.1-sol", "high", false},
-		{"gpt-6.2-sol", "medium", false},
-		{"gpt-6.2-sol", "high", false},
-		{"gpt-6.2-astra", "medium", false},
-		{"gpt-6-astra", "medium", false},
-		{"gpt-6-astra", "high", false},
-		{"astra", "high", false},
-		{"gpt-6.3", "high", false},
-		{"", "high", false},
-	} {
-		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
-			f := newFixture(t)
-			ex := coordinatorHostFixture(t, f, "reserved")
-			req := coordinatorRequest()
-			req.Model, req.Effort = tc.model, tc.effort
-			w := f.do(http.MethodPost, apiv1.SessionThreadsPath("reserved"), tokHuman, req)
-			if tc.allowed {
-				if w.Code != http.StatusOK || ex.calls() != 1 {
-					t.Fatalf("allowed pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
-				}
-				if !strings.Contains(ex.cmds[0], " --model "+tc.model+" --effort "+tc.effort+" --name ") {
-					t.Fatalf("coordinator pair changed in host args: %s", ex.cmds[0])
-				}
-				return
-			}
-			var body apiv1.ErrorResponse
-			if w.Code != http.StatusUnprocessableEntity || ex.calls() != 0 ||
-				json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Error.Fields) == 0 ||
-				body.Error.Fields[0].Field != "coordinator" {
-				t.Fatalf("refused pair: HTTP %d %s, execs=%d", w.Code, w.Body, ex.calls())
 			}
 		})
 	}
