@@ -26,7 +26,7 @@ const managedCodexVersion = "0.177.3"
 
 // The two qualified predecessors may migrate their retained host state.
 const (
-	legacyPinnedCodexVersion   = "0.160.1"
+	retainedPinnedCodexVersion = "0.160.1"
 	previousPinnedCodexVersion = "0.169.1"
 )
 

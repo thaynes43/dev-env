@@ -521,7 +521,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Qualify native control, retained hosts and CODEX_HOME layout
+      - name: Qualify native control, retained hosts, projected auth and CODEX_HOME layout
         timeout-minutes: 8
         env:
           GOMAXPROCS: "2"
@@ -535,8 +535,10 @@ jobs:
           native="$(find "$native_root/packages/standalone/releases" -type f -path '*/bin/codex')"
           test -f "$native"
           export DEV_ENV_PINNED_NATIVE_BINARY="$native"
-          nice -n 19 go test -p 2 -timeout 2m ./internal/agentd/hostexecutor -run '^TestPinnedNativeTurnSurvivesControlDisconnectAndHistoryReconnect$' -count=1
-          nice -n 19 go test -p 2 -timeout 3m ./internal/agentd -run '^TestPinnedCodex(PreviousHostStarts|HomeLayout)$' -count=1 -v
+          unset KUBECONFIG
+          for name in ${!KUBERNETES_@}; do unset "$name"; done
+          nice -n 19 go test -p 2 -timeout 2m ./internal/agentd/hostexecutor -run '^TestPinnedNativeTurnSurvivesControlDisconnectAndHistoryReconnect$' -count=1 -v
+          nice -n 19 go test -p 2 -timeout 3m ./internal/agentd -run '^TestPinnedCodex(PreviousHostStarts|HomeLayout|CatalogueRefreshDoesNotRotateProjectedAuth)$' -count=1 -v
           nice -n 19 python3 -I -B images/agent/testdata/codex-compatibility-mutants.py
       - name: Report the image size
         run: |

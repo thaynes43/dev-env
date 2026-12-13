@@ -223,6 +223,27 @@ layouts with real 0.177.3 startup and local stop, with enrollment suppressed.
 Live pairing and keeper-generation adoption remain runtime gates.
 [Upgrade audit](codex-177-upgrade-audit.md)
 
+#### Missing managed package selection after a launch
+
+A partial restore can leave launch artifacts in `$CODEX_HOME/app-server-daemon/`
+with neither package selection present. A persistent host reports
+`retained Codex host state is unknown or incompatible`. A remote-mode supervisor
+backs off with `the Codex daemon state is unknown or incompatible`. Agentd
+refuses because native 0.177.3 can recreate the selection and start, and these
+files mark the HOME as previously launched.
+
+Before any manual cleanup, verify the rescue, stop the host and its supervisor,
+and independently confirm that every native daemon and updater is absent.
+Confirm that both `packages/app-server-daemon/current` and
+`packages/standalone/current` are missing. A broken selection or unresolved stop
+needs its own recovery. For a confirmed missing selection, move only the stale
+`daemon.stderr.log`, `daemon-updater.stderr.log`, `app-server.stderr.log` and
+`app-server-updater.stderr.log` files that exist into private recovery storage.
+For persistent hosts, also move any of the four matching PID files
+(`daemon.pid`, `daemon-updater.pid`, `app-server.pid` and `app-server-updater.pid`)
+whose processes are verified absent. Preserve the lifecycle receipt, settings,
+auth and history. Resume through the normal agentd start path.
+
 ## Management identity
 
 Each host gets a dedicated ServiceAccount with `automountServiceAccountToken=false`,

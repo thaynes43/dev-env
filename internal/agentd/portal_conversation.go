@@ -520,7 +520,7 @@ func portalSourceVersion(provider, conversation, worktree string, raw []byte) bo
 				return false
 			}
 			switch record.Payload.CLIVersion {
-			case legacyPinnedCodexVersion, previousPinnedCodexVersion, managedCodexVersion:
+			case retainedPinnedCodexVersion, previousPinnedCodexVersion, managedCodexVersion:
 				return record.Type == "session_meta" && record.Payload.ID == conversation && record.Payload.CWD == worktree
 			default:
 				return false

@@ -209,7 +209,7 @@ func hostLifecycle(s Settings) (codexHostLifecycle, error) {
 		return codexHostLifecycle{}, errCodexHostUnknown
 	}
 	switch saved.CLI {
-	case managedCodexVersion, legacyPinnedCodexVersion, previousPinnedCodexVersion:
+	case managedCodexVersion, retainedPinnedCodexVersion, previousPinnedCodexVersion:
 	default:
 		return codexHostLifecycle{}, errCodexHostUnknown
 	}
