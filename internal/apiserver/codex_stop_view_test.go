@@ -105,16 +105,16 @@ func TestCodexStopRecordsPreserveStrictSessionViewsAndHeartbeat(t *testing.T) {
 				want = append(want, "capturedUsage")
 				slices.Sort(want)
 			}
-			if !slices.Equal(keys, want) || strict(before).CodexStopWaiting {
+			if !slices.Equal(keys, want) || strict(before).CodexStopWaiting() {
 				t.Fatalf("no-operation keys %v, want %v", keys, want)
 			}
 			got := strict(after)
-			if !got.CodexStopWaiting || got.Phase != "Pending" || !strings.HasPrefix(got.Pending, "Resume is waiting.") ||
+			if !got.CodexStopWaiting() || got.Phase != "Pending" || !strings.HasPrefix(got.Pending, "Resume is waiting.") ||
 				!strings.Contains(string(after), `"type":"PodReady","status":"False"`) {
 				t.Fatalf("active stop not projected: %s", after)
 			}
 			keys = slices.Sorted(maps.Keys(unmarshal[map[string]json.RawMessage](t, after)))
-			want = append(want, "codexStopWaiting", "conditions", "pending")
+			want = append(want, "conditions", "pending")
 			slices.Sort(want)
 			if !slices.Equal(keys, want) {
 				t.Fatalf("operation keys %v, want %v", keys, want)
@@ -138,7 +138,7 @@ func TestCodexStopRecordsPreserveStrictSessionViewsAndHeartbeat(t *testing.T) {
 			t.Fatalf("resume: %d want %d: %s", w.Code, code, w.Body)
 		}
 		v := unmarshal[apiv1.Session](t, w.Body.Bytes())
-		if v.OperatingMode != "Running" || v.Phase != "Pending" || !v.CodexStopWaiting || !strings.HasPrefix(v.Pending, "Resume is waiting.") ||
+		if v.OperatingMode != "Running" || v.Phase != "Pending" || !v.CodexStopWaiting() || !strings.HasPrefix(v.Pending, "Resume is waiting.") ||
 			strings.Contains(w.Body.String(), "stale kubelet readiness") {
 			t.Fatalf("resume: %s", w.Body)
 		}

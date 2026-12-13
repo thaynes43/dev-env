@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,31 @@ func TestCodexStopManualRecoveryRestartClearsOnlyAfterHoldRescue(t *testing.T) {
 	if p := waitPod(t, f.s.Name); isHoldPod(p) || p.UID == hold.UID || waitClaim(t, f.s.Name).UID != f.home.UID {
 		t.Fatalf("resume did not create a fresh executor on the original HOME: %s", p.UID)
 	}
+	// Slice D1: a later pod's uncertain exit has no relation to the
+	// acknowledgement that this completed operation keeps for audit.
+	f.markStopPodRunning(waitPod(t, f.s.Name))
+	f.suspend()
+	f.writer.updateStatus = func(next *v1alpha1.AgentSession, write func() error) error {
+		if err := write(); err != nil {
+			return err
+		}
+		if c := next.Status.CodexRemoteStopCapability; c != nil && c.PodUID == string(f.pod.UID) {
+			return errLostCodexStopAck
+		}
+		return nil
+	}
+	if _, err := f.reconcileError(); !errors.Is(err, errLostCodexStopAck) {
+		t.Fatalf("replacement capability write was not reached: %v", err)
+	}
+	f.writer.updateStatus = nil
+	f.endStopPod()
+	f.reconcile()
+	block := condition(&session(t, f.s.Name).Status, ConditionRemovalBlocked)
+	if block == nil || block.Reason != codexStopExitUnverified || !strings.Contains(block.Message, "verify that every original container stopped") ||
+		strings.Contains(block.Message, "acknowledgement") {
+		t.Fatalf("replacement exit described the completed acknowledgement: %+v", block)
+	}
+
 }
 
 func TestCodexStopRecoveryHoldLossNeedsFreshEvidence(t *testing.T) {
@@ -290,6 +316,10 @@ func TestCodexStopRecoveryHoldRechecksSourceAckActor(t *testing.T) {
 	f.noPod()
 	s := session(t, f.s.Name)
 	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopAckRefused, codexStopAckActorMismatch)
+	f.ackActor = ""
+	f.reconcile()
+	f.noPod()
+	expectCodexStopBlocked(t, session(t, f.s.Name), v1alpha1.PhasePending, codexStopAckRefused, codexStopAckActorUnset)
 	if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRecoveryHold ||
 		f.writes("create *v1.Pod ") != 1 || len(f.bound) != 1 {
 		t.Fatalf("changed ACK actor did not fence hold creation: %+v", s.Status)

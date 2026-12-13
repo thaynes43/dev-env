@@ -70,7 +70,8 @@ func TestCodexStopResumeAndShow(t *testing.T) {
 			h := newHarness(t)
 			const pending = "Resume needs recovery. We cannot confirm the old computer stopped."
 			s := runningOn(testSession(name, "Running"), "stale-node")
-			s.CodexStopWaiting, s.Pending = true, pending
+			s.Conditions = append(s.Conditions, apiv1.Condition{Type: apiv1.ConditionCodexStopWaiting, Status: "True", Message: "fixture-operation"})
+			s.Pending = pending
 			h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
 				if r.Method == http.MethodPost {
 					writeTestJSON(w, code, s)
@@ -89,12 +90,12 @@ func TestCodexStopResumeAndShow(t *testing.T) {
 			h.mustRun(ExitOK, "show", name)
 			contains(t, "show", h.stdout.String(), "Suspended", "pending:", pending)
 			h.mustRun(ExitOK, "show", name, "--json")
-			contains(t, "show JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+			contains(t, "show JSON", h.stdout.String(), `"type": "CodexStopWaiting"`, pending)
 			h.mustRun(ExitOK, "show", name, "--json", "--once")
-			contains(t, "strict show JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+			contains(t, "strict show JSON", h.stdout.String(), `"type": "CodexStopWaiting"`, pending)
 
 			h.mustRun(ExitOK, "resume", name, "--wait", "0", "-o", "json")
-			contains(t, "resume JSON", h.stdout.String(), `"codexStopWaiting": true`, pending)
+			contains(t, "resume JSON", h.stdout.String(), `"type": "CodexStopWaiting"`, pending)
 		})
 	}
 }
@@ -118,6 +119,43 @@ func TestCodexStopShowJSONWithoutRecordsKeepsMainKeys(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("show %v keys %v, want %v", flags, got, want)
+		}
+	}
+}
+
+func TestCodexStopResumeIgnoresCacheBeforeOperation(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		h := newHarness(t)
+		const operation = "operation-under-recovery"
+		stale := runningOn(testSession(name, ""), "original-node")
+		stale.UID = "same-session"
+		stale.Conditions = append(stale.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "False", Message: "prior-operation",
+		})
+		waiting := pendingOn(stale, "CodexStopPending", "Resume is waiting. Work is being saved.")
+		waiting.Conditions = append(waiting.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "True", Message: operation,
+		})
+		fresh := runningOn(stale, "replacement-node")
+		fresh.Conditions = append(fresh.Conditions, apiv1.Condition{
+			Type: apiv1.ConditionCodexStopWaiting, Status: "False", Message: operation,
+		})
+		var gets atomic.Int32
+		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if r.Method == http.MethodPost {
+				writeTestJSON(w, http.StatusOK, waiting)
+				return
+			}
+			if gets.Add(1) > 1 && complete {
+				writeTestJSON(w, http.StatusOK, fresh)
+			} else {
+				writeTestJSON(w, http.StatusOK, stale)
+			}
+		}
+		h.mustRun(ExitOK, "resume", name, "--wait", "3s")
+		out := h.stdout.String()
+		if strings.Contains(out, "original-node") || strings.Contains(out, "Attach to it") != complete {
+			t.Fatalf("stale observation ended resume wait: %s", out)
 		}
 	}
 }

@@ -890,9 +890,22 @@ func TestCodexStopRecoveryHoldBackoffAcrossFailureReasons(t *testing.T) {
 		}
 		result := run()
 		got := session(t, f.s.Name)
-		expectCodexStopBlocked(t, got, v1alpha1.PhasePending, reason, "The ")
+		expectCodexStopBlocked(t, got, v1alpha1.PhasePending, reason, "")
 		if result.RequeueAfter != want || !apiequality.Semantic.DeepEqual(before, got.Status.CodexRemoteStop) {
 			t.Fatalf("failure %d: wait %s want %s; operation %+v", i, result.RequeueAfter, want, got.Status.CodexRemoteStop)
+		}
+		if i == 0 {
+			f.suspend()
+			expect := run()
+			st := session(t, f.s.Name)
+			expectCodexStopBlocked(t, st, v1alpha1.PhaseSuspended, reason, "")
+			f.resume()
+			resumed := run()
+			st = session(t, f.s.Name)
+			expectCodexStopBlocked(t, st, v1alpha1.PhasePending, reason, "")
+			if expect.RequeueAfter != want || resumed.RequeueAfter != want || !apiequality.Semantic.DeepEqual(before, st.Status.CodexRemoteStop) {
+				t.Fatal("mode change reset recovery backoff or changed the hold")
+			}
 		}
 		f.now = f.now.Add(want)
 	}

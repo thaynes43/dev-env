@@ -223,7 +223,7 @@ func (a *app) printSession(s apiv1.Session) {
 	if s.SuspendedBy != "" && s.OperatingMode == "Suspended" {
 		row("suspended by", "%s", s.SuspendedBy)
 	}
-	if s.Pending != "" && (s.Phase == "Pending" || s.CodexStopWaiting) {
+	if s.Pending != "" && (s.Phase == "Pending" || s.CodexStopWaiting()) {
 		row("pending", "%s", s.Pending)
 	}
 	if o := s.Outcome; o != nil {
@@ -412,6 +412,9 @@ func (a *app) printSession(s apiv1.Session) {
 		row("usage conflict", "Unknown (%s); original observation retained", issue.Reason)
 	}
 	for _, c := range s.Conditions {
+		if c.Type == apiv1.ConditionCodexStopWaiting {
+			continue
+		}
 		row("condition", "%s=%s %s: %s", c.Type, c.Status, c.Reason, c.Message)
 	}
 	_ = tw.Flush()

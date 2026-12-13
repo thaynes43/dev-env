@@ -138,10 +138,18 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 		v.UsageConflict = &apiv1.UsageConflict{State: issue.State, Reason: issue.Reason, IncomingSHA256: issue.IncomingSHA256, ObservedAt: issue.ObservedAt.UTC()}
 	}
 	status := s.Status
-	if status.CodexRemoteStop != nil {
+	if op := status.CodexRemoteStop; op != nil {
 		status.Conditions = slices.Clone(status.Conditions)
-		if controller.ProjectCodexStopStatus(s, &status) {
-			v.Phase, v.Pending, v.CodexStopWaiting = string(status.Phase), status.PendingReason, true
+		waiting := controller.ProjectCodexStopStatus(s, &status)
+		if waiting {
+			v.Phase, v.Pending, v.SuspendedAt = string(status.Phase), status.PendingReason, timeOf(status.SuspendedAt)
+		}
+		condition := apiv1.Condition{Type: apiv1.ConditionCodexStopWaiting, Status: "False", Reason: "Complete", Message: op.OperationID}
+		if waiting {
+			condition.Status, condition.Reason = "True", "Active"
+		}
+		if waiting || op.Phase == v1alpha1.CodexRemoteStopComplete {
+			v.Conditions = append(v.Conditions, condition)
 		}
 	}
 	for _, c := range status.Conditions {

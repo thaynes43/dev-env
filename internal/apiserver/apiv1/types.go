@@ -300,11 +300,9 @@ type Session struct {
 
 	Phase string `json:"phase,omitempty"`
 	// Pending describes scheduling or the active Codex stop.
-	Pending string `json:"pending,omitempty"`
-	// CodexStopWaiting is set only for a recorded stop that still blocks service.
-	CodexStopWaiting bool   `json:"codexStopWaiting,omitempty"`
-	Node             string `json:"node,omitempty"`
-	Revision         string `json:"revision,omitempty"`
+	Pending  string `json:"pending,omitempty"`
+	Node     string `json:"node,omitempty"`
+	Revision string `json:"revision,omitempty"`
 	// Outdated is set when the pod runs an older template revision.
 	Outdated         bool                  `json:"outdated,omitempty"`
 	AgentStatus      *AgentStatus          `json:"agentStatus,omitempty"`
@@ -521,6 +519,25 @@ type Usage struct {
 	CostUSD      string `json:"costUSD,omitempty"`
 	InputTokens  int64  `json:"inputTokens,omitempty"`
 	OutputTokens int64  `json:"outputTokens,omitempty"`
+}
+
+// ConditionCodexStopWaiting marks the API view of an active stop. It uses
+// the existing condition shape so strict clients can read the whole Session.
+const ConditionCodexStopWaiting = "CodexStopWaiting"
+
+// CodexStop returns the operation observed in the existing conditions view.
+func (s Session) CodexStop() (operation string, waiting bool) {
+	for _, c := range s.Conditions {
+		if c.Type == ConditionCodexStopWaiting {
+			return c.Message, c.Status == "True"
+		}
+	}
+	return "", false
+}
+
+func (s Session) CodexStopWaiting() bool {
+	_, waiting := s.CodexStop()
+	return waiting
 }
 
 // Condition is one of the session's status conditions.

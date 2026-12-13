@@ -1053,8 +1053,8 @@ and pending incident decision, rather than “can never be suspended”. Section
 
 ## 6. What Tom sees on the phone
 
-Proposed session detail and `agent-run show` wording, with no native conversation
-or enrollment link added:
+Session detail and `agent-run show` use this wording while a named host's stop
+blocks service:
 
 > Resume is waiting. This computer started stopping and cannot restart in the
 > same running instance. We are finishing its stop and saving its work. Your
@@ -1102,13 +1102,15 @@ clears only the stop block; preserve any RescueFailed, admission or archive bloc
 Only normal readiness of the fresh pod may say Running. Repeated resume requests
 change no operationID and create no additional stop targets.
 
-Today observe derives phase/pending/conditions and podPhase can say Running from
-kubelet PodReady; those are the code points the build must change. The phone's
-actual rendering is future proof, not established by status fields alone.
-At the pin, show prints condition messages, but resume's initial text can say
-“is not suspended” or promise a new pod without considering this operation.
-The later build must show the waiting message even for an already-Running
-requested mode and must not print attach/success from stale kubelet readiness.
+The controller projects phase, pending and conditions from the operation
+before treating a pod as ready. The API projects the current request mode
+from the same record, including when a resume has just patched it. An active
+stop adds a `CodexStopWaiting=True` condition to the API's existing conditions
+array. Strict clients can still decode the whole view. Repeating resume while
+the desired mode is already Running prints the waiting message again. The API
+condition carries the operation ID and records `False` after Complete. Attach
+instructions wait for ordinary readiness after a read confirms the same
+operation completed. An older cached read cannot end that wait.
 ([sessions.go:386–389][show-conditions], [lifecycle.go:89–112][resume-text])
 
 These words belong in the platform's phone-visible session detail and supported
@@ -1514,40 +1516,47 @@ creation, flag or manifest is authorized here.
 Run all blocks in the same authorized custodian shell, with `set -eu` as below;
 a failed prerequisite stops before the next action. Set these values from the
 proof story, not by searching for a convenient host. Commands in this section are instructions for later, not commands executed by
-this design worker. The version command exists at the source pin; the qualified
-rescue arguments and the proof helper are proposed build outputs.
+the slice D worker. The source procedure was checked against local builds.
+Use a digest that has already passed section 7.2's installer qualification.
+`op877-evidence.py` reads private files and checks their bindings offline. It
+cannot qualify a digest, establish audit ordering or accept phone behavior.
 
 ```sh
 set -eu
+umask 077
 PROOF_HOST='ordinary-disposable-host-from-proof-story'
 PROOF_NS='dev-agents'
+PROOF_DIGEST='qualified-pullable-agent-image-digest-from-proof-story'
 PROOF_DIR="$XDG_RUNTIME_DIR/op877-proof"
 mkdir -m 700 "$PROOF_DIR"
+agent-run help show
 agent-run help suspend
 agent-run help resume
-agent-run show "$PROOF_HOST" -o json > "$PROOF_DIR/before.json"
+agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/before.json"
 kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-before.json"
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-before.json"
 kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-before.json"
 kubectl -n "$PROOF_NS" exec "$PROOF_HOST" -c agent -- /usr/local/bin/agentd version --format=json > "$PROOF_DIR/agent-version.json"
+python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage before --qualified-digest "$PROOF_DIGEST"
 ```
 
-First record section 7.2's installer qualification for the exact template digest.
-Use the reviewed build's strict JSON capability parser here. Require the explicit
-field and matching UIDs, the pod's recorded construction decision, confirmed capability binding and
-release-qualified imageDigest and its observed imageID.
-Require the Session has no prior active stop, ordinary account and a dedicated
-PID namespace. Record only object identities, image digests, versions and bounded
-conditions in public evidence. These JSON files stay private; never publish their
+Record section 7.2's installer qualification for the exact template digest.
+The snapshot checker enforces the JSON capability contract, including the
+explicit field, a released version and the observed digest. It checks the pod's
+construction decision, object UIDs, ordinary account and dedicated PID
+namespace. The controller confirms its capability binding on the first stop,
+so check that binding from `stopping-session.json` before the interruption.
+Record only object identities, image digests, versions and bounded conditions
+in public evidence. These JSON files stay private; never publish their
 raw content. Confirm native history on the paired phone privately if the proof
 story includes pairing; do not request/copy a login as a shortcut.
 
 ### 10.1 Deterministic interrupted stop on the disposable host
 
 Use a bounded sleeping writer to hold the normal 30-second grace open. It does
-no CPU work and creates no native conversation. The future build supplies
-`scripts/proofs/op877-interrupt.py`, a reviewed **proof-only** helper. This is a
-build deliverable, not a file that exists at this pin. Its exact contract: one
+no CPU work and creates no native conversation. Use
+`scripts/proofs/op877-interrupt.py`, the **proof-only** helper. Its contract is
+one
 `--writer` invocation installs its TERM-ignore handler, prints and flushes only
 `writer-ready`, prints `writer-grace` on its first ignored TERM, and sleeps
 at most 120 seconds; one
@@ -1559,7 +1568,8 @@ identity, then sends KILL only to that ctl process. It never thaws anything,
 modifies a fence, kills tini/supervisor, invokes a provider or writes HOME. If
 any identity/check is ambiguous, or the grace interval has already ended, it
 exits 2 without signalling. It prints only
-bounded JSON with result `interrupted` and the operation/pod UID on success. Its own interruption is an
+bounded JSON with result `interrupted`, the operation/pod UID and measured
+grace and interrupt durations on success. Its own interruption is an
 inconclusive attempt, never proof. No general PID-selection argument is allowed.
 Install/copy this reviewed helper privately only within the later proof authority.
 
@@ -1582,7 +1592,9 @@ PROOF_WRITER_CLIENT=$!
 PROOF_WRITER_READY=false
 for PROOF_READY_TRY in 1 2 3 4 5 6 7 8 9 10; do
   PROOF_READY_LINE=''
-  IFS= read -r PROOF_READY_LINE < "$PROOF_DIR/writer.txt" || true
+  if test -r "$PROOF_DIR/writer.txt"; then
+    IFS= read -r PROOF_READY_LINE < "$PROOF_DIR/writer.txt" || true
+  fi
   if test "$PROOF_READY_LINE" = writer-ready; then
     PROOF_WRITER_READY=true
     break
@@ -1600,7 +1612,9 @@ for PROOF_RECORD_TRY in $(seq 1 25); do
   sleep 1
 done
 test -n "$PROOF_OPERATION"
-agent-run show "$PROOF_HOST" -o json > "$PROOF_DIR/stopping.json"
+PROOF_CONFIRMED=$(python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage operation --qualified-digest "$PROOF_DIGEST")
+test "$PROOF_CONFIRMED" = "$PROOF_OPERATION"
+agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/stopping.json"
 # Observe the writer's TERM before starting any new process in its container.
 PROOF_GRACE_READY=false
 for PROOF_GRACE_TRY in $(seq 1 25); do
@@ -1614,7 +1628,11 @@ test "$PROOF_GRACE_READY" = true
 # The helper independently rejects an expired grace marker before signalling.
 kubectl --request-timeout=25s -n "$PROOF_NS" exec -i "$PROOF_HOST" -c agent -- /usr/bin/python3 - --interrupt --operation "$PROOF_OPERATION" < scripts/proofs/op877-interrupt.py > "$PROOF_DIR/interrupted.json"
 agent-run resume "$PROOF_HOST" --wait 1s -o json > "$PROOF_DIR/resume.json"
-agent-run show "$PROOF_HOST" -o json > "$PROOF_DIR/pending.json"
+agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/pending.json"
+kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-pending.json"
+kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-pending.json"
+kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-pending.json"
+python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage pending --qualified-digest "$PROOF_DIGEST"
 ```
 
 Pass this stage only if the helper proves the source-bound fence, frozen
@@ -1632,10 +1650,11 @@ with a single bounded Kubernetes wait, then read the final objects:
 ```sh
 kubectl -n "$PROOF_NS" wait agentsession/"$PROOF_HOST" --for=jsonpath='{.status.codexRemoteStop.phase}'=Complete --timeout=10m
 kubectl -n "$PROOF_NS" wait agentsession/"$PROOF_HOST" --for=condition=PodReady --timeout=5m
-agent-run show "$PROOF_HOST" -o json > "$PROOF_DIR/after.json"
+agent-run show "$PROOF_HOST" --json --once > "$PROOF_DIR/after.json"
 kubectl -n "$PROOF_NS" get agentsession "$PROOF_HOST" -o json > "$PROOF_DIR/session-after.json"
 kubectl -n "$PROOF_NS" get pod "$PROOF_HOST" -o json > "$PROOF_DIR/pod-after.json"
 kubectl -n "$PROOF_NS" get pvc "home-$PROOF_HOST" -o json > "$PROOF_DIR/home-after.json"
+python3 scripts/proofs/op877-evidence.py --directory "$PROOF_DIR" --stage after --qualified-digest "$PROOF_DIGEST"
 ```
 
 Require exactly one new pod UID, same Session and HOME UID, a matching operation
@@ -1712,7 +1731,9 @@ agent-run show "$PROOF_HOST" -o json > "$PROOF_DIR/recovery-observed.json"
 ```
 
 The incident actor first verifies the section 7.1 access/admission gate under
-its own identity. The patch file must start with `test` operations for resourceVersion and every
+its own identity. The automated snapshot checker covers the interrupted-stop
+path. Keep the incident ACK and its proof private for the separately authorized
+manual recovery. The patch file must start with `test` operations for resourceVersion and every
 bound identity, followed by one `add` of the appropriate acknowledgement. It may contain no phase,
 receipt, rescue or deletion edit. Pass only after the original-HOME hold has its
 successful rescue, is removed normally, and Complete is observed. Forged/stale
@@ -1824,6 +1845,21 @@ exception still require the later retention visibility delivery.
   The policy and controller both ship with the actor unset. Q-068-01 holds
   the actor, approval of the rule and installation. The named actor in envtest
   exists only in the test fixture.
+
+### Slice D source handling
+
+- A Complete operation retains its accepted ACK for audit. Status for a later
+  unverified pod exit ignores that ACK. A refused ACK identifies the current
+  obstruction, including an unset incident identity, a different actor, the
+  acknowledged source or hold still present, or a different pod at its name.
+- Recovery-hold retry delay grows across consecutive failures for the same
+  operation and hold pod, including when the failure reason or requested mode
+  changes. It starts at 5 seconds and caps at 5 minutes. A confirmed binding,
+  admission, termination or removal decision advances the hold and resets its
+  delay. The operator keeps the retry schedule in memory.
+- Section 10's commands and private snapshot checks were prepared at source.
+  The disposable-host run, installed versions, audit ordering and phone
+  acceptance remain separate evidence.
 
 [agentd-rescue-gate]: ../../../../internal/agentd/rescue.go#L62-L70
 

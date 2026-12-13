@@ -93,7 +93,7 @@ func (a *app) resume(ctx context.Context, args []string) error {
 	}
 	if cmd.c.output == outputText {
 		switch {
-		case s.CodexStopWaiting:
+		case s.CodexStopWaiting():
 			a.outf("%s\n", s.Pending)
 		case status == http.StatusOK:
 			a.outf("%s is not suspended\n", s.Name)
@@ -101,7 +101,7 @@ func (a *app) resume(ctx context.Context, args []string) error {
 			a.outf("resuming %s: a new pod starts on its volume, and the agent resumes its conversation\n", s.Name)
 		}
 	}
-	final, waitErr := a.waitForPod(ctx, c, s, wait, status != http.StatusOK || s.CodexStopWaiting)
+	final, waitErr := a.waitForPod(ctx, c, s, wait, status != http.StatusOK || s.CodexStopWaiting())
 	switch cmd.c.output {
 	case outputJSON:
 		return a.printJSON(final)
@@ -110,8 +110,8 @@ func (a *app) resume(ctx context.Context, args []string) error {
 			a.errf("could not follow %s after the resume: %v", s.Name, waitErr)
 			return nil
 		}
-		if final.CodexStopWaiting {
-			if !s.CodexStopWaiting || final.Pending != s.Pending {
+		if final.CodexStopWaiting() {
+			if !s.CodexStopWaiting() || final.Pending != s.Pending {
 				a.outf("  %s\n", final.Pending)
 			}
 			return nil

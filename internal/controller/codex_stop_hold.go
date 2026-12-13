@@ -114,7 +114,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
 	if wait := r.codexStopBackoff.remaining(v.backoffKey(), r.clock()); wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, true, nil
+		_, _, block := codexStopStatus(s, &s.Status)
+		return r.blockCodexStop(ctx, s, block.Reason, block.Message, ctrl.Result{RequeueAfter: wait}, pod)
 	}
 	if op.RecoveryHoldUID == "" || pod.Spec.NodeName != "" && op.RecoveryHoldNodeUID == "" && codexStopHoldUnadmitted(op) {
 		nodeUID := r.codexStopNodeUID(ctx, pod.Spec.NodeName, "")
