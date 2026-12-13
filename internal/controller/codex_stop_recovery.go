@@ -305,9 +305,13 @@ func (r *Reconciler) attemptCodexStop(ctx context.Context, v *codexStopView, res
 	if op != nil {
 		if wait := op.LastAttemptAt.Add(rescueRetry).Sub(r.clock()); wait > 0 {
 			message := codexStopPendingMessage
-			if blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked); blocked != nil &&
-				blocked.Reason == codexStopPendingReason {
-				message = blocked.Message
+			if blocked := meta.FindStatusCondition(v.s.Status.Conditions, ConditionRemovalBlocked); blocked != nil {
+				switch blocked.Reason {
+				case codexStopRecordUnpersisted:
+					return ctrl.Result{RequeueAfter: wait}, true, nil
+				case codexStopPendingReason:
+					message = blocked.Message
+				}
 			}
 			return r.blockCodexStop(ctx, v.s, codexStopPendingReason, message, ctrl.Result{RequeueAfter: wait})
 		}

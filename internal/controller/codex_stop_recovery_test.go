@@ -1013,10 +1013,10 @@ func TestCodexStopOperationAcknowledgementRechecksTarget(t *testing.T) {
 				}
 			}}
 			f.reconcile()
-			f.pending()
 			if len(f.commands) != 1 || len(f.bound) != 0 {
 				t.Fatalf("confirmation dispatched to a changed target: %q", f.commands)
 			}
+			f.pending()
 		})
 	}
 }

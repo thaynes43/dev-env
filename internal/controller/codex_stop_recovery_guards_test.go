@@ -79,6 +79,33 @@ func TestCodexStopPrunedRecordBacksOffUntilPersisted(t *testing.T) {
 	}
 }
 
+func TestCodexStopUnconfirmedCommitKeepsDiagnosticDuringDurableWait(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.suspend()
+	f.writer.updateStatus = func(s *v1alpha1.AgentSession, write func() error) error {
+		if s.Status.Rescue != nil {
+			return nil // The response claims commit; storage retains StopPending.
+		}
+		return write()
+	}
+	run := f.runWith(f.reconciler())
+	if result := run(); result.RequeueAfter != codexStopBackoffInitial {
+		t.Fatalf("unconfirmed commit did not back off: %+v", result)
+	}
+	f.now = f.now.Add(codexStopBackoffInitial)
+	if result := run(); result.RequeueAfter != rescueRetry-codexStopBackoffInitial || len(f.bound) != 1 {
+		t.Fatalf("write backoff bypassed the stored attempt deadline: %+v, argv=%q", result, f.commands)
+	}
+	s := f.retained()
+	if c := condition(&s.Status, ConditionRemovalBlocked); c == nil || c.Reason != codexStopRecordUnpersisted {
+		t.Fatalf("the durable retry wait overwrote the unconfirmed commit diagnostic: %+v", c)
+	}
+	f.writer.updateStatus = nil
+	f.now = f.now.Add(rescueRetry - codexStopBackoffInitial)
+	run()
+	f.committed(s.Generation)
+}
+
 func TestCodexStopNamedOrdinaryHoldUsesLegacyRescue(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.suspend()
@@ -128,6 +155,11 @@ func TestCodexStopStaleSessionCacheCannotDeleteEndedOriginal(t *testing.T) {
 	}
 	f.writer.getSession = func(cached *v1alpha1.AgentSession) { *cached = *stale.DeepCopy() }
 	result := f.reconcile()
+	for _, entry := range f.writer.orderLog() {
+		if strings.HasPrefix(entry, "delete ") {
+			t.Fatalf("the stale Session cache bypassed the pending stop: %s", entry)
+		}
+	}
 	if result.RequeueAfter != time.Second || len(f.bound) != 1 || f.pending().OperationID != op.OperationID {
 		t.Fatalf("the stale Session cache bypassed the pending stop: result=%+v argv=%q", result, f.commands)
 	}
