@@ -18,6 +18,8 @@ var coordinatorEffortExclusions = map[string][]string{
 
 // CoordinatorModelEffort checks the requested pair without applying defaults
 // or resolving aliases. Caller and host authorization are separate checks.
+//
+//nolint:staticcheck // ST1005: every gate displays the diagnostic verbatim as a complete sentence.
 func CoordinatorModelEffort(model, effort string) error {
 	// Bound the quoted input so even malformed selectors fit the launch result.
 	const request = "The coordinator request for model %.256q with effort %.256q"
