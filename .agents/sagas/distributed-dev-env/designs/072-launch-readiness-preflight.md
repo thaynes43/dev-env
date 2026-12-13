@@ -3,10 +3,13 @@
 OP831 asks for a check before someone submits a launch. The CLI checks the exact
 selectors under the existing caller identity. It reports one sentence per check.
 The JSON document is `launch-preflight.v1` with an ordered `checks` array. Each
-check has an `id`, a `state` (`ready`, `not ready`, or `unknown`), and a
-`reason`. A separate `note` states that provider availability is unchecked.
-Exit 0 means every check is ready, 1 means at least one is not ready, and 8 means
-a check is unknown with no definite refusal. Usage errors exit 2.
+check has an `id`, a `state` (`ready`, `not ready`, `unknown`, `info`, or
+`not applicable`), and a `reason`. A separate `note` states that provider
+availability is unchecked. Exit 0 requires evidence that every applicable
+check is ready. `info` and `not applicable` do not affect the exit code.
+Exit 1 means a definite refusal and 8 means an applicable check is unknown
+with no definite refusal. Usage errors exit 2. Authentication and authorization
+failures exit 3 with a diagnostic on stderr.
 
 The operator's accepted catalog has no read that resolves a proposed project and
 repo. Existing create errors combine unknown projects, ambiguous repo selection
@@ -14,9 +17,16 @@ and unreadable catalog data. An additive authenticated GET at
 `/v1/launch-preflight` supplies those distinctions, the running operator's model
 validation, and the template image and profile. For a selected host, the operator
 uses the existing host policy and reports the running pod's configured image.
+The host check verifies that the operator has pod exec support without running
+any commands. The thread task budget gate stays unknown for a budget-bound
+host because evaluating it can update the ledger. For new sessions the profile
+check also applies the Cursor enablement and caller task budget gates or the
+Codex remote host policy where those apply.
 The client joins host dispatch and Remote Control status on the session UID.
 Catalog lookup returns only names needed for explicit selection within the
-caller's scope. The CLI uses the existing fleet and opt-in session dispatch views.
+caller's scope. Outside the workbench, a session can check only its own accepted
+project, a narrower scope than create. The CLI uses the existing fleet and
+opt-in session dispatch views.
 
 Legacy responses keep their current shape. The endpoint reads no Secrets and
 creates no session, host, thread, lease, pairing code or approval. The client uses
@@ -24,9 +34,12 @@ an existing token file. The report describes the platform at the time of the rea
 
 The shared Codex model table holds admission and role restrictions. The shipped
 CLI catalogs are independent, offline records of upstream release source. CI
-compares each snapshot version with its Dockerfile pin and requires a decision
-for each slug in the agent image catalog. The agent image serves the model. The
-login helper handles sign-in and has a separate catalog check under the same exit
-rule. An installed image check requires the exact digest to appear in the
+compares the current snapshots with their separate Dockerfile pins. Each current
+and retained snapshot requires an admission decision for every slug and must
+include every permitted ID qualified for its pin. The agent image serves the
+model. The login helper handles sign-in, and its catalog line is informational
+because launch readiness does not depend on which models it lists. The installed
+Codex catalog check applies to Codex launches and requires an exact digest in the
 checked-in OCI configuration evidence. A fleet template revision describes the
-new-session template. The phone app's view has no operator read.
+new-session template. Phone visibility remains unknown for Remote Control and
+existing-host threads because the operator has no read for the phone app's view.

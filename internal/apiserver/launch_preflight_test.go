@@ -97,6 +97,65 @@ func TestLaunchPreflightDoesNotWidenProjectScopeOrProfile(t *testing.T) {
 	}
 }
 
+func TestLaunchPreflightRejectsInvalidProfileSelector(t *testing.T) {
+	f := newFixture(t)
+	for _, mode := range []string{"thread", "task"} {
+		q := url.Values{"agent": {"codex"}, "mode": {mode}, "profile": {"injected\nprofile: ready"}}
+		if mode == "thread" {
+			q.Set("host", "selected-host")
+		}
+		w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "injected") {
+			t.Fatalf("invalid %s profile returned %d: %s", mode, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestLaunchPreflightCursorGates(t *testing.T) {
+	f := cursorEnabledFixture(t)
+	q := url.Values{"agent": {"cursor"}, "model": {"grok-code-fast-1"}, "mode": {"task"},
+		"project": {"sample"}, "repo": {"alias"}, "profile": {"dev"}}
+	path := apiv1.LaunchPreflightPath + "?" + q.Encode()
+	check := func(token, wantState, wantReason string) {
+		t.Helper()
+		w := f.do(http.MethodGet, path, token, nil)
+		got := decode[apiv1.LaunchPreflight](t, w).Profile
+		if w.Code != http.StatusOK || got.State != wantState || !strings.Contains(got.Reason, wantReason) {
+			t.Fatalf("Cursor launch profile = %d %+v, want %q and %q", w.Code, got, wantState, wantReason)
+		}
+	}
+	check(tokHuman, apiv1.PreflightReady, `profile "dev"`)
+	token := f.sessionPod("budget-bound", "dev", 0)
+	sess := f.session("budget-bound")
+	sess.Annotations = map[string]string{TaskBudgetUIDAnnotation: "fixture-budget"}
+	if err := f.c.Update(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	check(token, apiv1.PreflightNotReady, "budget-bound caller")
+	f.tmpl.Cursor = nil
+	check(tokHuman, apiv1.PreflightNotReady, "cursor sessions are not enabled")
+	f.tmplOK = false
+	check(tokHuman, apiv1.PreflightUnknown, "Cursor enablement gate")
+}
+
+func TestLaunchPreflightNamedCodexRemoteProfileUsesHostPolicy(t *testing.T) {
+	f := newFixture(t)
+	f.tmpl.Profiles["workbench"] = templates.Profile{ServiceAccount: templates.WorkbenchServiceAccount}
+	f.tmpl.Profiles["unresolved"] = templates.Profile{ServiceAccount: "unresolved-account"}
+	for _, tc := range []struct{ profile, state, reason string }{
+		{"dev", apiv1.PreflightReady, `profile "dev"`},
+		{"workbench", apiv1.PreflightNotReady, "declared in git"},
+		{"unresolved", apiv1.PreflightUnknown, "Codex remote host policy gate"},
+	} {
+		q := url.Values{"agent": {"codex"}, "mode": {"remote"}, "profile": {tc.profile}, "repo": {"sample"}}
+		w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+		got := decode[apiv1.LaunchPreflight](t, w).Profile
+		if w.Code != http.StatusOK || got.State != tc.state || !strings.Contains(got.Reason, tc.reason) {
+			t.Errorf("profile %s = %d %+v, want %q and %q", tc.profile, w.Code, got, tc.state, tc.reason)
+		}
+	}
+}
+
 func TestLaunchPreflightReservedHostReadsWithoutExec(t *testing.T) {
 	f := newFixture(t)
 	const host = "reserved"
@@ -125,6 +184,24 @@ func TestLaunchPreflightReservedHostReadsWithoutExec(t *testing.T) {
 	if w.Code != http.StatusOK || result.Host.State != apiv1.PreflightReady || result.HostImage != hostImage ||
 		result.HostUID != string(f.session(host).UID) || result.Profile.State != apiv1.PreflightReady {
 		t.Fatalf("reserved host facts = %d %+v", w.Code, result)
+	}
+	f.srv.Exec = nil
+	w = f.do(http.MethodGet, path, tokHuman, nil)
+	if got := decode[apiv1.LaunchPreflight](t, w).Host; got.State != apiv1.PreflightNotReady || !strings.Contains(got.Reason, "Exec gate") {
+		t.Fatalf("reserved host without Exec = %+v", got)
+	}
+	f.srv.Exec = ex
+	sess := f.session(host)
+	if sess.Annotations == nil {
+		sess.Annotations = make(map[string]string)
+	}
+	sess.Annotations[TaskBudgetUIDAnnotation] = "fixture-budget"
+	if err := f.c.Update(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	w = f.do(http.MethodGet, path, tokHuman, nil)
+	if got := decode[apiv1.LaunchPreflight](t, w).Host; got.State != apiv1.PreflightUnknown || !strings.Contains(got.Reason, "checkSessionTaskBudget") {
+		t.Fatalf("budget-bound reserved host = %+v", got)
 	}
 	if len(ex.cmds) != 0 || f.sessionCount() != 1 {
 		t.Fatal("host preflight ran a command or created a session")

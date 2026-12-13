@@ -8,9 +8,11 @@ catalog test.
    are held back. The operator, agent-run and agentd use the same definitions.
 2. On a Renovate Codex pin PR, refresh the matching snapshot and run the protocol
    package tests. A changed pin with the old snapshot fails with the version that
-   needs a refresh. A refreshed agent snapshot with an undecided model fails once
-   and names every undecided ID. Record a reason for holding an ID back or make
-   the separately authorized admission change. A covered catalog passes silently.
+   needs a refresh. The test checks the agent and login helper snapshots for
+   undecided IDs, including retained agent versions. It also names permitted IDs
+   missing from a snapshot at or after their recorded qualification pin. Record
+   a reason for holding an ID back or make the separately authorized admission
+   change. A covered catalog passes silently.
 3. For promotion, compare the official exact ID and release guidance with the
    installed Codex native catalog. Record its CLI version, catalog fetch time,
    supported efforts and default. Compare these with the shared validators and
@@ -52,8 +54,9 @@ an `unknown` installed check, even when its tag looks familiar.
 
 The agent image runs Codex inference. The login helper handles sign-in and is
 pinned separately. `agent-run preflight` prints both catalog observations and
-the image the platform reports. A model's presence in source and in an image
-is separate from what the provider makes available to the account.
+the image the platform reports. The helper's catalog is informational. A model's
+presence in source and in an image is separate from what the provider makes
+available to the account.
 
 ## Historical Codex 0.160.1 discovery
 

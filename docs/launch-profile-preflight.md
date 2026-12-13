@@ -158,13 +158,16 @@ The command uses an existing operator token, such as the projected session token
 or an existing `--token-file`. It reads catalog eligibility, profile and dispatch
 level, and reports the client, operator and image evidence. The image and login
 helper catalogs are shown separately. The agent image serves the model, while
-the helper handles sign-in. Remote Control status can show a usable daemon or
-an issued pairing code. The phone's actual view has no operator read.
+the helper handles sign-in and its catalog is informational. Remote Control
+status can show a usable daemon or an issued pairing code. The phone's actual
+view has no operator read.
 
-Use `-o json` for the versioned `launch-preflight.v1` report. Exit 0 means every
-check is ready. Exit 1 means a prerequisite is not ready. Exit 8 means a
-prerequisite is unknown with no definite refusal. The command checks no provider
-availability and changes no platform state. See [the model pin checklist](cli-model-upgrades.md)
+Use `-o json` for the versioned `launch-preflight.v1` report. Exit 0 requires
+evidence that every applicable check is ready. Exit 1 means a prerequisite is
+not ready. Exit 2 means invalid usage, and exit 3 means authentication or
+authorization failed. Exit 8 means an applicable check is unknown with no
+definite refusal. The command checks no provider availability and changes no
+platform state. See [the model pin checklist](cli-model-upgrades.md)
 and [the report contract](../.agents/sagas/distributed-dev-env/designs/072-launch-readiness-preflight.md).
 
 Run this before a native task/thread start or before asking another launcher to create a session:

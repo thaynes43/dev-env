@@ -39,10 +39,11 @@ type launchPreflightReport struct {
 func (r launchPreflightReport) exitCode() int {
 	code := ExitOK
 	for _, check := range r.Checks {
-		if check.State == apiv1.PreflightNotReady {
+		switch check.State {
+		case apiv1.PreflightNotReady:
 			return ExitFailed
-		}
-		if check.State != apiv1.PreflightReady {
+		case apiv1.PreflightReady, apiv1.PreflightInfo, apiv1.PreflightNotApplicable:
+		default:
 			code = exitPreflightUnknown
 		}
 	}
@@ -78,6 +79,9 @@ func (a *app) preflight(ctx context.Context, args []string) error {
 	if !slices.Contains([]string{protocol.AgentCodex, protocol.AgentClaude, protocol.AgentCursor, protocol.AgentOpencode}, in.agent) {
 		return usageError("preflight --agent must be codex, claude, cursor or opencode")
 	}
+	if in.profile != "" && !projectName.MatchString(in.profile) {
+		return usageError("preflight --profile must be a profile name")
+	}
 	thread := in.coordinator || in.host != "" || in.name != ""
 	if local && interactive || thread && (local || interactive) {
 		return usageError("choose one of --local, --interactive or a thread on an existing host")
@@ -96,7 +100,10 @@ func (a *app) preflight(ctx context.Context, args []string) error {
 	}
 
 	cmd.c.conn.existingTokenOnly = true
-	observed := a.readLaunchPreflight(ctx, cmd.c.conn, in)
+	observed, err := a.readLaunchPreflight(ctx, cmd.c.conn, in)
+	if err != nil {
+		return err
+	}
 	report := buildLaunchPreflight(in, observed, productionPreflightSource())
 	if cmd.c.output == outputJSON {
 		if err := a.printJSON(report); err != nil {
@@ -122,16 +129,21 @@ type launchPreflightReads struct {
 	host     apiv1.Session
 }
 
-func preflightDenied(err error) bool {
+func preflightReadError(err error) error {
 	var e *exitError
-	return errors.As(err, &e) && e.code == ExitAuth
+	if !errors.As(err, &e) || e.code != ExitAuth && e.code != ExitUsage {
+		return nil
+	}
+	// The shared 401 diagnostic includes a second line about the token source.
+	message, _, _ := strings.Cut(strings.TrimSpace(e.msg), "\n")
+	return fail(e.code, "%s", strings.TrimSpace(message))
 }
 
-func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchPreflightInput) launchPreflightReads {
+func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchPreflightInput) (launchPreflightReads, error) {
 	var observed launchPreflightReads
 	c, err := a.connect(ctx, opts)
 	if err != nil {
-		return observed
+		return observed, preflightReadError(err)
 	}
 	// Keep each observation independent. A rejected credential stops reads
 	// altogether. An older server can still answer the fleet and dispatch GETs.
@@ -143,23 +155,29 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 	if in.coordinator {
 		q.Set("coordinator", "true")
 	}
-	_, err = a.call(ctx, c, http.MethodGet, apiv1.LaunchPreflightPath, q, nil, &observed.operator)
+	status, err := a.call(ctx, c, http.MethodGet, apiv1.LaunchPreflightPath, q, nil, &observed.operator)
+	if status == http.StatusBadRequest {
+		return observed, usageError("the operator rejected the launch preflight selectors")
+	}
+	if fatal := preflightReadError(err); fatal != nil {
+		return observed, fatal
+	}
 	if err != nil || observed.operator.Version != apiv1.LaunchPreflightVersion {
 		observed.operator = apiv1.LaunchPreflight{}
 	}
-	if preflightDenied(err) {
-		return observed
-	}
 	_, err = a.call(ctx, c, http.MethodGet, apiv1.FleetPath, nil, nil, &observed.fleet)
+	if fatal := preflightReadError(err); fatal != nil {
+		return observed, fatal
+	}
 	if err != nil {
 		observed.fleet = apiv1.Fleet{}
 	}
-	if preflightDenied(err) {
-		return observed
-	}
 	if in.mode == "thread" {
 		if projectName.MatchString(in.host) {
-			host, _ := a.readSessionDispatch(ctx, c, in.host)
+			host, err := a.readSessionDispatch(ctx, c, in.host)
+			if fatal := preflightReadError(err); fatal != nil {
+				return observed, fatal
+			}
 			// Legacy operators can still report the selected session's
 			// status. With a new operator, bind it to the host it checked.
 			if host.UID != "" && (observed.operator.Version == "" || host.UID == observed.operator.HostUID) {
@@ -172,10 +190,13 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 			name = a.env.Getenv("HOSTNAME")
 		}
 		if projectName.MatchString(name) {
-			observed.caller, _ = a.readSessionDispatch(ctx, c, name)
+			observed.caller, err = a.readSessionDispatch(ctx, c, name)
+			if fatal := preflightReadError(err); fatal != nil {
+				return observed, fatal
+			}
 		}
 	}
-	return observed
+	return observed, nil
 }
 
 type launchPreflightSource struct {
@@ -206,16 +227,24 @@ func buildLaunchPreflight(in launchPreflightInput, live launchPreflightReads, so
 	add("launch", preflightLaunchPath(in))
 	add("model.permitted", preflightPermission(in, live.operator.Model, source.validateCodex))
 	if in.agent == protocol.AgentCodex {
-		add("model.qualified.agent", preflightCatalog(in.model, "agent image", source.agent, "used for inference"))
-		add("model.qualified.loginHelper", preflightCatalog(in.model, "login helper", source.helper, "used for sign-in while the agent image serves the model"))
+		add("model.qualified.agent", preflightAgentCatalog(in.model, source.agent))
+		add("model.qualified.loginHelper", preflightLoginHelper(in.model, source.helper))
 	}
 	add("fleet", preflightFleet(live.fleet))
-	add("image.newSession", preflightNewSessionImage(live))
+	if in.mode == "thread" {
+		add("image.newSession", launchFact(apiv1.PreflightNotApplicable, "A thread uses its existing host's image."))
+	} else {
+		add("image.newSession", preflightNewSessionImage(live))
+	}
 	add("model.installed", preflightInstalled(in, live, source.installedCatalog))
 	add("profile", knownPreflightFact(live.operator.Profile, "The operator's launch profile read is unavailable."))
 	add("dispatch", preflightDispatch(in, live))
 	add("project", knownPreflightFact(live.operator.Project, "The operator's accepted project catalog read is unavailable."))
-	add("host", knownPreflightFact(live.operator.Host, "The operator's launch host read is unavailable."))
+	if in.mode == "thread" {
+		add("host", knownPreflightFact(live.operator.Host, "The operator's launch host read is unavailable."))
+	} else {
+		add("host", launchFact(apiv1.PreflightNotApplicable, "A new session requires no existing host."))
+	}
 	pairing, phone := preflightPhone(in, live.host)
 	add("pairing", pairing)
 	add("phone", phone)
@@ -289,14 +318,26 @@ func preflightPermission(in launchPreflightInput, operator apiv1.PreflightFact, 
 	}
 }
 
-func preflightCatalog(model, role string, catalog protocol.CodexCatalog, use string) apiv1.PreflightFact {
+func preflightAgentCatalog(model string, catalog protocol.CodexCatalog) apiv1.PreflightFact {
 	switch {
 	case catalog.Version == "" || len(catalog.Models) == 0:
-		return launchFact(apiv1.PreflightUnknown, "The source-pinned %s catalog is unavailable.", role)
+		return launchFact(apiv1.PreflightUnknown, "The source-pinned agent image catalog is unavailable.")
 	case !slices.Contains(catalog.Models, model):
-		return launchFact(apiv1.PreflightNotReady, "The source-pinned %s catalog %s lacks %q (%s).", role, catalog.Version, model, use)
+		return launchFact(apiv1.PreflightNotReady, "The source-pinned agent image catalog %s used for inference lacks %q.", catalog.Version, model)
 	default:
-		return launchFact(apiv1.PreflightReady, "The source-pinned %s catalog %s includes %q (%s).", role, catalog.Version, model, use)
+		return launchFact(apiv1.PreflightReady, "The source-pinned agent image catalog %s used for inference includes %q.", catalog.Version, model)
+	}
+}
+
+func preflightLoginHelper(model string, catalog protocol.CodexCatalog) apiv1.PreflightFact {
+	const signIn = "the helper handles sign-in only and the agent serves the model, so launch readiness is independent of the helper catalog."
+	switch {
+	case catalog.Version == "" || len(catalog.Models) == 0:
+		return launchFact(apiv1.PreflightInfo, "The source-pinned login helper catalog is unavailable, but %s", signIn)
+	case !slices.Contains(catalog.Models, model):
+		return launchFact(apiv1.PreflightInfo, "The source-pinned login helper catalog %s lacks %q, but %s", catalog.Version, model, signIn)
+	default:
+		return launchFact(apiv1.PreflightInfo, "The source-pinned login helper catalog %s includes %q, and %s", catalog.Version, model, signIn)
 	}
 }
 
@@ -321,6 +362,9 @@ func preflightNewSessionImage(live launchPreflightReads) apiv1.PreflightFact {
 var preflightAgentImage = regexp.MustCompile(`^ghcr\.io/thaynes43/dev-env(:[a-zA-Z0-9_.-]+)?@(sha256:[a-f0-9]{64})$`)
 
 func preflightInstalled(in launchPreflightInput, live launchPreflightReads, catalogForDigest func(string) protocol.CodexCatalog) apiv1.PreflightFact {
+	if in.agent != protocol.AgentCodex {
+		return launchFact(apiv1.PreflightNotApplicable, "The installed Codex model catalog applies only to Codex launches.")
+	}
 	op := live.operator
 	if op.OperatorVersion == "" || op.OperatorCommit == "" || op.OperatorCommit == "unknown" {
 		return launchFact(apiv1.PreflightUnknown, "The running operator did not report its build identity.")
@@ -334,9 +378,6 @@ func preflightInstalled(in launchPreflightInput, live launchPreflightReads, cata
 		}
 	} else if fact := preflightNewSessionImage(live); fact.State != apiv1.PreflightReady {
 		return fact
-	}
-	if in.agent != protocol.AgentCodex {
-		return launchFact(apiv1.PreflightUnknown, "The %s reports image %q but no installed model catalog read is available for this agent.", operator, image)
 	}
 	if match := preflightAgentImage.FindStringSubmatch(image); match != nil {
 		catalog := catalogForDigest(match[2])
@@ -385,11 +426,11 @@ func preflightCan(ok bool) string {
 func preflightPhone(in launchPreflightInput, host apiv1.Session) (apiv1.PreflightFact, apiv1.PreflightFact) {
 	switch in.mode {
 	case protocol.ModeTask, protocol.ModeLocal:
-		return launchFact(apiv1.PreflightReady, "This launch needs no phone pairing."),
-			launchFact(apiv1.PreflightReady, "This launch does not require phone visibility.")
+		return launchFact(apiv1.PreflightNotApplicable, "This launch needs no phone pairing."),
+			launchFact(apiv1.PreflightNotApplicable, "This launch does not require phone visibility.")
 	case protocol.ModeRemote:
 		if in.agent == protocol.AgentClaude {
-			return launchFact(apiv1.PreflightReady, "Claude Remote Control does not use Codex host pairing."),
+			return launchFact(apiv1.PreflightNotApplicable, "Claude Remote Control does not use Codex host pairing."),
 				launchFact(apiv1.PreflightUnknown, "There is no phone visibility read for a session that has yet to start.")
 		}
 		return launchFact(apiv1.PreflightUnknown, "The daemon and pairing status can be read only once the host is running."),

@@ -6,6 +6,8 @@ const (
 	PreflightReady         = "ready"
 	PreflightNotReady      = "not ready"
 	PreflightUnknown       = "unknown"
+	PreflightInfo          = "info"
+	PreflightNotApplicable = "not applicable"
 )
 
 type PreflightFact struct {

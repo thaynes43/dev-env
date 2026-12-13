@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/util/version"
 )
 
 // This is an independent list of what the original switch accepted. It also
@@ -43,15 +45,36 @@ func TestCodexModelAdmissionUnchanged(t *testing.T) {
 }
 
 func checkCodexCatalogCoverage(catalog CodexCatalog) error {
-	var missing []string
+	pin, err := version.ParseSemantic(catalog.Version)
+	if err != nil {
+		return err
+	}
+	var unclassified []string
 	for _, id := range catalog.Models {
 		if _, ok := codexModels[id]; !ok {
+			unclassified = append(unclassified, id)
+		}
+	}
+	if len(unclassified) > 0 {
+		slices.Sort(unclassified)
+		return fmt.Errorf("unclassified model IDs: %s; add an explicit admission decision or a known, not adopted reason", strings.Join(unclassified, ", "))
+	}
+	var missing []string
+	for id, model := range codexModels {
+		if model.notAdopted != "" || model.qualifiedSince == "" {
+			continue
+		}
+		since, err := version.ParseSemantic(model.qualifiedSince)
+		if err != nil {
+			return fmt.Errorf("invalid qualification pin for %s: %w", id, err)
+		}
+		if pin.AtLeast(since) && !slices.Contains(catalog.Models, id) {
 			missing = append(missing, id)
 		}
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return fmt.Errorf("Codex agent catalog %s has unclassified model IDs: %s; add an explicit admission decision or a known, not adopted reason", catalog.Version, strings.Join(missing, ", "))
+		return fmt.Errorf("missing qualified model IDs: %s; refresh the complete snapshot or review the recorded qualification", strings.Join(missing, ", "))
 	}
 	return nil
 }
@@ -60,8 +83,28 @@ func TestPinnedCodexCatalogCoverage(t *testing.T) {
 	agent := CodexAgentCatalog()
 	checkCodexCatalogPin(t, agent, "../../../images/agent/Dockerfile")
 	checkCodexCatalogPin(t, CodexLoginHelperCatalog(), "../../../images/codex-login/Dockerfile")
-	if err := checkCodexCatalogCoverage(agent); err != nil {
+	files, err := codexCatalogs.ReadDir("codex-catalogs")
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, file := range files {
+		name := file.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			catalog := readCodexCatalog(name)
+			checkCodexCatalogSnapshot(t, catalog)
+			if version, ok := strings.CutPrefix(strings.TrimSuffix(name, ".json"), "agent-"); ok && version != catalog.Version {
+				t.Fatalf("snapshot filename records pin %s, snapshot contains %s", version, catalog.Version)
+			}
+			if name == "login-helper.json" && len(catalog.AgentImageDigests) != 0 {
+				t.Fatal("the login helper snapshot must not record agent image digests")
+			}
+			if err := checkCodexCatalogCoverage(catalog); err != nil {
+				t.Fatalf("Codex catalog %s: %v", catalog.Version, err)
+			}
+		})
 	}
 }
 
@@ -80,6 +123,10 @@ func checkCodexCatalogPin(t *testing.T, catalog CodexCatalog, dockerfile string)
 	if len(pins) != 1 || pins[0] == "" || pins[0] != catalog.Version {
 		t.Fatalf("%s Codex pin %q is missing a matching catalog snapshot (snapshot %q); refresh it as described in docs/cli-model-upgrades.md", dockerfile, pins, catalog.Version)
 	}
+}
+
+func checkCodexCatalogSnapshot(t *testing.T, catalog CodexCatalog) {
+	t.Helper()
 	if len(catalog.Commit) != 40 || len(catalog.SHA256) != 64 || len(catalog.Models) == 0 ||
 		slices.Contains(catalog.Models, "") || !slices.IsSorted(catalog.Models) ||
 		len(slices.Compact(slices.Clone(catalog.Models))) != len(catalog.Models) {
@@ -88,12 +135,22 @@ func checkCodexCatalogPin(t *testing.T, catalog CodexCatalog, dockerfile string)
 }
 
 func TestStaleCodexCatalogNamesNewID(t *testing.T) {
-	catalog := CodexCatalog{Version: "fixture", Models: []string{CodexCoordinatorModel, "gpt-test-unclassified"}}
+	catalog := CodexCatalog{Version: "0.169.1", Models: []string{CodexCoordinatorModel, "gpt-test-unclassified"}}
 	err := checkCodexCatalogCoverage(catalog)
 	if err == nil || !strings.Contains(err.Error(), "unclassified model IDs: gpt-test-unclassified;") {
 		t.Fatalf("stale catalog error = %v", err)
 	}
 	t.Log(err)
+}
+
+func TestCodexCatalogCoverageNamesMissingQualifiedID(t *testing.T) {
+	for _, catalog := range []CodexCatalog{CodexAgentCatalog(), CodexLoginHelperCatalog(), readCodexCatalog("agent-0.160.1.json")} {
+		catalog.Models = slices.DeleteFunc(catalog.Models, func(id string) bool { return id == CodexCoordinatorModel })
+		err := checkCodexCatalogCoverage(catalog)
+		if err == nil || !strings.Contains(err.Error(), "missing qualified model IDs: "+CodexCoordinatorModel+";") {
+			t.Errorf("catalog %s missing-model error = %v", catalog.Version, err)
+		}
+	}
 }
 
 func TestRecordedAgentImageDigestsSeparateOldAndCurrentCatalogs(t *testing.T) {

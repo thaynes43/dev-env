@@ -11,11 +11,13 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/codexworkbench"
 	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
@@ -46,13 +48,16 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 		(q.Get("host") != "" && (mode != "thread" || !projectcatalog.ValidName(q.Get("host")))) {
 		return 0, nil, badRequest("launch preflight mode or host selectors are invalid")
 	}
+	if profile := q.Get("profile"); profile != "" && !projectcatalog.ValidName(profile) {
+		return 0, nil, badRequest("the launch preflight profile selector must be a profile name")
+	}
 
 	build := version.Get()
 	result := apiv1.LaunchPreflight{
 		Version: apiv1.LaunchPreflightVersion, OperatorVersion: build.Version, OperatorCommit: build.Commit,
 		Model:   preflightModel(agent, q.Get("model"), q.Get("effort")),
 		Project: s.preflightProject(ctx, c, agent, mode, q.Get("project"), q.Get("repo")),
-		Host:    preflightFact(apiv1.PreflightReady, "This launch uses a new session and needs no existing host."),
+		Host:    preflightFact(apiv1.PreflightNotApplicable, "This launch uses a new session and needs no existing host."),
 	}
 	if c.session != nil {
 		result.CallerSession = c.session.Name
@@ -64,7 +69,7 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 	if mode == "thread" {
 		s.preflightThreadHost(ctx, c, q, &result)
 	} else {
-		result.Profile = s.preflightProfile(c, tmpl, agent, mode, q.Get("profile"))
+		result.Profile = s.preflightProfile(ctx, c, tmpl, agent, mode, q.Get("profile"))
 	}
 	return http.StatusOK, result, nil
 }
@@ -149,12 +154,12 @@ func (s *Server) preflightProject(ctx context.Context, c *caller, agent, mode, p
 	return preflightFact(apiv1.PreflightReady, "Project %q and repository %q are eligible in the accepted catalog.", project, snapshot.Selected().Name)
 }
 
-func (s *Server) preflightProfile(c *caller, tmpl *templates.Templates, agent, mode, requested string) apiv1.PreflightFact {
+func (s *Server) preflightProfile(ctx context.Context, c *caller, tmpl *templates.Templates, agent, mode, requested string) apiv1.PreflightFact {
 	if tmpl == nil {
+		if agent == protocol.AgentCursor {
+			return preflightFact(apiv1.PreflightUnknown, "The operator could not read the deployed profiles or evaluate the Cursor enablement gate.")
+		}
 		return preflightFact(apiv1.PreflightUnknown, "The operator could not read the deployed profiles.")
-	}
-	if requested != "" && !projectcatalog.ValidName(requested) {
-		return preflightFact(apiv1.PreflightNotReady, "The profile selector must be a profile name.")
 	}
 	profile := requested
 	if agent == protocol.AgentCodex && mode == "remote" && c.kind == kindSession {
@@ -182,14 +187,36 @@ func (s *Server) preflightProfile(c *caller, tmpl *templates.Templates, agent, m
 	if err != nil {
 		return preflightFact(apiv1.PreflightNotReady, "Requested profile %q is absent from the deployed templates.", profile)
 	}
-	if agent == protocol.AgentCodex && mode == "remote" && spec.ServiceAccount == templates.WorkbenchServiceAccount {
-		return preflightFact(apiv1.PreflightNotReady, "A Codex host on the workbench account must be declared in Git and reserved by the operator.")
+	if agent == protocol.AgentCodex && mode == "remote" {
+		candidate := &v1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Namespace: s.Policy.SessionNamespace},
+			Spec:       v1alpha1.AgentSessionSpec{Agent: v1alpha1.AgentCodex, Mode: v1alpha1.ModeRemote, Profile: profile},
+		}
+		if err := s.admitCodexHost(ctx, candidate, codexworkbench.Resolve(tmpl, profile), true); err != nil {
+			return preflightGateError(err, "Codex remote host policy")
+		}
 	}
 	if s.Policy.NamedCoordinatorIdentities && templates.IsCoordinatorServiceAccount(spec.ServiceAccount) &&
 		(agent != protocol.AgentClaude || !s.mayLaunchNamedCoordinator(c)) {
 		return preflightFact(apiv1.PreflightNotReady, "The caller or requested agent cannot launch with the named coordinator profile %q.", name)
 	}
+	if agent == protocol.AgentCursor {
+		if s.callerHasTaskBudget(c) {
+			return preflightFact(apiv1.PreflightNotReady, "A budget-bound caller cannot dispatch a Cursor task.")
+		}
+		if err := s.cursorEnabled(ctx); err != nil {
+			return preflightGateError(err, "Cursor enablement")
+		}
+	}
 	return preflightFact(apiv1.PreflightReady, "The new session would use profile %q.", name)
+}
+
+func preflightGateError(err error, gate string) apiv1.PreflightFact {
+	var refusal *apiError
+	if errors.As(err, &refusal) && refusal.status < http.StatusInternalServerError {
+		return preflightFact(apiv1.PreflightNotReady, "%s.", strings.TrimSuffix(refusal.body.Message, "."))
+	}
+	return preflightFact(apiv1.PreflightUnknown, "The operator could not evaluate the %s gate.", gate)
 }
 
 func (s *Server) preflightThreadHost(ctx context.Context, c *caller, q url.Values, result *apiv1.LaunchPreflight) {
@@ -241,7 +268,15 @@ func (s *Server) preflightThreadHost(ctx context.Context, c *caller, q url.Value
 		return
 	}
 	result.HostUID = string(host.UID)
-	result.Host = preflightFact(apiv1.PreflightReady, "The selected Codex host %q passes the operator's host checks.", name)
+	switch {
+	case s.Exec == nil:
+		result.Host = preflightFact(apiv1.PreflightNotReady, "The operator's thread Exec gate requires pod exec support.")
+	case host.Annotations[TaskBudgetUIDAnnotation] != "":
+		// checkSessionTaskBudget can update the ledger for a bound host.
+		result.Host = preflightFact(apiv1.PreflightUnknown, "The thread task budget gate (checkSessionTaskBudget) can update the ledger and was skipped.")
+	default:
+		result.Host = preflightFact(apiv1.PreflightReady, "The selected Codex host %q passes the operator's host checks.", name)
+	}
 	profile := firstOf(pod.Labels[v1alpha1.LabelProfile], host.Spec.Profile)
 	switch {
 	case profile == "":

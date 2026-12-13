@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -114,11 +115,11 @@ func TestLaunchPreflightExactAstraFixtures(t *testing.T) {
 			id: "host", state: apiv1.PreflightNotReady, reasons: []string{"reservation is absent"},
 		},
 		{
-			name: "agent pin qualified and helper pin lacks the model", exit: ExitFailed,
+			name: "agent pin qualified and helper pin lacks the model", exit: ExitOK,
 			mutate: func(_ *launchPreflightInput, _ *launchPreflightReads, s *launchPreflightSource) {
 				s.helper.Models = []string{"fixture-earlier-id"}
 			},
-			id: "model.qualified.loginHelper", state: apiv1.PreflightNotReady, reasons: []string{"fixture-helper", "sign-in", "agent image serves the model"},
+			id: "model.qualified.loginHelper", state: apiv1.PreflightInfo, reasons: []string{"fixture-helper", "sign-in only", "the agent serves the model"},
 		},
 		{name: "every prerequisite satisfied", exit: ExitOK, allModel: true},
 	}
@@ -136,9 +137,10 @@ func TestLaunchPreflightExactAstraFixtures(t *testing.T) {
 				requirePreflightCheck(t, report, tc.id, tc.state, tc.reasons...)
 			}
 			if tc.allModel {
-				for _, id := range []string{"model.permitted", "model.qualified.agent", "model.qualified.loginHelper", "model.installed"} {
+				for _, id := range []string{"model.permitted", "model.qualified.agent", "model.installed"} {
 					requirePreflightCheck(t, report, id, apiv1.PreflightReady, preflightAstra)
 				}
+				requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, preflightAstra)
 			}
 			if tc.id == "model.qualified.loginHelper" {
 				requirePreflightCheck(t, report, "model.qualified.agent", apiv1.PreflightReady, "used for inference")
@@ -149,6 +151,46 @@ func TestLaunchPreflightExactAstraFixtures(t *testing.T) {
 						t.Errorf("%s offers a substitute: %s", check.ID, check.Reason)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestLaunchPreflightRealSol62Catalogs(t *testing.T) {
+	in, reads, _ := preflightFixture()
+	in.model = "gpt-6.2-sol"
+	source := productionPreflightSource()
+	source.client = version.Info{Version: "fixture", Commit: "abcdef"}
+	// A new source pin can qualify the model before any image uses that pin.
+	reads.operator.AgentImage = "ghcr.io/thaynes43/dev-env@sha256:7fe98556e21bc8b65fda6d72732d3dd05ea34085fded1dbe1202bf26c70402f7"
+	report := buildLaunchPreflight(in, reads, source)
+	requirePreflightCheck(t, report, "model.qualified.agent", apiv1.PreflightReady, in.model)
+	requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, in.model, "the agent serves the model")
+	requirePreflightCheck(t, report, "model.installed", apiv1.PreflightReady, in.model)
+	if report.exitCode() != ExitOK {
+		t.Fatalf("qualified Codex task did not pass: %+v", report)
+	}
+}
+
+func TestLaunchPreflightClaudeApplicability(t *testing.T) {
+	in, reads, source := preflightFixture()
+	in.agent, in.model = protocol.AgentClaude, DefaultClaudeModel
+	for _, mode := range []string{protocol.ModeTask, protocol.ModeLocal, protocol.ModeRemote} {
+		t.Run(mode, func(t *testing.T) {
+			in.mode, in.project = mode, ""
+			report := buildLaunchPreflight(in, reads, source)
+			requirePreflightCheck(t, report, "model.installed", apiv1.PreflightNotApplicable, "only to Codex")
+			requirePreflightCheck(t, report, "host", apiv1.PreflightNotApplicable, "requires no existing host")
+			requirePreflightCheck(t, report, "pairing", apiv1.PreflightNotApplicable)
+			want := ExitOK
+			if mode == protocol.ModeRemote {
+				want = exitPreflightUnknown
+				requirePreflightCheck(t, report, "phone", apiv1.PreflightUnknown, "no phone visibility read")
+			} else {
+				requirePreflightCheck(t, report, "phone", apiv1.PreflightNotApplicable)
+			}
+			if report.exitCode() != want {
+				t.Fatalf("exit = %d, want %d: %+v", report.exitCode(), want, report)
 			}
 		})
 	}
@@ -169,11 +211,7 @@ func TestLaunchPreflightCannotInferPhoneVisibilityFromPairingCode(t *testing.T) 
 	if report.exitCode() != exitPreflightUnknown {
 		t.Fatalf("expected unknown to exit %d: %+v", exitPreflightUnknown, report)
 	}
-	for _, check := range report.Checks {
-		if check.ID != "phone" && check.State != apiv1.PreflightReady {
-			t.Errorf("expected only phone to be unknown: %+v", check)
-		}
-	}
+	requirePreflightCheck(t, report, "image.newSession", apiv1.PreflightNotApplicable, "existing host's image")
 }
 
 func TestLaunchPreflightUnverifiedDigestIsUnknown(t *testing.T) {
@@ -229,45 +267,72 @@ func TestLaunchPreflightUsesOnlyReadsAndFormatsResults(t *testing.T) {
 				}
 				requirePreflightCheck(t, report, "model.permitted", apiv1.PreflightNotReady, preflightAstra)
 				requirePreflightCheck(t, report, "dispatch", apiv1.PreflightReady, "level 2", "cannot start sessions")
+				requirePreflightCheck(t, report, "model.qualified.loginHelper", apiv1.PreflightInfo, "sign-in")
+				requirePreflightCheck(t, report, "phone", apiv1.PreflightNotApplicable)
 			} else {
-				contains(t, "preflight", h.stdout.String(), "model.permitted: not ready", preflightAstra, preflightNote)
+				contains(t, "preflight", h.stdout.String(), "model.permitted: not ready", preflightAstra, preflightNote,
+					"model.qualified.loginHelper: info", "phone: not applicable")
 			}
 		})
 	}
 }
 
-func TestLaunchPreflightOlderOperatorAndReadDenial(t *testing.T) {
+func TestLaunchPreflightAuthErrorsStopReads(t *testing.T) {
 	for _, tc := range []struct {
-		code  int
-		paths []string
+		status int
+		paths  []string
+		want   string
 	}{
-		{http.StatusNotFound, []string{apiv1.LaunchPreflightPath, apiv1.FleetPath}},
-		{http.StatusForbidden, []string{apiv1.LaunchPreflightPath}},
+		{http.StatusUnauthorized, []string{apiv1.LaunchPreflightPath}, "API did not accept the token"},
+		{http.StatusForbidden, []string{apiv1.LaunchPreflightPath, apiv1.FleetPath}, "not allowed"},
+		{http.StatusForbidden, []string{apiv1.LaunchPreflightPath, apiv1.FleetPath, apiv1.SessionPath("selected-host")}, "not allowed"},
 	} {
 		h := newHarness(t)
 		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
-			if r.URL.Path == apiv1.FleetPath {
-				writeTestJSON(w, http.StatusOK, apiv1.Fleet{Revision: "older-fleet"})
+			if r.URL.Path == tc.paths[len(tc.paths)-1] {
+				writeTestJSON(w, tc.status, apiv1.ErrorResponse{Error: apiv1.Error{Code: apiv1.CodeForbidden, Message: "access refused"}})
 				return
 			}
-			w.WriteHeader(tc.code)
+			writeTestJSON(w, http.StatusOK, struct{}{})
 		}
-		h.mustRun(exitPreflightUnknown, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel, "--project", "hass-sandbox")
+		h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel,
+			"--host", "selected-host", "--effort", "medium")
 		var paths []string
 		for _, req := range h.api.requests() {
 			paths = append(paths, req.path)
 		}
 		if !slices.Equal(paths, tc.paths) {
-			t.Fatalf("status %d: paths = %v, want %v", tc.code, paths, tc.paths)
+			t.Fatalf("status %d: paths = %v, want %v", tc.status, paths, tc.paths)
 		}
-		contains(t, "older or denied preflight", h.stdout.String(), "model.permitted: unknown", "project: unknown")
+		contains(t, "auth refusal", h.stderr.String(), tc.want)
+		if h.stdout.Len() != 0 || strings.Count(h.stderr.String(), "\n") != 1 {
+			t.Fatalf("expected one diagnostic on stderr, got stdout %q, stderr %q", h.stdout.String(), h.stderr.String())
+		}
+	}
+}
+
+func TestLaunchPreflightConnectionUsageErrors(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun(ExitUsage, "preflight", "--api-url", "http://example.test")
+	contains(t, "bad API URL", h.stderr.String(), "not an https:// URL")
+	h.mustRun(ExitUsage, "preflight", "--profile", "invalid\nprofile")
+	contains(t, "bad profile selector", h.stderr.String(), "--profile must be a profile name")
+	delete(h.vars, envAPIURL)
+	delete(h.vars, envTokenFile)
+	h.mustRun(ExitUsage, "preflight", "--kubeconfig", filepath.Join(h.dir, "missing"))
+	contains(t, "missing kubeconfig", h.stderr.String(), "--kubeconfig", "readable")
+	h.mustRun(ExitUsage, "preflight", "--kubeconfig", h.write("bad-config", "["))
+	contains(t, "malformed kubeconfig", h.stderr.String(), "--kubeconfig", "readable")
+	if h.stdout.Len() != 0 || len(h.api.requests()) != 0 || len(h.ran) != 0 {
+		t.Fatal("invalid connection setup produced a report or started a read")
 	}
 }
 
 func TestLaunchPreflightRequiresExistingToken(t *testing.T) {
 	h := newHarness(t)
 	delete(h.vars, envTokenFile)
-	h.mustRun(exitPreflightUnknown, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel, "--project", "hass-sandbox")
+	h.mustRun(ExitAuth, "preflight", "--agent", "codex", "--model", protocol.CodexCoordinatorModel, "--project", "hass-sandbox")
+	contains(t, "existing token", h.stderr.String(), "requires an existing operator token", "kubeconfig")
 	if len(h.api.requests()) > 0 || len(h.ran) > 0 {
 		t.Fatal("preflight tried to acquire credentials")
 	}

@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/tools/clientcmd"
+
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
@@ -120,6 +122,16 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		return nil, usageError("the API address %q is not an https:// URL with a host (the API serves HTTPS only)", base)
 	}
 	base = strings.TrimSuffix(base, "/")
+	if o.existingTokenOnly && forward && o.kubeconfig != "" {
+		config, err := clientcmd.LoadFromFile(o.kubeconfig)
+		if err != nil {
+			return nil, usageError("--kubeconfig must name a readable Kubernetes configuration file")
+		}
+		contextName := firstOf(o.context, config.CurrentContext)
+		if config.Contexts[contextName] == nil {
+			return nil, usageError("--kubeconfig must declare the chosen context")
+		}
+	}
 
 	var tok tokenSource
 	switch {
@@ -130,7 +142,7 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 	case sessionTokenFile != "":
 		tok = &fileToken{path: sessionTokenFile, from: "this session pod's projected token"}
 	case o.existingTokenOnly:
-		return nil, fail(ExitAuth, "the read requires an existing operator token")
+		return nil, fail(ExitAuth, "launch preflight requires an existing operator token from a session pod or --token-file and cannot use a kubeconfig or ServiceAccount token to mint one")
 	case inCluster:
 		m, err := newMinter(env)
 		if err != nil {
@@ -144,7 +156,6 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		}
 		tok = &humanToken{kube: k, env: env}
 	}
-
 	caFile := firstOf(o.caFile, env.Getenv(envCAFile), env.Getenv(envAgentdCAFile))
 	if selectedKube && (inCluster || sessionTokenFile != "") {
 		caFile = firstOf(o.caFile, env.Getenv(envCAFile))

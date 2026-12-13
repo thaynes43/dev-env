@@ -119,9 +119,8 @@ kubeconfig context for that same cluster before attach or detach.
 Exit codes:
   0  done
   1  failed: API or session start failed, or preflight found a definite refusal
-  2  usage error: nothing was sent
+  2  usage error: invalid arguments or selectors
   3  not authenticated or not allowed: no credentials, a 401 or a 403
-     (preflight reports an unavailable read as unknown)
   4  no such session
   5  try again later: a limit was reached (429), or the API was unavailable
   6  unconfirmed: a one-shot request (msg, canary create or a --once read) was
@@ -144,9 +143,18 @@ to verify its expected profile. --reserved-host is an alias for --coordinator.
 Use --allow-no-workers for a new interactive session where the launch needs it.
 
 The command uses an existing operator token, such as the pod's projected token
-or an existing --token-file. Exit 0 means all checks are ready, 1 means at least
-one is not ready and 8 means a check is unknown with no definite refusal. JSON
-uses launch-preflight.v1. Provider availability is not checked here.
+or an existing --token-file. Outside the workbench, a session can check only its
+own accepted project, even when create can launch in other projects.
+
+Exit 0 requires evidence that every applicable check is ready. The login
+helper catalog is informational because the helper signs in and the agent
+serves the model. Informational and not applicable checks do not affect the
+exit code. Exit 1 means a definite refusal, 2 means invalid usage, 3 means an
+authentication or authorization failure, and 8 means an applicable check is
+unknown with no definite refusal. Interactive Remote Control launches and
+existing-host threads cannot reach exit 0 today because the operator cannot
+read phone visibility. JSON uses launch-preflight.v1. Provider availability is
+not checked here.
 `,
 
 	"raise": `Usage: agent-run raise <session> --profile <name> --words "<Tom's words>" --said-at <time> [--ref <ref>]
