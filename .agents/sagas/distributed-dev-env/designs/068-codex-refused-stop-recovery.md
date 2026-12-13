@@ -1659,7 +1659,7 @@ slice that exceeds one session. All local Go commands use GOMAXPROCS=2,
 
 | Slice | Size / estimate | Deliverable and acceptance boundary |
 | --- | --- | --- |
-| A Protocol and schema | M, 4–6 hours; split API and agent work if needed | Opt-in version JSON/explicit capability, unchanged plain output, installer minimum, protected exec/Git paths and closure of G-068-01, required installer/GitOps check and its self-produced CI evidence (J44), durable capable/digest binding, operation-bound receipt/request, unbound refusal, bounded API types and root/status removal latches, deepcopy/CRD and cost/validation tests. No activation. Prove old release fixtures and construction-bound naming. |
+| A Protocol and schema | M, 4–6 hours; split API and agent work if needed | Opt-in version JSON and explicit capability, unchanged plain output, reserved installer minimum with no release assigned, protected exec and Git paths for G-068-01, durable capability and digest binding, operation-bound receipt and request, unbound refusal, construction-bound naming, bounded API types and root/status removal latches, generated deepcopy and CRD, and cost and validation tests. Source delivery only. |
 | B Reconcile and guards | L, 6–10 hours, split before pickup | Durable operation writes, acknowledgement, retry, exact target removal branch, generation boundary, ensure/archive/finalizer fences, Complete HOME binding, ordinary/empty hold behavior. Implement J1–J16/J19/J21–J26/J28–J30/J32–J34/J37–J43/J48 and old-host regression checks. Remains inactive until all pieces/review are ready. |
 | C Manual recovery | M, 4–6 hours | Chosen-identity ACK validation/audit contract, same-HOME recovery holds, lost-hold binding/admission, verified-ended source/hold recovery and J17/J18/J20/J27/J31/J35/J36/J45–J47. Q-068-03 leaves permanent-image incident replacement undecided; no implementation of that exception without owner ruling. Exact proposed admission policy requires separate owner approval. Q-068-01 gates first use, not the independent source checks. No new credential or permission. |
 | D Phone wording and proof preparation | S/M, 2–4 hours | Plain pending/rescue messages through show/API/phone detail, reviewed proof-only helper, private evidence checks and exact procedure validated against build output. No live run. |
@@ -1674,8 +1674,15 @@ Slice B carry-over from the slice A review:
   status carries contradictory private-history evidence. Cleanup of an
   immutably ineligible Session is available. A mutable status-only exception
   would let a status writer bypass the active record latch.
-- Collect evidence from released 2.103.0, 2.104.0 and 2.109.0 agentd binaries
-  and the released 2.109.0 controller decoder before installation.
+
+Installation carry-over from slice A:
+
+- A-ops owns J44, the required haynes-ops installer check and its trusted CI
+  evidence for the exact candidate digest, including Renovate image bumps.
+  Set the installer minimum to the first complete release.
+- Before installation, run released 2.103.0, 2.104.0 and 2.109.0 agentd binaries
+  to prove historical version handling and their unnamed empty-HOME rescues.
+  Run the released 2.109.0 controller decoder against the new rescue report.
 
 Required CI must pass on the final source head. The coordinator arranges
 another-model-family review before any merge.

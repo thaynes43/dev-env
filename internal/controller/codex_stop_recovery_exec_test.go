@@ -90,9 +90,6 @@ func TestCodexStopPodConstructionDecision(t *testing.T) {
 		{"legacy construction without recovery document", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
 			p.Spec.Containers[0].Env = p.Spec.Containers[0].Env[:1]
 		}},
-		{"nonempty session file selector", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
-			p.Spec.Containers[0].Env[2].Value = "/fixture/session.json"
-		}},
 		{"duplicate", func(_ *v1alpha1.AgentSession, p *corev1.Pod) {
 			c := &p.Spec.Containers[0]
 			c.Env = append(c.Env, c.Env[0])
@@ -108,6 +105,118 @@ func TestCodexStopPodConstructionDecision(t *testing.T) {
 				t.Fatal("ineligible pod inherited stop decision")
 			}
 		})
+	}
+}
+
+func TestCodexStopBoundRescueRequiresRecoveryDocument(t *testing.T) {
+	valueFrom := &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"}}
+	for _, tc := range []struct {
+		name     string
+		document func(*protocol.Session)
+		env      func([]corev1.EnvVar) []corev1.EnvVar
+	}{
+		{name: "older operator without recovery bit", document: func(doc *protocol.Session) {
+			doc.CodexStopRecovery = false
+		}},
+		{name: "different session in document", document: func(doc *protocol.Session) {
+			doc.SessionUID = "different-session"
+		}},
+		{name: "different agent in document", document: func(doc *protocol.Session) {
+			doc.Agent, doc.Model = protocol.AgentClaude, "claude-opus-5-5"
+		}},
+		{name: "local mode in document", document: func(doc *protocol.Session) {
+			doc.Mode = protocol.ModeLocal
+		}},
+		{name: "workspace in document", document: func(doc *protocol.Session) {
+			doc.Workspace = &protocol.WorkspaceBinding{ID: "fixture", SessionUID: doc.SessionUID}
+		}},
+		{name: "retained history in document", document: func(doc *protocol.Session) {
+			doc.PrivateHistoryRetained = true
+		}},
+		{name: "missing file selector", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			return env[:2]
+		}},
+		{name: "nonempty file selector", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			env[2].Value = "/fixture/session.json"
+			return env
+		}},
+		{name: "file selector from field", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			env[2].ValueFrom = valueFrom
+			return env
+		}},
+		{name: "duplicate file selector", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			return append(env, env[2])
+		}},
+		{name: "duplicate inline document", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			return append(env, env[1])
+		}},
+		{name: "inline document from field", env: func(env []corev1.EnvVar) []corev1.EnvVar {
+			env[1].Value = ""
+			env[1].ValueFrom = valueFrom
+			return env
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pod := codexStopExecFixture()
+			if !CodexStopPodNamed(s, pod) {
+				t.Fatal("fixture is missing the recovery construction decision")
+			}
+			c := &pod.Spec.Containers[0]
+			if tc.document != nil {
+				doc, err := protocol.ParseSession([]byte(c.Env[1].Value))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.document(&doc)
+				data, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := protocol.ParseSession(data); err != nil {
+					t.Fatalf("test must preserve a valid inline document: %v", err)
+				}
+				c.Env[1].Value = string(data)
+			} else {
+				c.Env = tc.env(c.Env)
+				if codexStopInlineSession(c) != nil {
+					t.Error("ambiguous session environment selected an inline document")
+				}
+			}
+			if CodexStopPodNamed(s, pod) {
+				t.Error("pod qualified as named for a bound stop")
+			}
+			e := &ExecRescuer{exec: codexStopExecFunc(func(context.Context, string, string, string, []string, io.Reader, io.Writer, io.Writer) error {
+				t.Fatal("pod reached bound stop exec without the recovery construction decision")
+				return nil
+			})}
+			binding := protocol.CodexStopBinding{
+				OperationID: "62cd2664-1c33-4c7f-9d3a-048a5cdc25ae", SessionUID: string(s.UID), PodUID: string(pod.UID),
+			}
+			if _, err := e.RescueCodexStop(t.Context(), s, pod, binding); !errors.Is(err, errCodexStopExecTarget) {
+				t.Fatalf("bound stop refusal = %v", err)
+			}
+		})
+	}
+}
+
+func TestCodexStopGitRefusalStatusKeepsSubsectionMasked(t *testing.T) {
+	const masked = "url.<subsection>.insteadof"
+	rep := cleanReport("s1")
+	rep.OK, rep.CleanAndPushed = false, false
+	rep.Repos[0].Worktrees = nil
+	// Agentd's real Git fixture covers the masking before this wire report.
+	rep.Repos[0].Error = `the Codex stop rescue refused an unverified Git configuration or worktree: Git config key "` + masked + `"`
+
+	status, reason := verdictFor(rep)
+	if status.Result != v1alpha1.RescueFailed || reason != "RepoError" || !strings.Contains(status.Message, masked) {
+		t.Fatalf("Git policy refusal did not reach status: %+v, reason %q", status, reason)
+	}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "fixture-token.12345") {
+		t.Error("rescue status exposed the Git config subsection")
 	}
 }
 

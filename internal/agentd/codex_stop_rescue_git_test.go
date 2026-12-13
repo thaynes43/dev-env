@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -198,6 +199,57 @@ func TestCodexStopGitRefusesMetadataOutsideHome(t *testing.T) {
 	}
 }
 
+func TestCodexStopGitRefusesSymlinkParentInCommonDir(t *testing.T) {
+	g, r, _, worktree := newCodexStopGitFixture(t)
+	gitDir := gitRun(t, g.env, worktree, "rev-parse", "--absolute-git-dir")
+	outside := t.TempDir()
+	outsideCommon := filepath.Join(outside, "common")
+	lexicalCommon := filepath.Join(gitDir, "common")
+	for _, dir := range []string{lexicalCommon, outsideCommon} {
+		gitRun(t, g.env, worktree, "init", "--bare", "-q", dir)
+	}
+	gitRun(t, g.env, outsideCommon, "config", "--local", "fixture.location", "outside-home")
+	target := filepath.Join(outside, "target")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(gitDir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(gitDir, "commondir"), "link/../common\n")
+
+	// Real Git reads this inert marker from the sibling fixture outside HOME.
+	// The lexically cleaned path also has valid config, so merely checking
+	// that path under HOME would let the protected runner dispatch Git.
+	out, err := (ExecRunner{}).Run(t.Context(), Cmd{
+		Name: codexStopGit, Args: []string{"-C", worktree, "config", "--local", "--get", "fixture.location"},
+		Env: gitTestEnv(r.s.Home), ReplaceEnv: true,
+	})
+	if err != nil || string(out.Stdout) != "outside-home\n" {
+		t.Fatalf("Git did not resolve the common directory through the symlink: %q, %v", out.Stdout, err)
+	}
+	runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+	_, err = r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), worktree, "status", "--porcelain")
+	if !errors.Is(err, errCodexStopGitPolicy) || len(runner.verbs) != 0 {
+		t.Fatalf("symlinked common directory reached Git: %v, commands %v", err, runner.verbs)
+	}
+}
+
+func TestCodexStopGitHomeBoundaryRefusesSymlinkComponents(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "metadata")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if !insideCodexStopHome(home, dir) || insideCodexStopHome(home, link) {
+		t.Fatal("HOME boundary must accept a real directory and refuse its symlink")
+	}
+}
+
 func TestCodexStopGitConfinesTemporaryIndex(t *testing.T) {
 	_, r, _, worktree := newCodexStopGitFixture(t)
 	for _, index := range []string{
@@ -288,6 +340,52 @@ func TestCodexStopGitEnvironmentNeverInherits(t *testing.T) {
 		Cmd{Name: "/usr/bin/env", Env: []string{"DEV_ENV_TEST_CHILD=new"}, ReplaceEnv: true})
 	if err != nil || string(res.Stdout) != "DEV_ENV_TEST_CHILD=new\n" {
 		t.Fatalf("child environment escaped its allowlist: %q, %v", res.Stdout, err)
+	}
+}
+
+func TestCodexStopGitMasksConfigSubsection(t *testing.T) {
+	const (
+		canary = "fixture-token.12345"
+		masked = "url.<subsection>.insteadof"
+	)
+	g, r, repo, worktree := newCodexStopGitFixture(t)
+	gitRun(t, g.env, repo, "config", "--local", "url.https://example.invalid/"+canary+".insteadOf", "https://unused.invalid/")
+	runner := codexStopGitFixtureRunner{t: t, verbs: make(map[string]int)}
+
+	_, err := r.s.git(t.Context(), newCodexStopGitRunner(runner, r.s), worktree, "status", "--porcelain")
+	if !errors.Is(err, errCodexStopGitPolicy) || !strings.Contains(err.Error(), masked) || strings.Contains(err.Error(), canary) {
+		t.Errorf("refusal must identify the key with its subsection masked: %v", err)
+	}
+	rep, err := Rescue(t.Context(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{
+		StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess),
+	})
+	if err != nil || rep.OK || rep.Agent == nil || rep.Agent.CodexRemoteStop == nil || len(rep.Repos) != 1 {
+		t.Fatalf("expected a completed stop with a failed Git rescue: %+v, %v", rep, err)
+	}
+	if !strings.Contains(rep.Repos[0].Error, masked) {
+		t.Error("rescue report omitted the masked key")
+	}
+	data, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), canary) {
+		t.Error("rescue report exposed the Git config subsection")
+	}
+	if runner.verbs["status"] != 0 || runner.verbs["worktree"] != 0 {
+		t.Errorf("refused configuration reached operative Git: %v", runner.verbs)
+	}
+}
+
+func TestCodexStopGitRefusesURLQueryAndFragmentDelimiters(t *testing.T) {
+	const remote = "https://example.invalid/fixture"
+	if !codexStopHTTPSURL(remote) {
+		t.Fatal("plain HTTPS fixture URL was refused")
+	}
+	for _, suffix := range []string{"?", "?fixture", "#", "#fixture"} {
+		if codexStopHTTPSURL(remote + suffix) {
+			t.Errorf("HTTPS URL with query or fragment %q was accepted", suffix)
+		}
 	}
 }
 
