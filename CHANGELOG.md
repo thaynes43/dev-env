@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.116.1](https://github.com/thaynes43/dev-env/compare/v2.116.0...v2.116.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **operator:** integrated review fixes and the 2.116.0 recovery floor (DESIGN-068 slice E, OP877) ([#1324](https://github.com/thaynes43/dev-env/issues/1324)) ([5d71a18](https://github.com/thaynes43/dev-env/commit/5d71a181f7bae584a1b3fc725b96046ac9bc5426))
+* **operator:** plain recovery wording and the Q-068 rulings (DESIGN-068 slice E, OP877) ([#1326](https://github.com/thaynes43/dev-env/issues/1326)) ([83cea58](https://github.com/thaynes43/dev-env/commit/83cea584c3afd76a52985a60342156aa72e566e7))
+
 ## [2.116.0](https://github.com/thaynes43/dev-env/compare/v2.115.0...v2.116.0) (2026-12-13)
 
 
