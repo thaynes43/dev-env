@@ -99,7 +99,7 @@ func codexStopDecisionRecorded(s *v1alpha1.AgentSession) bool {
 		return false
 	}
 	if op.RecoveryHoldUID != "" {
-		return codexStopTerminationMatches(op) && op.RecoveryAck == nil && op.RecoveryHoldAck == nil &&
+		return codexStopSourceExitRecorded(op) && op.RecoveryHoldAck == nil &&
 			op.RecoveryHoldTerminated == nil && codexStopHoldAdmitted(op) &&
 			receipt.PodUID != op.PodUID && receipt.PodUID == op.RecoveryHoldUID &&
 			op.RecoveryHoldNodeName != "" && op.RecoveryHoldNodeUID != "" &&
@@ -150,6 +150,12 @@ func (v *codexStopView) removalProved() bool {
 	switch op.Phase {
 	case v1alpha1.CodexRemoteStopRemovalCommitted:
 		return codexStopCompletedRescue(s) && v.matchesRemovalPod()
+	case v1alpha1.CodexRemoteStopRecoveryHold:
+		if codexStopHoldUnadmitted(op) && codexStopHoldRemovalRequested(s) {
+			return v.matchesRecoveryHold()
+		}
+		return v.ended != nil && codexStopHoldTerminationMatches(op) && v.matchesRecoveryHold() &&
+			v.ended.PodUID == op.RecoveryHoldUID && v.ended.NodeUID == op.RecoveryHoldNodeUID && v.ended.PodResourceVersion == v.pod.ResourceVersion
 	case v1alpha1.CodexRemoteStopRecoveryRequired:
 		return v.ended != nil && op.RecoveryAck == nil && op.RecoveryHoldUID == "" &&
 			codexStopTerminationMatches(op) && v.matchesSourcePod() &&
@@ -295,12 +301,15 @@ func (r *Reconciler) finishCodexStopRemoval(ctx context.Context, v *codexStopVie
 	if op.RecoveryHoldUID != "" {
 		capabilityMatches = codexStopHoldCapabilityMatches(s)
 	}
-	if !codexStopCompletedRescue(s) || !capabilityMatches ||
-		pod != nil && string(pod.UID) != op.Receipt.PodUID {
-		return r.requireCodexStopRecovery(ctx, v)
+	if !codexStopDecisionRecorded(s) || !capabilityMatches {
+		return r.reportCodexStopCondition(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 	}
-	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
+	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) ||
+		pod != nil && string(pod.UID) != op.Receipt.PodUID {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
+	}
+	if !codexStopCompletedRescue(s) {
+		return r.requireCodexStopRecovery(ctx, v)
 	}
 	if pod == nil {
 		return r.completeCodexStop(ctx, v)

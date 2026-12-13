@@ -4083,6 +4083,17 @@ func TestCodexStopInconsistentRemovalCanRequireRecovery(t *testing.T) {
 	s.Status.CodexRemoteStop = stop
 	writeCodexStopStatus(t, s)
 	commitCodexStop(stop, stop.PodUID, v1alpha1.RescueVerified)
+	s.Status.Rescue = &v1alpha1.RescueStatus{
+		PodUID: stop.Rescue.PodUID, Generation: stop.Rescue.Generation, Stamp: stop.Rescue.Stamp,
+		Result: v1alpha1.RescueResult(stop.Rescue.Result), At: stop.RemovalCommittedAt,
+	}
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	badStop := bad.Status.CodexRemoteStop
+	badStop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	badStop.Receipt, badStop.Rescue, badStop.RemovalCommittedAt = nil, nil, nil
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "a consistent committed Codex stop removal cannot return to recovery")
+	s.Status.Rescue.Stamp = "unrelated-rescue"
 	writeCodexStopStatus(t, s)
 	stop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
 	stop.Receipt, stop.Rescue, stop.RemovalCommittedAt = nil, nil, nil

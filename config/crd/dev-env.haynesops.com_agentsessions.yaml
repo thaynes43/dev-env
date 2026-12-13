@@ -5304,6 +5304,18 @@ spec:
                 && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions)
                 && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur,
                 cur.key == old.key)))'
+            - message: a consistent committed Codex stop removal cannot return to
+                recovery
+              rule: '!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) ||
+                oldSelf.codexRemoteStop.phase != ''RemovalCommitted'' || self.codexRemoteStop.phase
+                != ''RecoveryRequired'' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at)
+                || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation)
+                || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded)
+                && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID
+                || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation
+                || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp ||
+                oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result ||
+                oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt'
         required:
         - spec
         type: object

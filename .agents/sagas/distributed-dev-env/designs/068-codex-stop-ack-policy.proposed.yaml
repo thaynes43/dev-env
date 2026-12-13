@@ -1,0 +1,255 @@
+# DESIGN-068 section 7.1 proposal. Uninstalled and pending owner approval.
+# Q-068-01 holds installation and selection of ACK_ACTOR. This artifact grants
+# no RBAC and belongs outside install and manifest-copy inputs. With ACK_ACTOR
+# empty, this policy admits no human acknowledgement.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-codex-stop-ack
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+    - apiGroups: [dev-env.haynesops.com]
+      apiVersions: ["*"]
+      operations: [UPDATE]
+      resources: [agentsessions, agentsessions/status]
+      scope: Namespaced
+  matchConditions:
+  - name: session-namespace
+    expression: request.namespace == 'dev-agents'
+  - name: protected-record-changed
+    expression: >-
+      ((has(object.status) && has(object.status.codexRemoteStop)) !=
+       (has(oldObject.status) && has(oldObject.status.codexRemoteStop))) ||
+      (has(object.status) && has(object.status.codexRemoteStop) &&
+       has(oldObject.status) && has(oldObject.status.codexRemoteStop) &&
+       object.status.codexRemoteStop != oldObject.status.codexRemoteStop) ||
+      ((has(object.status) && has(object.status.codexRemoteStopCapability)) !=
+       (has(oldObject.status) && has(oldObject.status.codexRemoteStopCapability))) ||
+      (has(object.status) && has(object.status.codexRemoteStopCapability) &&
+       has(oldObject.status) && has(oldObject.status.codexRemoteStopCapability) &&
+       object.status.codexRemoteStopCapability != oldObject.status.codexRemoteStopCapability)
+  variables:
+  - name: operator
+    expression: "'system:serviceaccount:dev-env-system:dev-env-operator'"
+  - name: ackActor # ACK_ACTOR
+    expression: "''"
+  - name: oldHasStop
+    expression: has(oldObject.status) && has(oldObject.status.codexRemoteStop)
+  - name: newHasStop
+    expression: has(object.status) && has(object.status.codexRemoteStop)
+  - name: oldStop
+    expression: "variables.oldHasStop ? oldObject.status.codexRemoteStop : null"
+  - name: newStop
+    expression: "variables.newHasStop ? object.status.codexRemoteStop : null"
+  - name: oldSource
+    expression: variables.oldHasStop && has(variables.oldStop.recoveryAck)
+  - name: newSource
+    expression: variables.newHasStop && has(variables.newStop.recoveryAck)
+  - name: oldHold
+    expression: variables.oldHasStop && has(variables.oldStop.recoveryHoldAck)
+  - name: newHold
+    expression: variables.newHasStop && has(variables.newStop.recoveryHoldAck)
+  - name: addSource
+    expression: "!variables.oldSource && variables.newSource"
+  - name: addHold
+    expression: "!variables.oldHold && variables.newHold"
+  - name: sameStatus
+    # Compare every top-level status member other than codexRemoteStop.
+    expression: >-
+      (has(oldObject.status.sessionDirectory) == has(object.status.sessionDirectory) &&
+       (!has(oldObject.status.sessionDirectory) || oldObject.status.sessionDirectory == object.status.sessionDirectory)) &&
+      (has(oldObject.status.phase) == has(object.status.phase) &&
+       (!has(oldObject.status.phase) || oldObject.status.phase == object.status.phase)) &&
+      (has(oldObject.status.pending) == has(object.status.pending) &&
+       (!has(oldObject.status.pending) || oldObject.status.pending == object.status.pending)) &&
+      (has(oldObject.status.revision) == has(object.status.revision) &&
+       (!has(oldObject.status.revision) || oldObject.status.revision == object.status.revision)) &&
+      (has(oldObject.status.podName) == has(object.status.podName) &&
+       (!has(oldObject.status.podName) || oldObject.status.podName == object.status.podName)) &&
+      (has(oldObject.status.sharedAdmission) == has(object.status.sharedAdmission) &&
+       (!has(oldObject.status.sharedAdmission) || oldObject.status.sharedAdmission == object.status.sharedAdmission)) &&
+      (has(oldObject.status.sharedPrivateHomeUID) == has(object.status.sharedPrivateHomeUID) &&
+       (!has(oldObject.status.sharedPrivateHomeUID) || oldObject.status.sharedPrivateHomeUID == object.status.sharedPrivateHomeUID)) &&
+      (has(oldObject.status.privateHistory) == has(object.status.privateHistory) &&
+       (!has(oldObject.status.privateHistory) || oldObject.status.privateHistory == object.status.privateHistory)) &&
+      (has(oldObject.status.nodeName) == has(object.status.nodeName) &&
+       (!has(oldObject.status.nodeName) || oldObject.status.nodeName == object.status.nodeName)) &&
+      (has(oldObject.status.agent) == has(object.status.agent) &&
+       (!has(oldObject.status.agent) || oldObject.status.agent == object.status.agent)) &&
+      (has(oldObject.status.claudeAuthHistory) == has(object.status.claudeAuthHistory) &&
+       (!has(oldObject.status.claudeAuthHistory) || oldObject.status.claudeAuthHistory == object.status.claudeAuthHistory)) &&
+      (has(oldObject.status.claudeAuthHistoryReportedAt) == has(object.status.claudeAuthHistoryReportedAt) &&
+       (!has(oldObject.status.claudeAuthHistoryReportedAt) || oldObject.status.claudeAuthHistoryReportedAt == object.status.claudeAuthHistoryReportedAt)) &&
+      (has(oldObject.status.taskResult) == has(object.status.taskResult) &&
+       (!has(oldObject.status.taskResult) || oldObject.status.taskResult == object.status.taskResult)) &&
+      (has(oldObject.status.remoteControl) == has(object.status.remoteControl) &&
+       (!has(oldObject.status.remoteControl) || oldObject.status.remoteControl == object.status.remoteControl)) &&
+      (has(oldObject.status.outcome) == has(object.status.outcome) &&
+       (!has(oldObject.status.outcome) || oldObject.status.outcome == object.status.outcome)) &&
+      (has(oldObject.status.summon) == has(object.status.summon) &&
+       (!has(oldObject.status.summon) || oldObject.status.summon == object.status.summon)) &&
+      (has(oldObject.status.decisionAnswer) == has(object.status.decisionAnswer) &&
+       (!has(oldObject.status.decisionAnswer) || oldObject.status.decisionAnswer == object.status.decisionAnswer)) &&
+      (has(oldObject.status.usage) == has(object.status.usage) &&
+       (!has(oldObject.status.usage) || oldObject.status.usage == object.status.usage)) &&
+      (has(oldObject.status.taskOutcome) == has(object.status.taskOutcome) &&
+       (!has(oldObject.status.taskOutcome) || oldObject.status.taskOutcome == object.status.taskOutcome)) &&
+      (has(oldObject.status.usageObservation) == has(object.status.usageObservation) &&
+       (!has(oldObject.status.usageObservation) || oldObject.status.usageObservation == object.status.usageObservation)) &&
+      (has(oldObject.status.usageConflict) == has(object.status.usageConflict) &&
+       (!has(oldObject.status.usageConflict) || oldObject.status.usageConflict == object.status.usageConflict)) &&
+      (has(oldObject.status.conversationUsage) == has(object.status.conversationUsage) &&
+       (!has(oldObject.status.conversationUsage) || oldObject.status.conversationUsage == object.status.conversationUsage)) &&
+      (has(oldObject.status.capturedUsage) == has(object.status.capturedUsage) &&
+       (!has(oldObject.status.capturedUsage) || oldObject.status.capturedUsage == object.status.capturedUsage)) &&
+      (has(oldObject.status.rescue) == has(object.status.rescue) &&
+       (!has(oldObject.status.rescue) || oldObject.status.rescue == object.status.rescue)) &&
+      (has(oldObject.status.codexRemoteStopCapability) == has(object.status.codexRemoteStopCapability) &&
+       (!has(oldObject.status.codexRemoteStopCapability) || oldObject.status.codexRemoteStopCapability == object.status.codexRemoteStopCapability)) &&
+      (has(oldObject.status.restart) == has(object.status.restart) &&
+       (!has(oldObject.status.restart) || oldObject.status.restart == object.status.restart)) &&
+      (has(oldObject.status.suspendedAt) == has(object.status.suspendedAt) &&
+       (!has(oldObject.status.suspendedAt) || oldObject.status.suspendedAt == object.status.suspendedAt)) &&
+      (has(oldObject.status.archivedAt) == has(object.status.archivedAt) &&
+       (!has(oldObject.status.archivedAt) || oldObject.status.archivedAt == object.status.archivedAt)) &&
+      (has(oldObject.status.conditions) == has(object.status.conditions) &&
+       (!has(oldObject.status.conditions) || oldObject.status.conditions == object.status.conditions)) &&
+      (has(oldObject.status.coordinatorInstructionAttempt) == has(object.status.coordinatorInstructionAttempt) &&
+       (!has(oldObject.status.coordinatorInstructionAttempt) || oldObject.status.coordinatorInstructionAttempt == object.status.coordinatorInstructionAttempt)) &&
+      (has(oldObject.status.coordinatorInstructionEndedAttempts) == has(object.status.coordinatorInstructionEndedAttempts) &&
+       (!has(oldObject.status.coordinatorInstructionEndedAttempts) || oldObject.status.coordinatorInstructionEndedAttempts == object.status.coordinatorInstructionEndedAttempts)) &&
+      (has(oldObject.status.coordinatorInstructions) == has(object.status.coordinatorInstructions) &&
+       (!has(oldObject.status.coordinatorInstructions) || oldObject.status.coordinatorInstructions == object.status.coordinatorInstructions))
+  - name: sameOperation
+    # Compare every operation member other than the two ACK slots.
+    expression: >-
+      (has(variables.oldStop.version) == has(variables.newStop.version) &&
+       (!has(variables.oldStop.version) || variables.oldStop.version == variables.newStop.version)) &&
+      (has(variables.oldStop.operationID) == has(variables.newStop.operationID) &&
+       (!has(variables.oldStop.operationID) || variables.oldStop.operationID == variables.newStop.operationID)) &&
+      (has(variables.oldStop.sessionUID) == has(variables.newStop.sessionUID) &&
+       (!has(variables.oldStop.sessionUID) || variables.oldStop.sessionUID == variables.newStop.sessionUID)) &&
+      (has(variables.oldStop.podUID) == has(variables.newStop.podUID) &&
+       (!has(variables.oldStop.podUID) || variables.oldStop.podUID == variables.newStop.podUID)) &&
+      (has(variables.oldStop.homeClaimName) == has(variables.newStop.homeClaimName) &&
+       (!has(variables.oldStop.homeClaimName) || variables.oldStop.homeClaimName == variables.newStop.homeClaimName)) &&
+      (has(variables.oldStop.homeClaimUID) == has(variables.newStop.homeClaimUID) &&
+       (!has(variables.oldStop.homeClaimUID) || variables.oldStop.homeClaimUID == variables.newStop.homeClaimUID)) &&
+      (has(variables.oldStop.nodeName) == has(variables.newStop.nodeName) &&
+       (!has(variables.oldStop.nodeName) || variables.oldStop.nodeName == variables.newStop.nodeName)) &&
+      (has(variables.oldStop.nodeUID) == has(variables.newStop.nodeUID) &&
+       (!has(variables.oldStop.nodeUID) || variables.oldStop.nodeUID == variables.newStop.nodeUID)) &&
+      (has(variables.oldStop.podRole) == has(variables.newStop.podRole) &&
+       (!has(variables.oldStop.podRole) || variables.oldStop.podRole == variables.newStop.podRole)) &&
+      (has(variables.oldStop.recoveryImageDigest) == has(variables.newStop.recoveryImageDigest) &&
+       (!has(variables.oldStop.recoveryImageDigest) || variables.oldStop.recoveryImageDigest == variables.newStop.recoveryImageDigest)) &&
+      (has(variables.oldStop.startedAt) == has(variables.newStop.startedAt) &&
+       (!has(variables.oldStop.startedAt) || variables.oldStop.startedAt == variables.newStop.startedAt)) &&
+      (has(variables.oldStop.lastAttemptAt) == has(variables.newStop.lastAttemptAt) &&
+       (!has(variables.oldStop.lastAttemptAt) || variables.oldStop.lastAttemptAt == variables.newStop.lastAttemptAt)) &&
+      (has(variables.oldStop.phase) == has(variables.newStop.phase) &&
+       (!has(variables.oldStop.phase) || variables.oldStop.phase == variables.newStop.phase)) &&
+      (has(variables.oldStop.receipt) == has(variables.newStop.receipt) &&
+       (!has(variables.oldStop.receipt) || variables.oldStop.receipt == variables.newStop.receipt)) &&
+      (has(variables.oldStop.rescue) == has(variables.newStop.rescue) &&
+       (!has(variables.oldStop.rescue) || variables.oldStop.rescue == variables.newStop.rescue)) &&
+      (has(variables.oldStop.removalCommittedAt) == has(variables.newStop.removalCommittedAt) &&
+       (!has(variables.oldStop.removalCommittedAt) || variables.oldStop.removalCommittedAt == variables.newStop.removalCommittedAt)) &&
+      (has(variables.oldStop.terminated) == has(variables.newStop.terminated) &&
+       (!has(variables.oldStop.terminated) || variables.oldStop.terminated == variables.newStop.terminated)) &&
+      (has(variables.oldStop.recoveryHoldTerminated) == has(variables.newStop.recoveryHoldTerminated) &&
+       (!has(variables.oldStop.recoveryHoldTerminated) || variables.oldStop.recoveryHoldTerminated == variables.newStop.recoveryHoldTerminated)) &&
+      (has(variables.oldStop.recoveryHoldRescueAttempted) == has(variables.newStop.recoveryHoldRescueAttempted) &&
+       (!has(variables.oldStop.recoveryHoldRescueAttempted) || variables.oldStop.recoveryHoldRescueAttempted == variables.newStop.recoveryHoldRescueAttempted)) &&
+      (has(variables.oldStop.recoveryHoldUID) == has(variables.newStop.recoveryHoldUID) &&
+       (!has(variables.oldStop.recoveryHoldUID) || variables.oldStop.recoveryHoldUID == variables.newStop.recoveryHoldUID)) &&
+      (has(variables.oldStop.recoveryHoldNodeName) == has(variables.newStop.recoveryHoldNodeName) &&
+       (!has(variables.oldStop.recoveryHoldNodeName) || variables.oldStop.recoveryHoldNodeName == variables.newStop.recoveryHoldNodeName)) &&
+      (has(variables.oldStop.recoveryHoldNodeUID) == has(variables.newStop.recoveryHoldNodeUID) &&
+       (!has(variables.oldStop.recoveryHoldNodeUID) || variables.oldStop.recoveryHoldNodeUID == variables.newStop.recoveryHoldNodeUID))
+  - name: sameMetadata
+    expression: >-
+      (has(oldObject.metadata.labels) == has(object.metadata.labels) &&
+       (!has(oldObject.metadata.labels) || oldObject.metadata.labels == object.metadata.labels)) &&
+      (has(oldObject.metadata.annotations) == has(object.metadata.annotations) &&
+       (!has(oldObject.metadata.annotations) || oldObject.metadata.annotations == object.metadata.annotations)) &&
+      (has(oldObject.metadata.finalizers) == has(object.metadata.finalizers) &&
+       (!has(oldObject.metadata.finalizers) || oldObject.metadata.finalizers == object.metadata.finalizers)) &&
+      (has(oldObject.metadata.ownerReferences) == has(object.metadata.ownerReferences) &&
+       (!has(oldObject.metadata.ownerReferences) || oldObject.metadata.ownerReferences == object.metadata.ownerReferences))
+  - name: boundSourceAdd
+    expression: >-
+      variables.addSource &&
+      !has(variables.oldStop.terminated) &&
+      !has(variables.oldStop.recoveryHoldUID) &&
+      !has(variables.oldStop.recoveryHoldRescueAttempted) &&
+      variables.newStop.recoveryAck.operationID == variables.oldStop.operationID &&
+      variables.newStop.recoveryAck.sessionUID == variables.oldStop.sessionUID &&
+      variables.newStop.recoveryAck.sessionUID == oldObject.metadata.uid &&
+      variables.newStop.recoveryAck.homeClaimUID == variables.oldStop.homeClaimUID &&
+      variables.newStop.recoveryAck.podUID == variables.oldStop.podUID &&
+      variables.newStop.recoveryAck.nodeUID == variables.oldStop.nodeUID &&
+      variables.newStop.recoveryAck.writerExit &&
+      variables.newStop.recoveryAck.actor == request.userInfo.username &&
+      timestamp(variables.newStop.recoveryAck.at) >= timestamp(variables.oldStop.startedAt)
+  - name: boundHoldAdd
+    expression: >-
+      variables.addHold &&
+      (has(variables.oldStop.terminated) || variables.oldSource) &&
+      !has(variables.oldStop.recoveryHoldTerminated) &&
+      has(variables.oldStop.recoveryHoldUID) &&
+      has(variables.oldStop.recoveryHoldNodeName) &&
+      has(variables.oldStop.recoveryHoldNodeUID) &&
+      (!has(variables.oldStop.recoveryHoldRescueAttempted) || variables.oldStop.recoveryHoldRescueAttempted) &&
+      variables.newStop.recoveryHoldAck.operationID == variables.oldStop.operationID &&
+      variables.newStop.recoveryHoldAck.sessionUID == variables.oldStop.sessionUID &&
+      variables.newStop.recoveryHoldAck.sessionUID == oldObject.metadata.uid &&
+      variables.newStop.recoveryHoldAck.homeClaimUID == variables.oldStop.homeClaimUID &&
+      variables.newStop.recoveryHoldAck.podUID == variables.oldStop.recoveryHoldUID &&
+      variables.newStop.recoveryHoldAck.nodeUID == variables.oldStop.recoveryHoldNodeUID &&
+      variables.newStop.recoveryHoldAck.writerExit &&
+      variables.newStop.recoveryHoldAck.actor == request.userInfo.username &&
+      timestamp(variables.newStop.recoveryHoldAck.at) >= timestamp(variables.oldStop.lastAttemptAt)
+  - name: consumeSource
+    expression: >-
+      variables.newHasStop && variables.oldStop.phase == 'Complete' &&
+      variables.newStop.phase == 'StopPending' &&
+      variables.oldStop.operationID != variables.newStop.operationID
+  - name: consumeHold
+    expression: >-
+      variables.newHasStop && variables.oldStop.phase == 'RecoveryRequired' &&
+      variables.newStop.phase == 'RecoveryHold' &&
+      variables.oldStop.operationID == variables.newStop.operationID &&
+      has(variables.oldStop.recoveryHoldUID) &&
+      (!has(variables.newStop.recoveryHoldUID) || variables.newStop.recoveryHoldUID != variables.oldStop.recoveryHoldUID) &&
+      has(variables.newStop.recoveryHoldRescueAttempted) && !variables.newStop.recoveryHoldRescueAttempted
+  validations:
+  - expression: >-
+      (!variables.oldSource || !variables.newSource || variables.oldStop.recoveryAck == variables.newStop.recoveryAck) &&
+      (!variables.oldHold || !variables.newHold || variables.oldStop.recoveryHoldAck == variables.newStop.recoveryHoldAck)
+    message: A present Codex stop acknowledgement is immutable.
+  - expression: >-
+      request.userInfo.username == variables.operator
+      ? (!variables.addSource && !variables.addHold &&
+         (!variables.oldSource || variables.newSource || variables.consumeSource) &&
+         (!variables.oldHold || variables.newHold || variables.consumeHold))
+      : (variables.ackActor != '' && request.userInfo.username == variables.ackActor &&
+         request.subResource == 'status' && object.metadata.resourceVersion == oldObject.metadata.resourceVersion &&
+         variables.oldHasStop && variables.newHasStop && variables.oldStop.phase == 'RecoveryRequired' &&
+         variables.addSource != variables.addHold &&
+         (!variables.oldSource || variables.newSource) && (!variables.oldHold || variables.newHold) &&
+         (variables.boundSourceAdd || variables.boundHoldAdd) &&
+         object.spec == oldObject.spec && variables.sameMetadata &&
+         variables.sameStatus && variables.sameOperation)
+    message: Only the operator may change Codex stop records, and only the approved incident identity may add a bound acknowledgement.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-codex-stop-ack
+spec:
+  policyName: dev-env-codex-stop-ack
+  validationActions: [Deny]

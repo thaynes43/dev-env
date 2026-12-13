@@ -28,13 +28,14 @@ var errLostCodexStopAck = errors.New("test lost the status write response")
 
 type codexStopTestClient struct {
 	*recordingClient
-	createPod    func(*corev1.Pod)
-	deletePod    func(*corev1.Pod, *client.DeleteOptions)
-	podCreateErr error
-	podDeleteErr error
-	updateStatus func(*v1alpha1.AgentSession, func() error) error
-	getSession   func(*v1alpha1.AgentSession)
-	getPod       func(*corev1.Pod)
+	createPod            func(*corev1.Pod)
+	deletePod            func(*corev1.Pod, *client.DeleteOptions)
+	podCreateErr         error
+	podCreateResponseErr error
+	podDeleteErr         error
+	updateStatus         func(*v1alpha1.AgentSession, func() error) error
+	getSession           func(*v1alpha1.AgentSession)
+	getPod               func(*corev1.Pod)
 }
 
 func (c *codexStopTestClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
@@ -61,7 +62,11 @@ func (c *codexStopTestClient) Create(ctx context.Context, obj client.Object, opt
 			return c.podCreateErr
 		}
 	}
-	return c.Client.Create(ctx, obj, opts...)
+	err := c.Client.Create(ctx, obj, opts...)
+	if _, ok := obj.(*corev1.Pod); ok && err == nil {
+		return c.podCreateResponseErr
+	}
+	return err
 }
 
 func (c *codexStopTestClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -126,6 +131,7 @@ type codexStopFixture struct {
 	reader    client.Reader
 	qualified string
 	probeErr  error
+	ackActor  string
 	commands  [][]string
 	bound     []protocol.CodexStopBinding
 	reply     func(*protocol.CodexStopBinding) (protocol.RescueReport, error)
@@ -185,7 +191,8 @@ func (f *codexStopFixture) reconciler() *Reconciler {
 	return &Reconciler{
 		Client: f.writer, APIReader: f.reader, Templates: templatesKey, SessionNamespace: sessionNS,
 		Now: func() time.Time { return f.now }, CodexRemoteStopHosts: f.names,
-		Rescuer: &ExecRescuer{exec: codexStopExecFunc(f.exec), timeout: RescueTimeout},
+		Rescuer:           &ExecRescuer{exec: codexStopExecFunc(f.exec), timeout: RescueTimeout},
+		codexStopAckActor: f.ackActor,
 	}
 }
 

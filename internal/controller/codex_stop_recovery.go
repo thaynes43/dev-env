@@ -458,7 +458,7 @@ func (r *Reconciler) writeCodexStopAcknowledged(ctx context.Context, v *codexSto
 	recordedNodeUID := ""
 	previous := v.s.Status.CodexRemoteStopCapability
 	sameCapability := previous != nil && previous.PodUID == capability.PodUID
-	if sameCapability {
+	if sameCapability && (operation == nil || operation.RecoveryHoldUID == "") {
 		recordedNodeUID = capability.NodeUID
 	}
 	if r.codexStopNodeUID(ctx, capability.NodeName, recordedNodeUID) != capability.NodeUID {
@@ -496,10 +496,14 @@ func (r *Reconciler) runCodexStop(ctx context.Context, v *codexStopView, rescuer
 	if err != nil {
 		return r.reportCodexStopReadError(ctx, v.s, err)
 	}
+	recordedNode := v.s.Status.CodexRemoteStopCapability.NodeUID
+	if recoveryHold {
+		recordedNode = ""
+	}
 	if current == nil || !apiequality.Semantic.DeepEqual(op, current.s.Status.CodexRemoteStop) ||
 		!apiequality.Semantic.DeepEqual(v.s.Status.CodexRemoteStopCapability, current.s.Status.CodexRemoteStopCapability) ||
 		!current.matchesAttemptTarget() ||
-		r.codexStopNodeUID(ctx, current.pod.Spec.NodeName, current.s.Status.CodexRemoteStopCapability.NodeUID) != current.s.Status.CodexRemoteStopCapability.NodeUID {
+		r.codexStopNodeUID(ctx, current.pod.Spec.NodeName, recordedNode) != current.s.Status.CodexRemoteStopCapability.NodeUID {
 		// A resume before commit changes the generation. Retry this same
 		// operation against the new generation; never relabel this report.
 		return codexStopReread, true, nil
@@ -558,7 +562,8 @@ func (v *codexStopView) matchesAttemptTarget() bool {
 		return false
 	}
 	if op != nil && op.Phase == v1alpha1.CodexRemoteStopRecoveryHold {
-		return v.matchesRecoveryHold() && codexStopHoldAdmitted(op) && v.matchesRecoveryHoldCapability()
+		return codexStopSourceExitRecorded(op) && op.RecoveryHoldTerminated == nil && op.RecoveryHoldAck == nil &&
+			!codexStopHoldRemovalRequested(v.s) && v.matchesRecoveryHold() && codexStopHoldAdmitted(op) && v.matchesRecoveryHoldCapability()
 	}
 	return v.matchesOperation(op, c)
 }

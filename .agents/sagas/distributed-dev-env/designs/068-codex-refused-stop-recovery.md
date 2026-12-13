@@ -694,7 +694,9 @@ their current meaning.
 
 Wait for uncached disappearance, not deletionTimestamp. Require the committed
 receipt/rescue, original Session, original HOME still present and no unexpected
-same-name pod. Then confirm Complete by an optimistic write and uncached reread.
+same-name pod. A foreign pod at that name blocks with
+`CodexStopBindingConflict`. Preserve a consistent committed removal and finish
+it if the name clears. Then confirm Complete by an optimistic write and uncached reread.
 Only a later reconcile may ensure service if desired mode is still Running,
 with the retained HOME UID checked at construction. No second pod, no new claim,
 no thaw, fence deletion, force delete or shortened grace. The last completed
@@ -1726,6 +1728,10 @@ Transient target read mismatches can surface the B1 diagnostics
 `CodexStopBindingConflict` or `CodexStopTargetReadUnavailable`. Main sent one
 legacy rescue exec. With the default empty list the ordinary hold still sends
 exactly one legacy rescue exec and has no HOME UID annotation.
+An older-image named ordinary hold also gets an uncached HOME claim read at
+build time. A failed or mismatched read prevents construction and sets ordinary
+`RemovalBlocked` with “the pod's original HOME claim could not be confirmed”.
+Qualification rereads after one second when the Session changes.
 
 B2 covers J5–J8, J10–J13, J19, J23, J24, J26, J32 and J38–J40. Its
 verified-ended original source path builds a hold on the saved image and
@@ -1734,6 +1740,31 @@ exercise the retained state without a chosen admission actor. Slice C owns
 accepting ACKs, verified-ended replacement holds and operator paths that
 depend on those actions. Section 5.3's owner decision batch and missing-clock
 exception still require the later retention visibility delivery.
+
+### Slice C source handling
+
+- J11 preserves a consistent removal decision when another pod occupies its
+  name. The CRD also prevents discarding a committed decision while its
+  completed rescue reference still matches. A missing or inconsistent rescue
+  may still require recovery.
+- The source ACK enters RecoveryHold only after the controller confirms the
+  original HOME and pod-name absence. The source ACK stays in the operation
+  through Complete. A lost hold needs its own bound ACK or recorded termination
+  evidence. The Session condition and event identify the accepted actor and
+  target. The incident reference stays in protected status until the slot is
+  consumed or replaced.
+- An unpullable image stays with the bound, unadmitted hold so kubelet can
+  retry the saved digest in place. A transient probe failure also keeps the
+  hold for retry. An observed image conflict records an ordinary removal
+  decision for that exact unadmitted hold in Session status. The status
+  resourceVersion orders that decision and writer admission. After ordinary
+  removal, recovery waits on image repair with the original evidence and saved
+  digest retained. Q-068-03 still holds incident replacement.
+- The [proposed acknowledgement admission policy and binding](068-codex-stop-ack-policy.proposed.yaml)
+  live beside this design, outside installation and manifest-copy inputs.
+  The policy and controller both ship with the actor unset. Q-068-01 holds
+  the actor, approval of the rule and installation. The named actor in envtest
+  exists only in the test fixture.
 
 [agentd-rescue-gate]: ../../../../internal/agentd/rescue.go#L62-L70
 

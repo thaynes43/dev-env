@@ -144,6 +144,15 @@ func TestCodexStopPodDeleteFailuresStayBlocked(t *testing.T) {
 					t.Fatalf("failed Delete advanced recovery: status=%+v writes=%v", s.Status, f.writer.writesTo())
 				}
 			}
+			if tc.name == "committed" {
+				f.finishPodInEnvtest()
+				f.reconcile()
+				s := session(t, f.s.Name)
+				if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete ||
+					condition(&s.Status, ConditionRemovalBlocked) != nil || s.Status.PendingReason != "" {
+					t.Fatalf("Complete retained the failed Delete diagnostic: %+v", s.Status)
+				}
+			}
 		})
 	}
 }
@@ -354,7 +363,7 @@ func TestCodexStopCompletionRefusesOtherHome(t *testing.T) {
 }
 
 func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
-	for _, tc := range []string{"uncommitted", "different UID", "different rescue", "different receipt"} {
+	for _, tc := range []string{"uncommitted", "different rescue", "different receipt"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
 			var op *v1alpha1.CodexRemoteStopStatus
@@ -369,13 +378,6 @@ func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
 				op = f.commitStop()
 			}
 			f.finishPodInEnvtest()
-			if tc == "different UID" {
-				replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: f.s.Name, Namespace: f.s.Namespace}, Spec: f.pod.Spec}
-				if err := k8s.Create(t.Context(), replacement); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = k8s.Delete(t.Context(), replacement, client.GracePeriodSeconds(0)) })
-			}
 			if tc == "different rescue" {
 				s := session(t, f.s.Name)
 				s.Status.Rescue.Stamp = "an unrelated rescue"
@@ -397,12 +399,47 @@ func TestCodexStopPodGoneWithoutProofRequiresRecovery(t *testing.T) {
 			s := session(t, f.s.Name)
 			got := s.Status.CodexRemoteStop
 			blocked := condition(&s.Status, ConditionRemovalBlocked)
+			if tc == "different receipt" {
+				if !apiequality.Semantic.DeepEqual(op, got) || blocked == nil || blocked.Reason != codexStopConflictReason ||
+					!slices.Equal(writes, f.writer.writesTo()) {
+					t.Fatalf("an invalid receipt read must block without replacing the committed record: %+v", s.Status)
+				}
+				return
+			}
 			if got.Phase != v1alpha1.CodexRemoteStopRecoveryRequired || got.OperationID != op.OperationID ||
 				got.Receipt != nil || got.Rescue != nil || blocked == nil || blocked.Reason != codexStopRecoveryRequired ||
 				!slices.Equal(writes, f.writer.writesTo()) || waitClaim(t, f.s.Name).UID != f.home.UID || len(f.bound) != 1 {
 				t.Fatalf("unsafe absence must hold exact operation and HOME: status=%+v writes=%v", s.Status, f.writer.writesTo())
 			}
 		})
+	}
+}
+
+func TestCodexStopCommittedRemovalWaitsForForeignSameNamePod(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	op := f.commitStop()
+	f.finishPodInEnvtest()
+	foreign := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: f.s.Name, Namespace: f.s.Namespace}, Spec: f.pod.Spec}
+	if err := k8s.Create(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(t.Context(), foreign, client.GracePeriodSeconds(0)) })
+	f.resume()
+	writes := f.writer.writesTo()
+	f.reconcile()
+	s := session(t, f.s.Name)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason, codexStopConflictMessage)
+	if !apiequality.Semantic.DeepEqual(op, s.Status.CodexRemoteStop) || !slices.Equal(writes, f.writer.writesTo()) || len(f.bound) != 1 {
+		t.Fatalf("foreign pod changed the committed decision: %+v", s.Status)
+	}
+	if err := k8s.Delete(t.Context(), foreign, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	f.noPod()
+	f.reconcile()
+	if s := session(t, f.s.Name); s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete ||
+		condition(&s.Status, ConditionRemovalBlocked) != nil {
+		t.Fatalf("committed removal failed to complete after the name cleared: %+v", s.Status)
 	}
 }
 

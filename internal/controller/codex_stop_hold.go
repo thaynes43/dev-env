@@ -2,9 +2,13 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -15,12 +19,45 @@ const (
 	codexStopHoldAnnotation   = v1alpha1.LabelPrefix + "codex-stop-recovery-hold"
 	codexStopHoldCreateFailed = "CodexStopRecoveryHoldCreateFailed"
 	codexStopHoldEnded        = "CodexStopRecoveryHoldEnded"
+	codexStopHoldImagePull    = "CodexStopRecoveryImagePullFailed"
+	codexStopHoldProbeFailed  = "CodexStopRecoveryHoldProbeFailed"
+	codexStopHoldImageRepair  = "CodexStopRecoveryHoldImageRepair"
+	codexStopHoldPullWait     = "Recovery is waiting: its saved recovery image cannot be downloaded."
+	codexStopHoldProbeWait    = "Recovery is waiting for the hold pod's protected capability and saved image digest."
+	codexStopHoldRepairWait   = "The recovery hold reported a different image from the saved digest. Recovery is waiting for image repair. HOME is retained."
 )
 
 var codexStopHoldCommand = []string{codexStopTini, "--", codexStopAgentd}
 
 func codexStopHoldAdmitted(op *v1alpha1.CodexRemoteStopStatus) bool {
 	return op.RecoveryHoldRescueAttempted != nil && *op.RecoveryHoldRescueAttempted
+}
+
+func codexStopHoldUnadmitted(op *v1alpha1.CodexRemoteStopStatus) bool {
+	return op.RecoveryHoldRescueAttempted != nil && !*op.RecoveryHoldRescueAttempted
+}
+
+func codexStopHoldDiscardNote(op *v1alpha1.CodexRemoteStopStatus) string {
+	return fmt.Sprintf("Recovery hold %s for operation %s is marked for ordinary removal after reporting a different image from the saved digest.", op.RecoveryHoldUID, op.OperationID)
+}
+
+func codexStopHoldRemovalRequested(s *v1alpha1.AgentSession) bool {
+	op := s.Status.CodexRemoteStop
+	c := meta.FindStatusCondition(s.Status.Conditions, codexStopHoldImageRepair)
+	return op.RecoveryHoldUID != "" && c != nil && c.Status == metav1.ConditionTrue &&
+		c.Reason == codexStopHoldImageRepair && c.Message == codexStopHoldDiscardNote(op)
+}
+
+func codexStopHoldPullBlocked(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == ContainerName && status.State.Waiting != nil {
+			switch status.State.Waiting.Reason {
+			case "ErrImagePull", "ImagePullBackOff", "ErrImageNeverPull":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (v *codexStopView) isRecoveryHold() bool {
@@ -53,26 +90,26 @@ func (v *codexStopView) matchesRecoveryHoldCapability() bool {
 func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *codexStopView, rescuer codexStopRescuer) (ctrl.Result, bool, error) {
 	s, op := v.s, v.s.Status.CodexRemoteStop
 	admitted := codexStopHoldAdmitted(op)
-	if !codexStopTerminationMatches(op) || op.RecoveryAck != nil || op.RecoveryHoldAck != nil ||
-		op.RecoveryHoldTerminated != nil || op.RecoveryHoldRescueAttempted == nil ||
-		!admitted && !codexStopSourceCapabilityMatches(s) || admitted && !codexStopHoldCapabilityMatches(s) ||
+	c := s.Status.CodexRemoteStopCapability
+	if !codexStopSourceExitRecorded(op) || op.RecoveryHoldAck != nil ||
+		c.ImageDigest != op.RecoveryImageDigest || c.PodUID == op.PodUID && !codexStopSourceCapabilityMatches(s) ||
+		admitted && !codexStopHoldCapabilityMatches(s) ||
 		!codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
-	if admitted && (v.pod == nil || string(v.pod.UID) != op.RecoveryHoldUID) {
-		return r.requireCodexStopRecovery(ctx, v)
+	if !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck, r.clock()) {
+		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopAckWait, codexStopRetry, v.pod)
 	}
+	discard := codexStopHoldRemovalRequested(s)
 	if v.pod == nil {
+		if !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op) {
+			return r.requireCodexStopRecovery(ctx, v)
+		}
+		if discard {
+			return r.blockCodexStop(ctx, s, codexStopHoldImageRepair, codexStopHoldRepairWait, codexStopRetry, nil)
+		}
 		if op.RecoveryHoldUID != "" {
-			// The only supported command admitted to this hold was the read-only
-			// startup and probe. Retain the source proof and clear the absent slot.
-			next := s.DeepCopy()
-			next.Status.CodexRemoteStop.RecoveryHoldUID = ""
-			next.Status.CodexRemoteStop.RecoveryHoldNodeName = ""
-			next.Status.CodexRemoteStop.RecoveryHoldNodeUID = ""
-			observeCodexStopPod(next, nil)
-			setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
-			return r.saveCodexStopLifecycle(ctx, v, next)
+			return r.enterCodexStopRecoveryHold(ctx, v, nil)
 		}
 		return r.createCodexStopRecoveryHold(ctx, v)
 	}
@@ -80,25 +117,44 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if !v.isRecoveryHold() || op.RecoveryHoldUID != "" && string(pod.UID) != op.RecoveryHoldUID {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
-	if podEnded(pod) {
-		return r.blockCodexStop(ctx, s, codexStopHoldEnded,
-			"The recovery hold pod ended before recovery completed. HOME is retained.", codexStopRetry, pod)
+	if discard {
+		if codexStopHoldUnadmitted(op) {
+			return r.removeCodexStopUnadmittedHold(ctx, v)
+		}
+		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
-	if !pod.DeletionTimestamp.IsZero() || pod.Spec.NodeName == "" || podNeverStarted(pod) || rescuer == nil {
+	if !pod.DeletionTimestamp.IsZero() {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
-	if op.RecoveryHoldUID == "" {
+	if op.RecoveryHoldUID == "" || pod.Spec.NodeName != "" && op.RecoveryHoldNodeUID == "" && codexStopHoldUnadmitted(op) {
 		nodeUID := r.codexStopNodeUID(ctx, pod.Spec.NodeName, "")
-		if nodeUID == "" || codexStopHoldAdmitted(op) {
+		if op.RecoveryHoldUID != "" && nodeUID == "" || !codexStopHoldUnadmitted(op) {
 			return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 		}
 		next := s.DeepCopy()
 		next.Status.CodexRemoteStop.RecoveryHoldUID = string(pod.UID)
-		next.Status.CodexRemoteStop.RecoveryHoldNodeName = pod.Spec.NodeName
-		next.Status.CodexRemoteStop.RecoveryHoldNodeUID = nodeUID
+		if nodeUID != "" {
+			next.Status.CodexRemoteStop.RecoveryHoldNodeName = pod.Spec.NodeName
+			next.Status.CodexRemoteStop.RecoveryHoldNodeUID = nodeUID
+		}
 		observeCodexStopPod(next, pod)
 		setCodexStopBlocked(next, codexStopRecoveryHolding, codexStopHoldWait)
 		return r.saveCodexStopLifecycle(ctx, v, next)
+	}
+	if podEnded(pod) || op.RecoveryHoldTerminated != nil {
+		return r.reconcileCodexStopEndedHold(ctx, v)
+	}
+	if !admitted && !codexStopHoldUnadmitted(op) {
+		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopTargetMissing, codexStopRetry, pod)
+	}
+	if codexStopHoldUnadmitted(op) && codexStopHoldPullBlocked(pod) {
+		// Retain the exact pod for kubelet's normal pull retry. In particular,
+		// pod phase and image-pull status cannot authorize a Delete or establish
+		// that no container has ever run.
+		return r.blockCodexStop(ctx, s, codexStopHoldImagePull, codexStopHoldPullWait, codexStopRetry, pod)
+	}
+	if pod.Spec.NodeName == "" || podNeverStarted(pod) || rescuer == nil {
+		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
 	if !v.matchesRecoveryHold() || r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
@@ -107,6 +163,49 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		return ctrl.Result{RequeueAfter: wait}, true, nil
 	}
 	return r.attemptCodexStopRecoveryHold(ctx, v, rescuer)
+}
+
+func (r *Reconciler) removeCodexStopUnadmittedHold(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
+	s, op := v.s, v.s.Status.CodexRemoteStop
+	if !v.matchesRecoveryHold() || r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
+	}
+	if v.pod.DeletionTimestamp.IsZero() {
+		if err := deletePod(ctx, r.Client, s, v.pod, v); err != nil {
+			if apierrors.IsConflict(err) {
+				return codexStopReread, true, nil
+			}
+			return r.blockCodexStop(ctx, s, codexStopDeleteFailed,
+				truncate("Could not remove the unadmitted recovery hold. HOME is retained. "+err.Error()), codexStopRetry, v.pod)
+		}
+	}
+	return r.blockCodexStop(ctx, s, codexStopHoldImageRepair, codexStopHoldRepairWait, codexStopRetry, v.pod)
+}
+
+func (r *Reconciler) reconcileCodexStopEndedHold(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
+	s, op := v.s, v.s.Status.CodexRemoteStop
+	proof, err := r.codexStopEndedEvidence(ctx, v)
+	if err != nil {
+		return r.blockCodexStop(ctx, s, codexStopHoldEnded,
+			truncate("The recovery hold pod ended before recovery completed. HOME is retained. "+err.Error()), codexStopRetry, v.pod)
+	}
+	if op.RecoveryHoldTerminated == nil {
+		next := s.DeepCopy()
+		next.Status.CodexRemoteStop.RecoveryHoldTerminated = proof
+		observeCodexStopPod(next, v.pod)
+		setCodexStopBlocked(next, codexStopHoldEnded, "The ended recovery hold is confirmed stopped. HOME still needs rescue.")
+		return r.saveCodexStopLifecycle(ctx, v, next)
+	}
+	v.ended = proof
+	if err := deletePod(ctx, r.Client, s, v.pod, v); err != nil {
+		if apierrors.IsConflict(err) {
+			return codexStopReread, true, nil
+		}
+		return r.blockCodexStop(ctx, s, codexStopDeleteFailed,
+			truncate("Could not remove the confirmed ended recovery hold. HOME still needs rescue. "+err.Error()), codexStopRetry, v.pod)
+	}
+	return r.blockCodexStop(ctx, s, codexStopHoldEnded,
+		"Waiting for the confirmed ended recovery hold to disappear. HOME still needs rescue.", codexStopRetry, v.pod)
 }
 
 func (r *Reconciler) createCodexStopRecoveryHold(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
@@ -130,6 +229,16 @@ func (r *Reconciler) createCodexStopRecoveryHold(ctx context.Context, v *codexSt
 	c.Command = slices.Clone(codexStopHoldCommand)
 	annotateCodexStopHome(hold, op.HomeClaimUID)
 	hold.Annotations[codexStopHoldAnnotation] = op.OperationID
+	live, err := r.readCodexStopLifecycle(ctx, s)
+	if err != nil {
+		return r.reportCodexStopReadError(ctx, s, err)
+	}
+	if live == nil || live.s.ResourceVersion != s.ResourceVersion || live.pod != nil {
+		return codexStopReread, true, nil
+	}
+	if !codexStopHomeMatches(live.s, live.home, op.HomeClaimName, op.HomeClaimUID) {
+		return r.blockCodexStop(ctx, live.s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
+	}
 	if err := r.create(ctx, "Codex recovery hold", hold); err != nil {
 		return r.blockCodexStop(ctx, s, codexStopHoldCreateFailed,
 			truncate("Could not create the Codex recovery hold. HOME is retained. "+err.Error()), codexStopRetry, nil)
@@ -153,17 +262,28 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 		}
 	} else {
 		probe, err := rescuer.ProbeCodexStopRecovery(ctx, r.APIReader, s, v.pod)
-		if err != nil || codexStopPullableImage(probe.PodImage, probe.ImageID) != op.RecoveryImageDigest {
-			return r.blockCodexStop(ctx, s, codexStopRecoveryHolding,
-				"Recovery is waiting for the hold pod's protected capability and saved image digest.", codexStopRetry, v.pod)
+		if err != nil || probe.ImageID == "" {
+			return r.blockCodexStop(ctx, s, codexStopHoldProbeFailed, codexStopHoldProbeWait, codexStopRetry, v.pod)
 		}
 		current, err := r.readCodexStopView(ctx, s, v.pod)
 		if err != nil {
 			return r.reportCodexStopReadError(ctx, s, err)
 		}
 		if current == nil || current.s.ResourceVersion != s.ResourceVersion || !current.matchesRecoveryHold() ||
-			codexStopObservedImage(current.pod) != codexStopObservedImage(v.pod) {
+			codexStopObservedImage(current.pod) != codexStopObservedImage(v.pod) || podEnded(current.pod) ||
+			r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
 			return codexStopReread, true, nil
+		}
+		if codexStopPullableImage(probe.PodImage, probe.ImageID) != op.RecoveryImageDigest {
+			// Commit a removal decision from the same Session resourceVersion
+			// used for false-to-true admission. Only one can win the write.
+			meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{
+				Type: codexStopHoldImageRepair, Status: metav1.ConditionTrue, Reason: codexStopHoldImageRepair,
+				Message: codexStopHoldDiscardNote(op), ObservedGeneration: next.Generation,
+			})
+			observeCodexStopPod(next, current.pod)
+			setCodexStopBlocked(next, codexStopHoldImageRepair, codexStopHoldRepairWait)
+			return r.saveCodexStopLifecycle(ctx, current, next)
 		}
 		next.Status.CodexRemoteStopCapability = current.capability(probe, op.RecoveryImageDigest, op.RecoveryHoldNodeUID)
 		attempted := true
