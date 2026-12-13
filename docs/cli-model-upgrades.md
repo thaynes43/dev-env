@@ -74,7 +74,16 @@ available to the account.
 
 ## Historical Codex 0.160.1 discovery
 
-Model catalog, requested model, configured model, and served model are different evidence. An earlier native discovery with Codex 0.160.1 listed `gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and ultra as supported efforts. A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly request `--model gpt-6.1-terra --effort medium`; do not infer a served model from the request or discovery. Empty effort leaves the native default intact. This source admission does not prove account entitlement or a successful model turn.
+Model catalog, requested model, configured model, and served model are
+different evidence. An earlier native discovery with Codex 0.160.1 listed
+`gpt-6.1-terra` with low as native default and low, medium, high, xhigh, max and
+ultra as supported efforts. The `model.installed` check uses the image's bundled
+`models.json` catalog. The bundled 0.160.1 snapshot lacks `gpt-6.1-terra`, so
+that check reports `not ready` for the model on the recorded 0.160.1 image.
+
+A coordinator moving a bounded task from Sol 6.1 to Terra 6.1 can explicitly
+request `--model gpt-6.1-terra --effort medium`. Empty effort leaves the native
+default intact. A served model requires evidence from a model turn.
 
 ## CLI currency checks
 
