@@ -110,11 +110,12 @@ func (a *app) resume(ctx context.Context, args []string) error {
 			a.errf("could not follow %s after the resume: %v", s.Name, waitErr)
 			return nil
 		}
-		if final.Reaping && final.CodexStopWaiting() {
+		operation, waiting := final.CodexStop()
+		if final.Reaping && (waiting || operation != "") {
 			a.outf("  %s\n", startLine(final, wait))
 			return nil
 		}
-		if final.CodexStopWaiting() {
+		if waiting {
 			if !s.CodexStopWaiting() || final.Pending != s.Pending {
 				a.outf("  %s\n", final.Pending)
 			}

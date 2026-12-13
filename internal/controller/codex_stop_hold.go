@@ -23,7 +23,7 @@ const (
 	codexStopHoldImageRepair  = "CodexStopRecoveryHoldImageRepair"
 	codexStopHoldPullWait     = "Recovery is waiting: its saved recovery image cannot be downloaded."
 	codexStopHoldProbeWait    = "Recovery is waiting for the hold pod's protected capability and saved image digest."
-	codexStopHoldRepairWait   = "The recovery hold reported a different image from the saved digest. Recovery is waiting for image repair. HOME is retained."
+	codexStopHoldRepairWait   = "Resume is waiting for image repair. The recovery computer reported a different image than the one saved for this stop. Your saved files and history are kept."
 )
 
 var codexStopHoldCommand = []string{codexStopTini, "--", codexStopAgentd}

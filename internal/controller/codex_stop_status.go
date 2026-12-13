@@ -8,7 +8,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 )
 
-const codexStopRecoveryMessage = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. Tom must arrange confirmation that its processes are gone and its work is saved before a new computer starts."
+const codexStopRecoveryMessage = "Resume needs recovery. We cannot confirm the old computer stopped. Your saved files and history are kept. This build cannot accept that confirmation yet."
 
 func isCodexStopBlock(reason string) bool {
 	switch reason {
@@ -27,14 +27,19 @@ func codexStopStatus(s *v1alpha1.AgentSession, st *v1alpha1.AgentSessionStatus) 
 		phase = v1alpha1.PhaseSuspended
 	}
 	reason, plain := codexStopPendingReason, codexStopPendingMessage
-	switch s.Status.CodexRemoteStop.Phase {
+	op := s.Status.CodexRemoteStop
+	switch op.Phase {
 	case v1alpha1.CodexRemoteStopRecoveryRequired, v1alpha1.CodexRemoteStopComplete:
 		reason = codexStopRecoveryRequired
-		if !codexStopSourceExitRecorded(s.Status.CodexRemoteStop) {
+		if !codexStopSourceExitRecorded(op) ||
+			(op.RecoveryHoldUID != "" && !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op)) {
 			plain = codexStopRecoveryMessage
 		}
 	case v1alpha1.CodexRemoteStopRecoveryHold:
 		reason = codexStopRecoveryHolding
+		if op.RecoveryHoldRemovalPending {
+			reason, plain = codexStopHoldImageRepair, codexStopHoldRepairWait
+		}
 	}
 	block := metav1.Condition{Type: ConditionRemovalBlocked, Status: metav1.ConditionTrue,
 		Reason: reason, Message: plain, ObservedGeneration: s.Generation}
@@ -44,7 +49,7 @@ func codexStopStatus(s *v1alpha1.AgentSession, st *v1alpha1.AgentSessionStatus) 
 		if previous.Reason == codexStopExitUnverified || previous.Reason == codexStopAckRefused {
 			plain = codexStopRecoveryMessage
 		}
-		if previous.Message != "" && previous.Message != codexStopPendingMessage && previous.Message != codexStopRecoveryMessage {
+		if previous.Message != "" && previous.Message != plain && previous.Message != codexStopPendingMessage && previous.Message != codexStopRecoveryMessage {
 			plain = truncate(plain + " " + previous.Message)
 		}
 	}
