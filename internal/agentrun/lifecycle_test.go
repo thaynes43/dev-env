@@ -124,7 +124,7 @@ func TestCodexStopShowJSONWithoutRecordsKeepsMainKeys(t *testing.T) {
 }
 
 func TestCodexStopResumeIgnoresCacheBeforeOperation(t *testing.T) {
-	for _, state := range []string{"stale", "replacement ready", "replacement blocked"} {
+	for _, state := range []string{"stale", "replacement ready", "replacement blocked", "completed before post"} {
 		h := newHarness(t)
 		const operation = "operation-under-recovery"
 		stale := runningOn(testSession(name, ""), "original-node")
@@ -144,6 +144,10 @@ func TestCodexStopResumeIgnoresCacheBeforeOperation(t *testing.T) {
 			fresh.Conditions[0].Status = "False"
 			fresh.Conditions[0].Message = "The replacement computer is waiting for admission."
 		}
+		if state == "completed before post" {
+			waiting = fresh
+			waiting.Phase, waiting.Pending = "Pending", "The replacement computer is starting."
+		}
 		var gets atomic.Int32
 		h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
 			if r.Method == http.MethodPost {
@@ -158,7 +162,7 @@ func TestCodexStopResumeIgnoresCacheBeforeOperation(t *testing.T) {
 		}
 		h.mustRun(ExitOK, "resume", name, "--wait", "3s")
 		out := h.stdout.String()
-		if strings.Contains(out, "original-node") || strings.Contains(out, "Attach to it") != (state == "replacement ready") {
+		if strings.Contains(out, "original-node") || strings.Contains(out, "Attach to it") != (state == "replacement ready" || state == "completed before post") {
 			t.Fatalf("stale observation ended resume wait: %s", out)
 		}
 	}

@@ -505,10 +505,7 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 	// The deadline is on env's clock, so tests can run it on a fake one.
 	deadline := a.env.Now().Add(wait)
 	seenUnschedulable := false
-	stopOperation, waiting := sess.CodexStop()
-	if !waiting {
-		stopOperation = ""
-	}
+	stopOperation, _ := sess.CodexStop()
 	for {
 		if err := a.env.Sleep(ctx, pollInterval); err != nil {
 			return sess, nil
@@ -520,7 +517,7 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 			}
 			return sess, err
 		}
-		operation, active := cur.CodexStop()
+		operation, _ := cur.CodexStop()
 		if stopOperation != "" && (cur.UID != sess.UID || operation != stopOperation) {
 			// A cached GET can predate the operation in the resume response.
 			// Only an observation of that operation can finish this wait.
@@ -529,7 +526,7 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 			}
 			continue
 		}
-		if active {
+		if operation != "" {
 			stopOperation = operation
 		}
 		sess = cur
