@@ -157,7 +157,7 @@ func (v *codexStopView) removalProved() bool {
 		return v.ended != nil && codexStopHoldTerminationMatches(op) && v.matchesRecoveryHold() &&
 			v.ended.PodUID == op.RecoveryHoldUID && v.ended.NodeUID == op.RecoveryHoldNodeUID && v.ended.PodResourceVersion == v.pod.ResourceVersion
 	case v1alpha1.CodexRemoteStopRecoveryRequired:
-		return v.ended != nil && op.RecoveryAck == nil && op.RecoveryHoldUID == "" &&
+		return v.ended != nil && op.RecoveryHoldUID == "" &&
 			codexStopTerminationMatches(op) && v.matchesSourcePod() &&
 			v.ended.PodUID == op.PodUID && v.ended.NodeUID == op.NodeUID && v.ended.PodResourceVersion == v.pod.ResourceVersion
 	default:
@@ -304,9 +304,12 @@ func (r *Reconciler) finishCodexStopRemoval(ctx context.Context, v *codexStopVie
 	if !codexStopDecisionRecorded(s) || !capabilityMatches {
 		return r.reportCodexStopCondition(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 	}
-	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) ||
-		pod != nil && string(pod.UID) != op.Receipt.PodUID {
+	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
+	}
+	if pod != nil && string(pod.UID) != op.Receipt.PodUID {
+		return r.blockCodexStop(ctx, s, codexStopConflictReason,
+			"A different pod holds the name of the recorded pod. HOME is retained while recovery waits.", codexStopRetry)
 	}
 	if !codexStopCompletedRescue(s) {
 		return r.requireCodexStopRecovery(ctx, v)

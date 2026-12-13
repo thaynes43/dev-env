@@ -135,6 +135,10 @@ func (r *Reconciler) waitForCodexStopExit(ctx context.Context, v *codexStopView,
 	// The details come from the bound kubelet evidence verifier. The status
 	// stays bounded when the read itself returns an API error.
 	msg := truncate(fmt.Sprintf("Waiting to verify that every original container stopped. HOME is retained. %v", err))
+	if op := v.s.Status.CodexRemoteStop; op != nil && codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt) {
+		return r.blockCodexStop(ctx, v.s, codexStopAckRefused,
+			truncate(r.codexStopAckRefusal(v, op.RecoveryAck)+" "+msg), codexStopRetry, v.pod)
+	}
 	return r.blockCodexStop(ctx, v.s, codexStopExitUnverified, msg, codexStopRetry, v.pod)
 }
 
@@ -143,27 +147,32 @@ func (r *Reconciler) reconcileCodexStopRecoveryRequired(ctx context.Context, v *
 	if !codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
+	sourceAckBound := codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt)
+	holdAckBound := codexStopAckBound(op, op.RecoveryHoldAck, op.RecoveryHoldUID, op.RecoveryHoldNodeUID, op.LastAttemptAt)
 	if op.RecoveryHoldUID == "" && op.RecoveryHoldRescueAttempted == nil && codexStopSourceCapabilityMatches(s) {
 		switch {
-		case v.pod != nil && op.RecoveryAck == nil && string(v.pod.UID) == op.PodUID && podEnded(v.pod):
+		case v.pod != nil && string(v.pod.UID) == op.PodUID && podEnded(v.pod):
 			return r.reconcileCodexStopEndedSource(ctx, v)
 		case v.pod == nil && codexStopTerminationMatches(op):
 			return r.enterCodexStopRecoveryHold(ctx, v, nil)
-		case v.pod == nil && codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt) &&
-			r.codexStopAckAuthorized(op.RecoveryAck, r.clock()):
+		case v.pod == nil && sourceAckBound && r.codexStopAckAuthorized(op.RecoveryAck):
 			return r.enterCodexStopRecoveryHold(ctx, v, op.RecoveryAck)
 		}
 	}
 	if v.pod == nil && op.RecoveryHoldUID != "" && op.RecoveryHoldNodeName != "" && codexStopSourceExitRecorded(op) &&
-		(codexStopTerminationMatches(op) || r.codexStopAckAuthorized(op.RecoveryAck, r.clock())) {
+		(codexStopTerminationMatches(op) || r.codexStopAckAuthorized(op.RecoveryAck)) {
 		switch {
 		case codexStopHoldTerminationMatches(op):
 			return r.enterCodexStopRecoveryHold(ctx, v, nil)
-		case !codexStopHoldUnadmitted(op) &&
-			codexStopAckBound(op, op.RecoveryHoldAck, op.RecoveryHoldUID, op.RecoveryHoldNodeUID, op.LastAttemptAt) &&
-			r.codexStopAckAuthorized(op.RecoveryHoldAck, r.clock()):
+		case !codexStopHoldUnadmitted(op) && holdAckBound && r.codexStopAckAuthorized(op.RecoveryHoldAck):
 			return r.enterCodexStopRecoveryHold(ctx, v, op.RecoveryHoldAck)
 		}
+	}
+	switch {
+	case holdAckBound:
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, r.codexStopAckRefusal(v, op.RecoveryHoldAck), codexStopRetry, v.pod)
+	case sourceAckBound && (op.RecoveryHoldRescueAttempted == nil || !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck)):
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, r.codexStopAckRefusal(v, op.RecoveryAck), codexStopRetry, v.pod)
 	}
 	if op.RecoveryAck != nil || op.RecoveryHoldAck != nil {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopAckWait, codexStopRetry, v.pod)
@@ -217,7 +226,7 @@ func clearCodexStopBlock(s *v1alpha1.AgentSession) {
 	case codexStopPendingReason, codexStopConflictReason, codexStopRecordUnpersisted, codexStopReadUnavailable,
 		codexStopRecoveryRequired, codexStopExitUnverified, codexStopRecoveryHolding,
 		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded,
-		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair:
+		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair, codexStopAckRefused:
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionRemovalBlocked)
 	}
 }

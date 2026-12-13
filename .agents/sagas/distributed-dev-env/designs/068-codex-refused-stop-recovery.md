@@ -697,7 +697,11 @@ Wait for uncached disappearance, not deletionTimestamp. Require the committed
 receipt/rescue, original Session, original HOME still present and no unexpected
 same-name pod. A foreign pod at that name blocks with
 `CodexStopBindingConflict`. Preserve a consistent committed removal and finish
-it if the name clears. Then confirm Complete by an optimistic write and uncached reread.
+it if the name clears. A committed record whose decision cannot be validated
+blocks with `CodexStopBindingConflict` and has no automatic exit. If the
+decision is valid but its matching rescue status is missing or inconsistent,
+recovery is required after the name guard passes. Then confirm Complete by an
+optimistic write and uncached reread when the committed rescue still matches.
 Only a later reconcile may ensure service if desired mode is still Running,
 with the retained HOME UID checked at construction. No second pod, no new claim,
 no thaw, fence deletion, force delete or shortened grace. The last completed
@@ -778,6 +782,8 @@ A changed/unreadable status or failed node liveness before delete keeps it
 present and explains the missing evidence. Persisted exit
 evidence survives a lost Delete reply or later disappearance. After uncached
 absence, enter RecoveryHold from that evidence without a human acknowledgement.
+An unconsumed source acknowledgement leaves this strict evidence route
+available and stays in the operation.
 A successful rescue in a capable hold on the original HOME and its normal
 removal are required before Complete. Thus the ended object can leave, but its
 unrescued HOME cannot. This is the narrow ended-pod exception to the ordinary
@@ -887,9 +893,11 @@ permanent loss; never spin or swap to the current template. Image restoration is
 ([guard.go:154–170][never-started])
 
 A hold that starts must pass its own absolute-path JSON version probe before
-the admission bit becomes true (J36). A transient exec/parse failure keeps
-admission false and retries that hold. A persistent capability/digest conflict
-is an incident, never legacy fallback. A present hold with the bit **explicitly
+the admission bit becomes true (J36). Exec/parse failure, an unmappable image ID
+or unavailable node evidence keeps admission false. The controller retries the
+same hold with section 4's five-second to five-minute backoff. Only a different
+valid pullable digest triggers automatic ordinary removal for an image conflict.
+A present hold with the bit **explicitly
 false** may also be removed by the ordinary path even while running: only the
 no-write hold entrypoint and read-only version probe were admitted, never rescue.
 Confirm the false bit, exact operation/hold UID, HOME and unchanged admission
@@ -897,7 +905,8 @@ uncached at deletion; use UID/resourceVersion preconditions and normal grace.
 Before Delete, persist `recoveryHoldRemovalPending` in the same protected
 operation as the false bit. The Session resourceVersion orders this write and
 the false-to-true dispatch decision, and the schema prevents clearing it or
-admitting rescue for the same hold. Ordinary conditions display the reason.
+admitting rescue for the same hold or carrying the decision to a new hold UID.
+Ordinary conditions display the reason.
 The operator retains a removed, image-conflicting hold's binding and decision
 pending reviewed repair under Q-068-03. No automatic retry starts a replacement
 for that recorded conflict. Removal completes
@@ -906,6 +915,12 @@ use successful rescue, positive termination (J31), or lost-writer evidence (J18)
 The existing hold entrypoint starts and writes nothing
 ([cmd/agentd/main.go:331–347][hold-command]); this is the same supported-command
 reasoning as the missing-hold pre-dispatch case below, not a new phase shortcut.
+
+If the node or protected probe remains unavailable, an authorized incident
+responder may arrange ordinary removal using the same exact binding and
+explicit non-admission proof above. After uncached absence the controller may
+retry on a replacement hold using the same digest and HOME. This exit grants
+no new permission and leaves rescue pending.
 
 If the digest is permanently unavailable or its binary can never pass the
 probe, retrying it is not an exit. **Q-068-03 leaves an incident-specific
@@ -1077,6 +1092,9 @@ reports a saved image the kubelet cannot pull. `CodexStopRecoveryHoldProbeFailed
 reports a failed hold capability probe. `CodexStopRecoveryHoldImageRepair`
 reports an image conflict that needs repair. `CodexStopRecoveryAcknowledged`
 records the most recent human acknowledgement consumed by the operation.
+`CodexStopAcknowledgementRefused` reports a bound acknowledgement that
+recovery could not use, with a bounded explanation such as an actor mismatch
+or a source pod still present.
 RemovalBlocked=True explains the step and last refusal.
 `status.pending` repeats the plain message. Suspended desired mode and deletion
 still display their requested intent alongside this pending work. Complete
@@ -1168,6 +1186,14 @@ preserves the original-HOME and deletion guards. If no such revision is
 available, keep the compatible operator and repair forward. Retiring completed
 records before a pre-recovery downgrade follows the separately authorized
 migration above.
+
+For slices E and F, plan the slice C CRD copy and operator pin as one
+coordinated rollout, with the CRD first. If B2 reconciles against this CRD
+while a foreign pod holds the name of a committed removal target, B2 attempts
+the transition to RecoveryRequired. The new retention rule rejects it with
+Invalid on every retry, visible only in the operator log. Keep the affected
+lifecycle path idle during the cutover and verify that no B2 operator remains
+running before resuming it.
 
 ### 7.1 Live RBAC observation — 2026-11-18
 
@@ -1320,6 +1346,25 @@ Do not borrow an infrastructure account, credential or route. The later proof
 also needs its own authorized exec and status-write rights; ordinary worker
 rights are not assumed sufficient.
 
+The policy's resourceVersion comparison and spec equality are no-ops for
+`/status` updates. Admission validation sees the live old object and the
+status strategy's preserved spec and metadata. This is harmless, but the policy
+does not enforce section 5.2's caller-supplied resourceVersion precondition.
+The incident writer still supplies the explicit JSON Patch test.
+
+The operator identity can write `terminated` or `recoveryHoldTerminated`.
+The policy trusts these controller records, so that identity can open the
+recovery-hold route without a human acknowledgement. This is a residual
+operator-writer risk for Q-068-01.
+
+An admitted ACK that the controller cannot use cannot be replaced in its
+bound slot. Derive the policy's ACK_ACTOR and the controller's actor setting
+from one reviewed source. Write the ACK only after the source pod is gone
+(or the bound hold is gone for a lost-hold ACK). Its `at` is an unauthenticated
+claim with a lower bound at the recorded operation start or hold attempt.
+There is no future-time cutoff. The operation, Session, HOME, pod and node
+bindings prevent replay across those identities.
+
 ### 7.2 Installer gate for every naming or template change
 
 The later installer implements a preflight in the dev-env release qualification
@@ -1382,7 +1427,7 @@ may be created. No table entry authorizes force removal or volume deletion.
 | J8 Operator restart after Complete | Complete, retained original HOME binding | If Running, ensure only that HOME; if Suspended, keep normal retention rules. Same-name replacement/missing PVC refuses creation. | `TestCodexStopRestartAfterCompleteUsesOriginalHomeOnly` |
 | J9 Agentd restart in the same pod | StopPending or RemovalCommitted plus HOME fence | Do not infer service from heartbeat or restart count. Fence rejects supported launch; retry/finish same target. Envtest proves controller behavior, agent tests prove fence refusal. | `TestCodexStopAgentdRestartDoesNotRestoreReadiness` |
 | J10 Pod gone after authorized removal | RemovalCommitted, matching completed stop/rescue | Absence completes the operation; exactly one fresh pod may follow on original HOME. | `TestCodexStopPodGoneWithCompletedRescueCompletes` |
-| J11 Pod gone unexpectedly, or same name/different UID | StopPending or inconsistent RemovalCommitted | RecoveryRequired. No hold/executor, no adopting the different UID, no clear from NotFound. | `TestCodexStopPodGoneWithoutProofRequiresRecovery` |
+| J11 Pod gone unexpectedly, or same name/different UID | StopPending or RemovalCommitted | StopPending with a lost target enters RecoveryRequired. A foreign pod blocks committed removal with CodexStopBindingConflict and preserves the decision. An invalid recorded decision also blocks with that reason and has no automatic exit. With a valid decision and absent target, mismatching rescue requires recovery. No adoption of a different UID or clearance from absence alone. | `TestCodexStopPodGoneWithoutProofRequiresRecovery`, `TestCodexStopCommittedRemovalWaitsForForeignSameNamePod`, `TestCodexStopInvalidRemovalDecisionStaysBlocked` |
 | J12 Node gone or fails executorNodeLive; pod still present | Any active state, no confirmed writer-exit evidence | Retain pod/HOME with reason; terminal phase alone cannot permit delete. If node returns Ready, test J23. If a separate incident removes the object, test J13; no forceful-removal action is authorized here. | `TestCodexStopNodeGoneNeverBecomesExitProof` |
 | J13 Node gone and pod gone | Active record without completed removal | RecoveryRequired; only the correctly bound ACK from Q-068-01's chosen identity permits same-HOME recovery hold. | `TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement` |
 | J14 Second suspend of the same target | StopPending or RemovalCommitted | Same operationID, no second record. Before commit generation change discards stale report; after commit finish the decision. | `TestCodexStopSecondSuspendKeepsOperationAndChecksGeneration` |
@@ -1754,8 +1799,9 @@ exception still require the later retention visibility delivery.
 
 - J11 preserves a consistent removal decision when another pod occupies its
   name. The CRD also prevents discarding a committed decision while its
-  completed rescue reference still matches. A missing or inconsistent rescue
-  may still require recovery.
+  completed rescue reference still matches. A valid decision with missing or
+  inconsistent rescue can still require recovery. An invalid decision reports
+  CodexStopBindingConflict and has no automatic exit.
 - The source ACK enters RecoveryHold only after the controller confirms the
   original HOME and pod-name absence. The source ACK stays in the operation
   through Complete. A lost hold needs its own bound ACK or recorded termination
@@ -1763,8 +1809,8 @@ exception still require the later retention visibility delivery.
   target. The incident reference stays in protected status until the slot is
   consumed or replaced.
 - An unpullable image stays with the bound, unadmitted hold so kubelet can
-  retry the saved digest in place. A transient probe failure also keeps the
-  hold for retry. An observed image conflict records an ordinary removal
+  retry the saved digest in place. A failed probe or unmappable image ID keeps
+  the hold for retry with backoff. A different valid pullable digest records an ordinary removal
   decision for that exact unadmitted hold in Session status. The status
   resourceVersion orders that decision and writer admission. After ordinary
   removal, recovery waits on image repair with the original evidence and saved
@@ -1813,6 +1859,12 @@ No answer is assumed, and no pending question authorizes an installation.
   A faulty matching expression can stop all session updates in the namespace,
   including heartbeats and the operator's recovery writes; policy repair would
   be needed before work can continue (section 7.1).
+  An admitted but unusable ACK cannot be replaced in its bound slot. Set both
+  actor values from one reviewed source and record the ACK only after the source
+  pod is gone. The resourceVersion and spec checks are no-ops on `/status` and
+  do not enforce section 5.2's caller precondition. The operator identity can
+  still write `terminated` or `recoveryHoldTerminated` and open the hold route
+  without a human ACK.
 - **Q-068-02 — Which disposable host and disruption may prove this?**
   Recommendation: a newly authorized ordinary host with no real work, qualified
   agent image, bounded sleeping writer and one interrupted ctl stop. Approve the

@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -14,8 +13,13 @@ import (
 )
 
 const (
-	codexStopAckCondition = "CodexStopRecoveryAcknowledged"
-	codexStopAckWait      = "Recovery is waiting for verified writer exit. HOME is retained. A human acknowledgement requires the approved incident identity and admission policy."
+	codexStopAckCondition     = "CodexStopRecoveryAcknowledged"
+	codexStopAckRefused       = "CodexStopAcknowledgementRefused"
+	codexStopAckActorMismatch = "The recovery acknowledgement actor does not match the configured incident identity. HOME is retained."
+	codexStopAckPodPresent    = "The acknowledged source pod is still present. HOME is retained."
+	codexStopAckNameOccupied  = "The recovery acknowledgement is waiting because the pod name is still occupied. HOME is retained."
+	codexStopAckBindingWait   = "The current recovery binding does not permit use of the acknowledgement. HOME is retained."
+	codexStopAckWait          = "Recovery is waiting for verified writer exit. HOME is retained. A human acknowledgement requires the approved incident identity and admission policy."
 )
 
 func codexStopAckBound(op *v1alpha1.CodexRemoteStopStatus, ack *v1alpha1.CodexRemoteStopAck, podUID, nodeUID string, since metav1.Time) bool {
@@ -30,8 +34,21 @@ func codexStopSourceExitRecorded(op *v1alpha1.CodexRemoteStopStatus) bool {
 	return codexStopTerminationMatches(op) || codexStopAckBound(op, op.RecoveryAck, op.PodUID, op.NodeUID, op.StartedAt)
 }
 
-func (r *Reconciler) codexStopAckAuthorized(ack *v1alpha1.CodexRemoteStopAck, now time.Time) bool {
-	return r.codexStopAckActor != "" && ack != nil && ack.Actor == r.codexStopAckActor && !ack.At.After(now)
+func (r *Reconciler) codexStopAckAuthorized(ack *v1alpha1.CodexRemoteStopAck) bool {
+	return r.codexStopAckActor != "" && ack != nil && ack.Actor == r.codexStopAckActor
+}
+
+func (r *Reconciler) codexStopAckRefusal(v *codexStopView, ack *v1alpha1.CodexRemoteStopAck) string {
+	switch {
+	case !r.codexStopAckAuthorized(ack):
+		return codexStopAckActorMismatch
+	case v.pod == nil:
+		return codexStopAckBindingWait
+	case ack.PodUID == v.s.Status.CodexRemoteStop.PodUID && ack.PodUID == string(v.pod.UID):
+		return codexStopAckPodPresent
+	default:
+		return codexStopAckNameOccupied
+	}
 }
 
 // Source evidence remains in the operation. The durable transition consumes

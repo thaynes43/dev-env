@@ -160,7 +160,7 @@ func TestCodexStopPodDeleteFailuresStayBlocked(t *testing.T) {
 func TestCodexStopCompleteClearsRecoveryDiagnostics(t *testing.T) {
 	for _, reason := range []string{
 		codexStopHoldCreateFailed, codexStopDeleteFailed, codexStopHoldEnded,
-		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair,
+		codexStopHoldProbeFailed, codexStopHoldImagePull, codexStopHoldImageRepair, codexStopAckRefused,
 	} {
 		t.Run(reason, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
@@ -452,7 +452,8 @@ func TestCodexStopCommittedRemovalWaitsForForeignSameNamePod(t *testing.T) {
 	writes := f.writer.writesTo()
 	f.reconcile()
 	s := session(t, f.s.Name)
-	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason, codexStopConflictMessage)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason,
+		"A different pod holds the name of the recorded pod. HOME is retained while recovery waits.")
 	if !apiequality.Semantic.DeepEqual(op, s.Status.CodexRemoteStop) || !slices.Equal(writes, f.writer.writesTo()) || len(f.bound) != 1 {
 		t.Fatalf("foreign pod changed the committed decision: %+v", s.Status)
 	}

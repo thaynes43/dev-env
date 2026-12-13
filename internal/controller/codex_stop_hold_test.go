@@ -251,6 +251,68 @@ func TestCodexStopRecoveryHoldAdmissionRequiresFreshIdentities(t *testing.T) {
 	}
 }
 
+func TestCodexStopAdmittedRecoveryHoldRequiresReadableNode(t *testing.T) {
+	for _, stage := range []string{"after attempt write", "after rescue exec"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			f.bindUnadmittedRecoveryHold()
+			f.reconcile() // Admit rescue and keep the hold after a failed exec.
+			before := session(t, f.s.Name).Status.CodexRemoteStop
+			if !codexStopHoldAdmitted(before) || len(f.bound) != 2 {
+				t.Fatalf("test did not start with an admitted hold: %+v", before)
+			}
+			f.now = f.now.Add(rescueRetry)
+			nodeUnavailable := false
+			f.reader = codexStopTestReader{Reader: k8s, fail: func(obj client.Object) error {
+				if _, isNode := obj.(*corev1.Node); isNode && nodeUnavailable {
+					return errors.New("node read unavailable")
+				}
+				return nil
+			}}
+			f.writer.updateStatus = func(next *v1alpha1.AgentSession, write func() error) error {
+				err := write()
+				if err == nil && stage == "after attempt write" &&
+					next.Status.CodexRemoteStop.LastAttemptAt.After(before.LastAttemptAt.Time) {
+					nodeUnavailable = true
+				}
+				return err
+			}
+			f.reply = func(request *protocol.CodexStopBinding) (protocol.RescueReport, error) {
+				if stage == "after rescue exec" {
+					nodeUnavailable = true
+				}
+				return f.goodReport(request), nil
+			}
+			f.reconcile()
+			s := session(t, f.s.Name)
+			wantExecs := 2
+			if stage == "after rescue exec" {
+				wantExecs = 3
+			}
+			if op := s.Status.CodexRemoteStop; !nodeUnavailable || len(f.bound) != wantExecs ||
+				op.Phase != v1alpha1.CodexRemoteStopRecoveryHold || op.Receipt != nil ||
+				s.Status.Rescue != nil || f.writes("delete *v1.Pod ") != 1 {
+				t.Fatalf("unreadable node at %s let rescue advance: %+v, execs=%d", stage, s.Status, len(f.bound))
+			}
+		})
+	}
+}
+
+func TestCodexStopRecoveryHoldRefusesUnexpectedHoldAck(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.ackActor = codexStopTestActor
+	f.bindUnadmittedRecoveryHold()
+	// The CRD can store this shape independently of the proposed policy.
+	ack := f.storeAck(true, nil)
+	f.reconcile()
+	s := session(t, f.s.Name)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopConflictReason, codexStopConflictMessage)
+	if op := s.Status.CodexRemoteStop; !apiequality.Semantic.DeepEqual(op.RecoveryHoldAck, ack) ||
+		!codexStopHoldUnadmitted(op) || len(f.commands) != 2 || f.writes("delete *v1.Pod ") != 1 {
+		t.Fatalf("unexpected hold ACK changed the hold decision or allowed exec: %+v, %v", s.Status, f.commands)
+	}
+}
+
 func TestCodexStopRecoveryHoldCreateRechecksHome(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.enterRecoveryHold()
@@ -338,20 +400,24 @@ func TestCodexStopRecoveryHoldProbeFailureNeverAdmitsRescue(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	before := f.bindUnadmittedRecoveryHold()
 	f.qualified = "old, unsupported version output"
-	f.reconcile()
+	run := f.runWith(f.reconciler())
+	if result := run(); result.RequeueAfter != codexStopBackoffInitial {
+		t.Fatalf("first probe failure requeued after %s", result.RequeueAfter)
+	}
 	s := session(t, f.s.Name)
 	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopHoldProbeFailed, codexStopHoldProbeWait)
 	if !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, before) || len(f.bound) != 1 || len(f.commands) != 3 {
 		t.Fatalf("failed capability probe advanced recovery or fell back: %+v, %v", s.Status, f.commands)
 	}
 	f.qualified = codexStopCapableAnswer
+	f.now = f.now.Add(codexStopBackoffInitial)
 	prefix, digest, _ := strings.Cut(before.RecoveryImageDigest, "@sha256:")
 	other := strings.Repeat("b", 64)
 	if digest == other {
 		other = strings.Repeat("c", 64)
 	}
 	f.setImageID(prefix + "@sha256:" + other)
-	f.reconcile()
+	run()
 	s = session(t, f.s.Name)
 	if !s.Status.CodexRemoteStop.RecoveryHoldRemovalPending || !codexStopHoldUnadmitted(s.Status.CodexRemoteStop) ||
 		f.writes("delete *v1.Pod ") != 1 || len(f.bound) != 1 {
@@ -397,6 +463,86 @@ func TestCodexStopRecoveryHoldProbeFailureNeverAdmitsRescue(t *testing.T) {
 	if op := s.Status.CodexRemoteStop; !apiequality.Semantic.DeepEqual(op, before) || len(f.bound) != 1 ||
 		f.writes("create *v1.Pod ") != 2 || waitClaim(t, f.s.Name).UID != f.home.UID {
 		t.Fatalf("ordinary disposal completed or substituted the stopped HOME or image: %+v", s.Status)
+	}
+}
+
+func TestCodexStopUnmappableRecoveryHoldImageBacksOff(t *testing.T) {
+	for _, kind := range []string{"bare config hash", "different repository"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			before := f.bindUnadmittedRecoveryHold()
+			_, digest, _ := strings.Cut(before.RecoveryImageDigest, "@")
+			imageID := "sha256:" + strings.Repeat("b", 64)
+			if kind == "different repository" {
+				imageID = "registry.example/other/agent@" + digest
+			}
+			f.setImageID(imageID)
+			run := f.runWith(f.reconciler())
+			for i, delay := range []time.Duration{5, 10, 20, 40, 80, 160, 300, 300} {
+				want := delay * time.Second
+				if got := run().RequeueAfter; got != want {
+					t.Fatalf("attempt %d requeued after %s, want %s", i, got, want)
+				}
+				if got := run().RequeueAfter; got != want || len(f.commands) != 3+i {
+					t.Fatalf("watch event retried qualification before deadline: wait=%s commands=%v", got, f.commands)
+				}
+				f.now = f.now.Add(want)
+			}
+			s := session(t, f.s.Name)
+			expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopHoldProbeFailed, codexStopHoldProbeWait)
+			if !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, before) || len(f.bound) != 1 ||
+				f.writes("delete *v1.Pod ") != 1 || waitPod(t, f.s.Name).UID != f.pod.UID {
+				t.Fatalf("unmappable image admitted rescue or removed hold: %+v", s.Status)
+			}
+			f.setImageID(before.RecoveryImageDigest)
+			run()
+			if got := session(t, f.s.Name).Status.CodexRemoteStop; !codexStopHoldAdmitted(got) || len(f.bound) != 2 {
+				t.Fatalf("valid digest after backoff did not admit the same hold: %+v", got)
+			}
+		})
+	}
+}
+
+func TestCodexStopUnadmittedRecoveryHoldBacksOffOnNodeLoss(t *testing.T) {
+	for _, state := range []string{"before node binding", "bound", "ended"} {
+		t.Run(state, func(t *testing.T) {
+			f := newCodexStopFixture(t, true, nil)
+			if state == "before node binding" {
+				f.enterRecoveryHold()
+				f.reconcile()
+				hold := waitPod(t, f.s.Name)
+				f.reconcile() // Bind the unscheduled pod UID.
+				f.markStopPodRunning(hold)
+			} else {
+				f.bindUnadmittedRecoveryHold()
+			}
+			if state == "ended" {
+				f.endStopPod()
+			}
+			before := session(t, f.s.Name).Status.CodexRemoteStop
+			nodeReads := 0
+			f.reader = codexStopTestReader{Reader: k8s, fail: func(obj client.Object) error {
+				if _, isNode := obj.(*corev1.Node); isNode {
+					nodeReads++
+					return apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, f.node.Name)
+				}
+				return nil
+			}}
+			run := f.runWith(f.reconciler())
+			for i, want := range []time.Duration{5 * time.Second, 10 * time.Second} {
+				if got := run().RequeueAfter; got != want {
+					t.Fatalf("unavailable node requeued after %s, want %s", got, want)
+				}
+				if got := run().RequeueAfter; got != want || nodeReads != i+1 {
+					t.Fatalf("node was read before the deadline: wait=%s reads=%d", got, nodeReads)
+				}
+				f.now = f.now.Add(want)
+			}
+			if s := session(t, f.s.Name); !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop, before) ||
+				len(f.commands) != 2 || f.writes("delete *v1.Pod ") != 1 {
+				t.Fatalf("node loss changed the hold decision: %+v, commands=%v", s.Status, f.commands)
+			}
+		})
 	}
 }
 

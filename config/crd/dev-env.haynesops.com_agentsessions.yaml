@@ -2627,6 +2627,10 @@ spec:
                   rule: '!has(oldSelf.recoveryHoldRemovalPending) || self.operationID
                     != oldSelf.operationID || !has(self.recoveryHoldUID) || self.recoveryHoldUID
                     != oldSelf.recoveryHoldUID || has(self.recoveryHoldRemovalPending)'
+                - message: Codex recovery hold removal requires a previously bound
+                    pod
+                  rule: '!has(self.recoveryHoldRemovalPending) || (has(oldSelf.recoveryHoldUID)
+                    && self.recoveryHoldUID == oldSelf.recoveryHoldUID)'
                 - message: Codex stop termination evidence must match the original
                     pod and node
                   rule: '!has(self.terminated) || (self.terminated.podUID == self.podUID
@@ -4183,6 +4187,7 @@ spec:
                     description: |-
                       PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
                       other, on this record.
+                    maxLength: 128
                     type: string
                   preservationKind:
                     description: PreservationKind records the distinct shared preparation
@@ -4265,6 +4270,7 @@ spec:
                     description: |-
                       Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
                       recorded it.
+                    maxLength: 128
                     type: string
                   superseded:
                     description: |-

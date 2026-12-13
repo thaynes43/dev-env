@@ -8,6 +8,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -182,9 +183,27 @@ func TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement(t *testing.T) {
 }
 
 func TestCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T) {
+	t.Run("no acknowledgement", func(t *testing.T) { testCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t, false) })
+	t.Run("unconsumed acknowledgement", func(t *testing.T) { testCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t, true) })
+}
+
+func testCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T, withAck bool) {
 	f := newCodexStopFixture(t, true, nil)
 	original := f.refuseStop()
 	f.endStopPod()
+	var ack *v1alpha1.CodexRemoteStopAck
+	if withAck {
+		f.ackActor = codexStopTestActor
+		f.requireRecoveryWithSourcePresent()
+		ack = f.storeAck(false, nil)
+		f.reconcile()
+		s := f.retained()
+		block := condition(&s.Status, ConditionRemovalBlocked)
+		if s.Status.CodexRemoteStop.Terminated != nil || block == nil || block.Reason != codexStopAckRefused ||
+			!strings.Contains(block.Message, codexStopAckPodPresent) || !strings.Contains(block.Message, "unready") {
+			t.Fatalf("early acknowledgement bypassed strict evidence or hid the refusal: %+v", s.Status)
+		}
+	}
 	f.readyNode()
 	f.stopNodeLease(nil)
 	f.reconcile()
@@ -260,6 +279,9 @@ func TestCodexStopEndedOriginalUsesVerifiedTerminationThenHold(t *testing.T) {
 	s = session(t, f.s.Name)
 	if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopComplete || s.Status.CodexRemoteStop.HomeClaimUID != string(f.home.UID) {
 		t.Fatalf("successful hold rescue and removal did not complete: %+v", s.Status)
+	}
+	if !apiequality.Semantic.DeepEqual(s.Status.CodexRemoteStop.RecoveryAck, ack) || condition(&s.Status, codexStopAckCondition) != nil {
+		t.Fatalf("strict evidence path consumed or discarded the acknowledgement: %+v", s.Status)
 	}
 	f.reconcile()
 	f.reconcile()

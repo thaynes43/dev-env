@@ -2127,12 +2127,14 @@ type RescueStatus struct {
 	// Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
 	// recorded it.
 	// +optional
+	// +kubebuilder:validation:MaxLength=128
 	Stamp string `json:"stamp,omitempty"`
 	// +optional
 	At *metav1.Time `json:"at,omitempty"`
 
 	// PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
 	// other, on this record.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	PodUID string `json:"podUID,omitempty"`
 

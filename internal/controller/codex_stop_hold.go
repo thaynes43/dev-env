@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -84,8 +85,8 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 		!codexStopHomeMatches(s, v.home, op.HomeClaimName, op.HomeClaimUID) {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, v.pod)
 	}
-	if !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck, r.clock()) {
-		return r.blockCodexStop(ctx, s, codexStopRecoveryRequired, codexStopAckWait, codexStopRetry, v.pod)
+	if !codexStopTerminationMatches(op) && !r.codexStopAckAuthorized(op.RecoveryAck) {
+		return r.blockCodexStop(ctx, s, codexStopAckRefused, codexStopAckActorMismatch, codexStopRetry, v.pod)
 	}
 	if v.pod == nil {
 		if !codexStopHoldUnadmitted(op) && !codexStopHoldTerminationMatches(op) {
@@ -112,10 +113,16 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if !pod.DeletionTimestamp.IsZero() {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
+	if wait := r.codexStopBackoff.remaining(v.backoffKey(), r.clock()); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, true, nil
+	}
 	if op.RecoveryHoldUID == "" || pod.Spec.NodeName != "" && op.RecoveryHoldNodeUID == "" && codexStopHoldUnadmitted(op) {
 		nodeUID := r.codexStopNodeUID(ctx, pod.Spec.NodeName, "")
-		if op.RecoveryHoldUID != "" && nodeUID == "" || !codexStopHoldUnadmitted(op) {
+		if !codexStopHoldUnadmitted(op) {
 			return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
+		}
+		if op.RecoveryHoldUID != "" && nodeUID == "" {
+			return r.backOffCodexStopHold(ctx, v, codexStopRecoveryHolding, codexStopHoldWait)
 		}
 		next := s.DeepCopy()
 		next.Status.CodexRemoteStop.RecoveryHoldUID = string(pod.UID)
@@ -142,13 +149,21 @@ func (r *Reconciler) reconcileCodexStopRecoveryHold(ctx context.Context, v *code
 	if pod.Spec.NodeName == "" || podNeverStarted(pod) || rescuer == nil {
 		return r.blockCodexStop(ctx, s, codexStopRecoveryHolding, codexStopHoldWait, codexStopRetry, pod)
 	}
-	if !v.matchesRecoveryHold() || r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+	if !v.matchesRecoveryHold() {
 		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
-	if wait := r.codexStopBackoff.remaining(v.backoffKey(), r.clock()); wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, true, nil
+	if r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+		if codexStopHoldUnadmitted(op) {
+			return r.backOffCodexStopHold(ctx, v, codexStopConflictReason, codexStopConflictMessage)
+		}
+		return r.blockCodexStop(ctx, s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry, pod)
 	}
 	return r.attemptCodexStopRecoveryHold(ctx, v, rescuer)
+}
+
+func (r *Reconciler) backOffCodexStopHold(ctx context.Context, v *codexStopView, reason, message string) (ctrl.Result, bool, error) {
+	wait := r.codexStopBackoff.fail(v.backoffKey(), reason, r.clock(), codexStopBackoffInitial)
+	return r.blockCodexStop(ctx, v.s, reason, message, ctrl.Result{RequeueAfter: wait}, v.pod)
 }
 
 func (r *Reconciler) removeCodexStopUnadmittedHold(ctx context.Context, v *codexStopView) (ctrl.Result, bool, error) {
@@ -172,8 +187,11 @@ func (r *Reconciler) reconcileCodexStopEndedHold(ctx context.Context, v *codexSt
 	s, op := v.s, v.s.Status.CodexRemoteStop
 	proof, err := r.codexStopEndedEvidence(ctx, v)
 	if err != nil {
-		return r.blockCodexStop(ctx, s, codexStopHoldEnded,
-			truncate("The recovery hold pod ended before recovery completed. HOME is retained. "+err.Error()), codexStopRetry, v.pod)
+		message := truncate("The recovery hold pod ended before recovery completed. HOME is retained. " + err.Error())
+		if codexStopHoldUnadmitted(op) {
+			return r.backOffCodexStopHold(ctx, v, codexStopHoldEnded, message)
+		}
+		return r.blockCodexStop(ctx, s, codexStopHoldEnded, message, codexStopRetry, v.pod)
 	}
 	if op.RecoveryHoldTerminated == nil {
 		next := s.DeepCopy()
@@ -248,8 +266,15 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 		}
 	} else {
 		probe, err := rescuer.ProbeCodexStopRecovery(ctx, r.APIReader, s, v.pod)
-		if err != nil || probe.ImageID == "" {
-			return r.blockCodexStop(ctx, s, codexStopHoldProbeFailed, codexStopHoldProbeWait, codexStopRetry, v.pod)
+		image := codexStopPullableImage(probe.PodImage, probe.ImageID)
+		if image == "" {
+			// A complete reference in the saved repository can prove a
+			// different manifest. A bare hash only maps when it equals the pin.
+			repo, _, _ := strings.Cut(op.RecoveryImageDigest, "@")
+			image = codexStopPullableImage(repo, probe.ImageID)
+		}
+		if err != nil || image == "" {
+			return r.backOffCodexStopHold(ctx, v, codexStopHoldProbeFailed, codexStopHoldProbeWait)
 		}
 		current, err := r.readCodexStopView(ctx, s, v.pod)
 		if err != nil {
@@ -260,7 +285,7 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 			r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
 			return codexStopReread, true, nil
 		}
-		if codexStopPullableImage(probe.PodImage, probe.ImageID) != op.RecoveryImageDigest {
+		if image != op.RecoveryImageDigest {
 			// Commit a removal decision from the same Session resourceVersion
 			// used for false-to-true admission. Only one can win the write.
 			next.Status.CodexRemoteStop.RecoveryHoldRemovalPending = true

@@ -46,6 +46,15 @@ func (f *codexStopFixture) storeAck(hold bool, edit func(*v1alpha1.CodexRemoteSt
 	return ack
 }
 
+func (f *codexStopFixture) requireRecoveryWithSourcePresent() {
+	f.t.Helper()
+	s := session(f.t, f.s.Name)
+	s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	if err := k8s.Status().Update(f.t.Context(), s); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func TestCodexStopManualRecoveryRestartClearsOnlyAfterHoldRescue(t *testing.T) {
 	f := newCodexStopFixture(t, true, nil)
 	f.ackActor = codexStopTestActor
@@ -175,14 +184,14 @@ func TestCodexStopRecoveryHoldLossNeedsFreshEvidence(t *testing.T) {
 
 func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		edit func(*v1alpha1.CodexRemoteStopAck)
+		name    string
+		edit    func(*v1alpha1.CodexRemoteStopAck)
+		refusal string
 	}{
-		{"wrong actor", func(a *v1alpha1.CodexRemoteStopAck) { a.Actor = "different-user" }},
-		{"stale", func(a *v1alpha1.CodexRemoteStopAck) { a.At = metav1.NewTime(a.At.Add(-time.Second)) }},
-		{"future", func(a *v1alpha1.CodexRemoteStopAck) { a.At = metav1.NewTime(a.At.Add(time.Second)) }},
-		{"present source", nil},
-		{"missing HOME", nil},
+		{"wrong actor", func(a *v1alpha1.CodexRemoteStopAck) { a.Actor = "different-user" }, codexStopAckActorMismatch},
+		{"stale", func(a *v1alpha1.CodexRemoteStopAck) { a.At = metav1.NewTime(a.At.Add(-time.Second)) }, ""},
+		{"present source", nil, codexStopAckPodPresent},
+		{"missing HOME", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCodexStopFixture(t, true, nil)
@@ -194,11 +203,7 @@ func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 			f.resume()
 			f.reconcile()
 			if tc.name == "present source" {
-				s := session(t, f.s.Name)
-				s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
-				if err := k8s.Status().Update(t.Context(), s); err != nil {
-					t.Fatal(err)
-				}
+				f.requireRecoveryWithSourcePresent()
 			}
 			f.storeAck(false, tc.edit)
 			if tc.name == "missing HOME" {
@@ -216,7 +221,49 @@ func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 			if tc.name == "present source" && waitPod(t, f.s.Name).UID != f.pod.UID {
 				t.Fatal("acknowledgement changed the still-present pod")
 			}
+			if tc.refusal != "" {
+				expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopAckRefused, tc.refusal)
+			}
 		})
+	}
+}
+
+func TestCodexStopAcknowledgementMayClaimFutureTime(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.ackActor = codexStopTestActor
+	f.refuseStop()
+	f.finishPodInEnvtest()
+	f.resume()
+	f.reconcile()
+	ack := f.storeAck(false, func(ack *v1alpha1.CodexRemoteStopAck) {
+		ack.At = metav1.NewTime(f.now.AddDate(10, 0, 0))
+	})
+	f.reconcile()
+	f.noPod()
+	s := session(t, f.s.Name)
+	if op := s.Status.CodexRemoteStop; op.Phase != v1alpha1.CodexRemoteStopRecoveryHold ||
+		!apiequality.Semantic.DeepEqual(op.RecoveryAck, ack) || condition(&s.Status, codexStopAckCondition) == nil {
+		t.Fatalf("bound acknowledgement was not consumed before its claimed time: %+v", s.Status)
+	}
+}
+
+func TestCodexStopRecoveryHoldRechecksSourceAckActor(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.ackActor = codexStopTestActor
+	f.refuseStop()
+	f.finishPodInEnvtest()
+	f.resume()
+	f.reconcile()
+	f.storeAck(false, nil)
+	f.reconcile()
+	f.ackActor = "different-user"
+	f.reconcile()
+	f.noPod()
+	s := session(t, f.s.Name)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopAckRefused, codexStopAckActorMismatch)
+	if s.Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRecoveryHold ||
+		f.writes("create *v1.Pod ") != 1 || len(f.bound) != 1 {
+		t.Fatalf("changed ACK actor did not fence hold creation: %+v", s.Status)
 	}
 }
 

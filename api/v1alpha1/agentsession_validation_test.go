@@ -4070,6 +4070,7 @@ func TestCodexStopRecoveryHoldRemovalDecisionExcludesAdmission(t *testing.T) {
 	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "ordinary Codex recovery hold removal requires an exact hold with explicit non-admission")
 
 	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "unadmitted-hold", "hold.node", "hold-node-uid"
+	writeCodexStopStatus(t, s)
 	stop.RecoveryHoldRemovalPending = true
 	writeCodexStopStatus(t, s)
 	bad = s.DeepCopy()
@@ -4078,9 +4079,27 @@ func TestCodexStopRecoveryHoldRemovalDecisionExcludesAdmission(t *testing.T) {
 	bad = s.DeepCopy()
 	bad.Status.CodexRemoteStop.RecoveryHoldRemovalPending = false
 	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "Codex recovery hold removal must stay recorded for the bound pod")
+	bad = s.DeepCopy()
+	bad.Status.CodexRemoteStop.RecoveryHoldUID = "different-hold"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "Codex recovery hold removal requires a previously bound pod")
 	stop.RecoveryHoldUID, stop.RecoveryHoldNodeName, stop.RecoveryHoldNodeUID = "", "", ""
 	stop.RecoveryHoldRemovalPending = false
 	writeCodexStopStatus(t, s)
+}
+
+func TestRescueStatusBoundsPodUIDAndStamp(t *testing.T) {
+	s := taskSession()
+	if err := k8s.Create(ctx(t), s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Rescue = &v1alpha1.RescueStatus{PodUID: strings.Repeat("p", 128), Stamp: strings.Repeat("s", 128)}
+	writeCodexStopStatus(t, s)
+	bad := s.DeepCopy()
+	bad.Status.Rescue.PodUID += "p"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "status.rescue.podUID: Too long")
+	bad = s.DeepCopy()
+	bad.Status.Rescue.Stamp += "s"
+	wantInvalid(t, k8s.Status().Update(ctx(t), bad), "status.rescue.stamp: Too long")
 }
 
 // API insertion cannot skip the acknowledged stop intent (J1).
