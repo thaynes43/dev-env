@@ -538,8 +538,10 @@ func TestCodexStopResumeRaceHonorsCommitBoundary(t *testing.T) {
 	f.resume()
 	f.reconcile()
 	s := f.retained()
+	blocked := condition(&s.Status, ConditionRemovalBlocked)
 	if done.OperationID != old.OperationID || f.committed(generation).OperationID != done.OperationID ||
-		s.Generation <= generation || len(f.bound) != 2 || s.Status.Phase != v1alpha1.PhasePending {
+		s.Generation <= generation || len(f.bound) != 2 || s.Status.Phase != v1alpha1.PhasePending ||
+		blocked == nil || blocked.Reason != codexStopPendingReason || !strings.Contains(blocked.Message, "are recorded") {
 		t.Fatalf("later mode change invalidated the committed decision: operation=%+v commands=%q phase=%s", done, f.commands, s.Status.Phase)
 	}
 }
