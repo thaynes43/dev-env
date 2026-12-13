@@ -26,9 +26,8 @@ OP858 records Tom's words, relayed by Meatball: “Do codex”; “Sol 6.1 is fi
 is expensive and should be used as a specialist.”; “Can the fable dev-env super
 user fix this?”. The work order attributes the title **Dev-env coordinator 2**,
 model `gpt-6.1-sol` and effort `medium` to Tom in the original proposal. ADR-034
-records his later request to choose the effort and proposes the pairs below.
-The request names a model and effort. Serving a turn and approving installation
-require separate evidence.
+records his later High-first ruling and the two explicit launch pairs. Serving
+a turn and approving installation require separate evidence.
 
 The coordinator's rulings in OP858 and its work order are:
 
@@ -271,6 +270,10 @@ spec:
   operatingMode: Running
 ```
 
+The ordinary host config keeps `gpt-6-astra` and `max`. The planned coordinator
+Session keeps the declared `gpt-6.1-sol` and `medium` above. The fresh OP1033
+commissioning thread explicitly selects `gpt-6.3-astra` and `high`.
+
 Use a separate Kustomization with the same prerequisites, orphaning behavior and
 nonblocking health policy. Give it a runbook that removes the app from git before
 reap. Do not copy API bookkeeping, project snapshots, refresh credentials,
@@ -383,7 +386,7 @@ construction and API fences remain in the operator. Tests must say that limit.
 
 The normal launcher must specify the exact host, a fresh unique tmux name, a
 full model ID and an explicit effort. ADR-034 proposes `gpt-6.1-sol` with
-`medium`, or `gpt-6.3-astra` with `low`, `medium`, `high`, `xhigh` or `max`.
+`medium` or `gpt-6.3-astra` with `high`.
 The initial handoff says it owns no lane until OP812 releases one and asks for
 a worktree before repository edits. Never let a missing reserved host fall back
 to selection, creation, a different model or a pool host.

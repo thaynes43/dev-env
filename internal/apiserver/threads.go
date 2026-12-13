@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -133,7 +134,12 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	stdout, stderr := &limitedBuffer{max: apiv1.ThreadLaunchMaxBytes + 1}, &limitedBuffer{max: 4 << 10}
 	// The handoff goes on stdin only, exactly as given: never in argv or a log.
 	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, argv, strings.NewReader(req.Handoff), stdout, stderr)
-	return answer(hostThreadResult(rec, sess.Name, wait, []byte(stdout.String()), stderr.String(), err))
+	res := hostThreadResult(rec, sess.Name, wait, []byte(stdout.String()), stderr.String(), err)
+	if req.Coordinator && res.Outcome == apiv1.ThreadFailed && res.Error != nil && res.Error.Code == "coordinator_required" {
+		// Older agentd versions use this code for pair refusals and metadata mismatches.
+		res.Error.Message = fmt.Sprintf("The host refused coordinator model %q with effort %q. Check that agentd supports this pair and that the coordinator metadata and target UIDs match.", req.Model, req.Effort)
+	}
+	return answer(res)
 }
 
 // threadProfileFence admits a session caller only to a host of its own profile

@@ -82,8 +82,8 @@ does not revoke a running pod.
 
 For the later named host, use `thread start --agent codex --coordinator --host
 <reserved-name>` with a full model ID, explicit effort, fresh explicit tmux name
-and bounded handoff. ADR-034 proposes `gpt-6.1-sol` with `medium`, or
-`gpt-6.3-astra` with `low`, `medium`, `high`, `xhigh` or `max`.
+and bounded handoff. ADR-034 proposes `gpt-6.1-sol` with `medium` or
+`gpt-6.3-astra` with `high`.
 [ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
 
 The command uses the operator API for every caller. It verifies both the resolved host account

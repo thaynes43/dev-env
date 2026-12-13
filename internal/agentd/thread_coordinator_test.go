@@ -89,11 +89,11 @@ func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
 		allowed       bool
 	}{
 		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.3-astra", "low", true},
-		{"gpt-6.3-astra", "medium", true},
 		{"gpt-6.3-astra", "high", true},
-		{"gpt-6.3-astra", "xhigh", true},
-		{"gpt-6.3-astra", "max", true},
+		{"gpt-6.3-astra", "low", false},
+		{"gpt-6.3-astra", "medium", false},
+		{"gpt-6.3-astra", "xhigh", false},
+		{"gpt-6.3-astra", "max", false},
 		{"gpt-6.3-astra", "", false},
 		{"gpt-6.3-astra", "ultra", false},
 		{"gpt-6.3-astra", "persistent", false},

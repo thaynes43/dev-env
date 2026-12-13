@@ -1042,11 +1042,10 @@ The existing Fable coordinator keeps custody and watch lanes.
 
 After that separate installation, a coordinator launch must name the reserved
 host explicitly, with `--coordinator`, a full model ID, an explicit effort and a
-fresh unique `--name`. The proposed policy admits `gpt-6.1-sol` with `medium`, or
-`gpt-6.3-astra` with `low`, `medium`, `high`, `xhigh` or `max`. OP1033 would
-request `gpt-6.3-astra` with `high` after the held policy and commissioning
-reviews. Supply a bounded handoff that states actual lane custody and asks
-for a worktree before edits.
+fresh unique `--name`. ADR-034 proposes `gpt-6.1-sol` with `medium` or
+`gpt-6.3-astra` with `high`. The OP1033 commissioning plan calls for a fresh
+thread with `gpt-6.3-astra` and explicit `high`. Supply a bounded handoff that
+states actual lane custody and asks for a worktree before edits.
 [ADR-034](../.agents/sagas/distributed-dev-env/adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
 
 Missing hosts, pool hosts and uncertain results never fall back to another

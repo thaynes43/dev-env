@@ -905,15 +905,16 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --coordinator     explicit purpose for the operator-named workbench host (DESIGN-067).
                   Requires --host, a fresh unique --name and an explicit model and effort.
-                  Use gpt-6.1-sol with medium, or gpt-6.3-astra with low, medium, high,
-                  xhigh or max. Always uses the operator API. Only Tom, a trusted client
+                  Use gpt-6.1-sol with medium or gpt-6.3-astra with high.
+                  Always uses the operator API. Only Tom, a trusted client
                   or a workbench-by-creation session with a workbench pod is admitted. Raised
                   sessions cannot substitute their pod account or profile label. Both target UIDs
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback. After exact-ID
                   binding, native title metadata is set and read back. A lost ACK
-                  stays unconfirmed; never relaunch it. The review by another model
-                  family is done, recorded on story 858 and in DESIGN-067 section 14.
+                  stays unconfirmed. Never relaunch it. The earlier review by another
+                  model family covered the fixed gpt-6.1-sol/medium pair (OP858 and
+                  DESIGN-067 section 14).
                   Nothing is installed or accepted; the setting is empty and no named
                   coordinator host exists.
 

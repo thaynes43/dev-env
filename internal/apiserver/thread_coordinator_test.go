@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/codexworkbench"
 	"github.com/thaynes43/dev-env/internal/templates"
+	"github.com/thaynes43/dev-env/internal/threadlaunch"
 )
 
 func coordinatorHostFixture(t *testing.T, f *fixture, name string) *threadExec {
@@ -301,17 +303,43 @@ func TestCoordinatorGatePinsTemplatesOnce(t *testing.T) {
 	}
 }
 
+func TestCoordinatorThreadReportsOlderHostRefusal(t *testing.T) {
+	f := newFixture(t)
+	ex := coordinatorHostFixture(t, f, "reserved")
+	rec := threadlaunch.NewRecorder("codex", f.srv.now)
+	rec.Result.Host = "reserved"
+	out, err := threadlaunch.Encode(rec.Finish(apiv1.ThreadFailed, "coordinator_required", apiv1.ThreadPhaseHostReady, 5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.out = string(out)
+	ex.code = apiv1.ThreadLaunchExit(apiv1.ThreadFailed)
+
+	req := coordinatorRequest()
+	req.Model, req.Effort = "gpt-6.3-astra", "high"
+	w := f.do(http.MethodPost, apiv1.SessionThreadsPath("reserved"), tokClient, req)
+	res := threadAnswer(t, w)
+	if res.Outcome != apiv1.ThreadFailed || res.Error == nil || res.Error.Code != "coordinator_required" ||
+		res.Error.Phase != apiv1.ThreadPhaseHostReady || res.ThreadID != "" || ex.calls() != 1 {
+		t.Fatalf("expected one failed preflight, got %+v (exec calls: %d)", res, ex.calls())
+	}
+	if !strings.Contains(res.Error.Message, `model "gpt-6.3-astra" with effort "high"`) ||
+		!strings.Contains(res.Error.Message, "agentd supports this pair") || !strings.Contains(res.Error.Message, "target UIDs match") {
+		t.Fatalf("refusal omitted the requested pair or diagnostic: %s", res.Error.Message)
+	}
+}
+
 func TestCoordinatorAPIModelEffortPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		model, effort string
 		allowed       bool
 	}{
 		{"gpt-6.1-sol", "medium", true},
-		{"gpt-6.3-astra", "low", true},
-		{"gpt-6.3-astra", "medium", true},
 		{"gpt-6.3-astra", "high", true},
-		{"gpt-6.3-astra", "xhigh", true},
-		{"gpt-6.3-astra", "max", true},
+		{"gpt-6.3-astra", "low", false},
+		{"gpt-6.3-astra", "medium", false},
+		{"gpt-6.3-astra", "xhigh", false},
+		{"gpt-6.3-astra", "max", false},
 		{"gpt-6.3-astra", "", false},
 		{"gpt-6.3-astra", "ultra", false},
 		{"gpt-6.3-astra", "persistent", false},
@@ -352,6 +380,8 @@ func TestCoordinatorAPIModelEffortPolicy(t *testing.T) {
 	}
 }
 
+// Ordinary entry uses the same live owned pod as the route's UID fence. No
+// templates read (including the caller's profile) may decide this path.
 func TestOrdinaryThreadAdmissionUsesLivePod(t *testing.T) {
 	for _, route := range []string{"threads", "codex-thread"} {
 		for _, setting := range []string{"", "another-host"} {
