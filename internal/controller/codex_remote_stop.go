@@ -21,6 +21,10 @@ func (r *Reconciler) applyCodexRemoteStop(pod *corev1.Pod, s *v1alpha1.AgentSess
 		}
 		return nil
 	}
+	return markCodexRemoteStopPod(pod, s)
+}
+
+func markCodexRemoteStopPod(pod *corev1.Pod, s *v1alpha1.AgentSession) error {
 	c := codexStopAgentContainer(pod)
 	if s.UID == "" || c == nil {
 		return errors.New("codex remote stop requires its Session UID and agent container")

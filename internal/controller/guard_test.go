@@ -116,7 +116,7 @@ func TestPrivateHistoryPodDeletionBoundaryRetainsUncertainIdentity(t *testing.T)
 				t.Fatalf("private removal boundary: %v", err)
 			}
 			c := privateHistoryClient(s, pod)
-			if err := deletePod(context.Background(), c, s, pod); !errors.Is(err, errPrivateHistoryRetained) {
+			if err := deletePod(context.Background(), c, s, pod, nil); !errors.Is(err, errPrivateHistoryRetained) {
 				t.Fatalf("direct deletion bypassed private retention: %v", err)
 			}
 			var retained corev1.Pod
@@ -260,6 +260,8 @@ var guardedCalls = []struct {
 	{"releaseSession", "releaseIfEmpty", ""},
 	{"releaseVolume", "deleteVolume", "volumeRemovalAllowed"},
 	{"deletePod", "removePod", "podRemovalAllowed"},
+	{"deletePod", "finishCodexStopRemoval", "matchesRemovalPod"},
+	{"deletePod", "removeCodexStopEndedPod", "codexStopEndedEvidence"},
 	{"deletePod", "reconcileTerminalTaskReclaim", "terminalTaskPodRemovalAllowed"},
 	{"deletePod", "removeSharedPod", "podRemovalAllowed"},
 	// Idle drain (DESIGN-001 5.2) calls deletePod only after podRemovalAllowed

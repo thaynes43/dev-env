@@ -158,7 +158,7 @@ func TestDrainLeavesACurrentRunningPod(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pod), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if err := deletePod(context.Background(), c, s, &stored); err == nil {
+	if err := deletePod(context.Background(), c, s, &stored, nil); err == nil {
 		t.Fatal("deleted a current Running pod")
 	}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pod), &stored); err != nil {

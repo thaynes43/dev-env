@@ -463,7 +463,7 @@ func (r *Reconciler) reconcileTerminalTaskReclaim(ctx context.Context, s *v1alph
 	if !terminalTaskPodRemovalAllowed(s, v.pod, proof) {
 		return ctrl.Result{RequeueAfter: terminalTaskReclaimRetry}, true, nil
 	}
-	if err := deletePod(ctx, r.Client, s, v.pod, proof); err != nil {
+	if err := deletePod(ctx, r.Client, s, v.pod, nil, proof); err != nil {
 		return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 	}
 	r.terminalTaskReclaimCondition(s, "Reclaimed", "original terminal executor Pod removed with normal grace")
