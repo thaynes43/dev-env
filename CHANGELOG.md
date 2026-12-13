@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.116.0](https://github.com/thaynes43/dev-env/compare/v2.115.0...v2.116.0) (2026-12-13)
+
+
+### Features
+
+* **agent-run:** read-only launch readiness preflight and a pinned Codex catalog check (OP831) ([#1309](https://github.com/thaynes43/dev-env/issues/1309)) ([081c082](https://github.com/thaynes43/dev-env/commit/081c08292a92ab742b943a083317512e7b229a1d))
+* **codex:** explicit effort choice on the guarded coordinator route (OP1089) ([#1314](https://github.com/thaynes43/dev-env/issues/1314)) ([2745f6d](https://github.com/thaynes43/dev-env/commit/2745f6d1bb407ed0c47bc0bc02d4305ee343c1a1))
+* **operator:** refused-stop manual recovery and recovery holds, inactive (DESIGN-068 slice C, OP877) ([#1321](https://github.com/thaynes43/dev-env/issues/1321)) ([2b9a2dc](https://github.com/thaynes43/dev-env/commit/2b9a2dc478a8cb91699a38838d043909b675acb3))
+* **operator:** refused-stop phone wording and proof preparation, inactive (DESIGN-068 slice D, OP877) ([#1323](https://github.com/thaynes43/dev-env/issues/1323)) ([04eee56](https://github.com/thaynes43/dev-env/commit/04eee5618aabf9b0f078b345e23a08233cc9bc87))
+* **operator:** refused-stop recovery operation records and bound stop path, inactive (DESIGN-068 slice B1, OP877) ([#1317](https://github.com/thaynes43/dev-env/issues/1317)) ([f24dfdc](https://github.com/thaynes43/dev-env/commit/f24dfdcb339294b9c5154b541478490dedd5d0f9))
+* **operator:** refused-stop recovery protocol and schema, inert (DESIGN-068 slice A, OP877) ([#1313](https://github.com/thaynes43/dev-env/issues/1313)) ([0eebcbd](https://github.com/thaynes43/dev-env/commit/0eebcbda0b940a535c455bb2833116ebb5a9f35e))
+* **operator:** refused-stop removal, completion and pod loss, inactive (DESIGN-068 slice B2, OP877) ([#1319](https://github.com/thaynes43/dev-env/issues/1319)) ([62f20d4](https://github.com/thaynes43/dev-env/commit/62f20d42e9ae48152ef5e9b7e7f977ec2f26d3d4))
+
+
+### Bug Fixes
+
+* **codex:** explicit per-model effort allowlist on the coordinator route (OP1089) ([#1316](https://github.com/thaynes43/dev-env/issues/1316)) ([d8fd0b4](https://github.com/thaynes43/dev-env/commit/d8fd0b4f133b524e5023c4e603cad27c3c35d7e6))
+
 ## [2.115.0](https://github.com/thaynes43/dev-env/compare/v2.114.0...v2.115.0) (2026-12-13)
 
 
