@@ -51,10 +51,22 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	// their whole dedicated container before even inspecting Git for rescue.
 	// A refusal returns no snapshot, rather than an apparently stopped CLI.
 	var remoteStop *protocol.AgentStop
+	if opt.CodexStop != nil && (!opt.StopAgent || !opt.CodexStop.Valid()) {
+		return protocol.RescueReport{}, errCodexStopBinding
+	}
 	if opt.StopAgent {
 		sess, enabled, err := codexRemoteStopDecision(s)
 		if err != nil {
 			return protocol.RescueReport{}, err
+		}
+		recovery := enabled && sess.CodexStopRecovery && sess.Workspace == nil &&
+			s.WorkspaceID == "" && !sess.PrivateHistoryRetained
+		if opt.CodexStop != nil && (!recovery || opt.WorkspaceStopProof != nil ||
+			opt.CodexStop.SessionUID != sess.SessionUID || opt.CodexStop.PodUID != s.PodUID) {
+			return protocol.RescueReport{}, errCodexStopBinding
+		}
+		if recovery && opt.CodexStop == nil {
+			return protocol.RescueReport{}, errCodexStopBinding
 		}
 		if enabled {
 			var unlock func()
@@ -63,6 +75,11 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 				return protocol.RescueReport{}, err
 			}
 			defer unlock()
+			if opt.CodexStop != nil {
+				receipt := opt.CodexStop.Receipt()
+				remoteStop.CodexRemoteStop = &receipt
+				r = newCodexStopGitRunner(r, s)
+			}
 		}
 	}
 	if s.WorkspaceID != "" {
@@ -192,8 +209,12 @@ func volumeEmpty(s Settings) (bool, error) {
 	return true, nil
 }
 
+var errCodexStopBinding = errors.New("a Codex stop requires an eligible operation bound to this Session and pod")
+
 // RescueOptions are `agentd ctl rescue`'s flags.
 type RescueOptions struct {
+	// CodexStop binds a stop to the named remote Session and this exact pod.
+	CodexStop *protocol.CodexStopBinding
 	// WorkspaceStopProof is fresh controller input for a distinct hold Pod,
 	// supplied through bounded stdin on every shared rescue attempt.
 	WorkspaceStopProof *protocol.WorkspaceStopProof
@@ -291,6 +312,9 @@ func rescueWorktree(ctx context.Context, r Runner, s Settings, wt, stamp string)
 	head, err := s.git(ctx, r, wt, "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil {
 		w.Refused = "no HEAD commit"
+		if errors.Is(err, errCodexStopGitPolicy) {
+			w.Refused = err.Error()
+		}
 		return w
 	}
 	w.Head = head

@@ -97,10 +97,25 @@ func TestCodexRemoteStopPodDecision(t *testing.T) {
 						if count != want {
 							t.Fatalf("stop decision count=%d want=%d", count, want)
 						}
-						// Removing the one controller decision must restore every other pod byte.
+						if got := CodexStopPodNamed(s, pod); got != (want != 0) {
+							t.Fatalf("constructed recovery eligibility=%t, want %t", got, want != 0)
+						}
+						// Removing the controller decisions must restore every other pod byte.
 						kept := make([]corev1.EnvVar, 0, len(c.Env))
 						for _, env := range c.Env {
 							if env.Name != protocol.CodexRemoteStopEnv {
+								if env.Name == protocol.SessionEnv && want != 0 {
+									doc, err := protocol.ParseSession([]byte(env.Value))
+									if err != nil || !doc.CodexStopRecovery {
+										t.Fatalf("constructed session document did not authorize recovery: %v", err)
+									}
+									doc.CodexStopRecovery = false
+									data, err := json.Marshal(doc)
+									if err != nil {
+										t.Fatal(err)
+									}
+									env.Value = string(data)
+								}
 								kept = append(kept, env)
 							}
 						}
@@ -114,6 +129,73 @@ func TestCodexRemoteStopPodDecision(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestCodexStopConstructionRejectsOversizeRecoveryDocument(t *testing.T) {
+	s, p := codexStopExecFixture()
+	c := &p.Spec.Containers[0]
+	c.Env = c.Env[1:]
+	entry := codexStopInlineSession(c)
+	doc, err := protocol.ParseSession([]byte(entry.Value))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.CodexStopRecovery = false
+	doc.ProjectSnapshot = json.RawMessage(`""`)
+	empty, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.ProjectSnapshot = json.RawMessage(`"` + strings.Repeat("x", protocol.MaxSessionBytes-len(empty)) + `"`)
+	data, err := json.Marshal(doc)
+	if err != nil || len(data) != protocol.MaxSessionBytes {
+		t.Fatalf("document size = %d, %v", len(data), err)
+	}
+	entry.Value = string(data)
+	r := &Reconciler{}
+	r.CodexRemoteStopHosts, err = codexworkbench.ParseRemoteStopHosts(s.Name, s.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.applyCodexRemoteStop(p, s); err == nil || !strings.Contains(err.Error(), "exceeds the bounded transport") {
+		t.Fatalf("wanted a construction error, got %v", err)
+	}
+	if codexStopDecision(p, string(s.UID)) {
+		t.Fatal("failed construction advertised a legacy-only decision")
+	}
+}
+
+func TestCodexStopConstructionPreservesLegacyForExcludedLifecycles(t *testing.T) {
+	for _, name := range []string{"shared workspace", "retained history"} {
+		t.Run(name, func(t *testing.T) {
+			s, p := codexStopExecFixture()
+			s.Spec.Repo, s.Spec.Model = "dev-env", "gpt-6.3-astra"
+			switch name {
+			case "shared workspace":
+				s.Spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "projects-v2"}
+			case "retained history":
+				s.Status.PrivateHistory = new(v1alpha1.PrivateHistoryStatus)
+			}
+			baseline, err := sessionDocument(s, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &p.Spec.Containers[0]
+			c.Env = c.Env[1:]
+			codexStopInlineSession(c).Value = baseline
+			r := &Reconciler{}
+			r.CodexRemoteStopHosts, err = codexworkbench.ParseRemoteStopHosts(s.Name, s.Namespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.applyCodexRemoteStop(p, s); err != nil {
+				t.Fatal(err)
+			}
+			if CodexStopPodNamed(s, p) || !codexStopDecision(p, string(s.UID)) || codexStopInlineSession(c).Value != baseline {
+				t.Fatal("excluded lifecycle did not keep its legacy construction decision")
+			}
+		})
 	}
 }
 

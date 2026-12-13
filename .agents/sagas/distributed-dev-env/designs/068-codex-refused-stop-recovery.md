@@ -1,7 +1,7 @@
 # DESIGN-068: Recover a named Codex host after a refused stop
 
-- **Status:** Proposed. Documents and proof preparation only. No recovery code,
-  schema, installation or owner acceptance is delivered here.
+- **Status, 2026-12-13:** Proposed. Slice A protocol, protected rescue and
+  schema source are delivered. Installation and owner acceptance remain held.
 - **Date:** 2026-11-18.
 - **Tracking:** [OP877](https://work.haynesnetwork.com/work_packages/877), under
   epic #91 in the distributed dev-env saga. OP858 slice (d) waits for OP877 to
@@ -44,11 +44,10 @@ A resume cannot return the original pod to service. A completed operation permit
 one replacement on the same original HOME. A refusal or missing evidence keeps
 service pending. There is no deadline that changes failure to success.
 
-In: the rule, bounded status/protocol shapes, compatibility, manual recovery,
-phone wording, build slices and proofs. Out: code, generated files, manifests,
-installation, live experiments, changes to enrollment or native thread selection.
-The only change to DESIGN-067 is its section 14 pointer here. Section 9 and slice
-(c2) remain with their worker.
+This design covers the bounded status and protocol, compatibility, manual
+recovery, phone wording, build slices and proofs. Slice A supplies the code and
+generated CRD for its source boundary. Installation, live experiments, enrollment
+and native thread selection are separate. DESIGN-067 section 14 points here.
 
 Inputs: the private `op858/c1-m4-proposal.md` is a rejected starting proposal;
 `slice-c1-recheck1-crossfamily.md` part D supplies nine objections answered in
@@ -67,21 +66,24 @@ legacy path when the entry is absent or empty.
 ([remote_stop.go:13–48][names], [controller/codex_remote_stop.go:14–39][decision],
 [agentd/codex_remote_stop.go:27–46][agent-decision])
 
-Proposed naming is a **pod construction decision**, read from the owned pod's
-explicit agent-container `AGENTD_CODEX_REMOTE_STOP_SESSION_UID` entry equal to
-this Session UID. For an existing pod, never consult the current operator flag
-to decide whether it is named. Adding/removing a name affects only later builds.
-The existing pod-spec entry is the operator-owned construction record; no image
-release declaration is substituted for a probe of the actual binary.
+Recovery naming is a **pod construction decision**. The operator requires one
+literal agent-container `AGENTD_CODEX_REMOTE_STOP_SESSION_UID` entry equal to
+the owning Session UID and the recovery bit in the explicit `AGENTD_SESSION`
+document. Agentd receives the resolved environment and uses the operator-owned
+document to distinguish recovery naming from the original c1 decision. A c1
+pod built without that bit keeps its original stop path. An existing pod's
+decision survives flag changes because the operator reads the built pod.
+Construction reports an error if an eligible named pod's recovery document
+does not fit the inline transport.
 
 A task, local session, shared workspace or private-history lifecycle is outside
 this operation. A missing/empty entry or a different nonempty Session UID is not
 a named pod: send no bound request and preserve today's route. A matching capable
 status binding with contradictory pod identity/env is instead a conflict: retain
 the block, never fall back or stop the different target. Section 5.4 and J41
-give its incident exit. An envFrom value is not
-an operator-owned explicit construction decision; the existing raw pod/config
-writer boundary remains, rather than becoming a new containment claim.
+give its incident exit. A matching UID resolved from envFrom, valueFrom or
+duplicate entries alone still uses the legacy route. The raw pod/config writer
+boundary is unchanged.
 ([controller/codex_remote_stop.go:14–39][decision],
 [agentd/codex_remote_stop.go:27–46][agent-decision])
 
@@ -118,9 +120,12 @@ Source checks of the three running releases show the same route and formatter:
 | 2.104.0 / `fc895515aa00c2e5b277458f72059827ed08fa89` | Same shape ([command][old104-command], [formatter][old104-format]) |
 | 2.109.0 / `4576341cafd2b68eb436deb6598c5ffe6b4cb90a` | Same shape ([command][old109-command], [formatter][old109-format]) |
 
-VERSION is the embedded stamp, not a claimed live observation of these pods.
-Release publishing supplies the image stamp from release metadata and the CLI
-stamp from the tag, so fixtures include both `v2.x.y` and `2.x.y` spellings.
+VERSION is the embedded stamp. Release publishing supplies the image stamp from
+release metadata and the CLI stamp from the tag. CI exercises parser rejection
+with synthetic lines in both `v2.x.y` and `2.x.y` spellings. The pinned source
+inspection and those parser tests cover the output shape. Running the released
+binaries, exercising their rescue output and testing the released controller's
+decoder remain compatibility evidence to collect before installation.
 ([publish-agent.yml:162,254][version-stamps])
 
 **Compatibility departure from a changed plain answer:** adding a field to that
@@ -261,10 +266,8 @@ about preservation. This exposure predates this feature.
 [clone.go:101–107,189–202][git-policy],
 [codex_remote_processes.go:568–592][final-inventory])
 
-**Open build point G-068-01 — blocks activation.** The code does not supply a
-complete neutralisation policy for these rescue calls. The later build must
-name and test the exact environment/config for *every* call; this inventory is
-not a claim that they are protected today:
+**G-068-01 at the source pin.** This table records the producer paths and
+requirements that preceded the Slice A Git policy below.
 
 | Surface | Current code and required build closure |
 | --- | --- |
@@ -284,6 +287,65 @@ rescue policy. Close G-068-01 with source and adversarial fixtures (J42) before
 activation. No HOME script produces an accepted receipt. Raw exec, mutable
 repository data and a false human exit assertion remain trust limits; this is
 not independent kernel attestation.
+
+#### Slice A recovery Git policy
+
+A bound stop installs this policy after the final c1 inventory and fence check.
+Every rescue Git call uses `/usr/bin/git`, including fetch, worktree and
+submodule inspection, WIP, temporary-ref and bundle commands. Git inherits no
+ambient environment. Its child PATH is `/usr/bin:/bin`, HOME and
+XDG_CONFIG_HOME are the session HOME and its `.config` directory, and LC_ALL
+is C. The allowlist fixes GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM to
+`/dev/null`, GIT_ATTR_NOSYSTEM and GIT_NO_REPLACE_OBJECTS to 1, and
+GIT_TERMINAL_PROMPT and GIT_OPTIONAL_LOCKS to 0. The commit author and committer
+come from Settings. GIT_INDEX_FILE is supplied only for the rescue-owned
+`rescue-index-*` under the session state directory.
+
+Every invocation disables hooks and fsmonitor, clears askpass and resets the
+credential helper. HTTPS transport is allowed. Every other transport is
+disabled, as are redirects, recursive fetch and automatic maintenance.
+The existing protected project sync helper reads the keeper projection only
+for github.com. It runs with the fixed child PATH. The source fixtures use a
+simulated fetch and exercise the real snapshot and bundle verifier.
+
+The Git runner checks its repository and worktree metadata before operative
+Git. It reads regular config files of at most 64 KiB through the protected
+`git config --file --no-includes` parser. Linked worktree Git and common
+directories must stay under the original HOME without symlink components.
+Linked worktrees may sit outside HOME, including on ephemeral storage, when
+both metadata directories are inside HOME. Operative Git receives the checked
+Git directory and worktree explicitly to prevent discovery of an ancestor.
+Initialized index submodules pass the same checks before recursive inspection.
+Object alternate files and grafts cause refusal. Legacy `remotes/` and
+`branches/` files in the common Git directory cause refusal before operative
+Git. A missing or empty directory passes. An explicit fetch requires Git to
+resolve `origin` to an HTTPS URL before it may run.
+
+- Repository config allows the ordinary clone and checkout keys
+  `core.repositoryformatversion`, `core.filemode`, `core.bare`,
+  `core.logallrefupdates`, `core.ignorecase`, `core.precomposeunicode`,
+  `core.autocrlf`, `core.eol` and `core.symlinks`. An explicit
+  `core.worktree` must resolve to the same checked worktree.
+- The allowed extensions are `extensions.worktreeconfig` and
+  `extensions.objectformat`. Remote sections allow `url`, `fetch`,
+  `promisor`, `partialclonefilter` and `tagopt`. Remote URLs require HTTPS
+  without embedded credentials, a query or a fragment. Branch sections allow
+  `remote`, `merge` and `rebase`. Submodule sections allow `path`, `url`
+  and `active`. The submodule URL is used as data for inspection.
+- Other local keys, including includes, filters, helpers, aliases,
+  `remote.*.pushurl`, LFS keys and repo-local commit identities, cause
+  refusal. A nondefault XDG_CONFIG_HOME causes refusal. The normal global
+  config files are inspected only for includes or overrides that would change
+  ignore rules, attributes or the saved file representation after isolation.
+  The usual XDG ignore and attribute files still apply. An active filter
+  attribute on a candidate file causes refusal before it can be staged.
+
+A policy refusal blocks a successful rescue report. A completed stop can still
+report a failed Git rescue under section 3.2. The original HOME stays available
+under the existing failed-preservation rules. J42 covers the protected argv,
+configuration refusals, initialized submodule inspection, and a verified
+bundle containing the preserved snapshot. The source worktree and index keep
+their original contents.
 
 ## 3. Cost of an undelivered stop and the durable contract
 
@@ -398,7 +460,7 @@ hold's termination evidence only when section 5 permits replacing that hold.
 and `writerExit` (boolean, only `true`). The reference names a private incident
 record, never credential material, a transcript or a phone session link. An
 actor string grants no authority. Kubernetes authorization and the incident's
-recorded authority govern the write; the audit record identifies its caller.
+recorded authority govern the write. The audit record identifies its caller.
 
 For `recoveryHoldAck`, the pod/node UIDs equal recoveryHoldUID and
 recoveryHoldNodeUID; operation/Session/HOME IDs still equal the record. Require
@@ -414,25 +476,20 @@ At the pin heartbeat uses a merge patch; this does not make other whole-status
 writers safe with an unknown field.
 ([heartbeat.go:155–175][heartbeat], [agentsession_types.go:915–947][status-type])
 
-Add the same two removal latches used by comparable durable records today:
-([agentsession_types.go:807–814][removal-latches],
-[agentsession_types.go:2210–2217][root-latches])
+Both removal checks live on AgentSession, where CEL can see the immutable
+agent, mode and workspace fields. For each record, the checks apply only if
+the previous status contained that record on a Codex remote Session without
+a shared workspace. One rule requires status to remain present. The other
+requires a present status to retain the record. The operation messages are
+“Codex stop evidence cannot be removed” and “Codex stop evidence cannot be
+erased with status”. The capability messages substitute “capability” for
+“evidence”.
 
-```text
-# On AgentSessionStatus:
-!has(oldSelf.codexRemoteStop) || has(self.codexRemoteStop)
-!has(oldSelf.codexRemoteStopCapability) || has(self.codexRemoteStopCapability)
-# On AgentSession (so deleting all status cannot erase the record):
-!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || (has(self.status) && has(self.status.codexRemoteStop))
-!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || (has(self.status) && has(self.status.codexRemoteStopCapability))
-```
-
-These are proposed transition rules. The operation messages are “Codex stop
-evidence cannot be removed” and “Codex stop evidence cannot be erased with
-status”; the capability twins say “Codex stop capability” in place of “evidence”.
-They also protect Complete. A remove/null patch and an older typed status Update
-that omits the key are rejected by the API server, rather than silently losing
-it. A status patch which leaves it untouched can still succeed (section 7).
+The rules protect Complete. The API server refuses a remove/null patch or an
+older typed status Update that omits the key. A status patch which preserves
+it can still succeed (section 7). An operator can clear a stray record on
+another agent, a task, a local session or a shared workspace. A mutable
+status value cannot unlock a protected Codex host's latch.
 
 Validation must bound every string used by CEL. Within an active operation,
 source identity members, recoveryImageDigest, role and startedAt are immutable;
@@ -442,7 +499,9 @@ current recovery-hold identity. Receipt operation/Session IDs equal the record. 
 the original pod or the bound recovery hold. Rescue and receipt pod UIDs agree.
 RemovalCommitted requires receipt, rescue and removalCommittedAt in one write;
 StopPending and RecoveryHold contain no receipt/rescue reference authorizing
-removal. RecoveryHold requires either matching source termination evidence or
+removal. RecoveryRequired may stay in recovery or enter RecoveryHold.
+RecoveryHold may stay, return to RecoveryRequired if evidence is lost, or
+commit removal. RecoveryHold requires either matching source termination evidence or
 recoveryAck. A recovery hold additionally requires a successful rescue before
 RemovalCommitted, whatever the requested mode. An original ordinary hold keeps
 the D-55 distinctions in section 5. Complete after the ended/lost-source route
@@ -451,6 +510,8 @@ requires the completed removal evidence. A new operation may replace a Complete
 record only with the same Session and HOME
 binding, a fresh operationID and a different currently owned pod UID. An invalid
 or unknown-version record fences construction and deletion; it never means absent.
+An independent operation starts with fresh recovery evidence. A capability
+replacement keeps the same Session and HOME binding.
 Every date-time string has MaxLength 64; role, phase and result enums also have
 MaxLength (8, 16 and 14 respectively). All other strings, including nested
 receipt, rescue, acknowledgement and termination evidence, have the bounds in
@@ -1314,7 +1375,7 @@ may be created. No table entry authorizes force removal or volume deletion.
 | J39 Ephemeral container added to ended source, no terminated status | Active record, strict inventory incomplete | Retain source and reason. Only later complete evidence or separately authorized verified-exit incident removal plus bound ACK after absence reaches same-HOME hold; no automatic phase shortcut. | `TestCodexStopEndedEphemeralGapRequiresIncidentEvidence` |
 | J40 Eviction during re-run init leaves regular container Waiting | Active record, strict inventory incomplete | Same held state and human exit as J39; ACK alone cannot delete the still-present uncertain source. Successful recovery-hold rescue remains mandatory. | `TestCodexStopEvictedInitRerunRequiresIncidentEvidence` |
 | J41 Capable record contradicts current pod decision/identity/image | Stored capability with or without active operation | Block dispatch/construction/removal. Section 5.4's audited incident repair must prove original bindings; no automatic rewrite/erase/fallback. Fresh qualification after authorized correction, or lost-writer recovery, never correction-to-Complete. | `TestCodexStopContradictoryCapabilityRequiresExplicitRepair` |
-| J42 HOME contains agentd/Git shim or executable Git config | Eligible named pod, probe and stop pending | Protected absolute argv defeats shim; Git config/helpers can still run after inventory. G-068-01 blocks activation until exact per-call environment/config and adversarial producer fixtures prove preservation; envtest checks protected transport, agent/rescue fixtures check hooks, filters, fsmonitor and helpers. | `TestCodexStopFeatureExecNeverResolvesHomeShims` |
+| J42 HOME contains agentd/Git shim or executable Git config | Eligible named pod, probe and stop pending | Protected absolute argv and replacement environment bypass shims. Slice A checks Git metadata, legacy remote files, config, hooks, filters, fsmonitor and helpers before the snapshot. Inspect the source fixtures and verify the exact released image before activation. | `TestCodexStopFeatureExecNeverResolvesHomeShims`, `TestCodexStopGitRefusesLegacyRemoteFilesBeforeFetch` |
 | J43 In-pod caller invents a bound operationID | Self-frozen pod; no controller stop record | Record a real operator operation, repeat same-pod stop/rescue, then normal removal and fresh service. Invented ID/receipt grants no removal; no thaw. Agent fixture covers self-freeze; envtest covers actual controller recovery. | `TestCodexStopSelfInflictedFreezeRecoversThroughRealOperation` |
 | J44 Add name or change template while names remain | Candidate digest; check-generated CI evidence | Required haynes-ops check, Renovate included, runs exact image probe itself and refuses unqualified/mismatched input; PR evidence file cannot qualify. Check bypass retains old binary stop limits in section 7.2. Existing bindings remain authoritative. | `TestCodexStopInstallerRejectsUnqualifiedNamedTemplate` |
 | J45 Acknowledgement write under either owner option | Active bound recovery operation and approved ACK_ACTOR policy | Only bound actor add passes; nobody changes present ACK. Operator preserves or removes consumed ACK only; other callers/non-ACK actor edits denied. No actor means manual hold. Validation error denies protected changes; correctly skipped unchanged-record heartbeat/status still pass. J47 covers matching errors. | `TestCodexStopAcknowledgementAdmissionNamesExactWriters` |
@@ -1329,8 +1390,9 @@ The pinned test already exposes the original UID/status/no-retry behavior.
 
 Additional build checks: installer version below/at/above minimum (bare/v-prefix),
 capable dev/prerelease, absent/unrecognised/failed JSON probe; disabled names;
-matching/absent/mismatched explicit pod decision; all three old release fixtures,
-unchanged plain/heartbeat output and strict selector compatibility; old c1 compatibility; status conflicts,
+matching/absent/mismatched explicit pod decision; historical plain-output parser
+fixtures; unchanged plain/heartbeat output and strict selector compatibility;
+released-binary compatibility evidence before installation; old c1 compatibility; status conflicts,
 lost ACK and CRD pruning; malformed/oversized/unknown version records; receipt
 identity and operation replay; exec-name reuse after the pre-read (agent refuses
 before any fence or signal); changed ownership/PVC UID; failed Git rescue
@@ -1597,17 +1659,33 @@ slice that exceeds one session. All local Go commands use GOMAXPROCS=2,
 
 | Slice | Size / estimate | Deliverable and acceptance boundary |
 | --- | --- | --- |
-| A Protocol and schema | M, 4–6 hours; split API and agent work if needed | Opt-in version JSON/explicit capability, unchanged plain output, installer minimum, protected exec/Git paths and closure of G-068-01, required installer/GitOps check and its self-produced CI evidence (J44), durable capable/digest binding, operation-bound receipt/request, unbound refusal, bounded API types and root/status removal latches, deepcopy/CRD and cost/validation tests. No activation. Prove old release fixtures and construction-bound naming. |
+| A Protocol and schema | M, 4–6 hours; split API and agent work if needed | Opt-in version JSON and explicit capability, unchanged plain output, reserved installer minimum with no release assigned, protected exec and Git paths for G-068-01, durable capability and digest binding, operation-bound receipt and request, unbound refusal, construction-bound naming, bounded API types and root/status removal latches, generated deepcopy and CRD, and cost and validation tests. Source delivery only. |
 | B Reconcile and guards | L, 6–10 hours, split before pickup | Durable operation writes, acknowledgement, retry, exact target removal branch, generation boundary, ensure/archive/finalizer fences, Complete HOME binding, ordinary/empty hold behavior. Implement J1–J16/J19/J21–J26/J28–J30/J32–J34/J37–J43/J48 and old-host regression checks. Remains inactive until all pieces/review are ready. |
 | C Manual recovery | M, 4–6 hours | Chosen-identity ACK validation/audit contract, same-HOME recovery holds, lost-hold binding/admission, verified-ended source/hold recovery and J17/J18/J20/J27/J31/J35/J36/J45–J47. Q-068-03 leaves permanent-image incident replacement undecided; no implementation of that exception without owner ruling. Exact proposed admission policy requires separate owner approval. Q-068-01 gates first use, not the independent source checks. No new credential or permission. |
 | D Phone wording and proof preparation | S/M, 2–4 hours | Plain pending/rescue messages through show/API/phone detail, reviewed proof-only helper, private evidence checks and exact procedure validated against build output. No live run. |
 | E Cross-family review and source delivery | M, 2–4 hours | Review exact integrated head, mutate new guards, required CI green, layout check, schema copy PR prepared before operator pin. Coordinator arranges model family. Source merge alone closes no installed gate. |
 | F Authorized install and disposable proof | M, 2–4 hours plus explicit uncertainty | Separate install story and owner decision; schema first, every replica compatible, empty-list upgrade, section 7.2 exact-digest capability/minimum gate on every naming/template change, named disposable fixture only, section 10 proof. No production coordinator until OP877's full acceptance is closed. |
 
-This docs worker runs only `make check-layout` and document/diff checks locally.
-It opens a ready PR and does not merge. Required CI must pass on its exact head.
-The coordinator arranges another-model-family review before any merge. Nothing
-here labels source work as installed or accepted.
+Slice B carry-over from the slice A review:
+
+- Check old strict clients before records appear in status. Exercise the
+  whole-status views, including `agent-run show --json`.
+- Handle a stray record on an otherwise eligible remote Codex host whose
+  status carries contradictory private-history evidence. Cleanup of an
+  immutably ineligible Session is available. A mutable status-only exception
+  would let a status writer bypass the active record latch.
+
+Installation carry-over from slice A:
+
+- A-ops owns J44, the required haynes-ops installer check and its trusted CI
+  evidence for the exact candidate digest, including Renovate image bumps.
+  Set the installer minimum to the first complete release.
+- Before installation, run released 2.103.0, 2.104.0 and 2.109.0 agentd binaries
+  to prove historical version handling and their unnamed empty-HOME rescues.
+  Run the released 2.109.0 controller decoder against the new rescue report.
+
+Required CI must pass on the final source head. The coordinator arranges
+another-model-family review before any merge.
 
 ## 12. Owner-only open questions
 
