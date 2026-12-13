@@ -92,7 +92,7 @@ func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
 
 func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
 	models := append(protocol.CodexAgentCatalog().Models, "", "astra", "gpt-6.3", "gpt-test-unknown")
-	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "unknown"}
+	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "high ", "unknown"}
 	for _, modelID := range models {
 		for _, effort := range efforts {
 			t.Run(modelID+"/"+effort, func(t *testing.T) {
@@ -115,6 +115,54 @@ func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCodexCoordinatorEffortRefusalWithBrokenFences(t *testing.T) {
+	for _, fence := range []struct {
+		name       string
+		breakFence func(*Settings, *CodexThreadRequest)
+	}{
+		{"not-workbench", func(s *Settings, _ *CodexThreadRequest) { s.WorkbenchPod = false }},
+		{"missing-pod-uid", func(_ *Settings, req *CodexThreadRequest) { req.ExpectedPodUID = "" }},
+		{"mismatched-pod-uid", func(_ *Settings, req *CodexThreadRequest) { req.ExpectedPodUID = "other" }},
+		{"pool-host", func(s *Settings, _ *CodexThreadRequest) {
+			s.WorkbenchPod = false
+			s.CodexCoordinatorHost, s.CodexCoordinatorUID = "", ""
+		}},
+	} {
+		for _, tc := range []struct{ name, effort string }{
+			{"refused", "high"}, // The wrapper takes high, but the coordinator only offers Sol at medium.
+			{"empty", ""},
+			{"wrong-case", "MEDIUM"},
+			{"trailing-space", "medium "},
+			{"ultra", "ultra"},
+		} {
+			t.Run(fence.name+"/"+tc.name, func(t *testing.T) {
+				s, sess, req := coordinatorEntryFixture()
+				s.RuntimeDir = t.TempDir()
+				req.Effort = tc.effort
+				fence.breakFence(&s, &req)
+				f := &threadFake{now: threadNow, noAccess: true}
+				result := launchThread(t, f, s, sess, req)
+				const wantCode = "coordinator_required"
+				if result.Outcome != apiv1.ThreadFailed || result.Error == nil || result.Error.Code != wantCode ||
+					result.Error.Message != threadlaunch.Message(wantCode) || len(f.launches) != 0 {
+					t.Fatalf("expected fence refusal, got %+v, error = %+v, launches = %d", result, result.Error, len(f.launches))
+				}
+			})
+		}
+	}
+}
+
+func TestCodexCoordinatorThreadWrapperEfforts(t *testing.T) {
+	_, _, req := coordinatorEntryFixture()
+	req.Model, req.Effort = "gpt-6.3-astra", "ultra"
+	if err := protocol.ValidateCodexEffort(req.Model, req.Effort); err != nil {
+		t.Fatalf("fixture needs a catalog effort outside the wrapper list: %v", err)
+	}
+	if validCodexThreadRequest(req) {
+		t.Fatalf("coordinator request passed validation with a wrapper-unsupported effort %q", req.Effort)
 	}
 }
 

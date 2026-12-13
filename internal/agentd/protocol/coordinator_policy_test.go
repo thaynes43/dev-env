@@ -2,16 +2,18 @@ package protocol
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 )
 
 func TestCoordinatorModelsInPinnedAgentCatalog(t *testing.T) {
 	catalog := CodexAgentCatalog()
-	if want := []string{"gpt-6.1-sol", "gpt-6.3-astra"}; !slices.Equal(coordinatorModels, want) {
-		t.Fatalf("coordinator models = %v, want %v", coordinatorModels, want)
+	models := slices.Sorted(maps.Keys(coordinatorAllowedEfforts))
+	if want := []string{"gpt-6.1-sol", "gpt-6.3-astra"}; !slices.Equal(models, want) {
+		t.Fatalf("coordinator models = %v, want %v", models, want)
 	}
-	for _, model := range coordinatorModels {
+	for _, model := range models {
 		if !slices.Contains(catalog.Models, model) {
 			t.Errorf("coordinator model %q is missing from the pinned Codex %s catalog", model, catalog.Version)
 		}
@@ -65,6 +67,26 @@ func TestCoordinatorModelEffort(t *testing.T) {
 			err := CoordinatorModelEffort(tc.model, tc.effort)
 			if (err == nil) != tc.allowed {
 				t.Fatalf("CoordinatorModelEffort(%q, %q) = %v, want allowed=%v", tc.model, tc.effort, err, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestCoordinatorModelEffortWithNoAllowedEfforts(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, tc := range []struct {
+		name, requested string
+		offered         []string
+	}{
+		{name: "empty list", requested: "high", offered: []string{}},
+		{name: "empty effort", requested: "", offered: []string{""}},
+		{name: "invalid catalog effort", requested: "unknown", offered: []string{"unknown"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowedEfforts := map[string][]string{model: tc.offered}
+			want := fmt.Sprintf(`The coordinator request for model "gpt-6.3-astra" with effort %q cannot launch because this model has no allowed efforts.`, tc.requested)
+			if err := coordinatorModelEffort(model, tc.requested, allowedEfforts); err == nil || err.Error() != want {
+				t.Fatalf("coordinatorModelEffort(%q, %q) = %v, want %q", model, tc.requested, err, want)
 			}
 		})
 	}

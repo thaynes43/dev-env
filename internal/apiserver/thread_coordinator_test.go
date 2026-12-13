@@ -322,7 +322,7 @@ func TestCoordinatorThreadHostRefusalMessage(t *testing.T) {
 		model, effort, wantMessage string
 	}{
 		{"gpt-6.1-sol", "medium", threadlaunch.Message("coordinator_required")},
-		{"gpt-6.3-astra", "high", `The host refused the coordinator request. An older agentd may not support the requested pair (model "gpt-6.3-astra", effort "high").`},
+		{"gpt-6.3-astra", "high", `The host refused the coordinator request for model "gpt-6.3-astra" with effort "high". An older agentd is one possible cause.`},
 	} {
 		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
 			f := newFixture(t)

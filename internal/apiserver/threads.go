@@ -137,8 +137,8 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	res := hostThreadResult(rec, sess.Name, wait, []byte(stdout.String()), stderr.String(), err)
 	if req.Coordinator && res.Outcome == apiv1.ThreadFailed && res.Error != nil && res.Error.Code == "coordinator_required" &&
 		(req.Model != "gpt-6.1-sol" || req.Effort != "medium") {
-		// agentd uses this code for several coordinator checks. An older host may also reject the newer pair.
-		res.Error.Message = fmt.Sprintf("The host refused the coordinator request. An older agentd may not support the requested pair (model %q, effort %q).", req.Model, req.Effort)
+		// agentd uses this code for several coordinator checks, including on older hosts.
+		res.Error.Message = fmt.Sprintf("The host refused the coordinator request for model %q with effort %q. An older agentd is one possible cause.", req.Model, req.Effort)
 	}
 	return answer(res)
 }
