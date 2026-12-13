@@ -191,6 +191,7 @@ func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 		{"wrong actor", func(a *v1alpha1.CodexRemoteStopAck) { a.Actor = "different-user" }, codexStopAckActorMismatch},
 		{"stale", func(a *v1alpha1.CodexRemoteStopAck) { a.At = metav1.NewTime(a.At.Add(-time.Second)) }, ""},
 		{"present source", nil, codexStopAckPodPresent},
+		{"different pod at source name", nil, codexStopAckNameOccupied},
 		{"missing HOME", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,6 +207,13 @@ func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 				f.requireRecoveryWithSourcePresent()
 			}
 			f.storeAck(false, tc.edit)
+			if tc.name == "different pod at source name" {
+				foreign := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: f.s.Name, Namespace: f.s.Namespace}, Spec: f.pod.Spec}
+				if err := k8s.Create(t.Context(), foreign); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = k8s.Delete(t.Context(), foreign, client.GracePeriodSeconds(0)) })
+			}
 			if tc.name == "missing HOME" {
 				if err := k8s.Delete(t.Context(), f.home); err != nil {
 					t.Fatal(err)
@@ -225,6 +233,27 @@ func TestCodexStopRejectsUnusableAcknowledgements(t *testing.T) {
 				expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopAckRefused, tc.refusal)
 			}
 		})
+	}
+}
+
+func TestCodexStopRefusesBoundHoldAckForUnadmittedHold(t *testing.T) {
+	f := newCodexStopFixture(t, true, nil)
+	f.ackActor = codexStopTestActor
+	f.bindUnadmittedRecoveryHold()
+	s := session(t, f.s.Name)
+	s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopRecoveryRequired
+	if err := k8s.Status().Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	ack := f.storeAck(true, nil)
+	f.finishPodInEnvtest()
+	f.reconcile()
+	f.noPod()
+	s = session(t, f.s.Name)
+	expectCodexStopBlocked(t, s, v1alpha1.PhasePending, codexStopAckRefused, codexStopAckBindingWait)
+	if op := s.Status.CodexRemoteStop; op.Phase != v1alpha1.CodexRemoteStopRecoveryRequired ||
+		!apiequality.Semantic.DeepEqual(op.RecoveryHoldAck, ack) || condition(&s.Status, codexStopAckCondition) != nil {
+		t.Fatalf("hold ACK overrode non-admission: %+v", s.Status)
 	}
 }
 

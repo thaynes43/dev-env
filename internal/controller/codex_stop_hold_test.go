@@ -241,11 +241,17 @@ func TestCodexStopRecoveryHoldAdmissionRequiresFreshIdentities(t *testing.T) {
 					}
 				}
 			}}
-			f.reconcile()
+			run := f.runWith(f.reconciler())
+			result := run()
 			op := session(t, f.s.Name).Status.CodexRemoteStop
 			if !freshReads || codexStopHoldAdmitted(op) != (kind == "node after write") ||
 				len(f.bound) != 1 || f.writes("delete *v1.Pod ") != 1 || op.Receipt != nil {
 				t.Fatalf("changed %s did not fence admission or dispatch: %+v, requests=%v", kind, op, f.bound)
+			}
+			if kind == "node" {
+				if result.RequeueAfter != codexStopBackoffInitial || run().RequeueAfter != codexStopBackoffInitial || len(f.commands) != 3 {
+					t.Fatalf("lost node after probe retried before backoff: wait=%s, commands=%v", result.RequeueAfter, f.commands)
+				}
 			}
 		})
 	}

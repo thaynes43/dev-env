@@ -281,9 +281,11 @@ func (r *Reconciler) attemptCodexStopRecoveryHold(ctx context.Context, v *codexS
 			return r.reportCodexStopReadError(ctx, s, err)
 		}
 		if current == nil || current.s.ResourceVersion != s.ResourceVersion || !current.matchesRecoveryHold() ||
-			codexStopObservedImage(current.pod) != codexStopObservedImage(v.pod) || podEnded(current.pod) ||
-			r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+			codexStopObservedImage(current.pod) != codexStopObservedImage(v.pod) || podEnded(current.pod) {
 			return codexStopReread, true, nil
+		}
+		if r.codexStopNodeUID(ctx, op.RecoveryHoldNodeName, "") != op.RecoveryHoldNodeUID {
+			return r.backOffCodexStopHold(ctx, current, codexStopConflictReason, codexStopConflictMessage)
 		}
 		if image != op.RecoveryImageDigest {
 			// Commit a removal decision from the same Session resourceVersion

@@ -1347,8 +1347,8 @@ also needs its own authorized exec and status-write rights; ordinary worker
 rights are not assumed sufficient.
 
 The policy's resourceVersion comparison and spec equality are no-ops for
-`/status` updates. Admission validation sees the live old object and the
-status strategy's preserved spec and metadata. This is harmless, but the policy
+`/status` updates. Admission validation compares the live resourceVersion
+and the spec preserved by the status strategy. This is harmless, but the policy
 does not enforce section 5.2's caller-supplied resourceVersion precondition.
 The incident writer still supplies the explicit JSON Patch test.
 
@@ -1427,7 +1427,7 @@ may be created. No table entry authorizes force removal or volume deletion.
 | J8 Operator restart after Complete | Complete, retained original HOME binding | If Running, ensure only that HOME; if Suspended, keep normal retention rules. Same-name replacement/missing PVC refuses creation. | `TestCodexStopRestartAfterCompleteUsesOriginalHomeOnly` |
 | J9 Agentd restart in the same pod | StopPending or RemovalCommitted plus HOME fence | Do not infer service from heartbeat or restart count. Fence rejects supported launch; retry/finish same target. Envtest proves controller behavior, agent tests prove fence refusal. | `TestCodexStopAgentdRestartDoesNotRestoreReadiness` |
 | J10 Pod gone after authorized removal | RemovalCommitted, matching completed stop/rescue | Absence completes the operation; exactly one fresh pod may follow on original HOME. | `TestCodexStopPodGoneWithCompletedRescueCompletes` |
-| J11 Pod gone unexpectedly, or same name/different UID | StopPending or RemovalCommitted | StopPending with a lost target enters RecoveryRequired. A foreign pod blocks committed removal with CodexStopBindingConflict and preserves the decision. An invalid recorded decision also blocks with that reason and has no automatic exit. With a valid decision and absent target, mismatching rescue requires recovery. No adoption of a different UID or clearance from absence alone. | `TestCodexStopPodGoneWithoutProofRequiresRecovery`, `TestCodexStopCommittedRemovalWaitsForForeignSameNamePod`, `TestCodexStopInvalidRemovalDecisionStaysBlocked` |
+| J11 Pod gone unexpectedly, or same name/different UID | StopPending or RemovalCommitted | StopPending with a lost target enters RecoveryRequired. A foreign pod blocks committed removal with CodexStopBindingConflict and preserves the decision. An invalid recorded decision also blocks with that reason and has no automatic exit. With a valid decision and absent target, mismatching rescue requires recovery. No adoption of a different UID or clearance from absence alone. | `TestCodexStopPodGoneWithoutProofRequiresRecovery`, `TestCodexStopCommittedRemovalWaitsForForeignSameNamePod` |
 | J12 Node gone or fails executorNodeLive; pod still present | Any active state, no confirmed writer-exit evidence | Retain pod/HOME with reason; terminal phase alone cannot permit delete. If node returns Ready, test J23. If a separate incident removes the object, test J13; no forceful-removal action is authorized here. | `TestCodexStopNodeGoneNeverBecomesExitProof` |
 | J13 Node gone and pod gone | Active record without completed removal | RecoveryRequired; only the correctly bound ACK from Q-068-01's chosen identity permits same-HOME recovery hold. | `TestCodexStopNodeAndPodGoneNeedChosenActorAcknowledgement` |
 | J14 Second suspend of the same target | StopPending or RemovalCommitted | Same operationID, no second record. Before commit generation change discards stale report; after commit finish the decision. | `TestCodexStopSecondSuspendKeepsOperationAndChecksGeneration` |
@@ -1810,8 +1810,8 @@ exception still require the later retention visibility delivery.
   consumed or replaced.
 - An unpullable image stays with the bound, unadmitted hold so kubelet can
   retry the saved digest in place. A failed probe or unmappable image ID keeps
-  the hold for retry with backoff. A different valid pullable digest records an ordinary removal
-  decision for that exact unadmitted hold in Session status. The status
+  the hold for retry with backoff. A different valid pullable digest records an
+  ordinary removal decision for that exact unadmitted hold in Session status. The status
   resourceVersion orders that decision and writer admission. After ordinary
   removal, recovery waits on image repair with the original evidence and saved
   digest retained. Q-068-03 still holds incident replacement.
