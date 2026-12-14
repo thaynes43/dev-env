@@ -331,6 +331,24 @@ func TestCodexRefreshStartLogsCanceledAttempt(t *testing.T) {
 	assertCodexRefreshOutcome(t, w.Outcomes, codexRefreshCanceled)
 }
 
+func TestCodexRefreshOnceLogsAttemptFailure(t *testing.T) {
+	w, transport, publisher := codexFixture(t)
+	w.Outcomes = newCodexRefreshOutcomes()
+	var log bytes.Buffer
+	w.Log = funcr.New(func(prefix, args string) { log.WriteString(prefix + args + "\n") }, funcr.Options{})
+	record := dueCodexRecord(t, w)
+	saveCodexFixture(t, w, record)
+	transport.Run = func(context.Context, secretValue) (secretValue, secretValue, secretValue, error) {
+		return secretValue{}, secretValue{}, secretValue{}, errors.New("synthetic-transport-canary")
+	}
+	result := w.refreshOnce(context.Background(), record.Access.Generation)
+	if result.OK || result.Code != "NeedsLogin" || transport.Calls != 1 || publisher.Calls != 0 {
+		t.Fatal("explicit refresh did not halt after one transport call")
+	}
+	assertCodexRefreshErrorLog(t, log.String(), codexRefreshNetwork)
+	assertCodexRefreshOutcome(t, w.Outcomes, codexRefreshNetwork)
+}
+
 func assertCodexRefreshErrorLog(t *testing.T, lines string, reason codexRefreshOutcome) {
 	t.Helper()
 	if strings.Count(lines, "\n") != 1 ||
