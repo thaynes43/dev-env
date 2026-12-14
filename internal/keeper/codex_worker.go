@@ -238,23 +238,23 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	r.Stage, r.AttemptUID = codexIntent, string(uuid.NewUUID())
 	r.LoginUntil = time.Time{}
 	if w.Journal.save(ctx, d.Secret, r) != nil {
-		return w.failRefresh(ctx, codexRefreshSave)
+		return w.failRefresh(ctx, codexRefreshIntentSave)
 	}
 	// Re-read the journal and Lease after intent; never POST unless the
 	// durable state and the complete remaining budget still match.
 	d, err := w.load(ctx)
 	if err != nil || d.Record.Stage != codexIntent || d.Record.AttemptUID != r.AttemptUID || !sameCodexMaterial(d.Record, r) {
-		return w.failRefresh(ctx, codexRefreshJournal)
+		return w.failRefresh(ctx, codexRefreshIntentJournal)
 	}
 	if w.Fence(ctx, codexRequestBudget) != nil {
 		// This same serialized attempt has not called the transport. Only a
 		// confirmed shorter-budget CAS may restore its known unused token.
 		if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
-			return w.failRefresh(ctx, codexRefreshFence)
+			return w.failRefresh(ctx, codexRefreshIntentFence)
 		}
 		r.Stage, r.AttemptUID = codexReady, ""
 		if w.Journal.save(ctx, d.Secret, r) != nil {
-			return w.failRefresh(ctx, codexRefreshSave)
+			return w.failRefresh(ctx, codexRefreshIntentSave)
 		}
 		w.ready.Store(false)
 		return codexRecord{}, errors.New("codex refresh deferred for leadership budget")

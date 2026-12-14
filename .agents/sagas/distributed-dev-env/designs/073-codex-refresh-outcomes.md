@@ -30,24 +30,28 @@ attempt after a separate install decision can identify the failing branch.
 Count one outcome in `dev_env_keeper_codex_refresh_outcomes_total{outcome}` for
 each scheduled or explicit refresh that enters the journaled transaction.
 `ok` means the replacement reached confirmed Ready. Access publication has its
-own retry path. A failed attempt adds `reason` to the existing
-`Codex authentication needs attention` log line. Polls of an already halted
-worker and requests rejected before the transaction are outside this counter.
+own retry path. A failed attempt adds `reason` to the
+`Codex authentication needs attention` error log. The worker reports a reason
+from an explicit refresh or from a scheduled attempt that ends during shutdown.
+Polls of an already halted worker and requests rejected before the transaction
+are outside this counter.
 An insufficient Lease budget before intent or a confirmed pre-POST rollback is
 a deferral and does not count. A failed check that leaves the worker unable to
-resume safely still counts as `fence`. Labels and the log field come from a fixed
-set.
+resume safely before the POST counts as `intent_fence`. Labels and the log
+field come from a fixed set and counters for all labels start at zero.
 
 | Outcome | Meaning |
 | --- | --- |
 | `ok` | Replacement confirmed Ready |
 | `request` | Request could not be constructed |
-| `timeout`, `canceled`, `network` | HTTP deadline, canceled request or worker context, or another send error |
-| `http_1xx`, `http_2xx`, `http_3xx`, `http_4xx`, `http_5xx`, `http_other` | Non-200 reply by status class |
+| `timeout`, `canceled`, `network` | Deadline or cancellation during transport or body read, cancellation of the worker context, or another send error |
+| `http_400`, `http_401`, `http_403`, `http_429` | Exact response status |
+| `http_1xx`, `http_2xx`, `http_3xx`, `http_4xx`, `http_5xx`, `http_other` | Other non-200 replies by status class |
 | `body`, `decode` | Response body unreadable or over the cap, or rejected by the strict decoder |
 | `missing_token`, `token_size`, `same_token` | A required field is empty, the refresh token exceeds its size limit, or it equals the previous one |
 | `claims`, `account`, `lifetime`, `validation` | Invalid access or ID claims, account mismatch, expired or too-short access lifetime, or other invalid access metadata |
-| `fence`, `save`, `journal` | Failed leadership check, unconfirmed save, or unreadable or mismatched journal readback |
+| `intent_fence`, `intent_save`, `intent_journal` | Before the POST, failed rollback fence, unconfirmed intent or rollback save, or unreadable or mismatched intent readback |
+| `fence`, `save`, `journal` | After the POST, failed leadership check, unconfirmed replacement or Ready save, or unreadable or mismatched replacement readback |
 
 Only the keeper can dispatch a refresh. It retains the durable intent, Lease
 fences, one POST and NeedsLogin handling after possible dispatch. A new leader

@@ -113,6 +113,16 @@ func codexRefreshIOReason(err error, fallback codexRefreshOutcome) codexRefreshO
 }
 
 func codexRefreshStatusReason(status int) codexRefreshOutcome {
+	switch status {
+	case http.StatusBadRequest:
+		return codexRefreshHTTP400
+	case http.StatusUnauthorized:
+		return codexRefreshHTTP401
+	case http.StatusForbidden:
+		return codexRefreshHTTP403
+	case http.StatusTooManyRequests:
+		return codexRefreshHTTP429
+	}
 	switch status / 100 {
 	case 1:
 		return codexRefreshHTTP1xx

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,17 +50,78 @@ func TestCodexHTTPRefreshIOReasons(t *testing.T) {
 	}
 }
 
-type codexReadbackFailure struct {
-	client.Client
-	reads int
+func TestCodexHTTPRefreshClientTimeout(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+
+	transport := newCodexHTTPRefresh()
+	transport.endpoint = server.URL
+	transport.Client.Timeout = 80 * time.Millisecond
+	_, _, _, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+	if codexRefreshReason(err) != codexRefreshTimeout || !errors.Is(err, errCodexRefresh) || calls.Load() != 1 {
+		t.Fatalf("outcome = %q, calls = %d", codexRefreshReason(err), calls.Load())
+	}
 }
 
-func (c *codexReadbackFailure) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func TestCodexHTTPRefreshBodyIOReasons(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		reason codexRefreshOutcome
+	}{
+		{context.Canceled, codexRefreshCanceled},
+		{context.DeadlineExceeded, codexRefreshTimeout},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			transport := newCodexHTTPRefresh()
+			transport.endpoint = "https://unused.invalid"
+			transport.Client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				body := readerFunc(func([]byte) (int, error) { return 0, tc.err })
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+			})
+			_, _, _, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+			if codexRefreshReason(err) != tc.reason || !errors.Is(err, errCodexRefresh) {
+				t.Fatalf("outcome = %q, want %q", codexRefreshReason(err), tc.reason)
+			}
+		})
+	}
+}
+
+func TestCodexRefreshAttemptErrorWithoutCause(t *testing.T) {
+	err := codexRefreshAttemptError{reason: codexRefreshNetwork}
+	if err.Error() != errCodexRefresh.Error() || err.Unwrap() != nil || codexRefreshReason(err) != codexRefreshNetwork {
+		t.Fatal("reasoned error without a cause did not keep its safe message and reason")
+	}
+}
+
+type codexJournalFailure struct {
+	client.Client
+	failRead, failSave int
+	reads, saves       int
+}
+
+func (c *codexJournalFailure) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	c.reads++
-	if c.reads == 3 { // Ready, intent, replacement.
+	if c.reads == c.failRead {
 		return errors.New("synthetic-readback-canary")
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *codexJournalFailure) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	c.saves++
+	if err := c.Client.Patch(ctx, obj, patch, opts...); err != nil {
+		return err
+	}
+	if c.saves == c.failSave {
+		return errors.New("synthetic-save-response-lost-canary")
+	}
+	return nil
 }
 
 func assertCodexRefreshOutcome(t *testing.T, counter *prometheus.CounterVec, want codexRefreshOutcome) {
@@ -92,20 +154,28 @@ func TestCodexJournaledRefreshOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reason codexRefreshOutcome
+		posts  int
 	}{
-		{"success", codexRefreshOK},
-		{"publish-retry", codexRefreshOK},
-		{"access-claims", codexRefreshClaims},
-		{"id-claims", codexRefreshClaims},
-		{"access-account", codexRefreshAccount},
-		{"id-account", codexRefreshAccount},
-		{"short-lifetime", codexRefreshLifetime},
-		{"expired-lifetime", codexRefreshLifetime},
-		{"generation-overflow", codexRefreshValidation},
-		{"fence", codexRefreshFence},
-		{"save", codexRefreshSave},
-		{"journal", codexRefreshJournal},
-		{"canceled-after-response", codexRefreshCanceled},
+		{"success", codexRefreshOK, 1},
+		{"publish-retry", codexRefreshOK, 1},
+		{"access-claims", codexRefreshClaims, 1},
+		{"id-claims", codexRefreshClaims, 1},
+		{"access-account", codexRefreshAccount, 1},
+		{"id-account", codexRefreshAccount, 1},
+		{"short-lifetime", codexRefreshLifetime, 1},
+		{"expired-lifetime", codexRefreshLifetime, 1},
+		{"generation-overflow", codexRefreshValidation, 1},
+		{"intent-save", codexRefreshIntentSave, 0},
+		{"intent-readback", codexRefreshIntentJournal, 0},
+		{"rollback-fence", codexRefreshIntentFence, 0},
+		{"rollback-save", codexRefreshIntentSave, 0},
+		{"replacement-fence", codexRefreshFence, 1},
+		{"replacement-save", codexRefreshSave, 1},
+		{"replacement-readback", codexRefreshJournal, 1},
+		{"ready-fence", codexRefreshFence, 1},
+		{"ready-save", codexRefreshSave, 1},
+		{"non-http-transport", codexRefreshNetwork, 1},
+		{"canceled-after-response", codexRefreshCanceled, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, transport, publisher := codexFixture(t)
@@ -116,18 +186,33 @@ func TestCodexJournaledRefreshOutcomes(t *testing.T) {
 				record.Access.Generation = ^uint64(0)
 			}
 			saveCodexFixture(t, w, record)
-			switch tc.name {
-			case "fence":
-				w.Fence = func(_ context.Context, budget time.Duration) error {
-					if budget == codexSaveTimeout+codexSafetyMargin {
+			failedChecks := map[string][]int{
+				"rollback-fence":    {2, 3},
+				"rollback-save":     {2},
+				"replacement-fence": {3},
+				"ready-fence":       {4},
+			}[tc.name]
+			if len(failedChecks) != 0 {
+				checks := 0
+				w.Fence = func(context.Context, time.Duration) error {
+					checks++
+					if slices.Contains(failedChecks, checks) {
 						return errors.New("synthetic-fence-canary")
 					}
 					return nil
 				}
-			case "save":
-				w.Journal.Client = &codexAmbiguousClient{Client: w.Journal.Client, Stage: codexIntent}
-			case "journal":
-				w.Journal.Client = &codexReadbackFailure{Client: w.Journal.Client}
+			}
+			switch tc.name {
+			case "intent-save":
+				w.Journal.Client = &codexJournalFailure{Client: w.Journal.Client, failSave: 1}
+			case "intent-readback":
+				w.Journal.Client = &codexJournalFailure{Client: w.Journal.Client, failRead: 2}
+			case "rollback-save", "replacement-save":
+				w.Journal.Client = &codexJournalFailure{Client: w.Journal.Client, failSave: 2}
+			case "replacement-readback":
+				w.Journal.Client = &codexJournalFailure{Client: w.Journal.Client, failRead: 3}
+			case "ready-save":
+				w.Journal.Client = &codexJournalFailure{Client: w.Journal.Client, failSave: 3}
 			case "publish-retry":
 				publisher.Run = func(_ codexauth.Access) error {
 					if publisher.Calls == 1 {
@@ -154,6 +239,8 @@ func TestCodexJournaledRefreshOutcomes(t *testing.T) {
 					next = syntheticCodexAccess(t, now, 2, "synthetic-account", time.Minute)
 				case "expired-lifetime":
 					next = syntheticCodexAccess(t, now, 2, "synthetic-account", -time.Minute)
+				case "non-http-transport":
+					return secretValue{}, secretValue{}, secretValue{}, errors.New("synthetic-transport-canary")
 				case "canceled-after-response":
 					cancel()
 				}
@@ -164,12 +251,16 @@ func TestCodexJournaledRefreshOutcomes(t *testing.T) {
 				if (err != nil) != (tc.name == "publish-retry") || codexRefreshReason(err) != "" {
 					t.Fatalf("unexpected publication result: %v", err)
 				}
-			} else if !errors.Is(err, errCodexRefresh) || codexRefreshReason(err) != tc.reason || publisher.Calls != 0 {
+			} else if !errors.Is(err, errCodexRefresh) || codexRefreshReason(err) != tc.reason || publisher.Calls != 0 || !w.halted ||
+				strings.Contains(err.Error(), "canary") {
 				t.Fatalf("outcome = %q, publications = %d", codexRefreshReason(err), publisher.Calls)
+			}
+			if transport.Calls != tc.posts {
+				t.Fatalf("transport calls = %d, want %d", transport.Calls, tc.posts)
 			}
 			// A following tick can retry publication or report the halt but
 			// must never report another refresh outcome for this transaction.
-			if later := w.tick(context.Background()); codexRefreshReason(later) != "" || transport.Calls != 1 {
+			if later := w.tick(context.Background()); codexRefreshReason(later) != "" || transport.Calls != tc.posts {
 				t.Fatal("a following tick treated the old transaction as a new refresh")
 			}
 			assertCodexRefreshOutcome(t, w.Outcomes, tc.reason)
@@ -217,14 +308,49 @@ func TestCodexRefreshFenceDeferralsDoNotCount(t *testing.T) {
 	}
 }
 
+func TestCodexRefreshStartLogsCanceledAttempt(t *testing.T) {
+	w, transport, publisher := codexFixture(t)
+	w.Outcomes = newCodexRefreshOutcomes()
+	var log bytes.Buffer
+	w.Log = funcr.New(func(prefix, args string) { log.WriteString(prefix + args + "\n") }, funcr.Options{})
+	saveCodexFixture(t, w, dueCodexRecord(t, w))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport.Run = func(context.Context, secretValue) (secretValue, secretValue, secretValue, error) {
+		cancel()
+		return secretValue{}, secretValue{}, secretValue{}, context.Canceled
+	}
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if transport.Calls != 1 || publisher.Calls != 0 || !w.halted {
+		t.Fatal("shutdown did not stop the refresh after one transport call")
+	}
+	assertCodexRefreshErrorLog(t, log.String(), codexRefreshCanceled)
+	assertCodexRefreshOutcome(t, w.Outcomes, codexRefreshCanceled)
+}
+
+func assertCodexRefreshErrorLog(t *testing.T, lines string, reason codexRefreshOutcome) {
+	t.Helper()
+	if strings.Count(lines, "\n") != 1 ||
+		!strings.Contains(lines, `"msg"="Codex authentication needs attention"`) ||
+		!strings.Contains(lines, `"error"="`+errCodexRefresh.Error()+`"`) ||
+		!strings.Contains(lines, `"reason"="`+string(reason)+`"`) ||
+		strings.Contains(lines, "canary") || strings.Contains(lines, "synthetic-account") {
+		t.Fatal("refresh must log exactly one error with a fixed reason and no credential data")
+	}
+}
+
 func TestCodexRefreshRefusalStillPages(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		status   int
+		reason   codexRefreshOutcome
 		explicit bool
 	}{
-		{"scheduled-bad-request", http.StatusBadRequest, false},
-		{"explicit-unauthorized", http.StatusUnauthorized, true},
+		{"scheduled-bad-request", http.StatusBadRequest, codexRefreshHTTP400, false},
+		{"explicit-unauthorized", http.StatusUnauthorized, codexRefreshHTTP401, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _, publisher := codexFixture(t)
@@ -261,6 +387,7 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 				}
 				w.logTickError(err)
 			}
+			assertCodexRefreshErrorLog(t, log.String(), tc.reason)
 			notices.tick()
 			if w.Obs.Snapshot()[ProviderCodex].State != LoginNeedsLogin || notices.fake.count() != 1 {
 				t.Fatal("refresh refusal did not follow the login page path")
@@ -274,12 +401,10 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 			if calls.Load() != 1 || publisher.Calls != 0 || notices.fake.count() != 1 {
 				t.Fatal("refusal was replayed, published or paged twice")
 			}
-			if lines := log.String(); strings.Count(lines, `"reason"="http_4xx"`) != 1 ||
-				!strings.Contains(lines, "Codex authentication needs attention") ||
-				strings.Contains(lines, "canary") || strings.Contains(lines, "synthetic-account") {
-				t.Fatal("refresh log must carry one fixed reason without credential data")
+			if strings.Count(log.String(), `"reason"=`) != 1 {
+				t.Fatal("halted poll repeated the attempt reason")
 			}
-			assertCodexRefreshOutcome(t, w.Outcomes, codexRefreshHTTP4xx)
+			assertCodexRefreshOutcome(t, w.Outcomes, tc.reason)
 		})
 	}
 }

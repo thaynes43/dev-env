@@ -17,6 +17,10 @@ const (
 	codexRefreshHTTP1xx    codexRefreshOutcome = "http_1xx"
 	codexRefreshHTTP2xx    codexRefreshOutcome = "http_2xx"
 	codexRefreshHTTP3xx    codexRefreshOutcome = "http_3xx"
+	codexRefreshHTTP400    codexRefreshOutcome = "http_400"
+	codexRefreshHTTP401    codexRefreshOutcome = "http_401"
+	codexRefreshHTTP403    codexRefreshOutcome = "http_403"
+	codexRefreshHTTP429    codexRefreshOutcome = "http_429"
 	codexRefreshHTTP4xx    codexRefreshOutcome = "http_4xx"
 	codexRefreshHTTP5xx    codexRefreshOutcome = "http_5xx"
 	codexRefreshHTTPOther  codexRefreshOutcome = "http_other"
@@ -32,6 +36,10 @@ const (
 	codexRefreshFence      codexRefreshOutcome = "fence"
 	codexRefreshSave       codexRefreshOutcome = "save"
 	codexRefreshJournal    codexRefreshOutcome = "journal"
+
+	codexRefreshIntentFence   codexRefreshOutcome = "intent_fence"
+	codexRefreshIntentSave    codexRefreshOutcome = "intent_save"
+	codexRefreshIntentJournal codexRefreshOutcome = "intent_journal"
 )
 
 // codexRefreshAttemptError holds a fixed reason and a keeper-authored error.
@@ -41,7 +49,13 @@ type codexRefreshAttemptError struct {
 	cause  error
 }
 
-func (e codexRefreshAttemptError) Error() string { return e.cause.Error() }
+func (e codexRefreshAttemptError) Error() string {
+	if e.cause == nil {
+		return errCodexRefresh.Error()
+	}
+	return e.cause.Error()
+}
+
 func (e codexRefreshAttemptError) Unwrap() error { return e.cause }
 
 func codexRefreshReason(err error) codexRefreshOutcome {
@@ -59,9 +73,11 @@ func newCodexRefreshOutcomes() *prometheus.CounterVec {
 	}, []string{"outcome"})
 	for _, outcome := range []codexRefreshOutcome{
 		codexRefreshOK, codexRefreshRequest, codexRefreshTimeout, codexRefreshCanceled, codexRefreshNetwork,
-		codexRefreshHTTP1xx, codexRefreshHTTP2xx, codexRefreshHTTP3xx, codexRefreshHTTP4xx, codexRefreshHTTP5xx, codexRefreshHTTPOther,
+		codexRefreshHTTP1xx, codexRefreshHTTP2xx, codexRefreshHTTP3xx, codexRefreshHTTP400, codexRefreshHTTP401,
+		codexRefreshHTTP403, codexRefreshHTTP429, codexRefreshHTTP4xx, codexRefreshHTTP5xx, codexRefreshHTTPOther,
 		codexRefreshBody, codexRefreshDecode, codexRefreshMissing, codexRefreshTokenSize, codexRefreshSameToken,
 		codexRefreshClaims, codexRefreshAccount, codexRefreshLifetime, codexRefreshValidation,
+		codexRefreshIntentFence, codexRefreshIntentSave, codexRefreshIntentJournal,
 		codexRefreshFence, codexRefreshSave, codexRefreshJournal,
 	} {
 		counter.WithLabelValues(string(outcome))

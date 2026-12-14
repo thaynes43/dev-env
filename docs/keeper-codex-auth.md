@@ -104,11 +104,15 @@ performs no login, journal read, refresh or publication.
 For each journaled refresh, `dev_env_keeper_codex_refresh_outcomes_total`
 counts one fixed `outcome`. The `ok` outcome means the replacement reached
 confirmed Ready. For failures the keeper includes a `reason` field on the
-`Codex authentication needs attention` line. The fixed reasons identify
-transport failures, HTTP status classes, response validation and journal or
-leadership failures. A short Lease budget before writing intent, or one that
-allows a confirmed pre-POST rollback, defers refresh without incrementing the
-counter. See [DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
+`Codex authentication needs attention` error log, including explicit attempts
+and scheduled attempts that fail during shutdown. Reasons `intent_fence`,
+`intent_save`, and `intent_journal` identify terminal failures before the POST.
+Reasons `fence`, `save`, and `journal` identify failures after it. HTTP 400,
+401, 403, and 429 each have a fixed reason (`http_400`, `http_401`, `http_403`,
+`http_429`). Other non-200 statuses report their class. A short Lease budget
+before writing intent, or one that allows a confirmed pre-POST rollback, defers
+refresh without incrementing the counter. See
+[DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
 for the labels and the comparison with both pinned CLI versions.
 
 The access-only `dev-env-codex-live` projection contains `id_token`,
