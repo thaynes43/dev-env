@@ -503,8 +503,27 @@ func TestCodexLeaseBudgetUsesEarlierDeadlineAndClockSkew(t *testing.T) {
 }
 
 func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
-	for _, kind := range []string{"ok", "redirect", "echo-error", "oversized", "truncated", "nonrotating"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		reason codexRefreshOutcome
+	}{
+		{name: "ok"},
+		{name: "upgrade", status: 101, reason: codexRefreshHTTP1xx},
+		{name: "other-success-status", status: 201, reason: codexRefreshHTTP2xx},
+		{name: "redirect", status: 302, reason: codexRefreshHTTP3xx},
+		{name: "echo-error", status: 400, reason: codexRefreshHTTP4xx},
+		{name: "server-error", status: 503, reason: codexRefreshHTTP5xx},
+		{name: "other-status", status: 600, reason: codexRefreshHTTPOther},
+		{name: "oversized", reason: codexRefreshBody},
+		{name: "read-error", reason: codexRefreshBody},
+		{name: "truncated-json", reason: codexRefreshDecode},
+		{name: "unknown-field", reason: codexRefreshDecode},
+		{name: "missing-field", reason: codexRefreshMissing},
+		{name: "long-refresh", reason: codexRefreshTokenSize},
+		{name: "nonrotating", reason: codexRefreshSameToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			s := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
 				calls++
@@ -517,30 +536,50 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 				if len(body) != 3 || body["grant_type"] != "refresh_token" || body["client_id"] != codexClientID || body["refresh_token"] != "synthetic-input-canary" {
 					t.Error("wrong refresh request")
 				}
-				switch kind {
-				case "redirect":
-					out.Header().Set("Location", "/again")
-					out.WriteHeader(302)
-				case "echo-error":
-					out.WriteHeader(400)
-					_, _ = io.WriteString(out, "synthetic-input-canary")
+				if tc.status != 0 {
+					if tc.status == http.StatusFound {
+						out.Header().Set("Location", "/again")
+					}
+					out.WriteHeader(tc.status)
+					if tc.status == http.StatusBadRequest {
+						_, _ = io.WriteString(out, "synthetic-input-canary")
+					}
+					return
+				}
+				switch tc.name {
 				case "oversized":
 					_, _ = io.WriteString(out, strings.Repeat("a", codexauth.MaxBytes+1))
-				case "truncated":
+				case "read-error":
+					out.Header().Set("Content-Length", "100")
+					_, _ = io.WriteString(out, "short")
+				case "truncated-json":
 					_, _ = io.WriteString(out, `{"refresh_token":`)
 				default:
-					refresh := "synthetic-next-canary"
-					if kind == "nonrotating" {
-						refresh = "synthetic-input-canary"
+					tokens := map[string]string{"id_token": "synthetic-id", "access_token": "synthetic-access", "refresh_token": "synthetic-next-canary"}
+					switch tc.name {
+					case "unknown-field":
+						tokens["new_field"] = "synthetic-field-canary"
+					case "missing-field":
+						delete(tokens, "refresh_token")
+					case "long-refresh":
+						tokens["refresh_token"] = strings.Repeat("a", codexauth.MaxTokenBytes+1)
+					case "nonrotating":
+						tokens["refresh_token"] = "synthetic-input-canary"
 					}
-					_ = json.NewEncoder(out).Encode(map[string]string{"id_token": "synthetic-id", "access_token": "synthetic-access", "refresh_token": refresh})
+					_ = json.NewEncoder(out).Encode(tokens)
 				}
 			}))
 			defer s.Close()
 			x := newCodexHTTPRefresh()
 			x.endpoint = s.URL
 			_, _, _, err := x.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
-			if calls != 1 || (err == nil) != (kind == "ok") || (err != nil && strings.Contains(err.Error(), "canary")) {
+			if calls != 1 || (err == nil) != (tc.reason == "") || (err != nil && !errors.Is(err, errCodexRefresh)) {
+				t.Fatal("transport retried or changed its refresh refusal")
+			}
+			if reason := codexRefreshReason(err); reason != tc.reason {
+				t.Fatalf("outcome = %q, want %q", reason, tc.reason)
+			}
+			if err != nil && strings.Contains(err.Error(), "canary") {
 				t.Fatal("transport retried or leaked provider body")
 			}
 			if x.Client.Timeout != codexRequestTimeout {
@@ -635,7 +674,7 @@ func TestCodexHTTPRefreshCancellationIsNotRetried(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil || strings.Contains(err.Error(), "canary") {
+		if codexRefreshReason(err) != codexRefreshCanceled || strings.Contains(err.Error(), "canary") {
 			t.Fatal("cancelled refresh succeeded or leaked")
 		}
 	case <-time.After(time.Second):

@@ -55,22 +55,25 @@ func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secr
 	defer cancel()
 	req, err := http.NewRequestWithContext(c, http.MethodPost, t.endpoint, strings.NewReader(string(raw)))
 	if err != nil {
-		return secretValue{}, secretValue{}, secretValue{}, errCodexRefresh
+		return codexHTTPFailure(codexRefreshRequest)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// One POST only. No redirect, idempotency header, response-body logging or
 	// retry, even on network errors: the old refresh token may already be spent.
 	resp, err := t.Client.Do(req)
 	if err != nil {
-		return secretValue{}, secretValue{}, secretValue{}, errCodexRefresh
+		return codexHTTPFailure(codexRefreshIOReason(err, codexRefreshNetwork))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return secretValue{}, secretValue{}, secretValue{}, errCodexRefresh
+		return codexHTTPFailure(codexRefreshStatusReason(resp.StatusCode))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, codexauth.MaxBytes+1))
-	if err != nil || len(data) > codexauth.MaxBytes {
-		return secretValue{}, secretValue{}, secretValue{}, errCodexRefresh
+	if err != nil {
+		return codexHTTPFailure(codexRefreshIOReason(err, codexRefreshBody))
+	}
+	if len(data) > codexauth.MaxBytes {
+		return codexHTTPFailure(codexRefreshBody)
 	}
 	var tokens struct {
 		ID      string          `json:"id_token"`
@@ -80,8 +83,48 @@ func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secr
 		Expires json.RawMessage `json:"expires_in,omitempty"`
 		Scope   string          `json:"scope,omitempty"`
 	}
-	if codexauth.DecodeStrict(data, &tokens) != nil || tokens.ID == "" || tokens.Access == "" || tokens.Refresh == "" || len(tokens.Refresh) > codexauth.MaxTokenBytes || tokens.Refresh == token.Reveal() {
-		return secretValue{}, secretValue{}, secretValue{}, errCodexRefresh
+	switch {
+	case codexauth.DecodeStrict(data, &tokens) != nil:
+		return codexHTTPFailure(codexRefreshDecode)
+	case tokens.ID == "" || tokens.Access == "" || tokens.Refresh == "":
+		return codexHTTPFailure(codexRefreshMissing)
+	case len(tokens.Refresh) > codexauth.MaxTokenBytes:
+		return codexHTTPFailure(codexRefreshTokenSize)
+	case tokens.Refresh == token.Reveal():
+		return codexHTTPFailure(codexRefreshSameToken)
 	}
 	return newSecretValue(tokens.ID), newSecretValue(tokens.Access), newSecretValue(tokens.Refresh), nil
+}
+
+func codexHTTPFailure(reason codexRefreshOutcome) (secretValue, secretValue, secretValue, error) {
+	return secretValue{}, secretValue{}, secretValue{}, codexRefreshAttemptError{reason, errCodexRefresh}
+}
+
+func codexRefreshIOReason(err error, fallback codexRefreshOutcome) codexRefreshOutcome {
+	var timedOut net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return codexRefreshCanceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timedOut) && timedOut.Timeout():
+		return codexRefreshTimeout
+	default:
+		return fallback
+	}
+}
+
+func codexRefreshStatusReason(status int) codexRefreshOutcome {
+	switch status / 100 {
+	case 1:
+		return codexRefreshHTTP1xx
+	case 2:
+		return codexRefreshHTTP2xx
+	case 3:
+		return codexRefreshHTTP3xx
+	case 4:
+		return codexRefreshHTTP4xx
+	case 5:
+		return codexRefreshHTTP5xx
+	default:
+		return codexRefreshHTTPOther
+	}
 }
