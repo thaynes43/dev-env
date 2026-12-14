@@ -335,6 +335,10 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 			clk = clock.RealClock{}
 		}
 		worker := &codexWorker{Journal: &codexJournal{Client: c, Secret: types.NamespacedName{Namespace: o.Namespace, Name: a.JournalSecret}}, Transport: newCodexHTTPRefresh(), Publisher: &codexPublicSecret{Client: c, Secret: types.NamespacedName{Namespace: o.GHTokenSecret.Namespace, Name: a.LiveSecret}}, Fence: credentialFence.CheckBudget, Clock: clk, LoginDir: a.LoginDir, Obs: hub, Identity: credentialFence.Identity, Log: o.Log.WithName("codex-auth")}
+		worker.Outcomes = newCodexRefreshOutcomes()
+		if err := registerKeeperCollector(worker.Outcomes); err != nil {
+			return err
+		}
 		if err := mgr.Add(worker); err != nil {
 			return err
 		}

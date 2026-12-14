@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/clock"
@@ -47,6 +48,8 @@ type codexWorker struct {
 	// Obs receives the journal's state for the login gauges and the notifier;
 	// nil keeps the worker as it was.
 	Obs *LoginHub
+	// Outcomes counts journaled refreshes through replacement confirmation.
+	Outcomes *prometheus.CounterVec
 }
 
 type codexLoaded struct {
@@ -77,7 +80,7 @@ func (w *codexWorker) Start(ctx context.Context) error {
 		w.mu.Lock()
 		err := w.tick(ctx)
 		w.mu.Unlock()
-		if ctx.Err() == nil {
+		if ctx.Err() == nil || codexRefreshReason(err) != "" {
 			w.logTickError(err)
 		}
 		select {
@@ -114,10 +117,13 @@ func (w *codexWorker) loginReservationLive(r codexRecord) bool {
 // logTickError reports a failed tick. A login ceremony in progress is expected
 // (it pauses refresh by design), so it is not an ERROR line (LIVE-238a, O3).
 func (w *codexWorker) logTickError(err error) {
+	reason := codexRefreshReason(err)
 	switch {
 	case err == nil:
 	case errors.Is(err, errCodexLoginInProgress):
 		w.Log.V(1).Info("Codex login ceremony in progress; refresh is paused until it ends")
+	case reason != "":
+		w.Log.Error(err, "Codex authentication needs attention", "reason", string(reason))
 	default:
 		w.Log.Error(err, "Codex authentication needs attention")
 	}
@@ -191,61 +197,17 @@ func (w *codexWorker) tickExpected(ctx context.Context, expected uint64) error {
 	// projection/poll latency before native clients try their empty refresh.
 	lead := min(24*time.Hour, r.Access.ExpiresAt.Sub(r.Access.LastRefresh)/3)
 	if expected != 0 || !now.Before(r.Access.ExpiresAt.Add(-lead)) {
-		if w.Fence(ctx, codexRequestBudget) != nil {
-			w.ready.Store(false)
-			return errors.New("codex leadership budget is unavailable")
+		r, err = w.refresh(ctx, d)
+		outcome := codexRefreshReason(err)
+		if err == nil {
+			outcome = codexRefreshOK
 		}
-		r.Stage, r.AttemptUID = codexIntent, string(uuid.NewUUID())
-		r.LoginUntil = time.Time{}
-		if w.Journal.save(ctx, d.Secret, r) != nil {
-			return w.needsLogin(ctx)
+		if w.Outcomes != nil && outcome != "" {
+			w.Outcomes.WithLabelValues(string(outcome)).Inc()
 		}
-		// Re-read the journal and Lease after intent; never POST unless the
-		// durable state and the complete remaining budget still match.
-		d, err = w.load(ctx)
-		if err != nil || d.Record.Stage != codexIntent || d.Record.AttemptUID != r.AttemptUID || !sameCodexMaterial(d.Record, r) {
-			return w.needsLogin(ctx)
+		if err != nil {
+			return err
 		}
-		if w.Fence(ctx, codexRequestBudget) != nil {
-			// This same serialized attempt has not called the transport. Only a
-			// confirmed shorter-budget CAS may restore its known unused token.
-			if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
-				return w.needsLogin(ctx)
-			}
-			r.Stage, r.AttemptUID = codexReady, ""
-			if w.Journal.save(ctx, d.Secret, r) != nil {
-				return w.needsLogin(ctx)
-			}
-			w.ready.Store(false)
-			return errors.New("codex refresh deferred for leadership budget")
-		}
-		id, access, refresh, rerr := w.Transport.refresh(ctx, r.Refresh)
-		if rerr != nil || ctx.Err() != nil {
-			return w.needsLogin(ctx)
-		}
-		account, exp, aerr := codexauth.Claims(access.Reveal())
-		next := codexRecord{Access: codexauth.Access{Generation: r.Access.Generation + 1, AccountID: account, IDToken: id.Reveal(), AccessToken: access.Reveal(), ExpiresAt: exp, LastRefresh: w.Clock.Now().UTC()}, Refresh: refresh, Stage: codexIntent, AttemptUID: r.AttemptUID}
-		if aerr != nil || account != r.Access.AccountID || next.Access.Validate(w.Clock.Now()) != nil || !exp.After(w.Clock.Now().Add(codexauth.MinLifetime)) || w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
-			return w.needsLogin(ctx)
-		}
-		// A CAS stores replacement refresh material BEFORE access publication.
-		// Any response/persist ambiguity stops this process and records a
-		// NeedsLogin tombstone when the current leader can still persist it.
-		if w.Journal.save(ctx, d.Secret, next) != nil {
-			return w.needsLogin(ctx)
-		}
-		// Replacement and readiness are separate transitions. If the material
-		// write's acknowledgement is lost, even an applied write is still an
-		// Intent and recovery refuses it. Only confirmed material becomes Ready.
-		d, err = w.load(ctx)
-		if err != nil || d.Record.Stage != codexIntent || d.Record.AttemptUID != next.AttemptUID || !sameCodexMaterial(d.Record, next) || w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
-			return w.needsLogin(ctx)
-		}
-		next.Stage, next.AttemptUID = codexReady, ""
-		if w.Journal.save(ctx, d.Secret, next) != nil {
-			return w.needsLogin(ctx)
-		}
-		r = next
 	}
 	if r.Access.Validate(w.Clock.Now()) != nil {
 		return w.needsLogin(ctx)
@@ -263,6 +225,106 @@ func (w *codexWorker) tickExpected(ctx context.Context, expected uint64) error {
 	}
 	w.ready.Store(true)
 	return nil
+}
+
+// refresh runs the journaled transaction through a confirmed Ready save. The
+// caller serializes it and handles access publication afterward.
+func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord, error) {
+	if w.Fence(ctx, codexRequestBudget) != nil {
+		w.ready.Store(false)
+		return codexRecord{}, errors.New("codex leadership budget is unavailable")
+	}
+	r := d.Record
+	r.Stage, r.AttemptUID = codexIntent, string(uuid.NewUUID())
+	r.LoginUntil = time.Time{}
+	if w.Journal.save(ctx, d.Secret, r) != nil {
+		return w.failRefresh(ctx, codexRefreshIntentSave)
+	}
+	// Re-read the journal and Lease after intent; never POST unless the
+	// durable state and the complete remaining budget still match.
+	d, err := w.load(ctx)
+	if err != nil || d.Record.Stage != codexIntent || d.Record.AttemptUID != r.AttemptUID || !sameCodexMaterial(d.Record, r) {
+		return w.failRefresh(ctx, codexRefreshIntentJournal)
+	}
+	if w.Fence(ctx, codexRequestBudget) != nil {
+		// This same serialized attempt has not called the transport. Only a
+		// confirmed shorter-budget CAS may restore its known unused token.
+		if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
+			return w.failRefresh(ctx, codexRefreshIntentFence)
+		}
+		r.Stage, r.AttemptUID = codexReady, ""
+		if w.Journal.save(ctx, d.Secret, r) != nil {
+			return w.failRefresh(ctx, codexRefreshIntentSave)
+		}
+		w.ready.Store(false)
+		return codexRecord{}, errors.New("codex refresh deferred for leadership budget")
+	}
+	id, access, refresh, err := w.Transport.refresh(ctx, r.Refresh)
+	if err != nil {
+		reason := codexRefreshReason(err)
+		if reason == "" {
+			reason = codexRefreshIOReason(err, codexRefreshNetwork)
+		}
+		return w.failRefresh(ctx, reason)
+	}
+	if err := ctx.Err(); err != nil {
+		return w.failRefresh(ctx, codexRefreshIOReason(err, codexRefreshCanceled))
+	}
+	account, exp, err := codexauth.Claims(access.Reveal())
+	if err != nil {
+		return w.failRefresh(ctx, codexRefreshClaims)
+	}
+	if account != r.Access.AccountID {
+		return w.failRefresh(ctx, codexRefreshAccount)
+	}
+	next := codexRecord{Access: codexauth.Access{Generation: r.Access.Generation + 1, AccountID: account, IDToken: id.Reveal(), AccessToken: access.Reveal(), ExpiresAt: exp, LastRefresh: w.Clock.Now().UTC()}, Refresh: refresh, Stage: codexIntent, AttemptUID: r.AttemptUID}
+	now := w.Clock.Now()
+	if next.Access.Validate(now) != nil {
+		// Keep Access.Validate as the acceptance check. Inspect a refused
+		// record only to distinguish the fault without exposing its contents.
+		idAccount, _, err := codexauth.Claims(next.Access.IDToken)
+		switch {
+		case err != nil:
+			return w.failRefresh(ctx, codexRefreshClaims)
+		case idAccount != account:
+			return w.failRefresh(ctx, codexRefreshAccount)
+		case !now.Before(exp):
+			return w.failRefresh(ctx, codexRefreshLifetime)
+		default:
+			return w.failRefresh(ctx, codexRefreshValidation)
+		}
+	}
+	if !exp.After(w.Clock.Now().Add(codexauth.MinLifetime)) {
+		return w.failRefresh(ctx, codexRefreshLifetime)
+	}
+	if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
+		return w.failRefresh(ctx, codexRefreshFence)
+	}
+	// A CAS stores replacement refresh material BEFORE access publication.
+	// Any response/persist ambiguity stops this process and records a
+	// NeedsLogin tombstone when the current leader can still persist it.
+	if w.Journal.save(ctx, d.Secret, next) != nil {
+		return w.failRefresh(ctx, codexRefreshSave)
+	}
+	// Replacement and readiness are separate transitions. If the material
+	// write's acknowledgement is lost, even an applied write is still an
+	// Intent and recovery refuses it. Only confirmed material becomes Ready.
+	d, err = w.load(ctx)
+	if err != nil || d.Record.Stage != codexIntent || d.Record.AttemptUID != next.AttemptUID || !sameCodexMaterial(d.Record, next) {
+		return w.failRefresh(ctx, codexRefreshJournal)
+	}
+	if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
+		return w.failRefresh(ctx, codexRefreshFence)
+	}
+	next.Stage, next.AttemptUID = codexReady, ""
+	if w.Journal.save(ctx, d.Secret, next) != nil {
+		return w.failRefresh(ctx, codexRefreshSave)
+	}
+	return next, nil
+}
+
+func (w *codexWorker) failRefresh(ctx context.Context, reason codexRefreshOutcome) (codexRecord, error) {
+	return codexRecord{}, codexRefreshAttemptError{reason, w.needsLogin(ctx)}
 }
 
 // needsLogin never dispatches or retries a rotating request. An interrupted
