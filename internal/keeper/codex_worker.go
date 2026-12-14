@@ -198,11 +198,11 @@ func (w *codexWorker) tickExpected(ctx context.Context, expected uint64) error {
 	lead := min(24*time.Hour, r.Access.ExpiresAt.Sub(r.Access.LastRefresh)/3)
 	if expected != 0 || !now.Before(r.Access.ExpiresAt.Add(-lead)) {
 		r, err = w.refresh(ctx, d)
-		outcome := codexRefreshOK
-		if err != nil {
-			outcome = codexRefreshReason(err)
+		outcome := codexRefreshReason(err)
+		if err == nil {
+			outcome = codexRefreshOK
 		}
-		if w.Outcomes != nil {
+		if w.Outcomes != nil && outcome != "" {
 			w.Outcomes.WithLabelValues(string(outcome)).Inc()
 		}
 		if err != nil {
@@ -232,7 +232,7 @@ func (w *codexWorker) tickExpected(ctx context.Context, expected uint64) error {
 func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord, error) {
 	if w.Fence(ctx, codexRequestBudget) != nil {
 		w.ready.Store(false)
-		return codexRecord{}, codexRefreshAttemptError{codexRefreshFence, errors.New("codex leadership budget is unavailable")}
+		return codexRecord{}, errors.New("codex leadership budget is unavailable")
 	}
 	r := d.Record
 	r.Stage, r.AttemptUID = codexIntent, string(uuid.NewUUID())
@@ -257,7 +257,7 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 			return w.failRefresh(ctx, codexRefreshSave)
 		}
 		w.ready.Store(false)
-		return codexRecord{}, codexRefreshAttemptError{codexRefreshFence, errors.New("codex refresh deferred for leadership budget")}
+		return codexRecord{}, errors.New("codex refresh deferred for leadership budget")
 	}
 	id, access, refresh, err := w.Transport.refresh(ctx, r.Refresh)
 	if err != nil {

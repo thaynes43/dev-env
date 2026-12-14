@@ -32,8 +32,11 @@ each scheduled or explicit refresh that enters the journaled transaction.
 `ok` means the replacement reached confirmed Ready. Access publication has its
 own retry path. A failed attempt adds `reason` to the existing
 `Codex authentication needs attention` log line. Polls of an already halted
-worker and rejected requests that never enter the transaction are outside this
-counter. Labels and the log field come from a fixed set.
+worker and requests rejected before the transaction are outside this counter.
+An insufficient Lease budget before intent or a confirmed pre-POST rollback is
+a deferral and does not count. A failed check that leaves the worker unable to
+resume safely still counts as `fence`. Labels and the log field come from a fixed
+set.
 
 | Outcome | Meaning |
 | --- | --- |

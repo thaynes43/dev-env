@@ -106,7 +106,9 @@ counts one fixed `outcome`. The `ok` outcome means the replacement reached
 confirmed Ready. For failures the keeper includes a `reason` field on the
 `Codex authentication needs attention` line. The fixed reasons identify
 transport failures, HTTP status classes, response validation and journal or
-leadership failures. See [DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
+leadership failures. A short Lease budget before writing intent, or one that
+allows a confirmed pre-POST rollback, defers refresh without incrementing the
+counter. See [DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
 for the labels and the comparison with both pinned CLI versions.
 
 The access-only `dev-env-codex-live` projection contains `id_token`,

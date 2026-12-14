@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -524,9 +525,9 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 		{name: "nonrotating", reason: codexRefreshSameToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
-				calls++
+				calls.Add(1)
 				if req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" {
 					t.Error("wrong native request contract")
 				}
@@ -573,7 +574,7 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 			x := newCodexHTTPRefresh()
 			x.endpoint = s.URL
 			_, _, _, err := x.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
-			if calls != 1 || (err == nil) != (tc.reason == "") || (err != nil && !errors.Is(err, errCodexRefresh)) {
+			if calls.Load() != 1 || (err == nil) != (tc.reason == "") || (err != nil && !errors.Is(err, errCodexRefresh)) {
 				t.Fatal("transport retried or changed its refresh refusal")
 			}
 			if reason := codexRefreshReason(err); reason != tc.reason {

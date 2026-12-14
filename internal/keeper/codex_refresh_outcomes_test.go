@@ -177,6 +177,46 @@ func TestCodexJournaledRefreshOutcomes(t *testing.T) {
 	}
 }
 
+func TestCodexRefreshFenceDeferralsDoNotCount(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failOnCheck int
+	}{
+		{"before-intent", 1},
+		{"confirmed-rollback", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, transport, publisher := codexFixture(t)
+			w.Outcomes = newCodexRefreshOutcomes()
+			record := dueCodexRecord(t, w)
+			saveCodexFixture(t, w, record)
+			checks := 0
+			w.Fence = func(_ context.Context, budget time.Duration) error {
+				if budget == codexRequestBudget {
+					checks++
+					if checks >= tc.failOnCheck {
+						return errors.New("synthetic leadership budget unavailable")
+					}
+				}
+				return nil
+			}
+			ctx := context.Background()
+			first, second := w.tick(ctx), w.tick(ctx)
+			if first == nil || second == nil || codexRefreshReason(first) != "" || codexRefreshReason(second) != "" {
+				t.Fatal("safe deferral was reported as a refresh outcome")
+			}
+			if w.halted || transport.Calls != 0 || publisher.Calls != 0 {
+				t.Fatal("safe pre-POST deferral halted, dispatched or published")
+			}
+			d, err := w.load(ctx)
+			if err != nil || d.Record.Stage != codexReady || !sameCodexMaterial(d.Record, record) {
+				t.Fatal("safe deferral did not preserve the Ready record")
+			}
+			assertCodexRefreshOutcome(t, w.Outcomes, "")
+		})
+	}
+}
+
 func TestCodexRefreshRefusalStillPages(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
