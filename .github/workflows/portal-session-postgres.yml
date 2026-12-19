@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        image: postgres:16@sha256:3957980a6b96dafeab963829ce54801e9c094f0c1cf54272c070af2939212c35
         env:
           POSTGRES_PASSWORD: synthetic-ci-admin-only
           POSTGRES_DB: dev_env_v2_portal
