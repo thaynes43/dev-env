@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.116.2](https://github.com/thaynes43/dev-env/compare/v2.116.1...v2.116.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#1331](https://github.com/thaynes43/dev-env/issues/1331)) ([ca51c6c](https://github.com/thaynes43/dev-env/commit/ca51c6cdb7b781645df9266fda2ac750a4a8b4c2))
+* **deps:** update module k8s.io/streaming to v0.38.0 ([#1291](https://github.com/thaynes43/dev-env/issues/1291)) ([ba52dbe](https://github.com/thaynes43/dev-env/commit/ba52dbe76830b950c0a9c57fa168df35f6fb5b73))
+* **keeper:** record Codex refresh outcomes (OP1154) ([#1328](https://github.com/thaynes43/dev-env/issues/1328)) ([019ed33](https://github.com/thaynes43/dev-env/commit/019ed333808bbf6fd0c13575d2ac210cf9c6b6a7))
+
 ## [2.116.1](https://github.com/thaynes43/dev-env/compare/v2.116.0...v2.116.1) (2026-12-13)
 
 
