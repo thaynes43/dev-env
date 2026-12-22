@@ -173,7 +173,7 @@ func validFallbackModel(model string) bool {
 // The public @anthropic-ai/claude-code-linux-x64@2.1.354 binary embeds a
 // description of the turn-scoped model_fallback event and its six triggers.
 // This event is outside the public SDKMessage union. The model fields also
-// appear in the recorded 2.1.321 preflight fixture.
+// appear in the existing 2.1.321 preflight schema fixture.
 var structuredFallbackReasons = map[string]string{
 	"model_not_found":   "model not found",
 	"permission_denied": "model access denied",
