@@ -17,11 +17,12 @@ import (
 // (`claude -p --output-format stream-json --verbose`). Unknown events and
 // fields are ignored, so a CLI release that adds some breaks nothing.
 type streamEvent struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	Model     string `json:"model"`
-	SessionID string `json:"session_id"`
-	Message   *struct {
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	Model           string          `json:"model"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID json.RawMessage `json:"parent_tool_use_id"`
+	Message         *struct {
 		Content json.RawMessage `json:"content"`
 		Model   json.RawMessage `json:"model"`
 	} `json:"message"`
@@ -109,7 +110,11 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 			return
 		}
 		var model string
-		if json.Unmarshal(ev.Message.Model, &model) == nil && protocol.ValidUsageModelID(model) &&
+		// SDKAssistantMessage has a null parent_tool_use_id for main-thread
+		// replies and a tool ID for subagent replies. Legacy events may omit
+		// it. A subagent can have its own requested model.
+		mainThread := len(ev.ParentToolUseID) == 0 || bytes.Equal(ev.ParentToolUseID, []byte("null"))
+		if mainThread && json.Unmarshal(ev.Message.Model, &model) == nil && protocol.ValidUsageModelID(model) &&
 			protocol.ValidUsageModelID(res.requestedModel) && model != res.requestedModel {
 			_, _ = fmt.Fprintf(w, "[agentd] assistant model %s (requested %s)\n", model, res.requestedModel)
 		}

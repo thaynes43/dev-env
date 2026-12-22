@@ -313,6 +313,27 @@ func TestRenderStructuredModelFallback(t *testing.T) {
 	}
 }
 
+func TestRenderAssistantModelParentScope(t *testing.T) {
+	const requested = "claude-opus-5-6"
+	const answered = "claude-sonnet-5-5"
+	const notice = "[agentd] assistant model " + answered + " (requested " + requested + ")\n"
+	for _, tc := range []struct{ name, parent, want string }{
+		{"main thread", `,"parent_tool_use_id":null`, notice},
+		{"legacy main thread", "", notice},
+		{"subagent", `,"parent_tool_use_id":"toolu_fixture"`, ""},
+		{"malformed parent", `,"parent_tool_use_id":{}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := fmt.Sprintf(`{"type":"assistant","message":{"model":%q,"content":[{"type":"text","text":"Synthetic answer"}]}%s}`, answered, tc.parent)
+			var out bytes.Buffer
+			renderStreamLine([]byte(line), &out, &streamResult{requestedModel: requested})
+			if want := tc.want + "Synthetic answer\n"; out.String() != want {
+				t.Fatalf("rendered %q, want %q", out.String(), want)
+			}
+		})
+	}
+}
+
 func TestRunAgentTimeout(t *testing.T) {
 	s := testSettings(t, t.TempDir())
 	dir := t.TempDir()
