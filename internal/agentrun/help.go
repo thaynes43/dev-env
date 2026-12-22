@@ -250,11 +250,10 @@ this wait does not read answers or release any hold. No wake grants authority.
 
 	"coordinator start": `Usage: agent-run coordinator start --item ID (--repo R | --project P) --model FULL_ID --hours H --workers N [--run LABEL] [-o json]
 
-Start a dev-profile task; no tracker credential needed. Model is required;
-effort is preset. Choose claude-opus-5-5, claude-opus-5-6, claude-fable-5-2
-or gpt-6-astra, subject to caller policy. Hours and workers: 1 to 4.
-Repeating an item returns its
-retained run. Use a new --run label for a deliberate second run.
+Start a dev-profile task without tracker credentials. Models: claude-opus-5-5,
+claude-opus-5-6, claude-fable-5-2 or gpt-6-astra (caller policy applies).
+Effort is preset; hours and workers: 1–4. Repeating an item returns its
+retained run; use a new --run label for another.
 `,
 	"coordinator status": `Usage: agent-run coordinator status NAME [-o json]
 agent-run coordinator status --item ID [--run LABEL] [-o json]
