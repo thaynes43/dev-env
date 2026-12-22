@@ -38,3 +38,26 @@ Measured, not fixtures (quoted from the coordinator's recording, not re-measured
 - "/rename <text>" and Enter sent while a turn runs renames at once and does not disturb the turn. Backspace keys during
   a running turn erase typed text and do not disturb the turn.
 - A finished turn leaves a row such as "✻ Crunched for 15s · done 8:31 AM" or "✻ Worked for 12s · done 8:29 AM".
+Added 2026-12-22 (OP1357), recorded by the OP1357 capture worker: Claude Code 2.1.354 installed with npm under the worker's
+own HOME (not the image path), run in a detached tmux 3.3a session, pane 200 by 50, no client attached, in a scratch
+directory, with --model claude-opus-5-6 --dangerously-skip-permissions and no --remote-control. The pod's own
+CLAUDE_CONFIG_DIR and HOME were used as they were. Harmless turns only, no tools. Recorded with tmux capture-pane -p -e
+and tmux display-message for the cursor. The scratch path is replaced by the fake ~/work/dev-env-0000-000000; these
+screens carry no link or session id. Same state names as the 2.1.321 set, suffix .2.1.354.ansi:
+- idle-placeholder, idle-empty-input, typed-rename-zz, question-open (dismissed with Esc after the capture),
+  busy-thinking-empty-input, busy-thinking-typed-rename-zz (ten Backspace keys during the turn erased it, cursor 2 47).
+- busy-spinner-U<code>-empty-input: one frame for each spinner mark seen in 140 busy frames of two running turns
+  (19 with a spinner row, 121 streaming with none): U+2722, U+273B, U+273D, U+2736, U+00B7, U+002A, the same six marks
+  as 2.1.321. The spinner row is "<mark> <Word>… (Ns · thinking)" with a "⎿  Tip: ..." row under it.
+- busy-streaming-no-spinner-empty-input: a running turn while the answer streams, no spinner row.
+- cursor-and-format-facts.2.1.354.txt and tmux-facts.2.1.354.txt: the same facts as the 2.1.321 files.
+What differs on screen from 2.1.321 (the classifiers in screen.go are not changed here):
+- The footer's "(shift+tab to cycle)" is colour 248, not 246, and the space before it is in the bypass colour 211.
+- While a turn runs and the input is empty, the footer ends "· esc to interrupt" (all 140 busy frames, spinner or not).
+  With text typed during the turn that hint is not shown.
+- A fresh session's footer ends "· ← for agents" and shows "◐ medium · /effort" right-aligned on the row above the box;
+  both are gone after the first turn. The placeholder text was Try "how does <filepath> work?".
+- The input row is line 47 (0-based), not 46. Cursor columns are unchanged: 2 empty, 12 "/rename zz", 13 "/rename é|z".
+- The question screen has a "  Ask · <header>" row, every row indented by two spaces ("  ❯ 1. alpha", the mark followed
+  by an ordinary space), option 3 "Type something else", no "Chat about this" row, the hint row
+  "↑/↓ to navigate · enter to select · esc to cancel" in lower case, and no footer or rule below it.
