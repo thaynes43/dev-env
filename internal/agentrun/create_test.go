@@ -153,6 +153,10 @@ func TestCreateEffortPerModel(t *testing.T) {
 	}{
 		{"claude-opus-5-5", "", "xhigh"},
 		{"claude-opus-5-5", "max", "max"},
+		{"claude-opus-5-6", "", "xhigh"},
+		{"claude-opus-5-6", "max", "max"},
+		{"claude-sonnet-5-6", "", "xhigh"},
+		{"claude-sonnet-5-6", "ultracode", "ultracode"},
 		{"claude-fable-5-1", "ultracode", "ultracode"},
 		{"claude-opus-4-6", "", "high"},
 		{"claude-sonnet-4-6[1m]", "max", "max"},
@@ -168,8 +172,9 @@ func TestCreateEffortPerModel(t *testing.T) {
 				args = append(args, "--effort", tc.asked)
 			}
 			h.mustRun(ExitOK, args...)
-			if got := decodeCreate(t, h.api.requests()[0].body).Effort; got != tc.want {
-				t.Errorf("effort = %q, want %q", got, tc.want)
+			req := decodeCreate(t, h.api.requests()[0].body)
+			if req.Model != tc.model || req.Effort != tc.want {
+				t.Errorf("model = %q, effort = %q, want %q, %q", req.Model, req.Effort, tc.model, tc.want)
 			}
 		})
 	}

@@ -531,8 +531,9 @@ only. It makes the same checks as Send, by the same code: a current portal
 session, the exact Origin, a form content type, the session's CSRF value, a fresh
 authorization for dev-env for the request's own principal. It also needs a
 43-character request ID, a repository in the scope, a mode of `task`, `local` or
-`remote`, a model from the offered list of full Claude ids, an effort and size
-from their fixed sets, and no other form key. Anything else is denied and nothing
+`remote`, a model from the offered list of full Claude ids (`claude-opus-5-5`
+by default, `claude-sonnet-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`), an
+effort and size from their fixed sets, and no other form key. Anything else is denied and nothing
 goes to the operator. The one exception is the prompt rule: a task without a
 prompt, or a local or remote launch with one, answers with a result page naming
 the field.

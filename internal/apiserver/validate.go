@@ -97,7 +97,11 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 		// The coordinator CLI sends no effort key. Apply the same known
 		// presets without changing trusted callers' explicit settings or
 		// any existing create that does not ask for a worker cap.
-		if agent, effort, ok := callerModelPreset(req.Model); ok && req.Agent == agent && req.Effort == "" {
+		if req.Agent == "claude" && req.Model == "claude-opus-5-6" && req.Effort == "" {
+			// The new Opus selection uses the same effort for trusted callers.
+			// Its admission to CallerPolicy is a separate decision.
+			req.Effort = "xhigh"
+		} else if agent, effort, ok := callerModelPreset(req.Model); ok && req.Agent == agent && req.Effort == "" {
 			req.Effort = effort
 		}
 	}

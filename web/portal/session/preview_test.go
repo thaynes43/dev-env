@@ -46,6 +46,10 @@ func TestLaunchFixturesAreLabelledAndContactNothing(t *testing.T) {
 	if err != nil || !strings.Contains(s, "Fixture preview") || !strings.Contains(s, `id="launch"`) || !strings.Contains(s, `<option value="fixture-repo-one">`) || strings.Contains(s, `<option value="dev-env">`) {
 		t.Fatalf("launch fixture: %v", err)
 	}
+	const models = `<select id="launch-model" name="model" required><option value="claude-opus-5-5">claude-opus-5-5</option><option value="claude-sonnet-5-5">claude-sonnet-5-5</option><option value="claude-opus-5-6">claude-opus-5-6</option><option value="claude-sonnet-5-6">claude-sonnet-5-6</option></select>`
+	if !strings.Contains(s, models) {
+		t.Error("launch fixture does not render all models in default-first order")
+	}
 	results, err := RenderLaunchResultFixtures()
 	if err != nil || len(results) != 5 {
 		t.Fatalf("results: %v %d", err, len(results))

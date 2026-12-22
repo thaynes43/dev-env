@@ -158,6 +158,26 @@ func TestPortalLaunchCreatesExactlyTheConstrainedSession(t *testing.T) {
 	}
 }
 
+func TestPortalLaunchClaude56ModelsAndEfforts(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+			t.Run(model+"/"+effort, func(t *testing.T) {
+				f := launchFixture(t, "dev-env")
+				req := launchTask()
+				req.Model, req.Effort = model, effort
+				w := f.do(http.MethodPost, apiv1.PortalLaunchPath, "tok-portal", req)
+				if w.Code != http.StatusCreated {
+					t.Fatalf("launch answered %d: %s", w.Code, w.Body.String())
+				}
+				items := sessionsIn(t, f)
+				if len(items) != 1 || items[0].Spec.Model != model || items[0].Spec.Effort != effort {
+					t.Fatalf("launch did not preserve model %q and effort %q", model, effort)
+				}
+			})
+		}
+	}
+}
+
 func equalSpec(a, b v1alpha1.AgentSessionSpec) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)

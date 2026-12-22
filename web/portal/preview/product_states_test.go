@@ -20,6 +20,12 @@ func TestProductStatePreviews(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(body)
+		if name == "sessions-timed-out" {
+			const models = `<select id="launch-model" name="model" required><option value="claude-opus-5-5">claude-opus-5-5</option><option value="claude-sonnet-5-5">claude-sonnet-5-5</option><option value="claude-opus-5-6">claude-opus-5-6</option><option value="claude-sonnet-5-6">claude-sonnet-5-6</option></select>`
+			if !strings.Contains(text, models) {
+				t.Error("timed-out preview does not render all models in default-first order")
+			}
+		}
 		if !strings.Contains(text, "Fixture preview") || strings.Contains(text, "<script") {
 			t.Errorf("%s lacks fixture label or contains script", name)
 		}
