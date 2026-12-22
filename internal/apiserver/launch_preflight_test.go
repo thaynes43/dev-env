@@ -82,6 +82,8 @@ func TestLaunchPreflightClaudeFullModelIDs(t *testing.T) {
 		{"opus", "is an alias"},
 		{"claude-opus", "is not a full Claude model id"},
 		{"claude-opus-5--6", "is not a full Claude model id"},
+		{"claude-opus5", "is not a full Claude model id"},
+		{"claude-3", "is not a full Claude model id"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			f := newFixture(t)

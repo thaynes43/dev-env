@@ -475,7 +475,7 @@ func claudeLaunchModelError(model string) error {
 	case apiv1.ClaudeModelNotFull:
 		return fmt.Errorf("model %q is not a full Claude model id, such as claude-opus-5-5", model)
 	}
-	return nil
+	return protocol.ValidateClaudeModel(model)
 }
 
 // cursorEnabled refuses a cursor session unless the templates name the Secret
