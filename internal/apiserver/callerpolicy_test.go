@@ -107,6 +107,8 @@ func TestCallerPolicyRefusesInvalidCreates(t *testing.T) {
 		{"workbench profile", "profile dev", func(r *apiv1.CreateSessionRequest) { r.Profile = "workbench" }},
 		{"default profile", "profile dev", func(r *apiv1.CreateSessionRequest) { r.Profile = "" }},
 		{"wrong model", "not allowed", func(r *apiv1.CreateSessionRequest) { r.Model = "claude-sonnet-5-5" }},
+		{"opus 5.6 outside policy", "not allowed", func(r *apiv1.CreateSessionRequest) { r.Model = "claude-opus-5-6" }},
+		{"sonnet 5.6 outside policy", "not allowed", func(r *apiv1.CreateSessionRequest) { r.Model = "claude-sonnet-5-6" }},
 		{"missing model", "no default", func(r *apiv1.CreateSessionRequest) { r.Model = "" }},
 		{"model alias", "not allowed", func(r *apiv1.CreateSessionRequest) { r.Model = "opus" }},
 		{"effort setting", "no effort setting", func(r *apiv1.CreateSessionRequest) { r.Effort = "xhigh" }},

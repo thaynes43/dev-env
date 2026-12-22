@@ -578,8 +578,9 @@ agent-run coordinator stop SESSION
 agent-run coordinator brief --item 527 --hours 4 --workers 2
 ```
 
-Tom supplies the model every time: `claude-opus-5-5`, `claude-fable-5-2` or
-`gpt-6-astra`. There is no model default or effort flag. Hours and workers are
+Tom supplies the model every time: `claude-opus-5-5`, `claude-opus-5-6`,
+`claude-fable-5-2` or `gpt-6-astra`. CallerPolicy limits its callers to the
+models explicitly enrolled in their policy. There is no model default or effort flag. Hours and workers are
 whole numbers from 1 to 4. Claude also accepts `--repo NAME` instead of
 `--project`; Codex needs a declared project. The launcher needs no tracker
 credential: the coordinator reads and claims its item when it runs.

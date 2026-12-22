@@ -371,6 +371,11 @@ pair a phone with it once.
 ## 3. Headless tasks
 
 A task runs its prompt once, with no TUI, then stops.
+Claude tasks, local and interactive sessions accept full model IDs including
+`claude-opus-5-6` and `claude-sonnet-5-6` on images with Claude Code 2.1.354
+or later. Both 5.6 models take low, medium, high, xhigh, max and ultracode.
+The portal also offers both 5.6 IDs alongside `claude-opus-5-5` (its default)
+and `claude-sonnet-5-5`.
 
 ```bash
 # Claude, on any repository

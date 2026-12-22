@@ -97,8 +97,10 @@ func preflightModel(agent, model, effort string) apiv1.PreflightFact {
 	case protocol.AgentCodex:
 		permitted = protocol.ValidateCodexEffort(model, effort) == nil
 	case protocol.AgentClaude:
-		permitted = protocol.ValidateClaudeModel(model) == nil &&
-			(effort == "" || apiv1.ClaudeEffortAccepted(model, effort))
+		if err := claudeLaunchModelError(model); err != nil {
+			return preflightFact(apiv1.PreflightNotReady, "%s", err)
+		}
+		permitted = effort == "" || apiv1.ClaudeEffortAccepted(model, effort)
 	case protocol.AgentCursor:
 		permitted = protocol.ValidateCursorModel(model) == nil && effort == ""
 	default:

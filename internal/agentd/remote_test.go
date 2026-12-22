@@ -228,7 +228,7 @@ func TestLoginURLStartsWindowAndPrintsOnlyTheLink(t *testing.T) {
 			create = l
 		}
 	}
-	for _, want := range []string{"-s login", "-x 300", "-u CLAUDE_CODE_OAUTH_TOKEN", `"$0" auth login`, "LOGIN_EXIT="} {
+	for _, want := range []string{"-s login", "-x 300", "-u CLAUDE_CODE_OAUTH_TOKEN", `CLAUDE_CODE_FULL_SIGN_IN_LINK=1 "$0" auth login`, "LOGIN_EXIT="} {
 		if !strings.Contains(create, want) {
 			t.Errorf("login window %q lacks %q", create, want)
 		}
@@ -269,6 +269,15 @@ func TestLoginURLStartsWindowAndPrintsOnlyTheLink(t *testing.T) {
 	r2 := &fakeRunner{handle: tm2.handle}
 	if _, err := LoginURL(context.Background(), r2, s2, remoteSession(), func() time.Time { return loginNow }); err == nil || !strings.Contains(err.Error(), "agent is running") || !strings.Contains(err.Error(), "/exit") || tm2.started != 0 {
 		t.Errorf("with a live agent: %v started %d", err, tm2.started)
+	}
+}
+
+func TestLoginURLPatternRejectsShortLink(t *testing.T) {
+	if !loginURLPattern.MatchString(loginPaneWithURL) {
+		t.Fatal("full synthetic link not recognized")
+	}
+	if loginURLPattern.MatchString("https://claude.ai/oauth/authorize?synthetic-opaque") {
+		t.Fatal("opaque short link recognized")
 	}
 }
 

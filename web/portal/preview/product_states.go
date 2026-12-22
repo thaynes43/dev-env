@@ -116,7 +116,7 @@ func writeProductStates(dir string) error {
 			page.Notice = "Sessions not connected"
 		}
 		if fixture.timedOut {
-			page.Launch = &portal.ProductLaunch{Action: portal.ProductSessionLaunchesHref, CSRF: strings.Repeat("c", 43), RequestID: strings.Repeat("r", 43), Repos: []string{"fixture-repo-one"}, Models: []string{"claude-opus-5-5"}}
+			page.Launch = &portal.ProductLaunch{Action: portal.ProductSessionLaunchesHref, CSRF: strings.Repeat("c", 43), RequestID: strings.Repeat("r", 43), Repos: []string{"fixture-repo-one"}, Models: apiv1.PortalLaunchModels(), Efforts: apiv1.PortalLaunchEfforts()}
 		}
 		body, err := portal.RenderProduct(page)
 		if err != nil {

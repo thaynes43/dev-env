@@ -117,6 +117,25 @@ func TestLaunchSuccessRedirectsToTheSelectedAgentAndKeepsSendsActorRef(t *testin
 	}
 }
 
+func TestLaunchClaude56ModelsAndEfforts(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+			t.Run(model+"/"+effort, func(t *testing.T) {
+				f, h, transport, values := launchFixture(t)
+				values.Set("model", model)
+				values.Set("effort", effort)
+				w := launchPost(f, h, values, "https://portal.example")
+				if w.Code != http.StatusSeeOther || transport.count() != 1 {
+					t.Fatalf("launch answered %d, operator calls %d", w.Code, transport.count())
+				}
+				if req := transport.requests[0]; req.Model != model || req.Effort != effort {
+					t.Errorf("model = %q, effort = %q, want %q, %q", req.Model, req.Effort, model, effort)
+				}
+			})
+		}
+	}
+}
+
 func TestLaunchRefusesTamperedFormsBeforeTheOperator(t *testing.T) {
 	good := "https://portal.example"
 	for name, tc := range map[string]struct {

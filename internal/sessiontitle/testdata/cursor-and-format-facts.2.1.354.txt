@@ -1,0 +1,19 @@
+tmux version: tmux 3.3a
+list-panes format: #{window_index} #{pane_index} #{pane_id} #{pane_dead} #{pane_in_mode} #{pane_synchronized} #{pane_pid} #{pane_current_command}
+list-panes output: 0 0 %1 0 0 0 2373 claude
+list-clients output lines: 0
+display-message format: #{cursor_x} #{cursor_y} #{pane_width} #{pane_height}
+record status before: not measured (a bare tmux session with no agentd record)
+cursor, idle placeholder on a fresh session: 2 47 200 50
+cursor, idle with empty input: 2 47 200 50
+input row number (0-based) in capture, idle: 47
+cursor, with /rename zz typed and not sent: 12 47 200 50
+input row number (0-based) in capture, typed: 47
+cursor, after ten Backspace keys: 2 47 200 50
+cursor, with /rename é|z typed (one non-ASCII letter, one bar): 13 47 200 50
+cursor, after eleven Backspace keys: 2 47 200 50
+cursor, question open (no input box; cursor sits on a blank row): 2 43 200 50
+cursor, busy thinking with empty input: 2 47 200 50
+cursor, busy thinking with /rename zz typed and not sent: 12 47 200 50
+cursor, busy, after ten Backspace keys: 2 47 200 50
+cursor, every sampled busy frame (spinner and streaming): 2 47 200 50
