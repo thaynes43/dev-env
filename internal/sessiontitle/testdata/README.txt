@@ -61,3 +61,9 @@ What differs on screen from 2.1.321 (the classifiers in screen.go are not change
 - The question screen has a "  Ask · <header>" row, every row indented by two spaces ("  ❯ 1. alpha", the mark followed
   by an ordinary space), option 3 "Type something else", no "Chat about this" row, the hint row
   "↑/↓ to navigate · enter to select · esc to cancel" in lower case, and no footer or rule below it.
+
+OP1357 fix round 2: the classifier tests exercise all ANSI captures from both versions. The footer matches the recorded
+text and colours, including the new fresh and busy forms. On 2.1.354 both classifiers recognise idle input. ClassifyBox
+also recognises busy input, including the streaming frame without a spinner. ClassifyInput holds on the interrupt hint.
+The two observed placeholder strings require the dim attribute and the cursor directly after the prompt. The question
+captures stay Unknown. Live rename and message delivery on the installed image remain a separate acceptance step.

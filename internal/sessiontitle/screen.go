@@ -3,6 +3,7 @@ package sessiontitle
 import (
 	_ "embed"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -117,17 +118,29 @@ const (
 	InputOther
 )
 
-// placeholderText is the dim hint on the recorded idle screen. Any other dim
-// text is text in the input, not an empty line.
-const placeholderText = `Try "write a test for <filepath>"`
+// Only the recorded dim hints from Claude Code 2.1.321 and 2.1.354 can
+// represent an empty input. The caller must also verify the prompt cursor.
+func isPlaceholder(text string, dim bool) bool {
+	return dim && (text == `Try "write a test for <filepath>"` || text == `Try "how does <filepath> work?"`)
+}
 
 const (
-	footerBypass = "⏵⏵ bypass permissions on"
-	footerCycle  = "(shift+tab to cycle)"
-	fgRule       = 244
-	fgBypass     = 211
-	fgCycle      = 246
+	fgRule = 244
+	// In 2.1.354 the space moves into the bypass colour (211), and the
+	// cycle hint changes from colour 246 to 248.
+	footer321 = "  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;246m (shift+tab to cycle)"
+	footer354 = "  \x1b[38;5;211m⏵⏵ bypass permissions on \x1b[38;5;248m(shift+tab to cycle)"
 )
+
+var recordedFooters = [][]cell{
+	parseCells(footer321),
+	parseCells(footer354),
+	// A fresh 2.1.354 session offers the agents shortcut.
+	parseCells(footer354 + " · ← for agents"),
+	// The busy 2.1.354 empty box remains usable for cleanup/delivery.
+	// selectionRow still holds ClassifyInput on the interrupt hint.
+	parseCells(footer354 + "\x1b[39m \x1b[38;5;248m· esc to interrupt"),
+}
 
 // displayMessageFormat is the display-message format recorded in
 // cursor-and-format-facts.2.1.321.txt. It is a constant so a test can compare
@@ -153,15 +166,15 @@ type Cursor struct {
 
 // ClassifyInput reads the whole visible screen. exact is the input text a
 // second check wants; an empty exact never returns InputExact. Empty input
-// and an exact match both require the cursor. A spinner row makes the screen
-// unknown. Anything else is unknown, except other non-blank text in the one
-// well-formed input row.
+// and an exact match both require the cursor. A spinner row or interrupt
+// hint makes the screen unknown. Anything else is unknown, except other
+// non-blank text in the one well-formed input row.
 func ClassifyInput(screen, exact string, cur Cursor) InputKind {
 	return classifyInput(screen, exact, cur, true)
 }
 
-// ClassifyBox answers the same question as ClassifyInput and does not treat a
-// spinner row as disqualifying. A question, a selection or a permission
+// ClassifyBox answers the same question as ClassifyInput and permits a spinner
+// row or the recorded busy footer. A question, a selection or a permission
 // screen has no input box and stays unknown. Cleanup and delivery use this.
 func ClassifyBox(screen, exact string, cur Cursor) InputKind {
 	return classifyInput(screen, exact, cur, false)
@@ -178,7 +191,7 @@ func classifyInput(screen, exact string, cur Cursor, spinnersHold bool) InputKin
 		return InputUnknown
 	}
 	const afterPrompt = 2
-	if text == "" || (text == placeholderText && dim) {
+	if text == "" || isPlaceholder(text, dim) {
 		if cur.Y == row && cur.X == afterPrompt {
 			return InputEmpty
 		}
@@ -231,7 +244,7 @@ func ObservedCursor(screen string) Cursor {
 		return Cursor{}
 	}
 	x := 2
-	if text != "" && (text != placeholderText || !dim) && strings.TrimSpace(text) != "" {
+	if text != "" && !isPlaceholder(text, dim) && strings.TrimSpace(text) != "" {
 		x += utf8.RuneCountInString(text)
 	}
 	return Cursor{X: x, Y: row, Known: true}
@@ -273,6 +286,9 @@ func findInputRow(lines [][]cell, spinnersHold bool) (int, bool) {
 	if len(rest) < 3 {
 		return 0, false
 	}
+	// Find the three contiguous box rows relative to the footer. In the
+	// 2.1.354 captures the input is on row 47 rather than 46, and the fresh
+	// session's right-aligned "◐ medium · /effort" is above the top rule.
 	bottom := rest[len(rest)-1]
 	input := rest[len(rest)-2]
 	top := rest[len(rest)-3]
@@ -494,23 +510,8 @@ func topRule(line []cell) bool {
 }
 
 func footerOK(line []cell) bool {
-	return phraseFG(line, footerBypass, fgBypass) && phraseFG(line, footerCycle, fgCycle)
-}
-
-func phraseFG(line []cell, phrase string, fg int) bool {
-	want := []rune(phrase)
-	if len(want) == 0 || len(line) < len(want) {
-		return false
-	}
-	for i := 0; i+len(want) <= len(line); i++ {
-		match := true
-		for j, r := range want {
-			if line[i+j].r != r || line[i+j].fg != fg {
-				match = false
-				break
-			}
-		}
-		if match {
+	for _, footer := range recordedFooters {
+		if slices.Equal(line, footer) {
 			return true
 		}
 	}

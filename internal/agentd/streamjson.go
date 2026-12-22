@@ -79,6 +79,16 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		return
 	}
 	if err := json.Unmarshal(line, &ev); err != nil || ev.Type == "" {
+		// An ill-typed field in a structured fallback must still leave a
+		// readable notice, even if it prevents decoding the common event.
+		var header struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+		}
+		if json.Unmarshal(line, &header) == nil && header.Type == "system" && header.Subtype == "model_fallback" {
+			_, _ = fmt.Fprintln(w, malformedModelFallback)
+			return
+		}
 		_, _ = fmt.Fprintf(w, "%s\n", line)
 		return
 	}
@@ -87,7 +97,7 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		switch ev.Subtype {
 		case "init":
 			_, _ = fmt.Fprintf(w, "[agentd] claude session %s, CLI-reported model %s; actual model Unknown\n", ev.SessionID, ev.Model)
-		case "informational", "model_refusal_fallback":
+		case "informational", "model_refusal_fallback", "model_fallback":
 			renderModelFallback(line, ev.Subtype, w)
 		}
 	case "assistant":
@@ -160,6 +170,21 @@ func validFallbackModel(model string) bool {
 	return protocol.ValidUsageModelID(model) || len(model) <= protocol.MaxUsageModelID && claudeDisplayModel.MatchString(model)
 }
 
+// The public @anthropic-ai/claude-code-linux-x64@2.1.354 binary embeds a
+// description of the turn-scoped model_fallback event and its six triggers.
+// This event is outside the public SDKMessage union. The model fields also
+// appear in the recorded 2.1.321 preflight fixture.
+var structuredFallbackReasons = map[string]string{
+	"model_not_found":   "model not found",
+	"permission_denied": "model access denied",
+	"overloaded":        "model overloaded",
+	"server_error":      "server error",
+	"last_resort":       "primary model error",
+	"model_blocked":     "model blocked",
+}
+
+const malformedModelFallback = "[agentd] model fallback (unrecognized or malformed event)"
+
 // The SDK documents model_refusal_fallback with original_model and
 // fallback_model, and informational notices with a string content field.
 // https://code.claude.com/docs/en/agent-sdk/typescript.md#message-types
@@ -174,7 +199,18 @@ func renderModelFallback(line []byte, subtype string, w io.Writer) {
 		Trigger       string `json:"trigger"`
 		Content       string `json:"content"`
 	}
-	if json.Unmarshal(line, &event) != nil {
+	err := json.Unmarshal(line, &event)
+	if subtype == "model_fallback" {
+		reason := structuredFallbackReasons[event.Trigger]
+		if err != nil || reason == "" || event.OriginalModel == event.FallbackModel ||
+			!validFallbackModel(event.OriginalModel) || !validFallbackModel(event.FallbackModel) {
+			_, _ = fmt.Fprintln(w, malformedModelFallback)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "[agentd] model fallback %s -> %s (%s)\n", event.OriginalModel, event.FallbackModel, reason)
+		return
+	}
+	if err != nil {
 		return
 	}
 	from, to, reason := event.OriginalModel, event.FallbackModel, "model refusal"

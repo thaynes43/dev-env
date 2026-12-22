@@ -177,6 +177,18 @@ func TestRunAgentClaudeModelFallback(t *testing.T) {
 			want:     "[agentd] model fallback claude-opus-5-6 -> claude-opus-5-5 (model refusal)\n" + assistantNotice,
 		},
 		{
+			name:     "structured access fallback",
+			event:    `{"type":"system","subtype":"model_fallback","trigger":"model_not_found","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"}`,
+			answered: fallback,
+			want:     "[agentd] model fallback claude-opus-5-6 -> claude-opus-5-5 (model not found)\n" + assistantNotice,
+		},
+		{
+			name:     "unknown structured access fallback trigger",
+			event:    `{"type":"system","subtype":"model_fallback","trigger":"future_trigger","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"}`,
+			answered: fallback,
+			want:     "[agentd] model fallback (unrecognized or malformed event)\n" + assistantNotice,
+		},
+		{
 			name:     "different assistant model without switch event on legacy launch",
 			answered: fallback,
 			want:     assistantNotice,
@@ -256,6 +268,46 @@ func TestRunAgentClaudeModelFallback(t *testing.T) {
 					u.ServedModels[0].Model != tc.answered || u.ActualModelState != protocol.UsageProviderReported {
 					t.Fatal("provider accounting changed", u)
 				}
+			}
+		})
+	}
+}
+
+func TestRenderStructuredModelFallback(t *testing.T) {
+	for _, tc := range []struct{ trigger, reason string }{
+		{"model_not_found", "model not found"},
+		{"permission_denied", "model access denied"},
+		{"overloaded", "model overloaded"},
+		{"server_error", "server error"},
+		{"last_resort", "primary model error"},
+		{"model_blocked", "model blocked"},
+	} {
+		t.Run(tc.trigger, func(t *testing.T) {
+			line := fmt.Sprintf(`{"type":"system","subtype":"model_fallback","trigger":%q,"original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"}`, tc.trigger)
+			var out bytes.Buffer
+			renderStreamLine([]byte(line), &out, &streamResult{})
+			want := "[agentd] model fallback claude-opus-5-6 -> claude-opus-5-5 (" + tc.reason + ")\n"
+			if out.String() != want {
+				t.Fatalf("rendered %q, want %q", out.String(), want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, fields string }{
+		{"unknown trigger", `"trigger":"future_trigger","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"`},
+		{"missing trigger", `"original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"`},
+		{"missing model", `"trigger":"model_not_found","original_model":"claude-opus-5-6"`},
+		{"invalid original model", `"trigger":"model_not_found","original_model":"claude-opus-5-6\ninvalid","fallback_model":"claude-opus-5-5"`},
+		{"invalid fallback model", `"trigger":"model_not_found","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5\u001b[0m"`},
+		{"same model", `"trigger":"model_not_found","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-6"`},
+		{"wrong field type", `"trigger":{},"original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"`},
+		{"wrong common field type", `"trigger":"model_not_found","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5","model":[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := `{"type":"system","subtype":"model_fallback",` + tc.fields + `}`
+			var out bytes.Buffer
+			renderStreamLine([]byte(line), &out, &streamResult{})
+			if want := "[agentd] model fallback (unrecognized or malformed event)\n"; out.String() != want {
+				t.Fatalf("rendered %q, want %q", out.String(), want)
 			}
 		})
 	}
