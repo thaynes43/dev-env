@@ -203,10 +203,17 @@ func TestRunAgentClaudeModelFallback(t *testing.T) {
 			name:     "invalid notice",
 			event:    `{"type":"system","subtype":"informational","level":"notice","content":"Switched to claude-opus-5-5 because claude-opus-5-6\nsynthetic text is not available"}`,
 			answered: requested,
+			want:     "[agentd] model fallback (unrecognized or malformed event)\n",
 		},
 		{
 			name:     "invalid refusal model",
 			event:    `{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5\u001b[0m"}`,
+			answered: requested,
+			want:     "[agentd] model fallback (unrecognized or malformed event)\n",
+		},
+		{
+			name:     "unrelated switch notice",
+			event:    `{"type":"system","subtype":"informational","content":"Switched to another theme"}`,
 			answered: requested,
 		},
 		{
@@ -304,6 +311,33 @@ func TestRenderStructuredModelFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line := `{"type":"system","subtype":"model_fallback",` + tc.fields + `}`
+			var out bytes.Buffer
+			renderStreamLine([]byte(line), &out, &streamResult{})
+			if want := "[agentd] model fallback (unrecognized or malformed event)\n"; out.String() != want {
+				t.Fatalf("rendered %q, want %q", out.String(), want)
+			}
+		})
+	}
+}
+
+func TestRenderMalformedFallbackNotices(t *testing.T) {
+	for _, tc := range []struct{ name, subtype, fields string }{
+		{"unknown refusal trigger", "model_refusal_fallback", `"trigger":"future_trigger","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"`},
+		{"unknown refusal direction", "model_refusal_fallback", `"trigger":"refusal","direction":"future_direction","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5"`},
+		{"missing original model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","fallback_model":"claude-opus-5-5"`},
+		{"missing fallback model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6"`},
+		{"ill-typed original model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":[],"fallback_model":"claude-opus-5-5"`},
+		{"ill-typed fallback model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":{}`},
+		{"invalid original model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6\ninvalid","fallback_model":"claude-opus-5-5"`},
+		{"invalid fallback model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5\u001b[0m"`},
+		{"same model", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-6"`},
+		{"ill-typed common refusal field", "model_refusal_fallback", `"trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5","model":[]`},
+		{"invalid switch banner model", "informational", `"content":"Switched to claude-opus-5-5 because claude-opus-5-6\ninvalid is not available"`},
+		{"ill-typed switch banner field", "informational", `"content":"Switched to Opus 5.5 because Opus 5.6 is not available","fallback_model":[]`},
+		{"ill-typed common switch banner field", "informational", `"model":[],"content":"Switched to Opus 5.5 because Opus 5.6 is not available"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := `{"type":"system","subtype":"` + tc.subtype + `",` + tc.fields + `}`
 			var out bytes.Buffer
 			renderStreamLine([]byte(line), &out, &streamResult{})
 			if want := "[agentd] model fallback (unrecognized or malformed event)\n"; out.String() != want {

@@ -86,8 +86,7 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 			Type    string `json:"type"`
 			Subtype string `json:"subtype"`
 		}
-		if json.Unmarshal(line, &header) == nil && header.Type == "system" && header.Subtype == "model_fallback" {
-			_, _ = fmt.Fprintln(w, malformedModelFallback)
+		if json.Unmarshal(line, &header) == nil && header.Type == "system" && renderModelFallback(line, header.Subtype, w, false) {
 			return
 		}
 		_, _ = fmt.Fprintf(w, "%s\n", line)
@@ -99,7 +98,7 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		case "init":
 			_, _ = fmt.Fprintf(w, "[agentd] claude session %s, CLI-reported model %s; actual model Unknown\n", ev.SessionID, ev.Model)
 		case "informational", "model_refusal_fallback", "model_fallback":
-			renderModelFallback(line, ev.Subtype, w)
+			renderModelFallback(line, ev.Subtype, w, true)
 		}
 	case "assistant":
 		if ev.Message == nil {
@@ -195,8 +194,10 @@ const malformedModelFallback = "[agentd] model fallback (unrecognized or malform
 // https://code.claude.com/docs/en/agent-sdk/typescript.md#message-types
 // The access fallback banner is documented in:
 // https://code.claude.com/docs/en/model-config.md#when-a-model-is-not-available-to-your-account
-// Render only the validated model names and a fixed reason.
-func renderModelFallback(line []byte, subtype string, w io.Writer) {
+// Render only the validated model names and a fixed reason, or a generic
+// notice for a malformed fallback. Report whether the event was recognized
+// as a fallback, even if the common event could not be decoded.
+func renderModelFallback(line []byte, subtype string, w io.Writer, commonValid bool) bool {
 	var event struct {
 		OriginalModel string `json:"original_model"`
 		FallbackModel string `json:"fallback_model"`
@@ -205,44 +206,41 @@ func renderModelFallback(line []byte, subtype string, w io.Writer) {
 		Content       string `json:"content"`
 	}
 	err := json.Unmarshal(line, &event)
-	if subtype == "model_fallback" {
-		reason := structuredFallbackReasons[event.Trigger]
-		if err != nil || reason == "" || event.OriginalModel == event.FallbackModel ||
-			!validFallbackModel(event.OriginalModel) || !validFallbackModel(event.FallbackModel) {
-			_, _ = fmt.Fprintln(w, malformedModelFallback)
-			return
+	from, to := event.OriginalModel, event.FallbackModel
+	var reason string
+	switch subtype {
+	case "model_fallback":
+		reason = structuredFallbackReasons[event.Trigger]
+	case "model_refusal_fallback":
+		if (event.Direction == "" || event.Direction == "retry") && (event.Trigger == "" || event.Trigger == "refusal") {
+			reason = "model refusal"
 		}
-		_, _ = fmt.Fprintf(w, "[agentd] model fallback %s -> %s (%s)\n", event.OriginalModel, event.FallbackModel, reason)
-		return
-	}
-	if err != nil {
-		return
-	}
-	from, to, reason := event.OriginalModel, event.FallbackModel, "model refusal"
-	if subtype == "informational" {
+	case "informational":
 		notice, ok := strings.CutPrefix(event.Content, "Switched to ")
 		if !ok {
-			return
+			return false
 		}
 		to, notice, ok = strings.Cut(notice, " because ")
 		if !ok {
-			return
+			return false
 		}
 		var detail string
 		from, detail, ok = strings.Cut(notice, " is not available")
 		if !ok || detail != "" && !strings.ContainsRune(" .:\r\n", rune(detail[0])) {
-			return
+			return false
 		}
 		// Some providers append details to the documented banner. Leave
 		// those in the raw event and render only the model names and reason.
 		reason = "model unavailable"
-	} else if (event.Direction != "" && event.Direction != "retry") || (event.Trigger != "" && event.Trigger != "refusal") {
-		return
+	default:
+		return false
 	}
-	if from == to || !validFallbackModel(from) || !validFallbackModel(to) {
-		return
+	if !commonValid || err != nil || reason == "" || from == to || !validFallbackModel(from) || !validFallbackModel(to) {
+		_, _ = fmt.Fprintln(w, malformedModelFallback)
+		return true
 	}
 	_, _ = fmt.Fprintf(w, "[agentd] model fallback %s -> %s (%s)\n", from, to, reason)
+	return true
 }
 
 // servedModelsText names the provider-reported served models for the log.
