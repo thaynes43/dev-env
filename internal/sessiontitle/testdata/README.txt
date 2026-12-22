@@ -66,4 +66,6 @@ OP1357 fix round 2: the classifier tests exercise all ANSI captures from both ve
 text and colours, including the new fresh and busy forms. On 2.1.354 both classifiers recognise idle input. ClassifyBox
 also recognises busy input, including the streaming frame without a spinner. ClassifyInput holds on the interrupt hint.
 The two observed placeholder strings require the dim attribute and the cursor directly after the prompt. The question
-captures stay Unknown. Live rename and message delivery on the installed image remain a separate acceptance step.
+captures stay Unknown. Extra footer text or colours, including unrecorded context or background-task status hints, hold
+both classifiers. Live rename and message delivery on the installed image remain a separate acceptance step, including
+checking any additional footer forms observed during that smoke.
