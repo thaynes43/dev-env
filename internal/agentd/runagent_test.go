@@ -3,6 +3,7 @@ package agentd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +147,117 @@ exit 0`)
 	}
 	if fileExists(s.statePath(pidFile)) {
 		t.Error("pid file left after exit")
+	}
+}
+
+func TestRunAgentClaudeModelFallback(t *testing.T) {
+	const requested = "claude-opus-5-6"
+	const fallback = "claude-opus-5-5"
+	const assistantNotice = "[agentd] assistant model claude-opus-5-5 (requested claude-opus-5-6)\n"
+	for _, tc := range []struct {
+		name, event, answered, want string
+		legacy                      bool
+	}{
+		{
+			name:     "access fallback with display names",
+			event:    `{"type":"system","subtype":"informational","level":"warning","content":"Switched to Opus 5.5 because Opus 5.6 is not available"}`,
+			answered: fallback,
+			want:     "[agentd] model fallback Opus 5.6 -> Opus 5.5 (model unavailable)\n" + assistantNotice,
+		},
+		{
+			name:     "access fallback with full IDs",
+			event:    `{"type":"system","subtype":"informational","level":"notice","content":"Switched to claude-opus-5-5 because claude-opus-5-6 is not available.\nSynthetic provider detail"}`,
+			answered: fallback,
+			want:     "[agentd] model fallback claude-opus-5-6 -> claude-opus-5-5 (model unavailable)\n" + assistantNotice,
+		},
+		{
+			name:     "refusal fallback",
+			event:    `{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5","request_id":null,"content":"synthetic explanation"}`,
+			answered: fallback,
+			want:     "[agentd] model fallback claude-opus-5-6 -> claude-opus-5-5 (model refusal)\n" + assistantNotice,
+		},
+		{
+			name:     "different assistant model without switch event on legacy launch",
+			answered: fallback,
+			want:     assistantNotice,
+			legacy:   true,
+		},
+		{
+			name:     "no switch",
+			event:    `{"type":"system","subtype":"informational","level":"info","content":"Synthetic unrelated notice"}`,
+			answered: requested,
+		},
+		{
+			name:     "invalid notice",
+			event:    `{"type":"system","subtype":"informational","level":"notice","content":"Switched to claude-opus-5-5 because claude-opus-5-6\nsynthetic text is not available"}`,
+			answered: requested,
+		},
+		{
+			name:     "invalid refusal model",
+			event:    `{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5-5\u001b[0m"}`,
+			answered: requested,
+		},
+		{
+			name:     "refusal without fallback",
+			event:    `{"type":"system","subtype":"model_refusal_no_fallback","original_model":"claude-opus-5-6"}`,
+			answered: requested,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testSettings(t, t.TempDir())
+			dir := t.TempDir()
+			// init may already report the fallback. The original request
+			// still determines whether the assistant needs a model label.
+			lines := fmt.Sprintf(`{"type":"system","subtype":"init","session_id":"conv-1","model":%q}`+"\n", tc.answered)
+			if tc.event != "" {
+				lines += tc.event + "\n"
+			}
+			lines += fmt.Sprintf(`{"type":"assistant","message":{"model":%q,"content":[{"type":"text","text":"Synthetic answer"}]}}`+"\n", tc.answered)
+			lines += fmt.Sprintf(`{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":0.1,"modelUsage":{%q:{"inputTokens":3}}}`+"\n", tc.answered)
+			writeFile(t, filepath.Join(dir, "lines.jsonl"), lines)
+			cli := fakeCLI(t, dir, `cat lines.jsonl`)
+			l := Launch{
+				Session: "s-1", Argv: []string{cli, "--model", requested, "-p"}, Dir: dir,
+				LogPath: filepath.Join(dir, "task.log"), EventsPath: s.statePath(eventsFile),
+				ConversationID: "conv-1", BootID: "b1",
+			}
+			if !tc.legacy {
+				if err := bindInitialUsage(&l, protocol.Session{SessionUID: "original-session", Agent: protocol.AgentClaude, Mode: protocol.ModeTask, Model: requested}, "original-pod"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pane := &syncBuffer{}
+			if code := RunAgent(writeLaunch(t, s, l), pane, make(chan os.Signal), time.Second); code != 0 {
+				t.Fatalf("task exit %d: %s", code, pane.String())
+			}
+			log, err := os.ReadFile(l.LogPath)
+			if err != nil || string(log) != pane.String() {
+				t.Fatal("readable task log differs from pane", err)
+			}
+			var notices strings.Builder
+			for _, line := range strings.Split(string(log), "\n") {
+				if strings.HasPrefix(line, "[agentd] model fallback ") || strings.HasPrefix(line, "[agentd] assistant model ") {
+					notices.WriteString(line + "\n")
+				}
+			}
+			if notices.String() != tc.want || !strings.Contains(string(log), tc.want+"Synthetic answer\n") || strings.Contains(string(log), "Synthetic provider detail") {
+				t.Fatalf("unexpected model notices or missing answer: %s", log)
+			}
+			if raw, err := os.ReadFile(l.EventsPath); err != nil || string(raw) != lines {
+				t.Fatal("raw events changed", err)
+			}
+			if !tc.legacy {
+				var result taskResult
+				if err := readJSONFile(s.statePath(resultFile), &result); err != nil {
+					t.Fatal(err)
+				}
+				u := result.UsageObservation
+				if u == nil || u.Source.RequestedModel != requested || len(u.ServedModels) != 1 ||
+					u.ServedModels[0].Model != tc.answered || u.ActualModelState != protocol.UsageProviderReported {
+					t.Fatal("provider accounting changed", u)
+				}
+			}
+		})
 	}
 }
 

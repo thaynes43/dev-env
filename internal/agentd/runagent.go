@@ -153,6 +153,12 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 		return 1
 	}
 	var res streamResult
+	// Use the original launch model, even when preflight changes the spawned
+	// argv or the CLI reports a different model in its init event.
+	res.requestedModel, _ = argvFlagValue(l.Argv, claudeValueFlags[claudeFlagModel])
+	if l.UsageSource != nil {
+		res.requestedModel = l.UsageSource.RequestedModel
+	}
 	protocolRefused := false
 	nativeLease, err := beginNativeInvocation(l, stateDir)
 	if err != nil {

@@ -157,7 +157,8 @@ func loginWindowArgs(s Settings) []string {
 	for _, k := range unsetForRemote {
 		script += " -u " + k
 	}
-	script += ` "$0" auth login; echo ` + loginExitMarker + `$?; sleep 3600`
+	// The full link is required by loginURLPattern, including on 2.1.330+.
+	script += ` CLAUDE_CODE_FULL_SIGN_IN_LINK=1 "$0" auth login; echo ` + loginExitMarker + `$?; sleep 3600`
 	return []string{"new-session", "-d", "-s", LoginTmuxSession, "-x", "300", "-y", "50", "-c", s.Home,
 		"sh", "-c", script, s.ClaudeBin}
 }

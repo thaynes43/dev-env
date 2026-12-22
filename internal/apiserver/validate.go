@@ -75,9 +75,9 @@ func bodyError(err error, limit int64) error {
 }
 
 // newSession builds the AgentSession a create asks for, or refuses it. It checks
-// what only the API knows: what the built plans serve, the effort levels per model,
-// the caller's rights and the profile. The schema's own rules (D-39) are left to
-// the API server, which refuses a bad object at create with the schema's
+// the launch contract: what the built plans serve, full Claude model IDs,
+// effort levels per model, the caller's rights and the profile. The schema's
+// own rules (D-39) are left to the API server, which refuses a bad object at create with the schema's
 // messages, and agentd's rules are checked by agentd's own code (D-40). So the
 // API restates neither.
 func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest, c *caller) (*v1alpha1.AgentSession, error) {
@@ -176,6 +176,11 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 	// sessions (plan 02, D-58). Each later plan lifts its own line.
 	switch v1alpha1.AgentKind(req.Agent) {
 	case v1alpha1.AgentClaude:
+		if req.Model != "" {
+			if err := claudeLaunchModelError(req.Model); err != nil {
+				add("model", "%v", err)
+			}
+		}
 	case v1alpha1.AgentCodex:
 		switch {
 		case req.Mode == "remote":
@@ -457,6 +462,20 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 		return nil, err
 	}
 	return sess, nil
+}
+
+// New launches use the same full-ID rule as agent-run and the portal.
+// The agentd start/resume validator must also accept existing sessions.
+func claudeLaunchModelError(model string) error {
+	switch apiv1.CheckClaudeModel(model) {
+	case apiv1.ClaudeModelAlias:
+		return fmt.Errorf("model %q is an alias, which the CLI resolves to whatever its own version knows; give the full model id, such as claude-opus-5-5", model)
+	case apiv1.ClaudeModelLatest:
+		return fmt.Errorf("model %q is an alias that moves with each release; give the full model id, such as claude-opus-5-5", model)
+	case apiv1.ClaudeModelNotFull:
+		return fmt.Errorf("model %q is not a full Claude model id, such as claude-opus-5-5", model)
+	}
+	return nil
 }
 
 // cursorEnabled refuses a cursor session unless the templates name the Secret

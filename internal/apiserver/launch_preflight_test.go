@@ -64,6 +64,61 @@ func TestLaunchPreflightAcceptedCatalogAndProfile(t *testing.T) {
 	}
 }
 
+func TestLaunchPreflightClaudeFullModelIDs(t *testing.T) {
+	// All distinct Claude model IDs observed in AgentSessions on 2026-12-22,
+	// plus moving and malformed spellings refused by agent-run.
+	for _, tc := range []struct {
+		model, refusal string
+	}{
+		{"claude-fable-5-2", ""},
+		{"claude-haiku-4-5", ""},
+		{"claude-haiku-5-5", ""},
+		{"claude-opus-5-5", ""},
+		{"claude-opus-5-6", ""},
+		{"claude-sonnet-5-5", ""},
+		{"claude-sonnet-5-6", ""},
+		{"claude-opus-5-6-latest", "alias that moves with each release"},
+		{"claude-sonnet-5-6-latest[1m]", "alias that moves with each release"},
+		{"opus", "is an alias"},
+		{"claude-opus", "is not a full Claude model id"},
+		{"claude-opus-5--6", "is not a full Claude model id"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			f := newFixture(t)
+			req := task()
+			req.Model, req.Effort = tc.model, ""
+			q := url.Values{"agent": {"claude"}, "mode": {"task"}, "repo": {req.Repo}, "model": {tc.model}}
+			w := f.do(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), tokHuman, nil)
+			if w.Code != http.StatusOK {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			verdict := decode[apiv1.LaunchPreflight](t, w).Model
+			if f.sessionCount() != 0 {
+				t.Fatal("preflight wrote a session")
+			}
+			w = f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
+			if tc.refusal == "" {
+				if verdict.State != apiv1.PreflightReady || w.Code != http.StatusCreated {
+					t.Fatalf("valid full ID refused: %+v, %d %s", verdict, w.Code, w.Body.String())
+				}
+				created := decode[apiv1.Session](t, w)
+				if created.Model != tc.model || f.session(created.Name).Spec.Model != tc.model {
+					t.Fatal("full ID was rewritten")
+				}
+				return
+			}
+			if verdict.State != apiv1.PreflightNotReady || !strings.Contains(verdict.Reason, tc.refusal) {
+				t.Errorf("preflight did not explain the refusal: %+v", verdict)
+			}
+			e := wantError(t, w, http.StatusUnprocessableEntity, apiv1.CodeInvalid)
+			if len(e.Fields) != 1 || e.Fields[0].Field != "model" || !strings.Contains(e.Fields[0].Message, tc.refusal) ||
+				f.sessionCount() != 0 {
+				t.Fatalf("create did not refuse the model with a field error: %+v", e)
+			}
+		})
+	}
+}
+
 func TestLaunchPreflightDoesNotWidenProjectScopeOrProfile(t *testing.T) {
 	f := newFixture(t)
 	bindCatalogFixture(t, f)

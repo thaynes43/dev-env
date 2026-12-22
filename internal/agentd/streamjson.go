@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ type streamEvent struct {
 	SessionID string `json:"session_id"`
 	Message   *struct {
 		Content json.RawMessage `json:"content"`
+		Model   json.RawMessage `json:"model"`
 	} `json:"message"`
 	// The result event.
 	IsError      bool            `json:"is_error"`
@@ -57,13 +59,15 @@ type contentBlock struct {
 
 // streamResult is what the result event says about the task.
 type streamResult struct {
-	Seen          bool
-	Subtype       string
-	IsError       bool
-	NumTurns      int
-	Usage         protocol.Usage
-	Observation   protocol.UsageObservation
-	UsageConflict bool
+	// The launch's requested model, for readable output only.
+	requestedModel string
+	Seen           bool
+	Subtype        string
+	IsError        bool
+	NumTurns       int
+	Usage          protocol.Usage
+	Observation    protocol.UsageObservation
+	UsageConflict  bool
 }
 
 // renderStreamLine writes a readable form of one stream-json line to w (the
@@ -80,8 +84,11 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 	}
 	switch ev.Type {
 	case "system":
-		if ev.Subtype == "init" {
+		switch ev.Subtype {
+		case "init":
 			_, _ = fmt.Fprintf(w, "[agentd] claude session %s, CLI-reported model %s; actual model Unknown\n", ev.SessionID, ev.Model)
+		case "informational", "model_refusal_fallback":
+			renderModelFallback(line, ev.Subtype, w)
 		}
 	case "assistant":
 		if ev.Message == nil {
@@ -90,6 +97,11 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		var blocks []contentBlock
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			return
+		}
+		var model string
+		if json.Unmarshal(ev.Message.Model, &model) == nil && protocol.ValidUsageModelID(model) &&
+			protocol.ValidUsageModelID(res.requestedModel) && model != res.requestedModel {
+			_, _ = fmt.Fprintf(w, "[agentd] assistant model %s (requested %s)\n", model, res.requestedModel)
 		}
 		for _, b := range blocks {
 			switch b.Type {
@@ -139,6 +151,57 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		}
 		_, _ = fmt.Fprintf(w, "[agentd] result %s after %d turns, initial invocation cost %s; %s\n", ev.Subtype, ev.NumTurns, cost, servedModelsText(observation.ServedModels))
 	}
+}
+
+// Claude's access fallback notice can name a model by its display name or ID.
+var claudeDisplayModel = regexp.MustCompile(`^(Claude )?(Opus|Sonnet|Haiku|Fable) [0-9]+(\.[0-9]+)*( \[1m\])?$`)
+
+func validFallbackModel(model string) bool {
+	return protocol.ValidUsageModelID(model) || len(model) <= protocol.MaxUsageModelID && claudeDisplayModel.MatchString(model)
+}
+
+// The SDK documents model_refusal_fallback with original_model and
+// fallback_model, and informational notices with a string content field.
+// https://code.claude.com/docs/en/agent-sdk/typescript.md#message-types
+// The access fallback banner is documented in:
+// https://code.claude.com/docs/en/model-config.md#when-a-model-is-not-available-to-your-account
+// Render only the validated model names and a fixed reason.
+func renderModelFallback(line []byte, subtype string, w io.Writer) {
+	var event struct {
+		OriginalModel string `json:"original_model"`
+		FallbackModel string `json:"fallback_model"`
+		Direction     string `json:"direction"`
+		Trigger       string `json:"trigger"`
+		Content       string `json:"content"`
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	from, to, reason := event.OriginalModel, event.FallbackModel, "model refusal"
+	if subtype == "informational" {
+		notice, ok := strings.CutPrefix(event.Content, "Switched to ")
+		if !ok {
+			return
+		}
+		to, notice, ok = strings.Cut(notice, " because ")
+		if !ok {
+			return
+		}
+		var detail string
+		from, detail, ok = strings.Cut(notice, " is not available")
+		if !ok || detail != "" && !strings.ContainsRune(" .:\r\n", rune(detail[0])) {
+			return
+		}
+		// Some providers append details to the documented banner. Leave
+		// those in the raw event and render only the model names and reason.
+		reason = "model unavailable"
+	} else if (event.Direction != "" && event.Direction != "retry") || (event.Trigger != "" && event.Trigger != "refusal") {
+		return
+	}
+	if from == to || !validFallbackModel(from) || !validFallbackModel(to) {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "[agentd] model fallback %s -> %s (%s)\n", from, to, reason)
 }
 
 // servedModelsText names the provider-reported served models for the log.
