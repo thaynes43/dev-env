@@ -82,8 +82,8 @@ func TestGapDelayedPublishSendsOnceWhenItLands(t *testing.T) {
 // does not spend the recovery and does not hide the real next generation.
 func TestGapStaleGenerationDoesNotSpendTheRecovery(t *testing.T) {
 	rg, t0 := gapRig(t)
-	rg.generation(2)
 	rg.d.Now = func() time.Time { return t0.Add(10 * time.Second) }
+	rg.generation(2)
 	rg.poll()
 	if rg.continues() != 1 {
 		t.Fatalf("setup: continues %d", rg.continues())
