@@ -24,6 +24,15 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 	const held = "Claude login was rejected; waiting for the next login before continuing"
 	const sent = "Claude session continued after the login was renewed"
 	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	deliver := rg.r.handle
+	rg.r.handle = func(c Cmd) (Result, error) {
+		if c.Args[0] == "load-buffer" {
+			if _, err := os.Stat(rg.s.statePath(rejectionFile)); !os.IsNotExist(err) {
+				t.Errorf("observe must clear the old rejection before delivery: %v", err)
+			}
+		}
+		return deliver(c)
+	}
 	// Keep the December 24 intervals and leave room before the real file clock.
 	applied289 := time.Now().UTC().Add(-6 * time.Hour).Truncate(time.Second)
 	if applied289.Before(loginNow) {
@@ -84,10 +93,6 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 	if rg.continues() != 1 {
 		t.Fatalf("continues after applying 290 = %d, want 1", rg.continues())
 	}
-	if _, err := os.Stat(rg.s.statePath(rejectionFile)); !os.IsNotExist(err) {
-		t.Fatalf("rejection for 289 remained after the production poll: %v", err)
-	}
-
 	receipt290 := rg.continueOutcome()
 	now = now.Add(time.Minute)
 	rg.appendTurn(userTurn(now.Add(-time.Second)), revokedTurn(now))
