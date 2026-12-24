@@ -69,15 +69,13 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	if err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	path := filepath.Join(stateDir, claudeWakeSettingsName(id))
-	if err := writeFileAtomic(path, settings, 0o600); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	if err := saveClaudeWakeLaunch(stateDir, launch, &l); err != nil {
-		_ = os.Remove(path)
+	if err := saveClaudeWakeLaunch(stateDir, launch, &l, settings); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	return launch, path, nil
+	return launch, filepath.Join(stateDir, claudeWakeSettingsName(id)), nil
 }
 
 func claudeWakeUsesFileLogin(l Launch) bool {
@@ -93,7 +91,7 @@ func claudeWakeUsesFileLogin(l Launch) bool {
 
 // The launch handoff and login commit use the claim lock. A late runner
 // cannot republish a CLI identity after a different launch has taken over.
-func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *Launch) error {
+func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *Launch, settings []byte) error {
 	deadline := time.Now().Add(time.Second)
 	for {
 		file, err := lockClaudeWakeState(stateDir, true)
@@ -105,15 +103,43 @@ func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *La
 			return err
 		}
 		defer func() { _ = file.Close() }()
+		launchPath := filepath.Join(stateDir, claudeWakeLaunchFile)
 		if starting == nil {
 			var previous claudeWakeLaunch
 			if readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous) != nil || previous.ID != launch.ID {
 				return errors.New("claude wake launch was replaced")
 			}
-		} else if err := initializeClaudeWakeClaims(stateDir, *starting); err != nil {
+			return writeJSONFile(launchPath, launch)
+		}
+		if err := initializeClaudeWakeClaims(stateDir, *starting); err != nil {
 			return err
 		}
-		return writeJSONFile(filepath.Join(stateDir, claudeWakeLaunchFile), launch)
+		name := claudeWakeSettingsName(launch.ID)
+		path := filepath.Join(stateDir, name)
+		if err := writeFileAtomic(path, settings, 0o600); err != nil {
+			return err
+		}
+		if err := writeJSONFile(launchPath, launch); err != nil {
+			_ = os.Remove(path)
+			return err
+		}
+		// Serialize cleanup with settings creation for other launches.
+		removeOldClaudeWakeSettings(stateDir, name)
+		return nil
+	}
+}
+
+func removeOldClaudeWakeSettings(stateDir, current string) {
+	entries, _ := os.ReadDir(stateDir)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || name == current || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id, ok := strings.CutPrefix(strings.TrimSuffix(name, ".json"), claudeWakeSettingsPrefix)
+		if ok && conversationIDPattern.MatchString(id) {
+			_ = os.Remove(filepath.Join(stateDir, claudeWakeSettingsName(id)))
+		}
 	}
 }
 
@@ -125,7 +151,9 @@ func initializeClaudeWakeClaims(stateDir string, l Launch) error {
 		return err
 	}
 	var previous claudeWakeLaunch
-	if err := readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous); !errors.Is(err, os.ErrNotExist) {
+	err = readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous)
+	if (err == nil && (previous.Version != 1 || !conversationIDPattern.MatchString(previous.Conversation) ||
+		previous.Conversation == l.ConversationID)) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
 		return errors.New("claude wake claim history is missing")
 	}
 	if l.Resume {

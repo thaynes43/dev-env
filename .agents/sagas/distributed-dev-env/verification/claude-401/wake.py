@@ -156,7 +156,8 @@ def run_case(cli, case, agentd=None):
                               "runner": process_identity(os.getpid()), "cli": {"pid": 0, "start": ""},
                               "resume": resumed, "fileLogin": True}
                     replace_private_json(runtime_launch, launch)
-                timeout = 3 if case == "cli-ended" else (86700 if agentd else 30)
+                # Allow one transcript retry before testing the CLI timeout.
+                timeout = 8 if case == "cli-ended" else (86700 if agentd else 30)
                 wake = {"type": "command", "command": wake_command, "asyncRewake": True,
                         "timeout": timeout}
                 launch_settings.write_text(json.dumps({"hooks": {

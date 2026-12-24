@@ -40,6 +40,13 @@ after a claim, and restart with the CLI alive. Other cases cover the persistent
 24-hour deadline, held reports for missing or dead hooks, legacy receipt
 validation, and continued launch after a settings write failure.
 
+The credential write succeeds on the first poll while another process holds
+the wake lock. The command from the launch settings returns status 2 after a
+durable claim. A panic, a missing binary, a killed helper and an unknown argument
+all produce a different status. The tests also cover an interrupted transcript
+write, a request that leaves the tail, an unreadable state file, a new conversation
+on an existing volume, cleanup of old settings and the five-second transcript poll.
+
 Run `make envtest` first. Run the full `internal/agentd` and
 `internal/sessiontitle` packages on the final head.
 

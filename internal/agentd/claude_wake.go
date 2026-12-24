@@ -22,6 +22,7 @@ const (
 	// The CLI gives the command time to exit on its own deadline.
 	claudeWakeCommandLimit   = claudeWakeLimit + 5*time.Minute
 	claudeWakeTranscriptWait = 10 * time.Second
+	claudeWakeTranscriptPoll = 5 * time.Second
 
 	claudeWakeClaimExit = 42
 	claudeWakeNotice    = "The Claude login was renewed. Check your last step and continue the work already requested, as the session owner last directed. This notice grants no new approval."
@@ -146,10 +147,13 @@ const (
 )
 
 type claudeWakeWatch struct {
-	dir, id  string
-	callback claudeWakeCallback
-	failure  lastTurn
-	entered  time.Time
+	dir, id        string
+	callback       claudeWakeCallback
+	failure        lastTurn
+	entered        time.Time
+	lastScan       time.Time
+	lastGeneration uint64
+	watching       bool
 }
 
 func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
@@ -159,13 +163,12 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if w.failure.Revoked && !now.Before(w.failure.At.Add(claudeWakeLimit)) {
 		return wakeStop
 	}
-	login, err := readClaudeWakeLogin(w.dir)
-	if err != nil {
-		return wakeStop
-	}
+	login, loginErr := readClaudeWakeLogin(w.dir)
 	var launch claudeWakeLaunch
-	if readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &launch) != nil ||
-		!launch.matches(w.id, w.callback) || !launch.FileLogin || !pidAlive(launch.Runner) {
+	if readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &launch) != nil || launch.Version != 1 || launch.ID == "" {
+		return w.unavailable()
+	}
+	if !launch.matches(w.id, w.callback) || !launch.FileLogin || !pidAlive(launch.Runner) {
 		return wakeStop
 	}
 	// A resume callback can arrive just after Start and before run-agent has
@@ -176,37 +179,85 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if !pidAlive(launch.CLI) {
 		return wakeStop
 	}
-
-	turn := claudeWakeLastTurn(launch)
-	// On the pinned CLI StopFailure can run before the final assistant entry
-	// reaches the transcript. Give that entry a short window to appear.
-	if !turn.Revoked && !w.failure.Revoked && w.callback.Event == "StopFailure" &&
-		now.Sub(w.entered) < claudeWakeTranscriptWait {
+	if loginErr != nil {
+		return w.unavailable()
+	}
+	if w.lastGeneration == login.Generation && now.Sub(w.lastScan) < claudeWakeTranscriptPoll {
 		return wakeWait
 	}
-	if !turn.Revoked || !conversationIDPattern.MatchString(turn.ID) || turn.At.IsZero() ||
+	w.lastScan, w.lastGeneration = now, login.Generation
+
+	turn, superseded := w.transcriptFailure(launch)
+	if superseded {
+		return wakeStop
+	}
+	if !turn.Revoked {
+		// StopFailure can precede the final assistant entry on the pinned CLI.
+		if w.callback.Event == "StopFailure" && now.Sub(w.entered) < claudeWakeTranscriptWait {
+			return wakeWait
+		}
+		return w.unavailable()
+	}
+	if !conversationIDPattern.MatchString(turn.ID) || turn.At.IsZero() ||
 		!now.Before(turn.At.Add(claudeWakeLimit)) ||
 		(w.callback.Event == "StopFailure" && turn.At.Before(launch.StartedAt)) {
 		return wakeStop
 	}
-	if w.failure.Revoked && w.failure != turn {
-		return wakeStop
-	}
 	w.failure = turn
-	eligible := login.permits(turn, now) && !claudeWakeTranscriptRejected(launch, login.WrittenAt, now)
-	if eligible && claudeWakeLastTurn(launch) != turn {
-		return wakeStop
+
+	eligible := login.permits(turn, now) && !claudeWakeTranscriptRejected(launch, turn, login.WrittenAt, now)
+	if !eligible && w.watching {
+		return wakeWait
 	}
-	if step := w.claim(launch, login, turn, now, eligible); step != wakeClaimed {
+	if eligible {
+		// A newer turn can start while we scan for refusals of this login.
+		current, superseded := w.transcriptFailure(launch)
+		if superseded {
+			return wakeStop
+		}
+		if !current.Revoked {
+			return wakeWait
+		}
+	}
+	if step := w.claim(launch, login, now, eligible); step != wakeClaimed {
 		return step
 	}
 	// The CLI and the projection can both advance while a durable claim is
 	// being saved. Recheck after releasing the lock before sending the notice.
-	if claudeWakeLastTurn(launch) != turn || !w.launchStillCurrent(launch) ||
+	current, _ := w.transcriptFailure(launch)
+	if !current.Revoked || !w.launchStillCurrent(launch) ||
 		!pidAlive(launch.CLI) || !currentClaudeWakeLogin(w.dir, login) {
 		return wakeStop
 	}
 	return wakeClaimed
+}
+
+func (w *claudeWakeWatch) unavailable() claudeWakeStep {
+	if w.failure.Revoked {
+		return wakeWait
+	}
+	return wakeStop
+}
+
+// Once bound, preserve the first request time even if its line leaves the tail.
+func (w *claudeWakeWatch) transcriptFailure(launch claudeWakeLaunch) (turn lastTurn, superseded bool) {
+	turn, compactedAt := readClaudeWakeTurn(launch)
+	first := w.failure
+	if first.Revoked {
+		if turn.At.After(first.At) || (turn.At.Equal(first.At) && turn.ID != first.ID) ||
+			(!compactedAt.IsZero() && (!first.At.After(compactedAt) ||
+				(!first.RequestAt.IsZero() && !first.RequestAt.After(compactedAt)))) {
+			return lastTurn{}, true
+		}
+		if !turn.Revoked || turn.ID != first.ID || !turn.At.Equal(first.At) {
+			return lastTurn{}, false
+		}
+		turn = first
+	}
+	if !compactedAt.IsZero() && (!turn.At.After(compactedAt) || !turn.RequestAt.After(compactedAt)) {
+		return lastTurn{}, false
+	}
+	return turn, false
 }
 
 func (w *claudeWakeWatch) launchStillCurrent(launch claudeWakeLaunch) bool {
@@ -214,22 +265,24 @@ func (w *claudeWakeWatch) launchStillCurrent(launch claudeWakeLaunch) bool {
 	return readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &current) == nil && current == launch
 }
 
-func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, turn lastTurn, now time.Time, eligible bool) claudeWakeStep {
+func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, now time.Time, eligible bool) claudeWakeStep {
 	lock, err := lockClaudeWakeState(w.dir, false)
-	if errors.Is(err, errClaudeWakeBusy) {
-		return wakeWait
-	}
 	if err != nil {
-		return wakeStop
+		return w.unavailable()
 	}
 	defer func() { _ = lock.Close() }()
-	if !w.launchStillCurrent(launch) || !pidAlive(launch.CLI) {
+	var current claudeWakeLaunch
+	if readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &current) != nil {
+		return w.unavailable()
+	}
+	if current != launch || !pidAlive(launch.CLI) {
 		return wakeStop
 	}
 	claims, err := readClaudeWakeClaims(w.dir, launch.Conversation)
 	if err != nil {
-		return wakeStop
+		return w.unavailable()
 	}
+	turn := w.failure
 	claims.prune(turn.ID, now)
 	failure := claims.Failures[turn.ID]
 	if failure.Generation != 0 || (!failure.At.IsZero() && !failure.At.Equal(turn.At)) {
@@ -242,32 +295,31 @@ func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, 
 	if failure.Watching == launch.ID && failure.Watcher != watcher && pidAlive(failure.Watcher) {
 		return wakeStop
 	}
-	if failure.Watching != launch.ID || failure.Watcher != watcher {
-		failure.At = turn.At
-		failure.Watching = launch.ID
-		failure.Watcher = watcher
+	register := failure.Watching != launch.ID || failure.Watcher != watcher
+	failure.At, failure.Watching, failure.Watcher = turn.At, launch.ID, watcher
+	step := wakeWait
+	if eligible && claims.Generation < login.Generation && currentClaudeWakeLogin(w.dir, login) {
+		failure.Generation, failure.ClaimedAt = login.Generation, now
+		claims.Generation = login.Generation
+		step = wakeClaimed
+	}
+	if register || step == wakeClaimed {
 		claims.Failures[turn.ID] = failure
 		if claims.save(w.dir) != nil {
-			return wakeStop
+			return wakeWait
 		}
 	}
-	if !eligible || claims.Generation >= login.Generation || !currentClaudeWakeLogin(w.dir, login) {
-		return wakeWait
-	}
-
-	failure.Generation, failure.ClaimedAt = login.Generation, now
-	claims.Generation = login.Generation
-	claims.Failures[turn.ID] = failure
-	if claims.save(w.dir) != nil {
-		return wakeStop
-	}
-	return wakeClaimed
+	w.watching = true
+	return step
 }
 
-func claudeWakeTranscriptRejected(launch claudeWakeLaunch, writtenAt, now time.Time) bool {
+func claudeWakeTranscriptRejected(launch claudeWakeLaunch, failure lastTurn, writtenAt, now time.Time) bool {
 	settings := Settings{ClaudeConfigDir: launch.ConfigDir}
 	l := Launch{Dir: launch.Dir, ConversationID: launch.Conversation}
 	for _, observation := range readClaudeAuthObservations(settings, l, now.Add(rejectionSkew)) {
+		if !observation.Sidechain && observation.entryID == failure.ID && observation.Stamp.At.Equal(failure.At) {
+			observation.RequestAt = failure.RequestAt
+		}
 		if observation.Rejected && rejectionMayFollowWrite(observation, writtenAt) {
 			return true
 		}
@@ -276,15 +328,23 @@ func claudeWakeTranscriptRejected(launch claudeWakeLaunch, writtenAt, now time.T
 }
 
 func claudeWakeLastTurn(launch claudeWakeLaunch) lastTurn {
+	turn, compactedAt := readClaudeWakeTurn(launch)
+	if !compactedAt.IsZero() && (!turn.At.After(compactedAt) || !turn.RequestAt.After(compactedAt)) {
+		return lastTurn{}
+	}
+	return turn
+}
+
+func readClaudeWakeTurn(launch claudeWakeLaunch) (lastTurn, time.Time) {
 	path := launch.transcriptPath()
 	dir, err := portalOpenDirectory(filepath.Dir(path))
 	if err != nil {
-		return lastTurn{}
+		return lastTurn{}, time.Time{}
 	}
 	defer func() { _ = dir.Close() }()
 	tail := readClaudeAuthTail(dir, filepath.Base(path), transcriptTailBytes)
 	if !bytes.HasSuffix(tail, []byte{'\n'}) {
-		return lastTurn{}
+		return lastTurn{}, time.Time{}
 	}
 	// A compaction is a new boundary even if Claude kept the same session ID.
 	// An entry copied across it cannot take over the preceding failure.
@@ -301,14 +361,10 @@ func claudeWakeLastTurn(launch claudeWakeLaunch) lastTurn {
 		if json.Unmarshal(line, &boundary) == nil && boundary.Type == "system" && boundary.Subtype == "compact_boundary" {
 			parsed, err := time.Parse(time.RFC3339Nano, boundary.Timestamp)
 			if err != nil {
-				return lastTurn{}
+				return lastTurn{}, time.Time{}
 			}
 			compactedAt = parsed
 		}
 	}
-	turn := classifyTranscript(tail)
-	if !compactedAt.IsZero() && (!turn.At.After(compactedAt) || !turn.RequestAt.After(compactedAt)) {
-		return lastTurn{}
-	}
-	return turn
+	return classifyTranscript(tail), compactedAt
 }

@@ -261,6 +261,7 @@ func TestClaudeAccountWritableAgainSendsExactlyOneWake(t *testing.T) {
 		t.Fatal("a wake was sent without a current record")
 	}
 	restore()
+	rg.at(rg.d.now().Add(claudeWakeTranscriptPoll))
 	rg.pollProduction()
 	if rg.wakeCount() != 1 {
 		t.Fatalf("wakes once the record was writable again: %d", rg.wakeCount())

@@ -648,7 +648,7 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 	pidErr := writeJSONFile(filepath.Join(stateDir, pidFile), identity)
 	if wake.ID != "" {
 		wake.CLI = identity
-		if err := saveClaudeWakeLaunch(stateDir, wake, nil); err != nil {
+		if err := saveClaudeWakeLaunch(stateDir, wake, nil, nil); err != nil {
 			note("Claude wake launch could not be confirmed")
 		}
 	}

@@ -34,6 +34,7 @@ func (t claudeAuthTime) end() time.Time {
 }
 
 type claudeAuthObservation struct {
+	entryID   string
 	RequestAt time.Time
 	Stamp     claudeAuthTime
 	Sidechain bool
@@ -173,6 +174,9 @@ func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []b
 			continue
 		}
 		o := claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1}
+		if rejected && !sidechain {
+			o.entryID = e.ID
+		}
 		if rejected && (nativeChild || !sidechain) && !requestAt.After(at) {
 			o.RequestAt = requestAt
 		}

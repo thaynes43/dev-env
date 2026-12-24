@@ -251,7 +251,7 @@ func TestClaudeWakeWaitsForTranscriptFlush(t *testing.T) {
 		t.Fatalf("callback before transcript flush returned %d", step)
 	}
 	rg.appendTurn(revokedTurn(failed))
-	if step := watch.check(failed.Add(time.Second)); step != wakeWait || watch.failure.ID == "" {
+	if step := watch.check(failed.Add(claudeWakeTranscriptPoll)); step != wakeWait || watch.failure.ID == "" {
 		t.Fatalf("flushed failure was not bound: step %d", step)
 	}
 }
@@ -438,7 +438,7 @@ func TestClaudeWakeOldHookStopsAtANewerFailure(t *testing.T) {
 		t.Fatal("first callback did not wait")
 	}
 	rg.appendTurn(userTurn(failed.Add(time.Second)), revokedTurn(failed.Add(2*time.Second)))
-	if old.check(failed.Add(2*time.Second)) != wakeStop {
+	if old.check(failed.Add(claudeWakeTranscriptPoll)) != wakeStop {
 		t.Fatal("the older callback followed a newer failure")
 	}
 }
@@ -488,7 +488,8 @@ func TestClaudeWakeClaimSurvivesCrashAndMissingLedgerHolds(t *testing.T) {
 	if err := os.Remove(rg.s.statePath(claudeWakeClaimsName(wakeConversation))); err != nil {
 		t.Fatal(err)
 	}
-	if replayed.check(rg.d.now()) != wakeStop {
+	missingLedger := rg.callback("SessionStart")
+	if missingLedger.check(rg.d.now()) == wakeClaimed {
 		t.Fatal("a missing ledger authorized a replacement claim")
 	}
 	l := Launch{Resume: true, ConversationID: wakeConversation}
