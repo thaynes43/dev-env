@@ -524,17 +524,25 @@ by this source change.
 ### Resize a suspended session
 
 Suspend the session, then wait for `agent-run show <name>` to report
-`Suspended`. Run `agent-run resize <name> --size L` to raise the compute
-preset. The next resume uses that preset for the same session, HOME and
-conversation. `show` displays the next preset in `size` and reports the
-current pod's preset if it differs. The resize command requires the same
-caller authority as suspend and resume.
+`Suspended`. Use `agent-run resize <name> --size L` to raise the preset.
+Use `agent-run resize <name> --cpu 6 --memory 16Gi --tmp 32Gi` to raise
+individual limits. You can supply any combination of the three resource
+flags. Each increase needs a ceiling for that field. An equal value leaves
+the record alone. One decrease or excess refuses the whole request.
+The next pod uses the largest value for each field from the selected preset
+and the session's accepted choices. Resume keeps the session, HOME and
+conversation.
+A restored or recreated parent cannot resize children created before it.
 
-Run `agent-run resize <name> --home 40Gi` separately to grow the existing
-HOME claim. The storage class must allow expansion. Check `show` until the
-request reads `Requested` before resuming. A refused request includes the
-reason. The storage system may finish expanding the filesystem on the next
-mount. Resize leaves the suspension and archive timers in place.
+Run `agent-run resize <name> --home 40Gi` in a separate request to grow the
+existing claim. HOME growth needs a configured maximum and a storage class
+that permits expansion. Wait for `Pending` to resolve before resuming.
+`Requested` confirms the claim's storage request. `show` reports the claim's
+capacity and expansion errors separately. The filesystem may finish expanding
+on the next mount. A refused request includes its reason. The suspension and
+archive deadlines continue to run during a resize.
+If a recorded HOME claim is missing, `show` names it and the session waits
+for HOME recovery before it can start.
 
 **Reaping a private session (DESIGN-025 section 25).** With private history
 retention on, as the live operator runs, a reaped private task session is not

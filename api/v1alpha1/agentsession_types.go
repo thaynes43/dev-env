@@ -295,6 +295,10 @@ type AgentSessionSpec struct {
 	// +optional
 	Resources *SessionResources `json:"resources,omitempty"`
 
+	// ResourceResize holds cumulative grow-only CPU, memory and /tmp raises.
+	// +optional
+	ResourceResize *SessionResourceResize `json:"resourceResize,omitempty"`
+
 	// SizeResize records the latest accepted increase for the next regular pod.
 	// +optional
 	SizeResize *SessionSizeResize `json:"sizeResize,omitempty"`
@@ -1029,6 +1033,42 @@ type SessionResources struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && (self.endsWith('i') ? quantity(self).isLessThan(quantity('9223372036854775807')) : !quantity(self).isGreaterThan(quantity('9223372036854775807')))",message="home must be positive whole bytes in the storage range"
 	Home string `json:"home,omitempty"`
+}
+
+// SessionComputeResources stores raises in canonical whole millicores or bytes.
+// +kubebuilder:validation:MinProperties=1
+type SessionComputeResources struct {
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be positive whole millicores up to 8 CPU"
+	CPU string `json:"cpu,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be positive whole bytes up to 24Gi"
+	Memory string `json:"memory,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be positive whole bytes up to 64Gi"
+	Tmp string `json:"tmp,omitempty"`
+}
+
+// SessionResourceResize records the cumulative overrides and the preceding
+// values of fields increased by the latest request. Their new values are in
+// Overrides.
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.cpu) || (has(self.overrides.cpu) && quantity(self.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))",message="recorded cpu must be an increase"
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.memory) || (has(self.overrides.memory) && quantity(self.overrides.memory).isGreaterThan(quantity(self.previous.memory)))",message="recorded memory must be an increase"
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.tmp) || (has(self.overrides.tmp) && quantity(self.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))",message="recorded tmp must be an increase"
+// +kubebuilder:validation:XValidation:rule="self.homeUID == oldSelf.homeUID",message="a resource resize cannot move to a different HOME"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.cpu) ? (has(self.overrides.cpu) && (!has(oldSelf.overrides.cpu) || !quantity(oldSelf.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))) : (has(self.overrides.cpu) == has(oldSelf.overrides.cpu) && (!has(self.overrides.cpu) || self.overrides.cpu == oldSelf.overrides.cpu)))",message="a resource resize must retain or increase cpu and record each increase"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.memory) ? (has(self.overrides.memory) && (!has(oldSelf.overrides.memory) || !quantity(oldSelf.overrides.memory).isGreaterThan(quantity(self.previous.memory)))) : (has(self.overrides.memory) == has(oldSelf.overrides.memory) && (!has(self.overrides.memory) || self.overrides.memory == oldSelf.overrides.memory)))",message="a resource resize must retain or increase memory and record each increase"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.tmp) ? (has(self.overrides.tmp) && (!has(oldSelf.overrides.tmp) || !quantity(oldSelf.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))) : (has(self.overrides.tmp) == has(oldSelf.overrides.tmp) && (!has(self.overrides.tmp) || self.overrides.tmp == oldSelf.overrides.tmp)))",message="a resource resize must retain or increase tmp and record each increase"
+type SessionResourceResize struct {
+	Overrides SessionComputeResources `json:"overrides"`
+	Previous  SessionComputeResources `json:"previous"`
+	At        metav1.Time             `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	HomeUID string `json:"homeUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string `json:"caller"`
 }
 
 // SessionSizeResize records a grow-only change to the next pod preset.
@@ -2349,6 +2389,12 @@ type RescuedRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state != 'Pending' || (has(self.spec.homeResize) && self.spec.homeResize.claimUID == oldSelf.spec.homeResize.claimUID && self.spec.homeResize.previous == oldSelf.spec.homeResize.previous && self.spec.homeResize.storage == oldSelf.spec.homeResize.storage && self.spec.homeResize.caller == oldSelf.spec.homeResize.caller && self.spec.homeResize.at == oldSelf.spec.homeResize.at)",message="a pending HOME resize request cannot be replaced"
 // +kubebuilder:validation:XValidation:rule="(!has(self.spec.sizeResize) && !has(self.spec.homeResize)) || has(self.status)",message="resize records require an existing session"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.homeResize) || self.spec.homeResize.state == 'Pending' || (has(oldSelf.spec.homeResize) && (oldSelf.spec.homeResize.state == 'Pending' || self.spec.homeResize == oldSelf.spec.homeResize))",message="a HOME resize starts Pending before its result is recorded"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || oldSelf.hasValue()",optionalOldSelf=true,message="resource resize records require an existing session"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.resourceResize) || has(self.spec.resourceResize)",message="a resource resize cannot be cleared"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || !has(self.spec.sizeResize) || self.spec.resourceResize.homeUID == self.spec.sizeResize.homeUID",message="resource and size resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || !has(self.spec.homeResize) || self.spec.homeResize.state == 'Refused' || self.spec.resourceResize.homeUID == self.spec.homeResize.claimUID",message="resource and accepted HOME resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || (has(oldSelf.spec.resourceResize) && self.spec.resourceResize == oldSelf.spec.resourceResize) || (has(oldSelf.status) && has(oldSelf.status.phase) && oldSelf.status.phase == 'Suspended' && has(self.status) && has(self.status.phase) && self.status.phase == 'Suspended' && !has(oldSelf.status.podName) && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == 'Suspended' && has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot) && (!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state != 'Pending') && (!has(self.spec.homeResize) || self.spec.homeResize.state != 'Pending'))",message="resources may only increase on a suspended session with no pod or pending HOME resize"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || has(oldSelf.spec.resourceResize) || (has(self.spec.resourceResize.previous.cpu) == has(self.spec.resourceResize.overrides.cpu) && has(self.spec.resourceResize.previous.memory) == has(self.spec.resourceResize.overrides.memory) && has(self.spec.resourceResize.previous.tmp) == has(self.spec.resourceResize.overrides.tmp))",message="the first resource resize must record every increase"
 type AgentSession struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

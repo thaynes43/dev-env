@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -15,9 +16,22 @@ import (
 
 // The full request and response lines were captured from 65e280bb.
 func TestLegacyResourceWire(t *testing.T) {
+	verifyLegacyResourceWire(t, "legacy-resource-wire.jsonl", false)
+}
+
+// The promoted rows were captured from main 2d334fd0 with DESIGN-074 records.
+func TestLegacyPromotedResourceWire(t *testing.T) {
+	verifyLegacyResourceWire(t, "legacy-promoted-resource-wire.jsonl", true)
+}
+
+func verifyLegacyResourceWire(t *testing.T, fixture string, promoted bool) {
+	t.Helper()
 	var matrix bytes.Buffer
 	out := json.NewEncoder(&matrix)
 	for _, size := range []string{"S", "M", "L"} {
+		if promoted && size == "L" {
+			continue
+		}
 		for _, launch := range []struct{ agent, mode, model string }{
 			{"claude", "task", "claude-opus-5-5"},
 			{"claude", "local", "claude-opus-5-5"},
@@ -35,6 +49,17 @@ func TestLegacyResourceWire(t *testing.T) {
 					Mode: v1alpha1.SessionMode(req.Mode), Model: req.Model, Prompt: req.Prompt,
 				},
 			}
+			if promoted {
+				previous := s.Spec.Size
+				next := v1alpha1.SizeL
+				if previous == v1alpha1.SizeS {
+					next = v1alpha1.SizeM
+				}
+				s.Spec.SizeResize = &v1alpha1.SessionSizeResize{
+					Previous: previous, Size: next, HomeUID: "fixture-home", Caller: "human/fixture",
+					At: metav1.NewTime(time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)),
+				}
+			}
 			server := &Server{}
 			resizeView := view(s, true)
 			server.attachResizeDetails(context.Background(), s, &resizeView)
@@ -45,7 +70,7 @@ func TestLegacyResourceWire(t *testing.T) {
 			}
 		}
 	}
-	want, err := os.ReadFile("testdata/legacy-resource-wire.jsonl")
+	want, err := os.ReadFile("testdata/" + fixture)
 	if err != nil {
 		t.Fatal(err)
 	}

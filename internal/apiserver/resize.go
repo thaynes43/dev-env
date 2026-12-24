@@ -2,16 +2,17 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
 	"net/http"
-	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	kjson "sigs.k8s.io/json"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -20,21 +21,14 @@ import (
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
-// Bound the textual exponent and mantissa before Quantity parses them. The
-// byte range is Kubernetes' signed 64-bit representation, not a quota.
-var resizeStorageFormat = regexp.MustCompile(`^\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[numkMGTPE]|[KMGTPE]i|[eE][+-]?[0-9]{1,2})?$`)
-
 func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	key, err := s.sessionKey(r)
 	if err != nil {
 		return 0, nil, err
 	}
-	var req apiv1.ResizeSessionRequest
-	if err := decodeJSON(w, r, 1024, &req, true); err != nil {
+	req, err := decodeResizeRequest(w, r)
+	if err != nil {
 		return 0, nil, err
-	}
-	if (req.Size == "") == (req.Home == "") {
-		return 0, nil, badRequest("Specify either a size class or a HOME storage size.")
 	}
 	if s.Live == nil {
 		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The session cannot be read.")
@@ -86,23 +80,69 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return 0, nil, fromKubeError(err, "session HOME")
 	}
 
+	if req.Resources != nil {
+		return s.requestResourceResize(ctx, &sess, string(claim.UID), *req.Resources, c)
+	}
 	if req.Home != "" {
 		return s.requestHomeResize(ctx, &sess, claim, req.Home, c)
 	}
 	return s.requestSizeResize(ctx, &sess, string(claim.UID), v1alpha1.SizeClass(req.Size), c)
 }
 
+func decodeResizeRequest(w http.ResponseWriter, r *http.Request) (apiv1.ResizeSessionRequest, error) {
+	var req apiv1.ResizeSessionRequest
+	var body json.RawMessage
+	if err := decodeJSON(w, r, 1024, &body, false); err != nil {
+		return req, err
+	}
+	var fields struct {
+		Size      json.RawMessage `json:"size"`
+		Home      json.RawMessage `json:"home"`
+		Resources json.RawMessage `json:"resources"`
+	}
+	strict, err := kjson.UnmarshalStrict(body, &fields)
+	if err != nil || len(strict) != 0 {
+		return req, badRequest("Use one resize operation: size, home or resources.")
+	}
+	for _, field := range []struct {
+		raw    json.RawMessage
+		target *string
+	}{{fields.Size, &req.Size}, {fields.Home, &req.Home}} {
+		if field.raw != nil && (json.Unmarshal(field.raw, field.target) != nil || *field.target == "") {
+			return req, badRequest("Specify a nonempty size or HOME quantity.")
+		}
+	}
+	if fields.Resources != nil {
+		if err := v1alpha1.ValidateResourceChoiceJSON(fields.Resources); err != nil {
+			return req, badRequest("Invalid resize resources: %v", err)
+		}
+		wire := struct {
+			apiv1.ComputeResourceChoices
+			Home json.RawMessage `json:"home"`
+		}{}
+		if err := json.Unmarshal(fields.Resources, &wire); err != nil || wire.Home != nil {
+			return req, badRequest("Resize resources may contain only CPU, memory and /tmp.")
+		}
+		req.Resources = &wire.ComputeResourceChoices
+	}
+	if req.OperationCount() != 1 {
+		return req, badRequest("Specify exactly one of size, home or resources.")
+	}
+	return req, nil
+}
+
 // authorizeResize uses the same live Session snapshot as the resize write.
 func (s *Server) authorizeResize(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, req apiv1.ResizeSessionRequest) (*corev1.Pod, error) {
 	switch {
 	case c.kind == kindCoordinator:
-		if req.Home != "" || (req.Size != string(v1alpha1.SizeS) && req.Size != string(v1alpha1.SizeM)) {
+		if sess.Spec.Mode != v1alpha1.ModeTask || req.Resources != nil || req.Home != "" || (req.Size != string(v1alpha1.SizeS) && req.Size != string(v1alpha1.SizeM)) {
 			return nil, coordinatorDenied()
 		}
 		return s.authorizeLifecycleMutation(ctx, sess, c)
 	case c.kind == kindHuman, c.kind == kindClient, s.isWorkbenchSession(c):
 		return nil, nil
-	case c.kind == kindSession && sess.UID != "" && sess.Spec.Parent == c.parent:
+	case c.kind == kindSession && sess.UID != "" && sess.Spec.Parent == c.parent &&
+		c.session != nil && !c.session.CreationTimestamp.IsZero() && !sess.CreationTimestamp.Before(&c.session.CreationTimestamp):
 		return nil, nil
 	default:
 		return nil, forbidden("Resize access is limited to direct children of the caller.")
@@ -144,6 +184,9 @@ func (s *Server) requestSizeResize(ctx context.Context, sess *v1alpha1.AgentSess
 		return 0, nil, resizeConflict("The requested size class is unavailable in the templates.")
 	}
 
+	if h := sess.Spec.HomeResize; h != nil && h.ClaimUID != homeUID {
+		return 0, nil, resizeConflict(fmt.Sprintf("A preset increase must use the recorded HOME claim %s (UID %s).", controller.HomeClaimName(sess.Name), h.ClaimUID))
+	}
 	before := sess.DeepCopy()
 	sess.Spec.SizeResize = &v1alpha1.SessionSizeResize{
 		Previous: previous, Size: size, HomeUID: homeUID, Caller: c.String(), At: metav1.NewTime(s.now().UTC()),
@@ -159,21 +202,27 @@ func (s *Server) requestSizeResize(ctx context.Context, sess *v1alpha1.AgentSess
 }
 
 func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, storage string, c *caller) (int, any, error) {
-	const invalidSize = "Use a positive whole-byte HOME size such as 40Gi."
-	if len(storage) > 64 || !resizeStorageFormat.MatchString(storage) {
-		return 0, nil, badRequest(invalidSize)
+	values, err := v1alpha1.ParseSessionResources(&v1alpha1.SessionResources{Home: storage}, false)
+	if err != nil {
+		return 0, nil, invalid(fieldError("home", "%v", err))
 	}
-	size, err := resource.ParseQuantity(storage)
-	if err != nil || size.Sign() <= 0 || size.CmpInt64(math.MaxInt64) > 0 || size.CmpInt64(size.Value()) != 0 {
-		return 0, nil, badRequest(invalidSize)
+	size := values.Home
+	t, err := s.readResizeTemplates(ctx)
+	if err != nil {
+		return 0, nil, err
 	}
-	if refusal := controller.HomeResizeLimitRefusal(size, s.HomeResizeMaximum); refusal != "" {
-		return 0, nil, resizeConflict(refusal)
+	ceilings, err := v1alpha1.ParseSessionResources(t.ResourceCeilings, true)
+	if err != nil {
+		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The resource ceilings cannot be read.")
 	}
+	if ceilings.Home.IsZero() {
+		return 0, nil, resizeConflict(controller.HomeResizeLimitRefusal(size, ceilings.Home))
+	}
+
 	if sess.HomeResizePending() {
 		h := sess.Spec.HomeResize
-		pending, err := resource.ParseQuantity(h.Storage)
-		if err == nil && h.ClaimUID == string(claim.UID) && pending.Cmp(size) == 0 {
+		pending, err := v1alpha1.ParseSessionResources(&v1alpha1.SessionResources{Home: h.Storage}, false)
+		if err == nil && h.ClaimUID == string(claim.UID) && pending.Home.Cmp(size) == 0 {
 			return http.StatusAccepted, resizeResult(sess, homeResizeView(h)), nil
 		}
 		return 0, nil, resizeConflict("Wait for the current HOME resize request to finish.")
@@ -186,15 +235,23 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 		result := &apiv1.HomeResize{Storage: current.String(), State: string(v1alpha1.HomeResizeRequested)}
 		return http.StatusOK, resizeResult(sess, result), nil
 	}
+	if refusal := controller.HomeResizeLimitRefusal(size, ceilings.Home); refusal != "" {
+		return 0, nil, resizeConflict(refusal)
+	}
+	if h := sess.Spec.HomeResize; h != nil && h.ClaimUID != string(claim.UID) {
+		return 0, nil, resizeConflict(fmt.Sprintf("A HOME increase must use the recorded HOME claim %s (UID %s).", claim.Name, h.ClaimUID))
+	}
 	if current.Sign() <= 0 || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
 		return 0, nil, resizeConflict("The HOME claim has no expandable storage class or existing storage request.")
 	}
 	if err := controller.PatchResizeHome(ctx, s.Client, claim, size, client.DryRunAll); err != nil {
+		var latest corev1.PersistentVolumeClaim
+		readErr := s.Live.Get(ctx, client.ObjectKeyFromObject(claim), &latest)
+		if apierrors.IsNotFound(readErr) || (readErr == nil && (latest.UID != claim.UID || latest.ResourceVersion != claim.ResourceVersion)) || apierrors.IsConflict(err) {
+			return 0, nil, resizeConflict("The HOME claim changed during preflight. Try again.")
+		}
 		if reason := controller.HomeResizeAdmissionRefusal(err); reason != "" {
 			return 0, nil, resizeConflict(reason)
-		}
-		if apierrors.IsConflict(err) {
-			return 0, nil, resizeConflict("The HOME claim changed during preflight. Try again.")
 		}
 		return 0, nil, fromKubeError(err, "HOME expansion preflight")
 	}
@@ -215,8 +272,22 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	return http.StatusAccepted, resizeResult(sess, homeResizeView(sess.Spec.HomeResize)), nil
 }
 
-func (s *Server) writeSessionResize(ctx context.Context, before, after *v1alpha1.AgentSession) error {
-	err := s.Client.Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+func (s *Server) readResizeTemplates(ctx context.Context) (*templates.Templates, error) {
+	if s.ResizeTemplates == nil {
+		return s.codexHostTemplates(ctx)
+	}
+	t, err := s.ResizeTemplates(ctx)
+	if err != nil || t == nil {
+		return nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The resource ceilings cannot be read.")
+	}
+	return t, nil
+}
+
+func (s *Server) writeSessionResize(ctx context.Context, before, after *v1alpha1.AgentSession, opts ...client.PatchOption) error {
+	err := s.Client.Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), opts...)
+	if apierrors.IsBadRequest(err) && strings.Contains(err.Error(), `unknown field "spec.resourceResize`) {
+		return resizeConflict("The installed Session schema cannot record resource increases.")
+	}
 	if apierrors.IsConflict(err) {
 		return resizeConflict("The session changed during the resize request. Try again.")
 	}
@@ -247,9 +318,19 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
-	if sess.Spec.Resources != nil {
-		v.RequestedResources = s.sessionRequestedResources(ctx, sess)
+	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {
+		claim, beforeProvisioning, missing := s.sessionHomeClaim(ctx, sess)
+		if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
+			v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess, claim, beforeProvisioning)
+		}
+		if sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
+			v.HomeClaim = homeClaimResources(claim)
+		}
+		if missing && sess.HasResizeHomeRecord() {
+			v.HomeClaim = &apiv1.HomeClaimResources{UnavailableReason: controller.MissingResizeHomeMessage(sess)}
+		}
 	}
+
 	if s.Live == nil || sess.UID == "" {
 		return
 	}
@@ -265,37 +346,62 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	}
 }
 
-func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession) *apiv1.RequestedResources {
+func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, beforeProvisioning bool) (*apiv1.RequestedResources, string) {
 	tmpl, err := s.codexHostTemplates(ctx)
 	if err != nil {
-		return nil
+		return nil, "The resource templates could not be read."
 	}
 	resolved, err := tmpl.EffectiveResources(sess)
 	if err != nil {
-		return nil
+		return nil, "The recorded resources or preset could not be resolved."
 	}
 	requested := requestedResources(resolved)
+	if !beforeProvisioning {
+		requested.HomeRequest = homeClaimResources(claim).Request
+	}
+	return requested, ""
+}
+
+func (s *Server) sessionHomeClaim(ctx context.Context, sess *v1alpha1.AgentSession) (claim *corev1.PersistentVolumeClaim, beforeProvisioning, missing bool) {
 	if s.Live == nil || sess.UID == "" {
-		requested.HomeRequest = ""
-		return requested
+		return nil, false, false
 	}
 	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 	if err != nil {
-		requested.HomeRequest = ""
-		return requested
+		return nil, false, false
 	}
-	var claim corev1.PersistentVolumeClaim
-	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &claim)
-	size := claim.Spec.Resources.Requests.Storage()
-	switch {
-	case apierrors.IsNotFound(err) && sess.ResizeHomeUID() == "" && sess.Status.PrivateHistory == nil &&
-		sess.Status.CodexRemoteStop == nil && binding == nil:
-		// The initial request is still the intent for a claim yet to be made.
-	case err != nil || !controller.MatchesSessionHome(sess, &claim) || size.Sign() <= 0 ||
-		(binding != nil && string(claim.UID) != binding.PVCUID):
-		requested.HomeRequest = ""
-	default:
-		requested.HomeRequest = size.String()
+	var home corev1.PersistentVolumeClaim
+	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
+	if apierrors.IsNotFound(err) {
+		// A missing claim can be initial intent only when there is no prior binding.
+		initial := !sess.HasResizeHomeRecord() && sess.Status.PrivateHistory == nil && sess.Status.CodexRemoteStop == nil && binding == nil
+		return nil, initial, true
 	}
-	return requested
+	if err != nil || !controller.MatchesSessionHome(sess, &home) || (binding != nil && string(home.UID) != binding.PVCUID) {
+		return nil, false, false
+	}
+	return &home, false, false
+}
+
+func homeClaimResources(claim *corev1.PersistentVolumeClaim) *apiv1.HomeClaimResources {
+	result := &apiv1.HomeClaimResources{}
+	if claim == nil {
+		return result
+	}
+	if size := claim.Spec.Resources.Requests.Storage(); size.Sign() > 0 {
+		result.Request = size.String()
+	}
+	if capacity := claim.Status.Capacity.Storage(); capacity.Sign() > 0 {
+		result.Capacity = capacity.String()
+	}
+	for _, condition := range claim.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch condition.Type {
+		case corev1.PersistentVolumeClaimControllerResizeError, corev1.PersistentVolumeClaimNodeResizeError:
+			result.ResizeErrors = append(result.ResizeErrors, string(condition.Type))
+		}
+	}
+	return result
 }

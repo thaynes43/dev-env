@@ -82,6 +82,10 @@ func (q ResourceQuantities) Canonical() *SessionResources {
 	return &result
 }
 
+func (r SessionComputeResources) AsResources() SessionResources {
+	return SessionResources{CPU: r.CPU, Memory: r.Memory, Tmp: r.Tmp}
+}
+
 // ParseSessionResources validates the quantities independently of any preset
 // or configured ceiling. Only the configured ceilings may be an empty block.
 func ParseSessionResources(r *SessionResources, allowEmpty bool) (ResourceQuantities, error) {

@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 )
@@ -14,6 +17,16 @@ import (
 // These digests cover the complete JSON bytes emitted by 65e280bb, plus
 // both template revisions. Each row covers one preset and launch mode.
 func TestLegacyResourceRendering(t *testing.T) {
+	verifyLegacyResourceRendering(t, "legacy-resource-rendering.txt", false)
+}
+
+// The promoted rows were captured from main 2d334fd0 with DESIGN-074 records.
+func TestLegacyPromotedResourceRendering(t *testing.T) {
+	verifyLegacyResourceRendering(t, "legacy-promoted-resource-rendering.txt", true)
+}
+
+func verifyLegacyResourceRendering(t *testing.T, fixture string, promoted bool) {
+	t.Helper()
 	tmpl := exampleTemplates(t)
 	review, err := tmpl.ReviewRevision()
 	if err != nil {
@@ -22,6 +35,9 @@ func TestLegacyResourceRendering(t *testing.T) {
 	var matrix bytes.Buffer
 	fmt.Fprintln(&matrix, tmpl.Revision(), review)
 	for _, size := range []v1alpha1.SizeClass{v1alpha1.SizeS, v1alpha1.SizeM, v1alpha1.SizeL} {
+		if promoted && size == v1alpha1.SizeL {
+			continue
+		}
 		for _, launch := range []struct {
 			agent v1alpha1.AgentKind
 			mode  v1alpha1.SessionMode
@@ -39,6 +55,17 @@ func TestLegacyResourceRendering(t *testing.T) {
 			if launch.agent == v1alpha1.AgentCodex {
 				s.Spec.Model = "gpt-6-astra"
 			}
+			if promoted {
+				previous := s.Spec.Size
+				next := v1alpha1.SizeL
+				if previous == v1alpha1.SizeS {
+					next = v1alpha1.SizeM
+				}
+				s.Spec.SizeResize = &v1alpha1.SessionSizeResize{
+					Previous: previous, Size: next, HomeUID: "fixture-home", Caller: "human/fixture",
+					At: metav1.NewTime(time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)),
+				}
+			}
 			pod, err := buildPod(s, tmpl, "http://operator.example")
 			if err != nil {
 				t.Fatal(err)
@@ -50,7 +77,7 @@ func TestLegacyResourceRendering(t *testing.T) {
 			fmt.Fprintf(&matrix, "%s %s %s %s %s\n", size, launch.agent, launch.mode, resourceJSONDigest(t, pod), resourceJSONDigest(t, claim))
 		}
 	}
-	want, err := os.ReadFile("testdata/legacy-resource-rendering.txt")
+	want, err := os.ReadFile("testdata/" + fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
