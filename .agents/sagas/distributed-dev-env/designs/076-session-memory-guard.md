@@ -14,7 +14,7 @@ source and public documentation. [OP1475 notes 13731 and 13735](https://work.hay
 
 ## 1. Mechanism
 
-Ship an opt-in Linux watcher in `agentd run-agent`. When enabled, give it read-only
+Ship an opt-in Linux watcher in `agentd run-agent`. Give it read-only
 cgroup and process inputs and authority to signal one descendant of the
 current session's provider CLI. Start with ordinary per-session task and
 TUI pods. Codex native threads on shared hosts and tools running in
@@ -48,8 +48,8 @@ behavior.
 ## 2. Timing and CPU
 
 Sample the container every 200 ms while the provider CLI is live. At 60%
-working set or higher, read process measurements on the same tick. Below 60%, read
-only the three cgroup files. Use one polling worker, bounded reads, no
+working set or higher, read process measurements on the same tick.
+Below 60%, read only the three cgroup files. Use one polling worker, bounded reads, no
 shell commands, and no work backlog. Enumerate at most 256 process leaders
 per tick. Per process, budget three small procfs reads for identity, memory
 and membership. Read `smaps_rollup` only for the single finalist after the
@@ -71,8 +71,8 @@ Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms for
 SIGTERM and a target of 150 ms for exit and reclaim after SIGKILL. This
 totals 500 ms when a previous process sample is available. A jump from
 below 60% or a newly observed candidate may cost one extra tick to
-establish growth, for 700 ms. Both
-budgets assume the watcher is scheduled on time and memory is released on
+establish growth, for 700 ms. Both budgets assume the watcher is scheduled
+on time and memory is released on
 exit. A 0.82 GiB/s rise needs about 0.41 GiB of headroom in 500 ms, or
 0.57 GiB in 700 ms.
 
@@ -127,8 +127,8 @@ unbroken lineage to the pinned provider CLI immediately before
 each signal. Use the retained pidfd for all signals and exit polling. A
 reused PID cannot retarget the old proc directory or pidfd. Eligibility
 follows current descent below the pinned CLI. A rename or an `exec` by
-the same descendant preserves that relationship. Missing or inconsistent identity, protected
-ancestry or unavailable pidfds cause a skip. Reuse the exact-process
+the same descendant preserves that relationship. Missing or inconsistent
+identity, protected ancestry or unavailable pidfds cause a skip. Reuse the exact-process
 pattern from [Codex remote stop](../../../../internal/agentd/codex_remote_processes.go)
 without its full-tree stop. [Linux proc directory lifetime](https://docs.kernel.org/filesystems/proc.html) · [PID-fd signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
 
@@ -231,10 +231,14 @@ with a one-entry, nonblocking handoff.
 
 The second build passes the latest bounded result from `run-agent` to
 agentd through a single boot-scoped local record and carries it on the
-authenticated heartbeat. Store the fixed outcome and event time inside `status.agent`,
-bound to the operator-observed pod UID and container start identity and
-the agentd boot. Show it in text and JSON `agent-run show` only if the
-identities match and the heartbeat is at most three intervals old.
+authenticated heartbeat. Store the fixed outcome, event time, allowlisted
+display name and proportional anonymous bytes inside `status.agent`.
+Validate the same closed name set as the local line and an integer size
+from one byte to 1 TiB. Discard malformed evidence without rejecting the
+rest of the heartbeat. Bind the report to the operator-observed pod UID,
+container start identity and agentd boot. Show it in text and JSON
+`agent-run show` only if the identities match and the heartbeat is at most
+three intervals old.
 Old agents, replacement starts and absent evidence omit the field.
 Export one aggregate `dev_env_memory_guard_sessions` gauge with the two
 fixed `outcome` values `stopped` and `unconfirmed`. Each series counts
