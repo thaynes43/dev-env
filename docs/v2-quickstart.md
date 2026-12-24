@@ -425,8 +425,8 @@ agent-run --project dev-env --agent codex --model gpt-6-luna -p "Summarize the o
 The memory guard is off by default. A pod launched with
 `DEV_ENV_MEMORY_GUARD=1` can stop one growing tool process under its live
 agent CLI when that process accounts for most of the memory growth near the
-container limit. Look for a `[agentd] Memory guard` line in the session log
-and, for tasks, in the pane when it can accept output.
+container limit. The session log says whether the guard armed and gives a
+short reason if it could not. For tasks, a stop can also appear in the pane.
 
 To turn it off from inside an enabled session, run
 `touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once the guard
@@ -436,6 +436,7 @@ Leave the launch setting unset for future pods.
 
 Sudden bursts and growth spread over several tools can still exhaust memory.
 The guard only watches descendants of the session's Claude or Codex CLI.
+A renamed copy of a CLI is not recognised as a CLI.
 Tools started with `nohup` or in another tmux window fall outside the guard
 when they leave the CLI's process tree. A legitimate linker can be stopped
 even if it would peak below the container limit. Codex threads on a shared

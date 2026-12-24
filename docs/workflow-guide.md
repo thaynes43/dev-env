@@ -599,9 +599,12 @@ after 100 ms and the pressure and ownership checks still pass. After sending
 a signal, it waits for five continuous seconds below 65% before another
 intervention can begin.
 
-The session log records a fixed outcome, an allowlisted tool name or
-`unknown`, and the tool's proportional anonymous resident size. A task can
-also show the line in its diagnostic pane. In a TUI, read the session log.
+The session log says whether the guard armed, with a short reason if it
+could not. It also records a later disarm or a skipped size confirmation.
+A size confirmation that runs out of time is skipped for that process
+until the next episode. A stop records a fixed outcome, an allowlisted
+tool name or `unknown`, and the tool's proportional anonymous resident size.
+A task can also show a stop in its diagnostic pane.
 
 To disable an enabled invocation from inside its session, run
 `touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once observed,
@@ -611,9 +614,10 @@ container restart in the same pod sandbox. A replacement sandbox starts
 without it. Leave the launch option unset for future pods.
 
 The guard needs a writable, private runtime directory and a verified image
-Claude or Codex CLI in the session container. It protects nested instances
-of either image CLI and can still stop their tools. Tools started with `nohup`
-or in another tmux window fall outside the guard when they leave the CLI's
+Claude or Codex CLI in the session container. It protects nested image CLIs
+and executables named `claude`, `claude.exe`, `codex` or `codex-exec-server`.
+A renamed copy of a CLI is not recognised as a CLI. Tools started with
+`nohup` or in another tmux window fall outside the guard when they leave the CLI's
 process tree. A legitimate linker can be stopped even if it would peak below
 the container limit. The guard misses growth spread
 across small processes, shared pages that fail the proportional memory

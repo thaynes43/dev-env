@@ -45,12 +45,12 @@ func TestMemoryGuardChoice(t *testing.T) {
 	for _, size := range []uint64{4, 8, 24} {
 		t.Run(fmt.Sprintf("%dGiB", size), func(t *testing.T) {
 			prev, cur := memoryGuardTestPair(size * memoryGuardTestGiB)
-			p, ok := chooseMemoryGuardProcess(prev, cur, 2)
+			p, ok := chooseMemoryGuardProcess(prev, cur, 2, nil)
 			if !ok || p.pid != 3 || !memoryGuardConfirmsAnon(cur.memoryGuardPressure, p.anon, p.anon) {
 				t.Fatal("dominant allocator at threshold did not qualify")
 			}
 			cur.working--
-			if _, ok := chooseMemoryGuardProcess(prev, cur, 2); ok {
+			if _, ok := chooseMemoryGuardProcess(prev, cur, 2, nil); ok {
 				t.Fatal("allocator qualified below the pressure threshold")
 			}
 		})
@@ -156,7 +156,7 @@ func TestMemoryGuardChoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prev, cur := memoryGuardTestPair(24 * memoryGuardTestGiB)
 			tc.edit(&prev, &cur)
-			p, ok := chooseMemoryGuardProcess(prev, cur, 2)
+			p, ok := chooseMemoryGuardProcess(prev, cur, 2, nil)
 			if ok != (tc.want != 0) || ok && p.pid != tc.want {
 				t.Fatalf("choice = %d, %t; want %d", p.pid, ok, tc.want)
 			}
@@ -175,6 +175,7 @@ type memoryGuardFake struct {
 	signals     []unix.Signal
 	waits       []time.Duration
 	notices     []string
+	statuses    []string
 	termExited  bool
 	killExited  bool
 	afterTerm   func()
@@ -219,6 +220,7 @@ func newMemoryGuardFake(p memoryGuardPressure, at time.Time) *memoryGuardFake {
 			return f.signalError
 		},
 		notify: func(line string) { f.notices = append(f.notices, line) },
+		status: func(line string) { f.statuses = append(f.statuses, line) },
 	}
 	return f
 }
@@ -290,8 +292,18 @@ func TestMemoryGuardStop(t *testing.T) {
 				!slices.Equal(f.notices, []string{"[agentd] Memory guard " + tc.verb + " node (4096 MiB anonymous resident)\n"}) {
 				t.Fatalf("notice %q", f.notices)
 			}
-			if tc.name == "marker-before-kill" && !f.g.off {
-				t.Fatal("observed marker did not latch the invocation off")
+			var status []string
+			switch tc.name {
+			case "marker-before-kill":
+				if !f.g.off {
+					t.Fatal("observed marker did not latch the invocation off")
+				}
+				status = []string{"[agentd] Memory guard disarmed: runtime\n"}
+			case "pss-overrun":
+				status = []string{"[agentd] Memory guard skipped: confirmation-timeout\n"}
+			}
+			if !slices.Equal(f.statuses, status) {
+				t.Fatalf("status %q, want %q", f.statuses, status)
 			}
 		})
 	}
@@ -341,13 +353,115 @@ func TestMemoryGuardOnePerEpisode(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardSlowConfirmation(t *testing.T) {
+	const slowLine = "[agentd] Memory guard skipped: confirmation-timeout\n"
+	for _, nextAction := range []string{"alternative", "reused-pid", "new-episode"} {
+		t.Run(nextAction, func(t *testing.T) {
+			const limit = 1000
+			at := time.Unix(42, 0)
+			f := newMemoryGuardFake(memoryGuardPressure{limit, 790}, at)
+			f.termExited = true
+			processes := map[int]memoryGuardProcess{
+				3: memoryGuardTestProc(3, 2, 33, 440, at),
+				4: memoryGuardTestProc(4, 2, 44, 400, at),
+			}
+			var confirmations []int
+			f.g.pss = func(ref int) (uint64, error) {
+				confirmations = append(confirmations, ref)
+				if len(confirmations) == 1 {
+					f.at = f.at.Add(memoryGuardConfirmTime)
+				}
+				return 500, nil
+			}
+			f.g.scan = func(_ context.Context, _ time.Time, _ uint64, _, next map[int]memoryGuardProcess, now func() time.Time) bool {
+				for pid, proc := range processes {
+					proc.sampledAt = now()
+					next[pid] = proc
+				}
+				return true
+			}
+			prev := memoryGuardReading{at: at, memoryGuardPressure: f.p, processes: processes}
+			tick := func(working uint64) {
+				at = at.Add(memoryGuardInterval)
+				f.at, f.p.working = at, working
+				prev = f.g.tick(t.Context(), prev, make(map[int]memoryGuardProcess))
+			}
+			grow := func(pid int, size uint64) {
+				p := processes[pid]
+				p.anon += size
+				processes[pid] = p
+			}
+			grow(3, 10)
+			tick(800)
+			grow(3, 10)
+			tick(810)
+			if !slices.Equal(confirmations, []int{33}) || !slices.Equal(f.statuses, []string{slowLine}) || len(f.signals) != 0 {
+				t.Fatalf("confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+			}
+
+			wantRef := 33
+			switch nextAction {
+			case "alternative":
+				grow(3, 10)
+				grow(4, 10)
+				tick(820)
+				wantRef = 44
+			case "reused-pid":
+				p := processes[3]
+				p.start = "43"
+				p.ref = 34
+				processes[3] = p
+				tick(810)
+				grow(3, 10)
+				tick(820)
+				wantRef = 34
+			case "new-episode":
+				for i := 0; i <= int(memoryGuardQuiet/memoryGuardInterval); i++ {
+					tick(500)
+				}
+				tick(790) // Establish a usable prior sample after quiet.
+				grow(3, 10)
+				tick(800)
+			}
+			if !slices.Equal(confirmations, []int{33, wantRef}) || !slices.Equal(f.statuses, []string{slowLine}) ||
+				!slices.Equal(f.signals, []unix.Signal{unix.SIGTERM}) {
+				t.Fatalf("confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+			}
+		})
+	}
+}
+
 func TestMemoryGuardDefaultOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "guard.log")
 	for _, setting := range []string{"", "0", "true", " 1"} {
 		stop := startMemoryGuardWorker(setting, func() func(context.Context) {
 			t.Fatal("the off path attempted guard setup")
 			return nil
 		})
 		stop()
+		t.Setenv("DEV_ENV_MEMORY_GUARD", setting)
+		startAgentMemoryGuard(Launch{LogPath: path}, "", nil, false, nil)()
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("off setting %q touched the guard log: %v", setting, err)
+		}
+	}
+	t.Setenv("DEV_ENV_MEMORY_GUARD", "1")
+	startAgentMemoryGuard(Launch{LogPath: path}, "", nil, false, nil)()
+	memoryGuardWaitLog(t, path, "[agentd] Memory guard not armed: receipt\n")
+}
+
+func memoryGuardWaitLog(t *testing.T, path, line string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil && string(raw) == line {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("guard log = %q, want %q", raw, line)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -500,7 +614,7 @@ func TestMemoryGuardImageExecutable(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer memoryGuardClose(childFD)
-				if !proc.providerExecutable(childFD, "claude") {
+				if proc.providerExecutableFailure(childFD, "claude") != "" {
 					t.Fatal("shim child did not exec the fixture CLI")
 				}
 			}
@@ -509,7 +623,7 @@ func TestMemoryGuardImageExecutable(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer memoryGuardClose(fd)
-			if got := proc.providerExecutable(fd, tc.provider); got != tc.want {
+			if got := proc.providerExecutableFailure(fd, tc.provider) == ""; got != tc.want {
 				t.Fatalf("executable eligible = %t, want %t", got, tc.want)
 			}
 		})
@@ -626,10 +740,10 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 
 func TestMemoryGuardArmingScope(t *testing.T) {
 	yes := func() bool { return true }
-	if !memoryGuardStartupAllowed(t.Context(), yes, yes) || memoryGuardStartupAllowed(t.Context(), yes, func() bool { return false }) {
+	if memoryGuardStartupFailure(t.Context(), yes, yes) != "" || memoryGuardStartupFailure(t.Context(), yes, func() bool { return false }) != "namespace" {
 		t.Fatal("arming must require the session's PID 1")
 	}
-	if memoryGuardStartupAllowed(t.Context(), func() bool { return false }, yes) {
+	if memoryGuardStartupFailure(t.Context(), func() bool { return false }, yes) != "runtime" {
 		t.Fatal("arming ignored the off marker")
 	}
 	dir, ancestor := t.TempDir(), t.TempDir()
@@ -639,11 +753,11 @@ func TestMemoryGuardArmingScope(t *testing.T) {
 	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.current"), "800\n")
 	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.stat"), "inactive_file 0\n")
 	memoryGuardWriteFixture(t, filepath.Join(ancestor, "memory.max"), "max\n")
-	if !cgroup.canArm(42, true) || cgroup.canArm(43, true) || cgroup.canArm(42, false) {
+	if cgroup.armFailure(42, true) != "" || cgroup.armFailure(43, true) != "cgroup" || cgroup.armFailure(42, false) != "cgroup" {
 		t.Fatal("arming must require direct membership for init and the launcher")
 	}
 	memoryGuardWriteFixture(t, filepath.Join(ancestor, "memory.max"), "999\n")
-	if cgroup.canArm(42, true) {
+	if cgroup.armFailure(42, true) != "limit" {
 		t.Fatal("armed with a tighter ancestor limit")
 	}
 }
@@ -690,9 +804,6 @@ func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
 	if _, ok := memoryGuardReceipt(dir, 102); ok {
 		t.Fatal("mismatched receipt accepted")
 	}
-	if memoryGuardRuntimeOK(memoryGuardFixtureDir(t, dir), uint32(os.Geteuid())+1) {
-		t.Fatal("directory under another UID accepted")
-	}
 	if _, err := memoryGuardOpenAbsoluteDir(""); !errors.Is(err, errMemoryGuardInput) {
 		t.Fatal("empty runtime directory accepted")
 	}
@@ -706,7 +817,7 @@ func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
 }
 
 func TestMemoryGuardRuntimePath(t *testing.T) {
-	uid := uint32(os.Geteuid())
+	readers := realMemoryGuardArmReaders(nil)
 	plain := t.TempDir()
 	if err := os.Chmod(plain, 0o700); err != nil {
 		t.Fatal(err)
@@ -716,7 +827,7 @@ func TestMemoryGuardRuntimePath(t *testing.T) {
 	if err := unix.Fstatfs(plainFD, &fs); err != nil {
 		t.Fatal(err)
 	}
-	if fs.Type != unix.TMPFS_MAGIC && memoryGuardMarkerAbsent(plain, plainFD, uid) {
+	if fs.Type != unix.TMPFS_MAGIC && readers.markerAbsent(plain, plainFD) {
 		t.Fatal("armed on a runtime directory outside tmpfs")
 	}
 	tmpfs, err := os.MkdirTemp("/dev/shm", "memory-guard-runtime-")
@@ -729,8 +840,13 @@ func TestMemoryGuardRuntimePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinned := memoryGuardFixtureDir(t, visible)
-	if !memoryGuardMarkerAbsent(visible, pinned, uid) {
+	if !readers.markerAbsent(visible, pinned) {
 		t.Fatal("a matching private runtime tmpfs with no marker should allow arming")
+	}
+	wrongOwner := readers
+	wrongOwner.uid++
+	if wrongOwner.markerAbsent(visible, pinned) {
+		t.Fatal("runtime tmpfs owned by another UID accepted")
 	}
 	if err := os.Rename(visible, filepath.Join(tmpfs, "old")); err != nil {
 		t.Fatal(err)
@@ -738,7 +854,7 @@ func TestMemoryGuardRuntimePath(t *testing.T) {
 	if err := os.Mkdir(visible, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if memoryGuardMarkerAbsent(visible, pinned, uid) {
+	if readers.markerAbsent(visible, pinned) {
 		t.Fatal("a replaced visible path still authorized the pinned directory")
 	}
 }
@@ -767,20 +883,14 @@ func TestMemoryGuardNotice(t *testing.T) {
 	const line = "[agentd] Memory guard stopped node (128 MiB anonymous resident)\n"
 	for _, tui := range []bool{false, true} {
 		path := filepath.Join(dir, fmt.Sprintf("log-%t", tui))
-		notice, finish := memoryGuardNoticeWorker(path, w, tui)
+		notice, status, finish := memoryGuardNoticeWorker(path, w, tui)
+		const armed = "[agentd] Memory guard armed\n"
+		const disarmed = "[agentd] Memory guard disarmed: root\n"
+		status(armed)
 		notice(line)
+		status(disarmed)
 		finish()
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			raw, err := os.ReadFile(path)
-			if err == nil && string(raw) == line {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("session log did not receive the fixed notice")
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		memoryGuardWaitLog(t, path, armed+line+disarmed)
 	}
 	if err := unix.SetNonblock(int(r.Fd()), true); err != nil {
 		t.Fatal(err)
@@ -901,6 +1011,44 @@ func TestMemoryGuardScansProtectedExecutables(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardNestedCLI(t *testing.T) {
+	dir := t.TempDir()
+	uid := strconv.Itoa(os.Geteuid())
+	rootPath := memoryGuardFakeProc(t, dir, 2, os.Getpid(), uid, "/fixture", "42", 0)
+	images := memoryGuardFixtureImages(t, dir, filepath.Join(rootPath, "node"))
+	p := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, dir), uid: uint64(os.Geteuid()), cgroup: "/fixture", images: images}
+	root := memoryGuardTestProc(2, os.Getpid(), memoryGuardFixtureDir(t, rootPath), 0, time.Time{})
+	for _, tc := range []struct {
+		name      string
+		protected bool
+	}{
+		{"claude", true},
+		{"claude.exe", true},
+		{"codex", true},
+		{"codex-exec-server", true},
+		{"codex (deleted)", true},
+		{"codex-code-mode-host", false},
+		{"renamed-copy", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pid := 3
+			path := memoryGuardFakeProc(t, t.TempDir(), pid, 2, uid, "/fixture", "42", 1024)
+			exe := filepath.Join(t.TempDir(), tc.name)
+			memoryGuardWriteFixture(t, exe, "a distinct executable inode")
+			memoryGuardFixtureExe(t, path, exe)
+			fd := memoryGuardFixtureDir(t, path)
+			want := memoryGuardTestProc(pid, 2, fd, 0, time.Time{})
+			if p.protectedExecutable(fd) {
+				t.Fatal("fixture matched an image inode")
+			}
+			now := time.Unix(42, 0)
+			if allowed := p.lineage(t.Context(), root, "claude", want, now.Add(time.Second), func() time.Time { return now }); allowed == tc.protected {
+				t.Fatalf("lineage eligible = %t, want %t", allowed, !tc.protected)
+			}
+		})
+	}
+}
+
 func TestMemoryGuardFullPane(t *testing.T) {
 	var pipe [2]int
 	if err := unix.Pipe2(pipe[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
@@ -919,18 +1067,8 @@ func TestMemoryGuardFullPane(t *testing.T) {
 
 	const line = "[agentd] Memory guard stopped unknown (112 MiB anonymous resident)\n"
 	path := filepath.Join(t.TempDir(), "session.log")
-	notice, finish := memoryGuardNoticeWorker(path, w, false)
+	notice, _, finish := memoryGuardNoticeWorker(path, w, false)
 	notice(line)
 	finish()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		raw, err := os.ReadFile(path)
-		if err == nil && string(raw) == line {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("full pane blocked the session log")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	memoryGuardWaitLog(t, path, line)
 }

@@ -69,7 +69,7 @@ func memoryGuardDescends(procs map[int]memoryGuardProcess, root, pid int) bool {
 
 // chooseMemoryGuardProcess is the cheap, pure selection step. Only this
 // finalist gets live lineage, exact-pidfd and proportional-memory checks.
-func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int) (memoryGuardProcess, bool) {
+func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int, slow map[int]string) (memoryGuardProcess, bool) {
 	elapsed := cur.at.Sub(prev.at)
 	if !cur.atLeastAction() || cur.limit != prev.limit || elapsed <= 0 || elapsed > memoryGuardPairAge || cur.working <= prev.working {
 		return memoryGuardProcess{}, false
@@ -81,7 +81,7 @@ func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int) (memoryGua
 	tied := false
 	for pid, proc := range cur.processes {
 		old, ok := prev.processes[pid]
-		if !ok || proc.protected || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
+		if !ok || proc.protected || slow[pid] == proc.start || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
 			proc.anon < minSize || proc.anon <= old.anon || !memoryGuardDescends(cur.processes, root, pid) {
 			continue
 		}
@@ -115,10 +115,11 @@ type memoryGuardEpisode struct {
 	spent       bool
 	quiet, last time.Time
 	limit       uint64
+	slow        map[int]string // Matching PID and start ticks exceeded confirmation time.
 }
 
 func (e *memoryGuardEpisode) observe(p memoryGuardPressure, now time.Time) {
-	if !e.spent {
+	if !e.spent && len(e.slow) == 0 {
 		return
 	}
 	if p.limit == 0 || p.at(65) || e.limit != p.limit || now.Sub(e.last) > memoryGuardPairAge || !now.After(e.last) {

@@ -43,34 +43,81 @@ func startMemoryGuardWorker(setting string, prepare func() func(context.Context)
 
 func startAgentMemoryGuard(l Launch, stateDir string, child *os.Process, receiptWritten bool, pane io.Writer) func() {
 	return startMemoryGuardWorker(os.Getenv("DEV_ENV_MEMORY_GUARD"), func() func(context.Context) {
-		if !receiptWritten || child == nil || l.BootID == "" {
-			return nil
-		}
-		// Called before cmd.Wait can reap the exact child handle from Start.
-		// All subsequent proc access happens off the launcher path.
-		rootFD, err := unix.PidfdOpen(child.Pid, 0)
-		if err != nil {
-			return nil
-		}
+		rootFD, reason := prepareMemoryGuardRoot(l, child, receiptWritten, unix.PidfdOpen)
 		return func(ctx context.Context) {
+			if reason != "" {
+				writeMemoryGuardLog(l.LogPath, memoryGuardNotArmed(reason))
+				return
+			}
 			defer memoryGuardClose(rootFD)
 			images, err := memoryGuardImageExecutables(memoryGuardClaudePath, memoryGuardCodexPath)
-			if err == nil {
-				runAgentMemoryGuard(ctx, l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), child.Pid, rootFD, pane, realCodexRemoteProcesses().initExe, images)
+			if err != nil {
+				writeMemoryGuardLog(l.LogPath, memoryGuardNotArmed("executable"))
+				return
 			}
+			readers := realMemoryGuardArmReaders(realCodexRemoteProcesses().initExe)
+			runAgentMemoryGuard(ctx, l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), child.Pid, rootFD, pane, readers, images)
 		}
 	})
 }
 
-func memoryGuardRuntimeOK(fd int, uid uint32) bool {
-	var st unix.Stat_t
-	var fs unix.Statfs_t
-	return unix.Fstat(fd, &st) == nil && st.Uid == uid && st.Mode == unix.S_IFDIR|0o700 &&
-		unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.TMPFS_MAGIC && fs.Flags&unix.ST_RDONLY == 0 &&
-		unix.Faccessat(fd, ".", unix.W_OK|unix.X_OK, unix.AT_EACCESS) == nil
+func prepareMemoryGuardRoot(l Launch, child *os.Process, receiptWritten bool, pin func(int, int) (int, error)) (int, string) {
+	if !receiptWritten || child == nil {
+		return -1, "receipt"
+	}
+	if l.BootID == "" {
+		return -1, "boot"
+	}
+	// Called before cmd.Wait can reap the exact child handle from Start.
+	// All subsequent proc access happens off the launcher path.
+	rootFD, err := pin(child.Pid, 0)
+	if err != nil {
+		return -1, "pidfd"
+	}
+	return rootFD, ""
 }
 
-func memoryGuardMarkerAbsent(runtimeDir string, fd int, uid uint32) bool {
+// Only fixed reason words from the arming checks can reach the log.
+func memoryGuardNotArmed(reason string) string {
+	return "[agentd] Memory guard not armed: " + reason + "\n"
+}
+
+const memoryGuardArmed = "[agentd] Memory guard armed\n"
+
+type memoryGuardArmReaders struct {
+	uid           uint32
+	isSessionInit func() bool
+	openProc      func() (int, error)
+	statfs        func(int, *unix.Statfs_t) error
+	access        func(int, string, uint32, int) error
+	readlink      func(int, string, []byte) (int, error)
+	mountinfo     func() ([]byte, error)
+	openCgroup    func(memoryGuardMount, string) (*memoryGuardCgroup, error)
+	pidfdAlive    func(int) bool
+}
+
+func realMemoryGuardArmReaders(isSessionInit func() bool) memoryGuardArmReaders {
+	return memoryGuardArmReaders{
+		uid: uint32(os.Geteuid()), isSessionInit: isSessionInit,
+		openProc:   func() (int, error) { return memoryGuardOpenAbsoluteDir("/proc") },
+		statfs:     unix.Fstatfs,
+		access:     unix.Faccessat,
+		readlink:   unix.Readlinkat,
+		mountinfo:  func() ([]byte, error) { return boundedHostFile("/proc/self/mountinfo", 128<<10, false) },
+		openCgroup: openMemoryGuardCgroup,
+		pidfdAlive: memoryGuardPidfdAlive,
+	}
+}
+
+func (r memoryGuardArmReaders) runtimeOK(fd int) bool {
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	return unix.Fstat(fd, &st) == nil && st.Uid == r.uid && st.Mode == unix.S_IFDIR|0o700 &&
+		r.statfs(fd, &fs) == nil && fs.Type == unix.TMPFS_MAGIC && fs.Flags&unix.ST_RDONLY == 0 &&
+		r.access(fd, ".", unix.W_OK|unix.X_OK, unix.AT_EACCESS) == nil
+}
+
+func (r memoryGuardArmReaders) markerAbsent(runtimeDir string, fd int) bool {
 	// If the visible path was replaced, a user adding the marker there
 	// would no longer reach this anchored directory. Disarm in that case.
 	v, err := memoryGuardOpenAbsoluteDir(runtimeDir)
@@ -79,7 +126,7 @@ func memoryGuardMarkerAbsent(runtimeDir string, fd int, uid uint32) bool {
 	}
 	defer memoryGuardClose(v)
 	var pinned, visible unix.Stat_t
-	if !memoryGuardRuntimeOK(fd, uid) || unix.Fstat(fd, &pinned) != nil || unix.Fstat(v, &visible) != nil ||
+	if !r.runtimeOK(fd) || unix.Fstat(fd, &pinned) != nil || unix.Fstat(v, &visible) != nil ||
 		pinned.Dev != visible.Dev || pinned.Ino != visible.Ino {
 		return false
 	}
@@ -140,92 +187,121 @@ func memoryGuardPidfdAlive(fd int) bool {
 	return err == nil && !dead
 }
 
-func memoryGuardStartupAllowed(ctx context.Context, markerAbsent, isSessionInit func() bool) bool {
+func memoryGuardStartupFailure(ctx context.Context, markerAbsent, isSessionInit func() bool) string {
 	// Refuse a shared or host PID namespace before reading its proc mount.
-	return ctx.Err() == nil && markerAbsent() && isSessionInit()
+	switch {
+	case ctx.Err() != nil:
+		return "canceled"
+	case !markerAbsent():
+		return "runtime"
+	case !isSessionInit():
+		return "namespace"
+	default:
+		return ""
+	}
 }
 
-func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, pane io.Writer, isSessionInit func() bool, images memoryGuardExecutables) {
-	uid := uint32(os.Geteuid())
+func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, pane io.Writer, readers memoryGuardArmReaders, images memoryGuardExecutables) {
+	notify, status, finish := memoryGuardNoticeWorker(l.LogPath, pane, l.TUI)
+	defer finish()
+	readers.run(ctx, l, stateDir, runtimeDir, pid, rootFD, images, notify, status)
+}
+
+func (r memoryGuardArmReaders) run(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, images memoryGuardExecutables, notify, status func(string)) {
+	if reason := r.armAndRun(ctx, l, stateDir, runtimeDir, pid, rootFD, images, notify, status); reason != "" {
+		status(memoryGuardNotArmed(reason))
+	}
+}
+
+// Return a fixed failure reason or keep the validated descriptors pinned for
+// the duration of the watcher. Readers can be replaced by local test fixtures.
+func (r memoryGuardArmReaders) armAndRun(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, images memoryGuardExecutables, notify, status func(string)) string {
 	runtimeFD, err := memoryGuardOpenAbsoluteDir(runtimeDir)
 	if err != nil {
-		return
+		return "runtime"
 	}
 	defer memoryGuardClose(runtimeFD)
-	markerAbsent := func() bool { return memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uid) }
-	if !memoryGuardStartupAllowed(ctx, markerAbsent, isSessionInit) {
-		return
+	markerAbsent := func() bool { return r.markerAbsent(runtimeDir, runtimeFD) }
+	if reason := memoryGuardStartupFailure(ctx, markerAbsent, r.isSessionInit); reason != "" {
+		return reason
 	}
-	procFD, err := memoryGuardOpenAbsoluteDir("/proc")
+	procFD, err := r.openProc()
 	if err != nil {
-		return
+		return "procfs"
 	}
 	defer memoryGuardClose(procFD)
 	var fs unix.Statfs_t
-	if unix.Fstatfs(procFD, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
-		return
+	if r.statfs(procFD, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
+		return "procfs"
 	}
 	var selfLink [32]byte
-	n, err := unix.Readlinkat(procFD, "self", selfLink[:])
+	n, err := r.readlink(procFD, "self", selfLink[:])
 	if err != nil || string(selfLink[:n]) != strconv.Itoa(os.Getpid()) {
-		return // pidfd_open and the proc mount must name the same PID namespace.
+		return "namespace" // pidfd_open and proc must name the same namespace.
 	}
-	p := &memoryGuardProcFS{root: procFD, uid: uint64(uid), images: images}
+	p := &memoryGuardProcFS{root: procFD, uid: uint64(r.uid), images: images}
 	self, err := p.open(os.Getpid())
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	defer memoryGuardClose(self)
 	own, err := p.read(self, "cgroup")
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	own = append([]byte(nil), own...)
-	mountinfo, err := boundedHostFile("/proc/self/mountinfo", 128<<10, false)
+	mountinfo, err := r.mountinfo()
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	membership, mount, path, err := resolveMemoryGuardCgroup(own, mountinfo)
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	p.cgroup = membership
-	cgroup, err := openMemoryGuardCgroup(mount, path)
+	cgroup, err := r.openCgroup(mount, path)
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	defer cgroup.close()
 	initDir, err := p.open(1)
 	if err != nil {
-		return
+		return "cgroup"
 	}
 	defer memoryGuardClose(initDir)
-	if !cgroup.canArm(os.Getpid(), p.ownCgroup(initDir)) {
-		return
+	if reason := cgroup.armFailure(os.Getpid(), p.ownCgroup(initDir)); reason != "" {
+		return reason
 	}
 	bootMatches := func() bool { return memoryGuardBootMatches(stateDir, l.BootID) }
 	receipt, ok := memoryGuardReceipt(stateDir, pid)
-	if !ok || !bootMatches() {
-		return
+	if !ok {
+		return "receipt"
+	}
+	if !bootMatches() {
+		return "boot"
 	}
 	rootDir, err := p.open(pid)
 	if err != nil {
-		return
+		return "root"
 	}
 	defer memoryGuardClose(rootDir)
 	root := memoryGuardProcess{
 		codexRemoteProcess: codexRemoteProcess{pid: pid, start: receipt.Start},
 		ref:                rootDir,
 	}
-	if !p.validRoot(root, l.Provider) || !memoryGuardPidfdAlive(rootFD) {
-		return
+	if reason := p.rootFailure(root, l.Provider); reason != "" {
+		return reason
 	}
-	notify, finish := memoryGuardNoticeWorker(l.LogPath, pane, l.TUI)
-	defer finish()
+	if !r.pidfdAlive(rootFD) {
+		return "pidfd"
+	}
+	if ctx.Err() != nil {
+		return "canceled"
+	}
 	guard := memoryGuard{
 		root:     pid,
 		now:      time.Now,
-		alive:    func() bool { return memoryGuardPidfdAlive(rootFD) },
+		alive:    func() bool { return r.pidfdAlive(rootFD) },
 		enabled:  markerAbsent,
 		sameBoot: bootMatches,
 		pressure: cgroup.pressure,
@@ -245,8 +321,11 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 		wait:   memoryGuardPidfdWait,
 		send:   func(fd int, sig unix.Signal) error { return unix.PidfdSendSignal(fd, sig, nil, 0) },
 		notify: notify,
+		status: status,
 	}
+	status(memoryGuardArmed)
 	guard.run(ctx)
+	return ""
 }
 
 // The I/O boundary lets the safety checks and both signal paths run against a
@@ -268,6 +347,7 @@ type memoryGuard struct {
 	wait     func(int, time.Duration) (bool, error)
 	send     func(int, unix.Signal) error
 	notify   func(string)
+	status   func(string)
 
 	episode memoryGuardEpisode
 	off     bool
@@ -298,7 +378,11 @@ func (g *memoryGuard) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if ctx.Err() != nil || !g.alive() {
+			if ctx.Err() != nil {
+				return
+			}
+			if !g.alive() {
+				g.status("[agentd] Memory guard disarmed: root\n")
 				return
 			}
 			cur := g.tick(ctx, prev, next)
@@ -332,7 +416,14 @@ func (g *memoryGuard) tick(ctx context.Context, prev memoryGuardReading, next ma
 		g.release(next, prior)
 		return cur
 	}
-	if target, ok := chooseMemoryGuardProcess(prev, cur, g.root); ok {
+	// A complete scan lists all live identities. Forget departed processes
+	// so the episode cannot accumulate exclusions as PIDs come and go.
+	for pid, start := range g.episode.slow {
+		if proc, ok := next[pid]; !ok || proc.start != start {
+			delete(g.episode.slow, pid)
+		}
+	}
+	if target, ok := chooseMemoryGuardProcess(prev, cur, g.root, g.episode.slow); ok {
 		g.intervene(ctx, p, target, deadline)
 	}
 	return cur
@@ -357,6 +448,7 @@ func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuar
 	}
 	if !g.enabled() {
 		g.off = true
+		g.status("[agentd] Memory guard disarmed: runtime\n")
 		return false
 	}
 	return ctx.Err() == nil && g.now().Before(deadline)
@@ -374,7 +466,18 @@ func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, targ
 	}
 	deadline = now.Add(memoryGuardConfirmTime)
 	pss, err := g.pss(target.ref)
-	if err != nil || !memoryGuardConfirmsAnon(p, target.anon, pss) || ctx.Err() != nil || !g.now().Before(deadline) {
+	if ctx.Err() != nil {
+		return
+	}
+	if !g.now().Before(deadline) {
+		if g.episode.slow == nil {
+			g.episode.slow = make(map[int]string)
+		}
+		g.episode.slow[target.pid] = target.start
+		g.status("[agentd] Memory guard skipped: confirmation-timeout\n")
+		return
+	}
+	if err != nil || !memoryGuardConfirmsAnon(p, target.anon, pss) {
 		return
 	}
 	fd, err := g.pin(target.pid)
@@ -403,23 +506,31 @@ func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, targ
 	g.notify(fmt.Sprintf("[agentd] Memory guard %s %s (%d MiB anonymous resident)\n", outcome, name, pss/memoryGuardMiB))
 }
 
-func memoryGuardNoticeWorker(logPath string, pane io.Writer, tui bool) (func(string), func()) {
-	ch := make(chan string, 1)
+func memoryGuardNoticeWorker(logPath string, pane io.Writer, tui bool) (notify, status func(string), finish func()) {
+	type event struct {
+		line string
+		pane bool
+	}
+	// Leave room for arming, intervention and disarm without waiting on log I/O.
+	ch := make(chan event, 3)
 	go func() {
 		defer func() { _ = recover() }()
-		for line := range ch {
-			if !tui {
-				writeMemoryGuardPane(pane, line)
+		for event := range ch {
+			if event.pane && !tui {
+				writeMemoryGuardPane(pane, event.line)
 			}
-			writeMemoryGuardLog(logPath, line)
+			writeMemoryGuardLog(logPath, event.line)
 		}
 	}()
-	return func(line string) {
+	enqueue := func(event event) {
 		select {
-		case ch <- line:
+		case ch <- event:
 		default:
 		}
-	}, func() { close(ch) }
+	}
+	return func(line string) { enqueue(event{line: line, pane: true}) },
+		func(line string) { enqueue(event{line: line}) },
+		func() { close(ch) }
 }
 
 func writeMemoryGuardPane(pane io.Writer, line string) {

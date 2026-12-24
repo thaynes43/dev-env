@@ -117,8 +117,14 @@ func (g *memoryGuardCgroup) directMembers(self int) bool {
 	return haveInit && haveSelf
 }
 
-func (g *memoryGuardCgroup) canArm(self int, initInCgroup bool) bool {
-	return initInCgroup && g.directMembers(self) && g.usableLimit(g.pressure().limit)
+func (g *memoryGuardCgroup) armFailure(self int, initInCgroup bool) string {
+	if !initInCgroup || !g.directMembers(self) {
+		return "cgroup"
+	}
+	if !g.usableLimit(g.pressure().limit) {
+		return "limit"
+	}
+	return ""
 }
 
 // max is mapped to zero only for an ancestor. The sampled cgroup always

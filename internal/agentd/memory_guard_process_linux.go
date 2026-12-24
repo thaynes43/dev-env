@@ -85,7 +85,7 @@ func memoryGuardImageExecutables(claudePath, codexPath string) (memoryGuardExecu
 	return memoryGuardExecutables{claude, codex}, err
 }
 
-func (p *memoryGuardProcFS) providerExecutable(dir int, provider string) bool {
+func (p *memoryGuardProcFS) providerExecutableFailure(dir int, provider string) string {
 	var want memoryGuardFileID
 	switch provider {
 	case "", protocol.AgentClaude: // Legacy Claude launches omit Provider.
@@ -93,15 +93,34 @@ func (p *memoryGuardProcFS) providerExecutable(dir int, provider string) bool {
 	case protocol.AgentCodex:
 		want = p.images.codex
 	default:
-		return false
+		return "provider"
 	}
 	got, err := memoryGuardExecutable(dir, "exe")
-	return err == nil && got == want
+	if err != nil || got != want {
+		return "executable"
+	}
+	return ""
 }
 
 func (p *memoryGuardProcFS) protectedExecutable(dir int) bool {
 	id, err := memoryGuardExecutable(dir, "exe")
 	return err != nil || id == p.images.claude || id == p.images.codex
+}
+
+func memoryGuardProtectedExecutableName(dir int) bool {
+	var raw [unix.PathMax]byte
+	n, err := unix.Readlinkat(dir, "exe", raw[:])
+	if err != nil || n >= len(raw) {
+		return true
+	}
+	// Procfs adds this suffix when a process still runs an unlinked binary.
+	name := bytes.TrimSuffix(raw[:n], []byte(" (deleted)"))
+	switch filepath.Base(string(name)) {
+	case "claude", "claude.exe", "codex", "codex-exec-server":
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *memoryGuardProcFS) open(pid int) (int, error) {
@@ -296,9 +315,12 @@ func (p *memoryGuardProcFS) validate(dir int, want codexRemoteProcess) (codexRem
 	return cur, err == nil && proc.owned
 }
 
-func (p *memoryGuardProcFS) validRoot(root memoryGuardProcess, provider string) bool {
+func (p *memoryGuardProcFS) rootFailure(root memoryGuardProcess, provider string) string {
 	cur, ok := p.validate(root.ref, root.codexRemoteProcess)
-	return ok && cur.parent == os.Getpid() && p.providerExecutable(root.ref, provider)
+	if !ok || cur.parent != os.Getpid() {
+		return "root"
+	}
+	return p.providerExecutableFailure(root.ref, provider)
 }
 
 // Each link is read through a retained directory. After reaching the pinned
@@ -337,7 +359,7 @@ func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess
 		}
 		parent = cur.parent
 	}
-	if !p.validRoot(root, provider) || !now().Before(deadline) {
+	if p.rootFailure(root, provider) != "" || !now().Before(deadline) {
 		return false
 	}
 	for i := count - 1; i >= 0; i-- {
@@ -349,7 +371,9 @@ func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess
 		}
 	}
 	// The leaf may have exec'd since selection or during the TERM wait.
-	return !p.protectedExecutable(finalist.ref)
+	// The basename fence vetoes the chosen finalist without promoting a
+	// different process that would not have been selected before.
+	return !p.protectedExecutable(finalist.ref) && !memoryGuardProtectedExecutableName(finalist.ref)
 }
 
 func (p *memoryGuardProcFS) anonymousPSS(dir int) (uint64, error) {

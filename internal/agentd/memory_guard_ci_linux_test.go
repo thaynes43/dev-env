@@ -204,14 +204,15 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	}
 	defer func() { _ = os.RemoveAll(runtimeDir) }()
 	runtimeFD := memoryGuardFixtureDir(t, runtimeDir)
-	if !memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uint32(os.Geteuid())) {
+	readers := realMemoryGuardArmReaders(memoryGuardCIInit)
+	if !readers.markerAbsent(runtimeDir, runtimeFD) {
 		t.Fatal("fixture runtime directory did not pass the production checks")
 	}
 	marker := filepath.Join(runtimeDir, memoryGuardOffMarker)
 	if err := os.Symlink("missing", marker); err != nil {
 		t.Fatal(err)
 	}
-	if memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uint32(os.Geteuid())) {
+	if readers.markerAbsent(runtimeDir, runtimeFD) {
 		t.Fatal("a dangling symlink must disable the guard")
 	}
 	if err := os.Remove(marker); err != nil {
@@ -220,7 +221,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	if err := os.Chmod(runtimeDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uint32(os.Geteuid())) {
+	if readers.markerAbsent(runtimeDir, runtimeFD) {
 		t.Fatal("unsafe runtime directory mode accepted")
 	}
 	if err := os.Chmod(runtimeDir, 0o700); err != nil {
@@ -245,7 +246,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		runAgentMemoryGuard(guardCtx, Launch{BootID: boot, TUI: true, LogPath: log}, dir, runtimeDir, pid, fd, io.Discard, memoryGuardCIInit, images)
+		runAgentMemoryGuard(guardCtx, Launch{BootID: boot, TUI: true, LogPath: log}, dir, runtimeDir, pid, fd, io.Discard, readers, images)
 	}()
 	defer func() { stop(); <-stopped }()
 	ask("go")
@@ -285,8 +286,9 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		raw, err := os.ReadFile(log)
-		if err == nil && strings.HasPrefix(string(raw), "[agentd] Memory guard stopped unknown (") &&
-			strings.HasSuffix(string(raw), " MiB anonymous resident)\n") && strings.Count(string(raw), "\n") == 1 {
+		notice, armed := strings.CutPrefix(string(raw), "[agentd] Memory guard armed\n")
+		if err == nil && armed && strings.HasPrefix(notice, "[agentd] Memory guard stopped unknown (") &&
+			strings.HasSuffix(notice, " MiB anonymous resident)\n") && strings.Count(notice, "\n") == 1 {
 			t.Log(strings.TrimSpace(string(raw)))
 			break
 		}

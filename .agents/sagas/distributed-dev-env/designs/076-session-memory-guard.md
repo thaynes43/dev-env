@@ -69,7 +69,9 @@ Give the finalist a separate 100 ms for `smaps_rollup` and the final checks
 before SIGTERM. The kernel walks mappings and resident pages for that read.
 If either deadline expires or the read finishes after cancellation, discard
 the result. A kernel read already in progress can finish after its deadline.
-The next tick never runs a second scan concurrently.
+The next tick never runs a second scan concurrently. If the proportional
+memory read overruns, log one fixed line and skip that PID and start-ticks
+pair until the episode resets. Another process can still qualify.
 
 Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms to confirm
 the finalist, 100 ms to wait after SIGTERM, 50 ms to revalidate before
@@ -141,10 +143,27 @@ pattern from [Codex remote stop](../../../../internal/agentd/codex_remote_proces
 without its full-tree stop. [Linux proc directory lifetime](https://docs.kernel.org/filesystems/proc.html) · [PID-fd signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
 
 Select only one qualifying process leader. A descendant running either
-image CLI is protected even if it is the largest process. Its own tools
-can qualify. A local MCP server, browser or build below a CLI can be stopped
-if it is the dominant growing process. Recheck the root and the finalist's
-executables before either signal. Choose a single browser process. Shared
+image CLI is protected even if it is the largest process. A finalist whose
+executable base name is `claude`, `claude.exe`, `codex` or
+`codex-exec-server` is also protected, regardless of directory. This
+veto skips the tick without choosing another finalist. A renamed copy
+of a CLI can qualify. Recheck the root and the finalist's executables
+before either signal. A local MCP server, browser or build below a CLI
+can be stopped if it is the dominant growing process.
+
+The pinned Linux Codex package (0.177.3) ships `codex-exec-server` and
+`codex-code-mode-host` beside `codex`. The built-in local executor runs
+in-process. A configured stdio executor runs as a child, and its program
+can be the standalone `codex-exec-server` or `codex exec-server`. When
+Code Mode uses the host executable, Codex spawns it as a child to run the
+tool's code. That host stays eligible. These are package and source
+observations. The disposable proof checks the live topology.
+[Package](https://github.com/openai/codex/tree/rust-v0.177.3/scripts/codex_package)
+· [Local executor](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/exec-server/src/environment.rs#L808)
+· [Stdio executor](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/exec-server/src/client_transport.rs#L999)
+· [Code Mode host](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/code_mode_host.rs#L330)
+
+Choose a single browser process. Shared
 and inherited pages can be counted twice if browser RSS is summed. If memory is spread
 across small renderers, skip the tree. A detached browser or server
 reparented to PID 1 is outside the boundary even if seen earlier. Skip it
@@ -205,9 +224,10 @@ signal is a skip. Keep the watcher off `run-agent`'s CLI wait and I/O
 paths. Never freeze a target or signal a group.
 
 Allow one intervention per pressure episode. After sending a signal, rearm
-only after five continuous seconds below 65% working set. A timeout,
-failed reclaim, or an uninterruptible target cannot turn a single
-intervention into a sequence of kills. The ordinary kernel OOM behavior
+only after five continuous seconds below 65% working set. The same quiet
+window clears exclusions for slow confirmations even if no signal was
+sent. Failed reclaim or an uninterruptible target cannot start another
+intervention in the same episode. The ordinary kernel OOM behavior
 still applies.
 
 ## 6. Report the intervention
@@ -235,7 +255,12 @@ There is no safe unsolicited, provider-independent TUI message path.
 The CLI can also observe its tool's ordinary error or exit result.
 Never send keystrokes or write into the live provider's stream.
 Decouple notification writes from sampling, signaling and provider I/O
-with a one-entry, nonblocking handoff.
+with a small, nonblocking handoff. When explicitly enabled, the session log
+gets one arming outcome, including a fixed reason if arming fails. It also
+records a later disarm when the live root check fails or the runtime check
+disables the watcher. A confirmation timeout logs a fixed skip line. These
+status lines go only to the session log and contain no process or error
+details. With the feature off, the watcher writes nothing.
 
 The second build passes the latest bounded result from `run-agent` to
 agentd through a single boot-scoped local record and carries it on the
