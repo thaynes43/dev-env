@@ -675,12 +675,20 @@ corrects their timing. It adds no new kind of input.
   one. If the new token is also dead, one continue is then sent and rejected. That new
   failure belongs to the applied generation, so nothing more is sent.
 - **Only into an idle session with an empty input box.** agentd holds the delivery lock
-  and requires what the rename requires: the CLI's own status is idle, the same pane is in
-  the foreground, and `sessiontitle.ClassifyInput` finds one empty box. The CLI status is
-  what refuses a busy session, because some streaming screens show an empty box. The
-  classifier refuses a question, a permission dialog and unsent text. Otherwise no key is
-  sent and the next poll looks again. The paste and Enter go to the pane that was checked.
-  The half second between paste and Enter remains, as for every `agent-run msg`.
+  and requires three things: the CLI's own status is idle, the same pane is in the
+  foreground, and the screen has one input box with nothing typed. The box is a rule, one
+  prompt row and a rule, with the cursor just after the prompt mark and the row blank or
+  holding only the CLI's dim hint. A question and a permission dialog have no such box,
+  and typed text is not dim, so they send no key and the next poll looks again.
+- The check does not read the hint's words, the footer or the conversation above the box.
+  After a 401 the pinned CLI shows a hint of its own ("Once fixed, send a message"), and
+  real footers carry PR numbers, background tasks and a list of subagents. The rename's
+  stricter classifier refuses all of these, so with it the continue would never be sent.
+  The rename keeps its own rule.
+- The paste and Enter go to the pane that was checked. Enter follows only if the pane and
+  the idle status are unchanged and the box now begins with the pasted sender line.
+  Otherwise the send is uncertain. The half second between paste and Enter remains, as
+  for every `agent-run msg`.
 - **Once per failure, also across a resume.** The reservation names the conversation and
   the failed transcript entry, and is saved before anything is typed. A new launch or a
   later generation cannot claim the same failure again. A send that certainly did not
@@ -794,7 +802,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 
 | Part | Source evidence | Installed evidence |
 | --- | --- | --- |
-| A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, a crash after the paste followed by a resume; no key sent on a busy screen, a question, a permission dialog captured on the pinned CLI, or unsent text | A natural refresh with a 401 shows one continue, after the write |
+| A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, a crash after the paste followed by a resume; no key sent on a busy session, a question, a permission dialog captured on the pinned CLI, or unsent text; one send on the screens captured after a real 401: the plain one, one with a numbered list, one with failed subagents, and at 200, 120, 80 and 45 columns | A natural refresh with a 401 shows one continue, after the write |
 | C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
 | D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; a `no-id` record counted by kind with state unknown; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
