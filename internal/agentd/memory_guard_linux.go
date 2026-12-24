@@ -103,14 +103,20 @@ func memoryGuardPidfdWait(fd int, duration time.Duration) (bool, error) {
 func memoryGuardPoll(fd int, duration time.Duration, poll func([]unix.PollFd, *unix.Timespec, *unix.Sigset_t) (int, error), now func() time.Time) (bool, error) {
 	deadline := now().Add(duration)
 	timed := duration > 0
+	const immediateRetries = 2
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for {
+	for attempt := 0; ; attempt++ {
 		budget := unix.NsecToTimespec(duration.Nanoseconds())
+		fds[0].Revents = 0
 		_, err := poll(fds, &budget, nil)
-		if timed && errors.Is(err, unix.EINTR) {
-			duration = deadline.Sub(now())
-			if duration <= 0 {
-				return false, nil // No exit confirmed. Escalation must re-poll.
+		if errors.Is(err, unix.EINTR) {
+			if timed {
+				duration = deadline.Sub(now())
+				if duration <= 0 {
+					return false, nil // No exit confirmed. Escalation must re-poll.
+				}
+			} else if attempt >= immediateRetries {
+				return false, errMemoryGuardInput
 			}
 			continue
 		}

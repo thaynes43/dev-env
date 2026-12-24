@@ -549,6 +549,32 @@ func TestMemoryGuardInterruptedPoll(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardInterruptedImmediatePoll(t *testing.T) {
+	calls := 0
+	exited, err := memoryGuardPoll(99, 0, func(fds []unix.PollFd, timeout *unix.Timespec, _ *unix.Sigset_t) (int, error) {
+		if timeout.Nano() != 0 {
+			t.Fatal("a liveness probe must stay nonblocking")
+		}
+		calls++
+		if calls == 1 {
+			return -1, unix.EINTR
+		}
+		fds[0].Revents = unix.POLLIN
+		return 1, nil
+	}, time.Now)
+	if err != nil || !exited || calls != 2 {
+		t.Fatalf("immediate retry: exited=%t, err=%v, calls=%d", exited, err, calls)
+	}
+	calls = 0
+	exited, err = memoryGuardPoll(99, 0, func([]unix.PollFd, *unix.Timespec, *unix.Sigset_t) (int, error) {
+		calls++
+		return -1, unix.EINTR
+	}, time.Now)
+	if err == nil || exited || calls != 3 {
+		t.Fatalf("bounded immediate retry: exited=%t, err=%v, calls=%d", exited, err, calls)
+	}
+}
+
 func TestMemoryGuardProcessExitDuringScan(t *testing.T) {
 	dir := t.TempDir()
 	path := memoryGuardFakeProc(t, dir, 101, 2, "1000", "/fixture", "42", 1024)
