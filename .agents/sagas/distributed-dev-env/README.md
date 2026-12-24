@@ -578,6 +578,8 @@ explicit approval in phase 5.
 | 114 | Admit ordinary Codex hosts by observed headroom and bounded intent (OP922) | **PROPOSED** 2026-11-18, numbering updated 2026-11-19 | [ADR-032](adrs/032-codex-host-capacity.md) and [DESIGN-070](designs/070-codex-host-capacity.md) keep reuse first and allow a bounded second host when the reusable host is full or a human or trusted client requests one. Pending reservations count against the profile and fleet caps. OP922 comment 9414 records the coordinator's numbering ruling. |
 | 115 | Select an explicit effort on the named Codex workbench coordinator route (OP1089) | **PROPOSED** 2026-12-13 | [ADR-035](adrs/035-selectable-codex-coordinator-effort.md) supersedes the fixed launch pairs in ADR-034. The CLI, API, agentd and preflight share the model and effort rule. |
 
+| 116 | Bound each Session's CPU, memory, /tmp and HOME independently (OP1476, epic OP1475) | **PROPOSED** 2026-12-24 | [DESIGN-075](designs/075-bounded-session-resources.md) and [ADR-037](adrs/037-bounded-session-resources.md) keep the presets and D-21. Template ceilings govern new choices. Creation intent is immutable and subsequent raises use DESIGN-074. OP1478–OP1481 cover create, resize, reporting and staged proof. Installation needs Tom's approval. |
+
 The full options, consequences and rulings for Q-01 to Q-16, and the premise
 corrections withdrawing Q-17 and Q-18, plus Q-19's first owner CA provisioning
 step, are in
