@@ -294,10 +294,10 @@ Launches a Claude remote session through the existing session API and observes
 its bounded startup phases. --title sets optional role text at create. agent-run
 trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
-The idempotency key is always sent and printed; retain it and the session handle.
+The idempotency key is always sent and printed. Retain it and the session handle.
+For a launch without resource choices, the key follows the original lifetime.
 While that session is unfinished, the same key with a different request, such as
-another --size, is refused. Once it has finished, a key without resource
-choices can be used again.
+another --size, is refused. Once it has finished, the key can be used again.
 --size selects the resource preset (default M). L reserves 1 CPU and 6Gi of
 memory for a coordinator running several local workers, browsers or large builds.
 The JSON result includes size when an explicit --size is confirmed.
@@ -1047,11 +1047,13 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   browsers or large builds. The JSON result includes size when
                   an explicit --size is confirmed. A Codex host already has its size.
                   For a Claude session, --idempotency-key identifies the launch.
+                  Without resource choices, the key follows the original lifetime.
                   While that session is unfinished, the same key with a
                   different request, such as another --size, is refused. Once
-                  it has finished, a key without resource choices can be reused.
+                  it has finished, the key can be used again.
 --cpu, --memory, --tmp, --home
                   quantities for a new Claude session inside configured ceilings.
+                  A key with choices stays bound while the Session exists.
                   A Codex thread uses the resources of its existing host.
 --agent cursor|grok
                   refused: not yet qualified.
