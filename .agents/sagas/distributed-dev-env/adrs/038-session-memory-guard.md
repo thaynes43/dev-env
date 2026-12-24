@@ -12,7 +12,7 @@ target's anonymous resident memory. It acts on an exact process handle
 with live ancestry to the pinned provider CLI. The main CLI, platform
 login helper, tmux and agentd are outside the candidate set.
 
-Start with the feature off. An enrolled tool can be interrupted during
+Start with the feature off. A tool can be interrupted during
 memory pressure. Uncertain identity, stale readings and unsupported
 runtime facilities cause the watcher to skip an intervention. The
 existing kernel OOM policy still covers sudden bursts and pressure the
