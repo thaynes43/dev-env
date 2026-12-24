@@ -712,10 +712,10 @@ checks, and a phone message uses no terminal at all.
   the next one. Missing or inconsistent state holds. If no turn follows a claim, the case
   is reported as uncertain and not repeated.
 - **Bounded.** A wait ends 24 h after the failure, also across a restart, and early when a
-  newer failure replaces it. It reads two local state files once a
-  second. It never reads the credentials file. At the limit the case is reported as held.
-- **No fallback to typing.** If hooks are disabled, agentd reports that and sends nothing. `agent-run msg` still types as before
-  and is not part of this change.
+  newer failure replaces it. The hook reads two local state files once a second and never
+  the credentials file. At the limit the case is reported as held.
+- **No fallback to typing.** If hooks are disabled, agentd reports that and sends nothing.
+  `agent-run msg` still types as before and is not part of this change.
 - **It rests on behaviour the documentation contradicts.** The hooks page says that an
   `asyncRewake` hook wakes an idle session, and also that `StopFailure` ignores a hook's
   output and exit code. 2.1.354 wakes the session. The fixture therefore runs again for
