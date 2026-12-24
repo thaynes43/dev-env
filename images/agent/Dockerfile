@@ -205,7 +205,7 @@ ARG CLAUDE_CODE_VERSION=2.1.354
 # 0.177.3 (OP1088): gpt-6.3-astra enters the bundled catalog. The agent-only
 # qualification is in docs/codex-177-upgrade-audit.md.
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.177.3
+ARG CODEX_VERSION=0.180.0
 # renovate: datasource=npm depName=tsx
 ARG TSX_VERSION=4.23.15
 # ── pnpm ── prose ABOVE the annotation on purpose (see the warning above).
