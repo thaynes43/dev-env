@@ -109,7 +109,7 @@ func (c claudeWakeClaims) save(stateDir string) error {
 	return writeFileDurable(filepath.Join(stateDir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
 }
 
-func (c claudeWakeClaims) prune(current string, now time.Time) {
+func (c *claudeWakeClaims) prune(current string, now time.Time) {
 	for id, failure := range c.Failures {
 		if id != current && (failure.At.IsZero() || !now.Before(failure.At.Add(claudeWakeLimit))) {
 			c.retire(id, failure.At)

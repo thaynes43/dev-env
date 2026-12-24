@@ -575,3 +575,23 @@ func TestClaudeWakeReportsHeldWhenLedgerIsFull(t *testing.T) {
 		t.Fatal("a retired failure spent a claim with a later login")
 	}
 }
+
+func TestClaudeWakePrunedFailureStaysRetiredAfterClockStep(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	_, failed := rg.afterFailure()
+	turn := claudeWakeLastTurn(rg.launch)
+	claims := rg.claims()
+	claims.Generation = 1
+	claims.Failures[turn.ID] = claudeWakeFailure{At: failed, Generation: 1, ClaimedAt: failed}
+	claims.prune("later-failure", failed.Add(claudeWakeLimit))
+	if err := claims.save(rg.s.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, rg.live, projAccess(2, 9*time.Hour))
+	rg.at(failed.Add(time.Minute))
+	rg.d.syncClaudeAccess()
+	watch := rg.callback("StopFailure")
+	if watch.check(rg.d.now()) != wakeStop || rg.claims().Generation != 1 {
+		t.Fatal("an expired, pruned failure reclaimed a wake after the clock moved back")
+	}
+}

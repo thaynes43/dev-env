@@ -33,13 +33,16 @@ type claudeLoginHold struct {
 type claudeHoldClaim struct {
 	Version    int     `json:"version"`
 	Generation *uint64 `json:"generation"`
+	Closed     bool    `json:"closed,omitempty"`
 }
+
+type claudeHoldClaimWriter func(Settings, uint64, bool) error
 
 type claudeHoldUpdate struct {
 	generation, writtenThrough uint64
 	expiresAt, now             time.Time
 	elapsed                    time.Duration
-	clockOK, uncertainEmpty    bool
+	clockOK                    bool
 }
 
 // The projection path hands off only validated generation metadata. The
@@ -47,7 +50,7 @@ type claudeHoldUpdate struct {
 // credentials writer, the wake verdict or launch.
 type claudeHoldMonitor struct {
 	boot           string
-	uncertainEmpty bool
+	uncertainEmpty atomic.Bool
 	latest         atomic.Pointer[claudeHoldUpdate]
 	busy           atomic.Bool
 	elapsed        func() (time.Duration, error)
@@ -69,7 +72,13 @@ func claudeHoldPath(runtimeDir string) string {
 }
 
 func (h *claudeHoldMonitor) start(s Settings, boot string) {
-	if path := claudeHoldPath(s.RuntimeDir); path != "" && noSymlinkComponents(s.RuntimeDir) == nil {
+	if path := claudeHoldPath(s.RuntimeDir); path != "" {
+		err := noSymlinkComponents(s.RuntimeDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		// Render creates the runtime directory on a fresh pod. A restart
+		// with an existing directory removes the hold before render runs.
 		_ = os.Remove(path)
 		h.boot = boot
 	}
@@ -81,8 +90,13 @@ func (h *claudeHoldMonitor) initialize(s Settings) {
 	if h.boot == "" {
 		return
 	}
+	for _, name := range []string{launchFile, resumeFile, claudeWakeLaunchFile} {
+		if _, err := os.Lstat(s.statePath(name)); !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
 	err := writeFileOnce(s.statePath(claudeHoldClaimFile), []byte(`{"version":1,"generation":0}`), 0o600)
-	h.uncertainEmpty = err != nil && !errors.Is(err, os.ErrExist)
+	h.uncertainEmpty.Store(err != nil && !errors.Is(err, os.ErrExist))
 }
 
 func claudeKernelBoot() string {
@@ -129,7 +143,6 @@ func (d *Daemon) pollClaudeHold(applied claudeProjectionApplication) {
 	next.now = d.now().UTC()
 	elapsed, err := h.bootElapsed()
 	next.elapsed, next.clockOK = elapsed, err == nil
-	next.uncertainEmpty = h.uncertainEmpty
 	h.latest.Store(&next)
 	if h.busy.CompareAndSwap(false, true) {
 		go h.run(d.S, d.Log)
@@ -139,7 +152,7 @@ func (d *Daemon) pollClaudeHold(applied claudeProjectionApplication) {
 func (h *claudeHoldMonitor) run(s Settings, log *slog.Logger) {
 	for {
 		update := h.latest.Load()
-		h.reconcile(s, log, update)
+		h.reconcile(s, log, update, saveClaudeHoldClaim)
 		h.busy.Store(false)
 		if h.latest.Load() == update || !h.busy.CompareAndSwap(false, true) {
 			return
@@ -147,7 +160,7 @@ func (h *claudeHoldMonitor) run(s Settings, log *slog.Logger) {
 	}
 }
 
-func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHoldUpdate) {
+func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHoldUpdate, writeClaim claudeHoldClaimWriter) {
 	path := claudeHoldPath(s.RuntimeDir)
 	if h.active.Generation != 0 {
 		outcome := ""
@@ -165,7 +178,10 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return // The waiter's fixed deadline still applies.
 		}
-		h.report(log, h.active.Generation, outcome, u.elapsed-h.opened, h.late)
+		// Release the waiters before saving the terminal marker.
+		closeClaudeHoldClaim(s, h.active.Generation, writeClaim)
+		duration := max(0, min(u.elapsed, h.active.End)-h.opened)
+		h.report(log, h.active.Generation, outcome, duration, h.late)
 		h.active = claudeLoginHold{}
 	}
 	if h.seen != 0 && h.seen < u.generation {
@@ -194,9 +210,9 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	var claim claudeHoldClaim
 	err = readClaudeWakeJSON(s.StateDir, claudeHoldClaimFile, &claim)
 	if err != nil || claim.Version != 1 || claim.Generation == nil ||
-		(*claim.Generation == 0 && u.uncertainEmpty) || h.repair == u.generation {
+		(*claim.Generation == 0 && h.uncertainEmpty.Load()) || h.repair == u.generation {
 		outcome := "claim lost; generation skipped"
-		if saveClaudeHoldClaim(s, u.generation) != nil {
+		if writeClaim(s, u.generation, true) != nil {
 			outcome = "lost claim could not be saved"
 			h.repair = u.generation
 		} else {
@@ -206,8 +222,14 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		return
 	}
 	if *claim.Generation >= u.generation {
-		// A daemon restart leaves an already spent generation closed.
-		h.reported = u.generation
+		// A restart cannot spend this generation again. A pending claim
+		// explains a hold whose terminal outcome was interrupted.
+		if *claim.Generation == u.generation && !claim.Closed {
+			_ = writeClaim(s, u.generation, true)
+			h.report(log, u.generation, "claim already used before agentd restart", 0, false)
+		} else {
+			h.reported = u.generation
+		}
 		return
 	}
 	switch {
@@ -234,7 +256,7 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		return
 	}
 	hold := claudeLoginHold{1, launch.ID, boot, u.generation, u.elapsed + end.Sub(u.now)}
-	if saveClaudeHoldClaim(s, hold.Generation) != nil {
+	if writeClaim(s, hold.Generation, false) != nil {
 		h.report(log, u.generation, "claim could not be saved", 0, false)
 		return
 	}
@@ -244,14 +266,17 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	elapsed, err := h.bootElapsed()
 	current, ok := h.currentLaunch(s)
 	if !ok || current != launch || h.latest.Load().generation != hold.Generation {
+		_ = writeClaim(s, hold.Generation, true)
 		h.report(log, u.generation, "launch or login changed before publication", 0, false)
 		return
 	}
 	if err != nil || elapsed >= hold.End {
+		_ = writeClaim(s, hold.Generation, true)
 		h.report(log, u.generation, "window ended before publication", 0, false)
 		return
 	}
 	if err := writeJSONFile(path, hold); err != nil {
+		_ = writeClaim(s, hold.Generation, true)
 		h.report(log, u.generation, "hold could not be published", 0, false)
 		return
 	}
@@ -283,14 +308,28 @@ func (h *claudeHoldMonitor) currentLaunch(s Settings) (claudeWakeLaunch, bool) {
 	var l claudeWakeLaunch
 	if readClaudeWakeJSON(s.StateDir, claudeWakeLaunchFile, &l) != nil || l.Version != 1 ||
 		l.HoldBoot != h.boot || !l.FileLogin || l.ConfigDir != s.ClaudeConfigDir ||
-		!conversationIDPattern.MatchString(l.ID) || !pidAlive(l.CLI) || !pidAlive(l.Runner) {
+		!filepath.IsAbs(l.Dir) || !conversationIDPattern.MatchString(l.ID) ||
+		!pidAlive(l.CLI) || !pidAlive(l.Runner) {
 		return claudeWakeLaunch{}, false
 	}
 	return l, true
 }
 
-func saveClaudeHoldClaim(s Settings, generation uint64) error {
-	return writeWorkspaceJSON(s.statePath(claudeHoldClaimFile), claudeHoldClaim{1, &generation})
+func saveClaudeHoldClaim(s Settings, generation uint64, closed bool) error {
+	return writeWorkspaceJSON(s.statePath(claudeHoldClaimFile), claudeHoldClaim{1, &generation, closed})
+}
+
+func closeClaudeHoldClaim(s Settings, generation uint64, writeClaim claudeHoldClaimWriter) {
+	lock, err := lockClaudeState(s.StateDir, claudeHoldLockFile, false)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Close() }()
+	var claim claudeHoldClaim
+	if readClaudeWakeJSON(s.StateDir, claudeHoldClaimFile, &claim) == nil && claim.Version == 1 &&
+		claim.Generation != nil && *claim.Generation == generation && !claim.Closed {
+		_ = writeClaim(s, generation, true)
+	}
 }
 
 func (h *claudeHoldMonitor) report(log *slog.Logger, generation uint64, outcome string, duration time.Duration, late bool) {

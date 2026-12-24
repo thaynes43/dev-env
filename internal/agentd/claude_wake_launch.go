@@ -66,8 +66,8 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now ti
 		"SessionStart": {{Matcher: "resume", Hooks: []claudeWakeCommand{command}}},
 	}
 	holdPath := claudeHoldPath(runtimeDir)
-	if launch.FileLogin && l.ExplicitClaudeRC == nil && l.BootID != "" && holdPath != "" &&
-		noSymlinkComponents(runtimeDir) == nil {
+	runtimeOK := holdPath != "" && noSymlinkComponents(runtimeDir) == nil
+	if launch.FileLogin && l.ExplicitClaudeRC == nil && l.BootID != "" && runtimeOK {
 		launch.HoldBoot = l.BootID
 		hooks["PostToolBatch"] = []claudeWakeMatcher{{Hooks: []claudeWakeCommand{
 			claudeHoldCommand(runtimeDir, self, id),
@@ -85,7 +85,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now ti
 	if err := saveClaudeWakeLaunch(stateDir, launch, &l, settings); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	if launch.HoldBoot != "" {
+	if runtimeOK {
 		// This launch cannot publish a hold until its CLI identity is saved.
 		_ = os.Remove(holdPath)
 	}
