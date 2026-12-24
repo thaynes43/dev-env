@@ -14,7 +14,7 @@ import threading
 import time
 
 from loopback import Fence
-from provider import DONE, MAIN, Provider, block_text
+from provider import DONE, MAIN, MODEL, Provider, block_text
 
 VERSION = "2.1.354"
 
@@ -143,7 +143,7 @@ print("loopback TCP allowed; wrong port, unbind, UDP and Unix datagrams denied")
 
 
 def cli_args(cli, prompt):
-    return [cli, "-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet",
+    return [cli, "-p", "--output-format", "stream-json", "--verbose", "--model", MODEL,
             "--setting-sources", "user", "--strict-mcp-config", "--mcp-config",
             '{"mcpServers":{}}', "--permission-mode", "dontAsk", "--allowedTools", "Agent", "Bash", "SendMessage",
             "--", prompt]
@@ -155,7 +155,8 @@ def proof_script(server, request, token):
         accepted = token == expected
         server.rows.append({"at": server.elapsed(), "token": token, "thread": "main",
                             "messages": len(request.get("messages", [])),
-                            "status": 200 if accepted else 401})
+                            "status": 200 if accepted else 401,
+                            "pinned_model": request.get("model") == MODEL})
         if accepted:
             return 200, [block_text(DONE)]
         return 401, []
@@ -194,5 +195,7 @@ def preflight(cli):
                                                 "authentication_error", "Unable to connect")
                           if label.lower() in (stdout + stderr).lower()]
             raise RuntimeError(f"no accepted file token; CLI categories: {categories}")
+        if not any(row["pinned_model"] for row in server.rows):
+            raise RuntimeError("the fixture did not receive the pinned model ID")
         if code or DONE not in stdout:
             raise RuntimeError("file token reached the fixture; the streamed control failed")

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 TOKENS = {"Bearer synthetic-token-a": "a", "Bearer synthetic-token-b": "b"}
 DONE = "fixture:done"
 MAIN = "fixture:main"
+MODEL = "claude-sonnet-5-6"
 
 
 def block_text(text):
@@ -95,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
     def stream(self, blocks):
         usage = {"input_tokens": 10, "output_tokens": 1}
         message = {"id": "msg_fixture", "type": "message", "role": "assistant",
-                   "model": "claude-sonnet-4-6", "content": [], "stop_reason": None,
+                   "model": MODEL, "content": [], "stop_reason": None,
                    "stop_sequence": None, "usage": usage}
         events = [{"type": "message_start", "message": message}]
         for index, block in enumerate(blocks):

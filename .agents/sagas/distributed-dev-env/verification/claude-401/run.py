@@ -39,6 +39,20 @@ def tool_result_text(block):
     return "\n".join(item.get("text", "") for item in body if isinstance(item, dict))
 
 
+def wire_shape(messages):
+    shapes = []
+    known = {"text", "tool_result", "tool_use", "thinking"}
+    for message in messages:
+        shapes.append({
+            "role": message.get("role") if message.get("role") in ("user", "assistant") else "other",
+            "blocks": [block["type"] if block["type"] in known else "other"
+                       for block in content(message)],
+            "has_resume_marker": any(RESUME in str(block.get("text", ""))
+                                     for block in content(message)),
+        })
+    return shapes
+
+
 def result_summary(block, known_ids):
     text = tool_result_text(block)
     return {
@@ -161,6 +175,8 @@ class Scenario:
                            "status": status, "file_accesses": self.watch.accesses()}
             if marker:
                 request_row["bash_marker"] = True
+                if self.resume and worker != "main":
+                    request_row["wire_shape"] = wire_shape(messages)
             if resumed:
                 request_row["resume_marker"] = True
                 if worker != "main":
