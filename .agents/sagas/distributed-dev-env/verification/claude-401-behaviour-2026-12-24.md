@@ -1,0 +1,120 @@
+# Claude Code 2.1.354 file credentials and HTTP 401
+
+OP1488 qualifies the file path for DESIGN-069 §5.2 and slice 4. OP1487
+comment 13831 records a 4–100 s delivery gap after routine keeper refreshes.
+[S-1](../backlog/00-spikes.md#s-1-claude-on-an-access-token-only-credential)
+tested 2.1.292. This record uses the agent-image pin, 2.1.354.
+
+## Reproduce
+
+Run from the repository root on Linux x86-64 with Landlock ABI 4 or later,
+seccomp notification support and Claude Code 2.1.354 on `PATH`.
+
+```sh
+nice -n 19 python3 -B .agents/sagas/distributed-dev-env/verification/claude-401/run.py
+```
+
+The standard run took 38 seconds for 31 cases. The all-reset case runs
+separately because the default retry schedule takes about three minutes.
+
+```sh
+nice -n 19 python3 -B .agents/sagas/distributed-dev-env/verification/claude-401/run.py --long-reset
+```
+
+Each case uses its own loopback port and scratch home. The runner launches at
+most two CLIs. Each inherits an empty environment with an explicit allowlist,
+a dead proxy and a loopback base URL. The Linux fence supplies TCP sockets
+bound to `lo` and permits connects only on the fixture port. The first check
+proves the local route works and rejects other ports, interface changes, UDP,
+and reconnectable Unix datagrams. The second check verifies the CLI version
+and sees token A in the first successful Messages request. Its only source is
+the scratch file. The session pod denied a prototype's process-memory read.
+The final fence supplies sockets directly.
+
+The provider streams scripted Messages replies and returns a synthetic
+`authentication_error` with HTTP 401 after the cut. The replacement is an
+access-only file written by atomic rename. The runner emits JSON lines with
+monotonic times, token labels A and B, request counts and selected fixture
+fields. It counts filesystem access events for the scratch credential between
+requests. Concurrent events can coalesce. The provider shape follows the
+[Claude API errors reference](https://platform.claude.com/docs/en/api/errors).
+
+## Answers
+
+| Question | Result and recorded evidence |
+| --- | --- |
+| 1. File-mode retries and recovery edge | Without a swap, the main, foreground and background tests each sent two A requests. The second came 0.569, 0.536 and 0.511 s after the first, respectively. In each isolated run an inotify access preceded the second request. The main test also saw a final file access after its last 401. A 0.201 s swap made the second request send B. A later swap could produce a third request on B after two A rejections. Both main and foreground subagent survived an actual 1.776 s gap in the recorded suite. All three edge runs failed for each at a scheduled 1.841 s. The timings moved between runs. An exact maximum for every turn is **Unknown**. |
+| 2. Settings | `CLAUDE_CODE_OAUTH_401_WAIT_MS=60000` still gave two A requests. The main exited at 1.930 s and the foreground subagent had already failed when the file changed at 2.301 s. The public `CLAUDE_CODE_MAX_RETRIES=0` setting kept two A requests but shortened the first interval to 0.288–0.293 s and the all-A run to 0.711 s. A swap at 0.400 s produced a third request and succeeded at 0.575 s. `CLAUDE_CODE_MAX_RETRIES=4` and `CLAUDE_CODE_RETRY_WATCHDOG=1` each gave two A requests and ended near 1.91 s. The public watchdog covers capacity errors. No tested setting extended the 401 recovery window. |
+| 3. Transport failure | The full TCP reset run sent 11 attempts, 10 retries, over 171.345 s in the final run and 178.724 s in an earlier run. In the swap case, resets at 0 and 0.546 s carried A. The file changed at 0.800 s. The request at 1.556 s carried B and succeeded directly. The unchanged-file reset retry had zero scratch-file access events. The B request had one. Connection-refusal timing is **Unknown**. The fixture exercised TCP resets. |
+| 4. Parent result and ID | Foreground returned an Agent `tool_result` with `is_error: true` and string content. It carried the API termination message, fixture authentication detail and the ID that matched the sidechain filename. Background returned an asynchronous launch `tool_result` with an `agentId` in its content. The failure notification carried `task-id`, `tool-use-id`, `output-file`, `status` and `summary`. Its status was `failed`, the summary carried the fixture error, and `task-id` matched the sidechain ID. This agent had only produced tool calls before failure. |
+| 5. Resume one and three | In the one-agent foreground and three-agent background runs, the replacement let the parent issue `SendMessage` to the IDs visible in its request context. Each child went from 5 messages at the rejected request to 5 at the resumed B request. Each resumed request carried the original prompt, the previous Bash call, its result marker (`fixture:marker-one`, `fixture:marker-two` or `fixture:marker-three`) and the new resume marker. All four workers finished in their respective runs. The marker files showed one Bash execution each. |
+| 6. Stop hooks | The 401 fired one subagent `StopFailure` per failed subagent with `error: authentication_failed` and the synthetic error in `last_assistant_message`. `SubagentStop` was observed after each successful resume. The concurrent failure case recorded three of each, in that order by phase. Field names are below. |
+| 7. Sidechain files | The error assistant row had `isSidechain`, `isApiErrorMessage`, `apiErrorStatus`, `apiErrorType` and `error`. Resume appended a user row and a normal assistant row under the same ID. The original error row remained. The `.meta.json` key set was the same after failure and after completed resume in the observed runs. Fields are below. |
+| 8. Parent also fails | With A still on disk, the background worker and then its parent each received two 401s. The parent emitted an error result and its own `StopFailure`. After the swap, the same CLI's next user turn included the earlier Agent result and failed notification with the matching ID. `SendMessage` resumed the worker and it finished on B. This establishes same-process next-turn recovery. Restart and Remote Control are **Unknown**. |
+
+The public settings in row 2 are described in the
+[Claude Code environment variables reference](https://code.claude.com/docs/en/env-vars).
+`CLAUDE_CODE_OAUTH_401_WAIT_MS` is undocumented in that reference.
+
+## Timing around the edge
+
+Times are seconds from the first rejection. `A/401` and `B/200` are wire
+observations. A scheduled swap after CLI exit was cancelled. Bisection
+locates a band because retry timing varies.
+
+| Target | Scheduled gap | Result | Subsequent requests |
+| --- | ---: | --- | --- |
+| Main | 0.200 | Survived | B/200 at 0.532 |
+| Main | 1.250 | Survived | A/401 at 0.541, B/200 at 1.652 |
+| Main | 1.775 | Survived | A/401 at 0.606, B/200 at 1.829 |
+| Main | 2.037, 1.906 | Failed | Final A/401 at 0.546, 0.529 in the respective runs |
+| Main | 1.841, three repeats | Failed all three | Final A/401 at 0.564, 0.594, 0.622 |
+| Foreground subagent | 0.200 | Survived | B/200 at 0.516 |
+| Foreground subagent | 1.250 | Survived | A/401 at 0.604, B/200 at 1.643 |
+| Foreground subagent | 1.775 | Survived | A/401 at 0.592, B/200 at 1.817 |
+| Foreground subagent | 2.037, 1.906 | Failed | Final A/401 at 0.519, 0.572 |
+| Foreground subagent | 1.841, three repeats | Failed all three | Final A/401 at 0.524, 0.593, 0.523 |
+
+The 2.300 s bracket also failed for both targets. An earlier run failed
+at 1.700 s for both. A successful 1.776 s swap is an observation of survival
+in two turns. It gives no timing guarantee for other turns.
+
+The final all-reset run sent its requests at 0, 0.584, 1.597, 3.939, 8.426,
+16.922, 36.530, 72.823, 105.631, 139.188 and 171.345 s. All 11 requests
+carried A. No access events were observed between those requests. The CLI
+exited with code 1 at 171.459 s.
+
+## Hook and journal fields
+
+- Subagent `StopFailure` had `agent_id`, `agent_type`, `context_window`,
+  `cwd`, `effort`, `error`, `hook_event_name`, `last_assistant_message`,
+  `model`, `prompt_id`, `session_id` and `transcript_path`. The main
+  `StopFailure` had the same observed keys with `agent_id` and `agent_type`
+  absent. The `transcript_path` field was present on both.
+- Successful `SubagentStop` had `agent_id`, `agent_transcript_path`,
+  `agent_type`, `background_tasks`, `context_window`, `cwd`, `effort`,
+  `hook_event_name`, `last_assistant_message`, `model`, `permission_mode`,
+  `prompt_id`, `session_crons`, `session_id`, `stop_hook_active` and
+  `transcript_path`.
+- The error row in `subagents/agent-<id>.jsonl` carried
+  `isSidechain: true`, `isApiErrorMessage: true`, `apiErrorStatus: 401`,
+  `apiErrorType: authentication_error`, `error: authentication_failed` and
+  `failedResponseHadNoToolCall: true`. Other keys included `agentId`,
+  `apiErrorParams`, `message`, `parentUuid`, `requestId`, `sessionId`,
+  `timestamp`, `type` and `uuid`. After the send, new `user` and
+  `assistant` rows included `agentId`, `isSidechain`, `message`,
+  `parentUuid`, `timestamp`, `type` and `uuid`. The new assistant row
+  had no API error fields. Each journal kept one original error row and one
+  original Bash call.
+- The `agent-<id>.meta.json` keys were `agentType`, `description`,
+  `finished`, `isBuiltIn`, `model`, `modelNotNamed`, `pickedEffortModel`,
+  `requestNonInteractive`, `requestShape`, `spawnDepth` and `toolUseId`.
+  The background cases also had `launchedWithDefaults`. The fixture found
+  no error fields there. The journal supplies the error and later activity.
+
+The public documentation describes the
+[hook contracts](https://code.claude.com/docs/en/hooks) and
+[subagent failure and resumption](https://code.claude.com/docs/en/sub-agents).
+The synthetic cases qualify the pinned headless CLI. Production delivery,
+automatic redispatch after a keeper refresh and installed acceptance are
+outside this evidence.

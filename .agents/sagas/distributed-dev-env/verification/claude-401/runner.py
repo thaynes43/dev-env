@@ -196,5 +196,3 @@ def preflight(cli):
             raise RuntimeError(f"no accepted file token; CLI categories: {categories}")
         if code or DONE not in stdout:
             raise RuntimeError("file token reached the fixture; the streamed control failed")
-
-
