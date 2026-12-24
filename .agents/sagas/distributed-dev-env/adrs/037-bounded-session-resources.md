@@ -6,20 +6,22 @@
 - **Design:** [DESIGN-075](../designs/075-bounded-session-resources.md).
 
 S, M and L remain the starting presets. Permit independent raises for CPU,
-memory, `/tmp` and HOME under explicit template ceilings. That supports a
-memory-heavy coordinator on the same CPU profile. Request at least one quarter of an
-explicit memory limit, following the existing presets' burst profile. D-21 leaves
-placement to Kubernetes.
+memory, `/tmp` and HOME under explicit template ceilings. When an override
+supplies the resolved memory limit, request the greater of the preset request
+and a quarter of that limit. Keep D-21's placement and eviction policy. Several
+sessions can burst above their requests and face eviction on the same worker.
 
-Keep creation choices immutable. Extend ADR-036's operator-owned resize
-record for suspended compute changes and grow the retained HOME claim
-through its existing pending-write procedure. Require a configured HOME
-maximum before growth. This preserves the Session generation and its
-preservation proofs. The pod builder and reporting use the same resolver.
-Live observations describe the current pod and claim, while saved intent
-drives the next build.
+Keep `spec.resources` immutable after create. Add a separate grow-only
+`spec.resourceResize` bound to the retained HOME claim on a suspended Session.
+Keep ADR-036's `spec.sizeResize` and `spec.homeResize` records. Bind the claim
+on the first accepted resize or HOME growth. Require a configured HOME
+maximum before using the existing pending-write procedure. Resolve each
+compute field from the greatest of the selected preset, creation override
+and resize override. Extend `?resize=v1` for reporting and keep default wire
+shapes. Store memory and HOME readings under `status.agent`.
 
-Enable choices after the CRD, operator and client support are in place.
-Legacy reads retain their wire shape. Ceiling changes govern future
-admission and leave the pod revision alone. Roll back to compatible code
-while any retained Session depends on the new fields.
+Roll out the CRD and supporting operator before adding `resourceCeilings`.
+Exclude the block from revision hashing. An older operator rejects the whole
+templates file while the block exists, stopping new sessions and resumes while
+running pods stay up. Roll back ceiling values by emptying the block. Remove
+the block only when no Session carries `spec.resources` or `spec.resourceResize`.
