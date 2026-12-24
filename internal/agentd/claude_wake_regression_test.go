@@ -69,7 +69,7 @@ func TestClaudeWakeProjectionIgnoresStuckHook(t *testing.T) {
 	if got := strings.Count(rg.logs.String(), "Claude wake is held: login verdict could not be published"); got != 1 {
 		t.Errorf("wake publication held reports = %d, want 1", got)
 	}
-	if step := watch.check(rg.d.now()); step != wakeWait || rg.claims().Generation != 0 {
+	if step := watch.check(rg.d.now()); step == wakeClaimed || rg.claims().Generation != 0 {
 		t.Fatal("the hook claimed without a published verdict")
 	}
 }
@@ -161,7 +161,7 @@ func TestClaudeWakeGeneratedCommandExitStatus(t *testing.T) {
 func TestClaudeWakeChildProcess(t *testing.T) {
 	switch mode := os.Getenv("DEV_ENV_WAKE_TEST_MODE"); mode {
 	case "lock":
-		lock, err := openClaudeWakeLogin(os.Getenv("DEV_ENV_WAKE_TEST_STATE"), false)
+		lock, err := lockClaudeWakeState(os.Getenv("DEV_ENV_WAKE_TEST_STATE"), false)
 		if err != nil {
 			t.Fatal(err)
 		}

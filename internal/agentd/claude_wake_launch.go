@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,10 +49,14 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 		Runner: agentPid{Pid: os.Getpid(), Start: procStartTime(os.Getpid())},
 		Resume: l.Resume, FileLogin: claudeWakeUsesFileLogin(l),
 	}
+	// A Go panic exits with status 2, which Claude interprets as a wake.
+	// Only a completed claim can produce the private status we translate.
+	invoke := shellQuote(self) + " claude-wake-hook --state-dir " + shellQuote(stateDir) +
+		" --launch " + shellQuote(id)
 	command := claudeWakeCommand{
 		Type: "command",
-		Command: "exec " + shellQuote(self) + " claude-wake-hook --state-dir " + shellQuote(stateDir) +
-			" --launch " + shellQuote(id),
+		Command: "status=0; " + invoke + " || status=$?; case \"$status\" in " +
+			strconv.Itoa(claudeWakeClaimExit) + ") exit 2 ;; *) exit 1 ;; esac",
 		AsyncRewake: true,
 		Timeout:     int(claudeWakeCommandLimit / time.Second),
 	}
@@ -91,7 +96,7 @@ func claudeWakeUsesFileLogin(l Launch) bool {
 func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *Launch) error {
 	deadline := time.Now().Add(time.Second)
 	for {
-		file, err := openClaudeWakeLogin(stateDir, true)
+		file, err := lockClaudeWakeState(stateDir, true)
 		if errors.Is(err, errClaudeWakeBusy) && time.Now().Before(deadline) {
 			time.Sleep(50 * time.Millisecond)
 			continue

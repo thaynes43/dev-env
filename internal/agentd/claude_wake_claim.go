@@ -114,15 +114,7 @@ func (d *Daemon) observeClaudeWake() {
 	if !d.projectsClaude() {
 		return
 	}
-	file, err := openClaudeWakeLogin(d.S.StateDir, false)
-	if err != nil {
-		if !errors.Is(err, errClaudeWakeBusy) {
-			d.reportUnboundClaudeWake()
-		}
-		return
-	}
-	defer func() { _ = file.Close() }()
-	login, loginErr := readClaudeWakeLogin(file)
+	login, loginErr := readClaudeWakeLogin(d.S.StateDir)
 	var launch claudeWakeLaunch
 	if readClaudeWakeJSON(d.S.StateDir, claudeWakeLaunchFile, &launch) != nil || launch.Version != 1 ||
 		!launch.FileLogin || launch.ConfigDir != d.S.ClaudeConfigDir || !filepath.IsAbs(launch.Dir) ||
@@ -139,11 +131,25 @@ func (d *Daemon) observeClaudeWake() {
 	if !turn.Revoked {
 		return
 	}
+	lock, err := lockClaudeWakeState(d.S.StateDir, false)
+	if err != nil {
+		if !errors.Is(err, errClaudeWakeBusy) {
+			d.reportUnboundClaudeWake()
+		}
+		return
+	}
+	var current claudeWakeLaunch
+	if readClaudeWakeJSON(d.S.StateDir, claudeWakeLaunchFile, &current) != nil || current != launch {
+		_ = lock.Close()
+		return
+	}
 	claims, err := readClaudeWakeClaims(d.S.StateDir, launch.Conversation)
 	if err != nil {
+		_ = lock.Close()
 		d.reportUnboundClaudeWake()
 		return
 	}
+	defer func() { _ = lock.Close() }()
 	now := d.now()
 	key := claudeWakeFailureKey(turn)
 	failure := claims.Failures[key]

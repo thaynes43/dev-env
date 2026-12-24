@@ -63,16 +63,19 @@ def replace_private_json(path, value):
 
 
 def publish_applied_write(root, generation):
-    # Mirror only the wake verdict for this synthetic write. The real hook
-    # runs as a separate process and sees the same lock inode on every poll.
-    path = root / "claude-wake-login.json"
-    path.touch(mode=0o600, exist_ok=True)
-    with path.open("r+") as state:
+    # The fixture replaces the projection receipt and wake verdict with synthetic state.
+    lock = root / "claude-wake.lock"
+    lock.touch(mode=0o600, exist_ok=True)
+    with lock.open("r+") as state:
         fcntl.flock(state, fcntl.LOCK_EX)
         applied = stamp()
-        state.truncate(0)
-        json.dump({"version": 1, "generation": generation, "writtenAt": applied,
-                   "confirmedAt": applied, "ready": True, "rejected": False}, state)
+        replace_private_json(root / "claude-access-generation.json", {
+            "generation": generation, "fingerprint": "fixture",
+        })
+        replace_private_json(root / "claude-wake-login.json", {
+            "version": 1, "generation": generation, "writtenAt": applied,
+            "confirmedAt": applied, "ready": True, "rejected": False,
+        })
 
 
 def run_case(cli, case, agentd=None):
@@ -144,8 +147,10 @@ def run_case(cli, case, agentd=None):
                 launch_settings = pane_root / "launch-settings.json"
                 wake_command = command("launch")
                 if agentd:
-                    wake_command = "exec " + shlex.join([agentd, "claude-wake-hook", "--state-dir",
-                                                        str(root), "--launch", launch_id])
+                    invoke = shlex.join([agentd, "claude-wake-hook", "--state-dir",
+                                         str(root), "--launch", launch_id])
+                    wake_command = (f'status=0; {invoke} || status=$?; case "$status" in '
+                                    '42) exit 2 ;; *) exit 1 ;; esac')
                     launch = {"version": 1, "id": launch_id, "conversation": session,
                               "configDir": str(config), "dir": str(work), "startedAt": stamp(),
                               "runner": process_identity(os.getpid()), "cli": {"pid": 0, "start": ""},
@@ -167,7 +172,7 @@ def run_case(cli, case, agentd=None):
                 if launch:
                     assert wait_for(pid_path.exists), "fixture CLI did not start"
                     launch["cli"] = process_identity(int(pid_path.read_text()))
-                    with (root / "claude-wake-login.json").open("r+") as state:
+                    with (root / "claude-wake.lock").open("r+") as state:
                         fcntl.flock(state, fcntl.LOCK_EX)
                         replace_private_json(runtime_launch, launch)
                 yield pane, launch_id

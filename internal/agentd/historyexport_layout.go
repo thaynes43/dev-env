@@ -166,6 +166,7 @@ var codexLayout = []historyRule{
 var agentdLayout = []historyRule{
 	{"claude-wake-launch.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-login.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-claims-*.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-settings-*.json", protocol.HistoryClassNotHistory, kindAny},
 	{"codex-remote-stop.json", protocol.HistoryClassNotHistory, kindAny},

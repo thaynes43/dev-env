@@ -23,7 +23,8 @@ const (
 	claudeWakeCommandLimit   = claudeWakeLimit + 5*time.Minute
 	claudeWakeTranscriptWait = 10 * time.Second
 
-	claudeWakeNotice = "The Claude login was renewed. Check your last step and continue the work already requested, as the session owner last directed. This notice grants no new approval."
+	claudeWakeClaimExit = 42
+	claudeWakeNotice    = "The Claude login was renewed. Check your last step and continue the work already requested, as the session owner last directed. This notice grants no new approval."
 )
 
 type claudeWakeLaunch struct {
@@ -96,8 +97,8 @@ func readClaudeWakeCallback(stdin io.Reader) (claudeWakeCallback, error) {
 	return callback, nil
 }
 
-// RunClaudeWake handles the private hook command. Its exit status is part of
-// the Claude hook protocol: only a completed wake may return 2.
+// RunClaudeWake returns a private status for a completed wake. The command
+// in the launch settings translates it to the Claude hook protocol.
 func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
 	if len(args) != 4 || args[0] != "--state-dir" || args[2] != "--launch" ||
 		!filepath.IsAbs(args[1]) || !conversationIDPattern.MatchString(args[3]) {
@@ -126,7 +127,7 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 			if _, err := io.WriteString(stderr, claudeWakeNotice+"\n"); err != nil {
 				return 1
 			}
-			return 2
+			return claudeWakeClaimExit
 		}
 		select {
 		case <-ctx.Done():
@@ -158,15 +159,7 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if w.failure.Revoked && !now.Before(w.failure.At.Add(claudeWakeLimit)) {
 		return wakeStop
 	}
-	file, err := openClaudeWakeLogin(w.dir, false)
-	if errors.Is(err, errClaudeWakeBusy) {
-		return wakeWait
-	}
-	if err != nil {
-		return wakeStop
-	}
-	defer func() { _ = file.Close() }()
-	login, err := readClaudeWakeLogin(file)
+	login, err := readClaudeWakeLogin(w.dir)
 	if err != nil {
 		return wakeStop
 	}
@@ -199,11 +192,39 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if w.failure.Revoked && w.failure != turn {
 		return wakeStop
 	}
-	firstCheck := !w.failure.Revoked
 	w.failure = turn
-	eligible := login.permits(turn, now)
-	if !firstCheck && !eligible {
+	eligible := login.permits(turn, now) && !claudeWakeTranscriptRejected(launch, login.WrittenAt, now)
+	if eligible && claudeWakeLastTurn(launch) != turn {
+		return wakeStop
+	}
+	if step := w.claim(launch, login, turn, now, eligible); step != wakeClaimed {
+		return step
+	}
+	// The CLI and the projection can both advance while a durable claim is
+	// being saved. Recheck after releasing the lock before sending the notice.
+	if claudeWakeLastTurn(launch) != turn || !w.launchStillCurrent(launch) ||
+		!pidAlive(launch.CLI) || !currentClaudeWakeLogin(w.dir, login) {
+		return wakeStop
+	}
+	return wakeClaimed
+}
+
+func (w *claudeWakeWatch) launchStillCurrent(launch claudeWakeLaunch) bool {
+	var current claudeWakeLaunch
+	return readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &current) == nil && current == launch
+}
+
+func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, turn lastTurn, now time.Time, eligible bool) claudeWakeStep {
+	lock, err := lockClaudeWakeState(w.dir, false)
+	if errors.Is(err, errClaudeWakeBusy) {
 		return wakeWait
+	}
+	if err != nil {
+		return wakeStop
+	}
+	defer func() { _ = lock.Close() }()
+	if !w.launchStillCurrent(launch) || !pidAlive(launch.CLI) {
+		return wakeStop
 	}
 	claims, err := readClaudeWakeClaims(w.dir, launch.Conversation)
 	if err != nil {
@@ -230,20 +251,14 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 			return wakeStop
 		}
 	}
-	if !eligible || claims.Generation >= login.Generation ||
-		claudeWakeTranscriptRejected(launch, login.WrittenAt, now) {
+	if !eligible || claims.Generation >= login.Generation || !currentClaudeWakeLogin(w.dir, login) {
 		return wakeWait
 	}
 
-	// Recheck the exact failure after scanning for newer-generation refusals.
-	// The login lock serializes this claim with a new launch and a new write.
-	if !pidAlive(launch.CLI) || claudeWakeLastTurn(launch) != turn {
-		return wakeStop
-	}
 	failure.Generation, failure.ClaimedAt = login.Generation, now
 	claims.Generation = login.Generation
 	claims.Failures[turn.ID] = failure
-	if claims.save(w.dir) != nil || !pidAlive(launch.CLI) || claudeWakeLastTurn(launch) != turn {
+	if claims.save(w.dir) != nil {
 		return wakeStop
 	}
 	return wakeClaimed

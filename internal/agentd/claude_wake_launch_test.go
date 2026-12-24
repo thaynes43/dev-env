@@ -137,7 +137,7 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 				command := got[0].Hooks[0]
 				if command.Type != "command" || !command.AsyncRewake || command.Timeout != 86700 ||
 					!strings.Contains(command.Command, " claude-wake-hook --state-dir "+shellQuote(stateDir)) ||
-					!strings.HasSuffix(command.Command, " --launch "+shellQuote(launch.ID)) {
+					!strings.Contains(command.Command, " --launch "+shellQuote(launch.ID)+" ") {
 					t.Fatalf("invalid launch command for %s", event)
 				}
 			}

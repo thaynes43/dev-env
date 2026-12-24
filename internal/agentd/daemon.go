@@ -67,6 +67,8 @@ type Daemon struct {
 	loginStopPending bool
 	// claudeSyncErr is the last projection outcome logged (nil: applied).
 	claudeSyncErr error
+	// Log one hold until the wake verdict can be published again.
+	claudeWakePublicationHeld bool
 	// unboundClaudeWake is the last held failure reported while its launch
 	// settings or wake state could not be published.
 	unboundClaudeWake string
@@ -732,9 +734,6 @@ func (d *Daemon) syncClaudeAccess() {
 		return
 	}
 	err := d.applyClaudeAccessForWake()
-	if errors.Is(err, errClaudeWakeBusy) {
-		return
-	}
 	if errors.Is(err, d.claudeSyncErr) || (err == nil && d.claudeSyncErr == nil) {
 		return
 	}

@@ -3,7 +3,6 @@ package agentd
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -14,10 +13,11 @@ import (
 
 var errClaudeWakeBusy = errors.New("claude wake state is busy")
 
-// The login file is also the lock inode. Agentd clears its verdict before
-// applying the projection and publishes a complete verdict under the same
-// lock. A hook cannot claim through a failed write or an interrupted sync.
-func openClaudeWakeLogin(stateDir string, create bool) (*os.File, error) {
+// Keep the claim lock on its own inode so the verdict can be replaced or
+// withdrawn atomically without creating another lock.
+const claudeWakeLockFile = "claude-wake.lock"
+
+func lockClaudeWakeState(stateDir string, create bool) (*os.File, error) {
 	if err := noSymlinkComponents(stateDir); err != nil {
 		return nil, err
 	}
@@ -25,14 +25,14 @@ func openClaudeWakeLogin(stateDir string, create bool) (*os.File, error) {
 	if create {
 		flags |= os.O_CREATE
 	}
-	file, err := os.OpenFile(filepath.Join(stateDir, claudeWakeLoginFile), flags, 0o600)
+	file, err := os.OpenFile(filepath.Join(stateDir, claudeWakeLockFile), flags, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		_ = file.Close()
-		return nil, errors.New("invalid Claude wake login file")
+		return nil, errors.New("invalid Claude wake lock file")
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
@@ -44,27 +44,28 @@ func openClaudeWakeLogin(stateDir string, create bool) (*os.File, error) {
 	return file, nil
 }
 
-func readClaudeWakeLogin(file *os.File) (claudeWakeLogin, error) {
+func readClaudeWakeLogin(stateDir string) (claudeWakeLogin, error) {
 	var login claudeWakeLogin
-	raw, err := io.ReadAll(io.LimitReader(file, claudeWakeStateSize+1))
-	if err != nil || len(raw) > claudeWakeStateSize || codexauth.DecodeStrict(raw, &login) != nil ||
-		login.Version != 1 || login.Generation == 0 ||
+	if err := readClaudeWakeJSON(stateDir, claudeWakeLoginFile, &login); err != nil {
+		return claudeWakeLogin{}, err
+	}
+	if login.Version != 1 || login.Generation == 0 ||
 		(login.Ready && (login.ConfirmedAt.IsZero() || login.WrittenAt.After(login.ConfirmedAt))) {
 		return claudeWakeLogin{}, errors.New("invalid Claude wake login")
 	}
 	return login, nil
 }
 
-func writeClaudeWakeLogin(file *os.File, login claudeWakeLogin) error {
-	raw, err := json.Marshal(login)
-	if err != nil {
-		return err
+// The projection advances its own receipt before it changes credentials.
+// This fences an older verdict while agentd is applying the next generation.
+func currentClaudeWakeLogin(stateDir string, login claudeWakeLogin) bool {
+	current, err := readClaudeWakeLogin(stateDir)
+	if err != nil || current != login {
+		return false
 	}
-	if err := file.Truncate(0); err != nil {
-		return err
-	}
-	_, err = file.WriteAt(raw, 0)
-	return err
+	var receipt claudeReceipt
+	return readClaudeWakeJSON(stateDir, "claude-access-generation.json", &receipt) == nil &&
+		receipt.Generation == login.Generation
 }
 
 func (d *Daemon) applyClaudeAccessForWake() error {
@@ -72,36 +73,40 @@ func (d *Daemon) applyClaudeAccessForWake() error {
 }
 
 func (d *Daemon) applyClaudeAccessWithWriter(writeCredentials func(string, []byte) error) error {
-	syncProjection := func() error {
-		return syncClaudeAccess(d.S, d.now(), d.now, writeCredentials)
+	syncErr := syncClaudeAccess(d.S, d.now(), d.now, writeCredentials)
+	held := d.publishClaudeWakeLogin(syncErr == nil) != nil
+	if held {
+		if noSymlinkComponents(d.S.StateDir) == nil {
+			_ = os.Remove(d.S.statePath(claudeWakeLoginFile))
+		}
+		if !d.claudeWakePublicationHeld && d.Log != nil {
+			d.Log.Warn("Claude wake is held: login verdict could not be published")
+		}
 	}
-	file, err := openClaudeWakeLogin(d.S.StateDir, true)
-	if errors.Is(err, errClaudeWakeBusy) {
-		// A hook is finishing its claim. Try again on the next poll.
+	d.claudeWakePublicationHeld = held
+	return syncErr
+}
+
+func (d *Daemon) publishClaudeWakeLogin(applied bool) error {
+	previous, _ := readClaudeWakeLogin(d.S.StateDir)
+	login := d.claudeWakeAppliedLogin(previous, applied)
+	if login == previous {
+		return nil
+	}
+	lock, err := lockClaudeWakeState(d.S.StateDir, true)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = lock.Close() }()
+	path := d.S.statePath(claudeWakeLoginFile)
+	if login.Generation == 0 {
+		return os.Remove(path)
+	}
+	raw, err := json.Marshal(login)
 	if err != nil {
-		// Wake state is optional. A hook must open this same private file
-		// for writing and hold its lock before it can claim.
-		return syncProjection()
+		return err
 	}
-	defer func() { _ = file.Close() }()
-	previous, _ := readClaudeWakeLogin(file)
-	if err := file.Truncate(0); err != nil {
-		// An unusable wake file is fenced off while projection still proceeds.
-		if removeErr := os.Remove(file.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			return ErrClaudeAccess
-		}
-		return syncProjection()
-	}
-	syncErr := syncProjection()
-	login := d.claudeWakeAppliedLogin(previous, syncErr == nil)
-	if login.Generation != 0 {
-		if err := writeClaudeWakeLogin(file, login); err != nil && d.Log != nil {
-			d.Log.Warn("Claude wake login state could not be written")
-		}
-	}
-	return syncErr
+	return writeClaudePrivateAtomic(path, raw)
 }
 
 func (d *Daemon) claudeWakeAppliedLogin(previous claudeWakeLogin, applied bool) claudeWakeLogin {
