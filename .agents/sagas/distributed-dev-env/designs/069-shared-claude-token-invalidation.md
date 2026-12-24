@@ -5,9 +5,9 @@
 - **Date:** 2026-11-18. Design revision 1 incorporates the independent review
   of PR #1225 and Tom's ruling on OP927.
 - **Revision 2, 2026-12-24 (OP1487):** section 5.5 traces the recurring cut-offs to
-  the routine keeper refresh and designs the fix: faster delivery, a truthful
-  continue, and resuming interrupted subagents by ID. Revised once after the
-  independent review of PR #1354.
+  the routine keeper refresh and designs a truthful continue, a record of
+  interrupted subagents and visible state. Faster delivery is a direction that needs
+  its own design. Revised twice after the independent reviews of PR #1354.
   It replaces slice 5's plan. No rollout is authorized by this revision.
 - **Tracking:** [OP927](https://work.haynesnetwork.com/work_packages/927), epic
   #91, distributed dev-env saga. Implementation and installed acceptance need
@@ -623,8 +623,9 @@ recover once their own pod has the new generation.
 - No retained history holds a rejection outside such a window. Each history keeps only
   three generations.
 - The keeper publishes about 20 ms after it logs the refresh. Over three refreshes the
-  running pods had the new generation 4 to 100 s later. We take that delay to be the
-  kubelet's Secret volume sync.
+  running pods had written the new generation 4 to 100 s later. That span holds the
+  kubelet's Secret volume sync and agentd's own poll and merge. The two have not been
+  measured apart.
 - The CLI gives up about 2 s after a 401 in file mode (S-1, CLI 2.1.292; OP1488 repeats
   it on 2.1.354). A native subagent that sends a request in the gap ends as failed.
   Its transcript stays on disk.
@@ -639,143 +640,116 @@ Two other events look similar and are not this one. The November 18 cut-off in s
 1 came before its refresh; section 5.4 covers it. A container out-of-memory restart
 changes the launch id and the restart count; this changes neither.
 
-The gap cannot be zero while one refresh ends the shared token. So the design shortens
-it, stops agentd making it worse, and makes what is left recoverable.
+The gap cannot be zero while one refresh ends the shared token. Parts A, C and D stop
+agentd making it worse and make what is left recoverable and visible. They are ready to
+build. Part B would shorten the gap. It is a direction only and is not approved here.
 
 #### Part A. A continue only after a newer login (OP1489)
 
-agentd types a continue only when the failed request belongs to a generation older than
-the one applied. A rejection of the current generation sends nothing and stays eligible
-for the next one. The rejection marker and the continue use one attribution rule. This
-fixes the false "continued after the login was renewed" at 19:53:17, which was typed
-onto the dead token.
+agentd already types one continue after a renewal. This part only removes sends and
+corrects their timing. It adds no new kind of input.
 
-- The boundary is the time the credentials file was confirmed to hold the generation,
-  not the receipt's file time, which is written first and can precede a failed merge.
-- A request that began up to 15 s after the boundary may still have used the old token.
-  It stays eligible for the one continue, so a session with a good login is not left
-  waiting 5 h for the next one. One send for a generation keeps this bounded.
-- One reservation covers this continue and the subagent list in part C. It is saved
-  before anything is typed. Only a send that certainly did not reach the terminal is
-  tried again, after a fresh check. An uncertain send is reported, not repeated.
+- **Only for an older generation.** The failed request must have begun before the applied
+  generation's credentials were written. A rejection of the current generation sends
+  nothing and stays eligible for the next one. This fixes the false "continued after the
+  login was renewed" at 19:53:17, which was typed onto the dead token.
+- **The boundary is the recorded credentials write**, not the generation receipt's file
+  time, which comes first and can precede a failed write. If a crash lost that time, the
+  later time at which agentd confirmed the same bytes is used. There is no grace period:
+  OP1488 checks that the pinned CLI reads the file again after a 401. If it does not,
+  this rule returns to review.
+- **Only into an empty input box.** Just before the paste agentd reads the screen with
+  the check the rename uses (`sessiontitle.ClassifyBox`). A question, a permission dialog
+  or unsent text has no empty box, so nothing is typed and the next poll looks again. The
+  half second between paste and Enter remains, as for every `agent-run msg`.
+- **Once per failure.** The reservation names the launch, the conversation and the failed
+  transcript entry, and is saved before anything is typed. The same failure cannot claim
+  a send again under a later generation. A send that certainly did not reach the terminal
+  may be tried again. An uncertain one is reported, not repeated.
+- **One fixed sentence more**, if OP1488 shows it works: a subagent that failed on the
+  login keeps its history, so resume it by its agent ID with `SendMessage` and do not
+  start a new one.
 
-#### Part B. The operator asks the kubelet to deliver now (OP1490)
+OP1488 also tests whether a hook with `asyncRewake` can wake an idle session after a 401.
+That would be a supported path with no typing. Claude Code documents that it ignores the
+output and exit code of `StopFailure`, so it may not work from that event.
+
+#### Part B. Faster delivery: a direction, not approved here (OP1490)
 
 Kubernetes documents that updating a pod annotation can trigger an immediate refresh of
 mounted keys ([task page](https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/#mounted-configmaps-are-updated-automatically)).
-The operator already has `patch` on pods in the session namespace.
+The operator already has `patch` on pods in the session namespace. It would be the only
+part that helps a session already running, whose agentd cannot change without a restart.
 
-- **The signal is the keeper's own answer.** The operator already runs the keeper's
-  fixed read-only status command for `agent-run keeper-login`
-  (`agentd claude-login-status`, allowed by `dev-env-operator-exec-guard`). It returns
-  the state word, the generation and the access expiry, and no credential. It cannot
-  delay a refresh by more than a journal read: the keeper answers `Busy` when a refresh
-  holds its lock. No session report takes part in the timing, so nothing an agent can
-  forge opens, moves or closes a window.
-- **When.** The elected operator reads the status every 5 minutes. The keeper refreshes
-  at two thirds of the token's life, so the next refresh is due a third of the life
-  before the expiry it reports. The life is 8 h today and is a flag. From 5 s before
-  that time the operator reads the status every 2 s until it shows a newer generation
-  as `Ready`, or for 90 s. Then it patches each selected pod at 0, 3, 8 and 20 s.
-- **Misses are allowed and counted.** A failed or late refresh, a login ceremony, an
-  early recovery or a keeper restart can fall outside the window. Delivery is then what
-  it is today. A new leader starts with a fresh status read and never repeats patches
-  for a generation it first sees as already current.
-- **Which pods.** A positive list of session names, bound to the live session and pod
-  UIDs. The default list is empty. `all` is a separate value that needs its own
-  approval, and a deny list wins over both. Each write first checks a Running Claude
-  `remote` session, no deletion, suspend or rescue under way, the projection mount, and
-  not a private executor, hold, canary or pilot pod.
-- **What.** One JSON patch with a test of the pod UID, a test of the resourceVersion and
-  one add of `dev-env.haynesops.com/projection-sync` holding a generation and an attempt
-  number. If the pod has no annotations, the add creates the map with that one key,
-  under the same tests. A failed test skips the attempt.
-- **Bounds.** Four patches for a pod in one generation, one second between pods beyond
-  the first ten, and none outside a window. A refusal by admission or RBAC stops all
-  writes for that pod until an operator restart and raises a metric.
-- **The DESIGN-025 guard keeps its strength.** The new write has one function, one call
-  site and one builder whose exact operations the guard test pins, beside the stop
-  patch's own checks. Negative fixtures cover the spec, labels, owner references, any
-  other annotation, subresources, an extra operation and a private pod.
-- **Effects on our own controllers.** The pod watch queues one session reconcile for a
-  patch, as an ordinary kubelet status update does. It is not filtered: a filter could
-  hide a real change, and four extra reconciles in 5 h are not a cost. Tests run a
-  suspend and a rescue at the same time as a patch.
-- **Admission.** Kyverno also checks pod updates and its policy text is not readable
-  from a session. The first disposable pod is the proof, under the operator's own
-  identity.
-- **Reach.** It works for sessions already running, whose agentd cannot change without a
-  restart. The target from publication to merge is under 10 s with today's 5 s agentd
-  poll. It is a target until measured: a slow kubelet queue, a watch lag or a busy poll
-  loop can exceed it. Publication, merge and first accepted answer are measured apart.
-- **Off by default:** `--claude-projection-sync`. Rollback is the flag.
+Two reviews found that no safe trigger exists today. Session reports can be late or wrong.
+The keeper's status command takes the lock that a refresh and a login ceremony need. The
+keeper's metrics port admits only Prometheus. So part B gets its own design, reviewed and
+approved apart from this one, which must settle at least:
 
-A newer agentd also looks at the projected file every 500 ms, outside its main loop, for
-2 minutes around the same due time. Only the merge moves; heartbeats and messages keep
-their pace.
+1. A credential-free signal from the keeper with the due time, the publication time and
+   its cause, read without the refresh lock. Its access or network change is named and
+   approved by Tom.
+2. Absolute deadlines for polling and patching, single-flight reads, and misses counted
+   against publication evidence.
+3. What happens when a suspend is accepted between the check and the patch, with tests
+   that rescue and deletion still converge.
+4. A refusal that stays latched until a person reviews it, one fleet-wide rate and burst
+   limit, and queued work dropped when leadership is lost.
+5. The DESIGN-025 guard, with the exact escaped key and the missing-map case pinned.
+6. A positive list of session names, empty by default, with a deny list that wins.
+7. A trial on one disposable session that measures mount visibility and merge apart,
+   with no change to agentd's polling at the same time.
 
 Rejected: an operator that reads the Secret, a keeper that may patch pods, a token sent
 through the operator's API, and a local proxy that holds requests. The first three widen
-who can touch the login or the pods. The proxy cannot see a 401 and would sit in every
-request. A later refresh in the token's life would only make the cut-offs rarer. A
-forecast from session reports was in the first draft; it could miss either way and one
-bad report could move the whole fleet's window.
+who can touch the login or the pods. The proxy would sit in every request.
 
-#### Part C. Resume interrupted subagents by ID (OP1491)
+#### Part C. A record of interrupted subagents (OP1491)
 
 Claude Code documents that a subagent stopped by an API error can be resumed with
 `SendMessage` to its agent ID, with its full history. A new subagent repeats the work
 and its cost. OP1488 checks this for a 401 on the pinned CLI, and part C is built only
 on what it proves.
 
-1. **Checkpoint.** On a rejection agentd records each native subagent of the current
-   conversation whose transcript ends in an authentication error: agent ID, launch,
-   rejected generation, times and state. The file is private, versioned and survives an
-   agentd restart. It holds no prompt or answer text. It keeps the existing scan bounds
-   (4,096 names, the 32 newest files, bounded tails). Anything past them is counted as
-   unknown, never dropped in silence.
-2. **No new typing.** The IDs go into part A's one continue and nowhere else. That
-   message is typed only when the parent's own last turn ended on the 401, so the parent
-   is idle at its prompt, with no question or permission dialog open. The check is
-   repeated just before the paste. If only subagents failed, agentd types nothing:
-   Claude Code itself tells the parent that the subagent failed.
-3. **The text.** Fixed words and validated agent IDs only, never text from a transcript.
-   It says that the login changed over, that these subagents kept their history, and
-   that resuming them by ID avoids repeating paid work. It is information for the
-   parent, which decides. It claims no authority.
-4. **Reconcile.** States say what was seen. `answered` means the subagent's own
-   transcript has an accepted answer to a request made after the newer generation was
-   applied. It does not mean finished. `stopped` means none was seen, and `unknown`
-   means it could not be checked. agentd never starts an agent or replays a tool.
+- On a rejection agentd records each native subagent of the current conversation whose
+  transcript ends in an authentication error: agent ID, launch, applied generation, times
+  and state. The file is private, versioned, bounded in entries and bytes, and survives
+  an agentd restart. It holds no prompt or answer text.
+- It keeps the existing scan bounds (4,096 names, the 32 newest files, bounded tails).
+  When a bound is reached the record says its coverage is incomplete. It gives no exact
+  count of what it did not read.
+- States say what was seen. `answered` means a response was recorded in that subagent's
+  transcript after the newer generation was written. It does not mean resumed or
+  finished. `stopped` means none was seen. Anything else is `unknown`.
+- It is passive. agentd types nothing for a subagent, starts no agent and replays no
+  tool. Claude Code itself tells the parent that a subagent failed.
 
 #### Part D. Visible and truthful state (OP1492)
 
 Session status gains counts of stopped, answered and unknown subagents for the newest
-generation, and the time a rejection has stood without a newer login. Both are bound to
-the current launch and generation and expire when the session's report is stale. A
-routine gap reads "login changing over", not "login required".
+generation, whether coverage was complete, and how long a rejection has stood without a
+newer login. All are bound to the current launch and generation and expire when the
+session's report is stale. A routine gap reads "login changing over", not "login
+required".
 
-The counts and a long rejection (3 minutes) start as dashboard panels and
-unrouted warnings. Nothing here pages. The keeper's existing page for a login that truly
-needs a person stays exactly as it is, also when a scheduled refresh is what failed.
+The counts and a long rejection (3 minutes) start as dashboard panels and unrouted
+warnings. Nothing here pages. The keeper's existing page for a login that truly needs a
+person stays exactly as it is, also when a scheduled refresh is what failed.
 
 #### Acceptance
 
 | Part | Source evidence | Installed evidence |
 | --- | --- | --- |
-| A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a newer user turn, two refreshes in a row, a crash on each side of Enter | A natural refresh with a 401 shows one continue, after the merge |
-| B | Fake-clock and fake-exec tests of the signal, window, misses, bounds, leader change, selection, deny list, each eligibility check and concurrent suspend and rescue; the guard fixtures | One disposable session against unpatched ones over at least three natural refreshes: publication to merge, median and worst; pod UID and container start time unchanged |
-| C | OP1488's fake provider: three subagents fail together, resume by ID with their history and repeat no tool call; overflow, bad IDs and an already running agent | A disposable session with three small subagents crosses natural refreshes: every stopped ID is named once and its later state is recorded truthfully |
+| A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, a newer user turn, one failure across two refreshes, a crash on each side of Enter, a question, a dialog and unsent text on screen | A natural refresh with a 401 shows one continue, after the write |
+| C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer and a manual retry are recorded truthfully | A disposable session with three small subagents crosses natural refreshes; every stopped ID is in its record |
 | D | Schema acceptance and refusal cases; stale reports; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
 Rollout order, each step with its own approval from Tom:
 
-1. The operator with the flag off.
-2. The flag on for one disposable session, over at least three natural refreshes.
-3. The flag for more sessions, by name or `all`, with the measured results in hand. The
-   dashboard session is on the deny list unless Tom takes it off.
-4. The agent image, with the new-sessions-only hold set to the new digest, after any
-   schema copy part D needs. Part C has its own switch and starts off.
+1. The agent image with part A, for new sessions only (the hold set to the new digest),
+   tried on one disposable session over at least three natural refreshes.
+2. Parts C and D in a later image, after the schema copy part D needs.
+3. Part B only after its own design is approved.
 
 A running session keeps its agentd until it is next resumed. No step restarts, suspends
 or messages a running session, and each step compares pod UIDs and container start times
@@ -797,7 +771,7 @@ suite at a time on two CPUs under `nice -n 19`.
 | 3. Keeper provenance | Add the separate journal Secret key and counters in §5.1. Keep projection documents compatible and record rotation and refresh-expiry presence. | Fake-clock worker cases for adoption, refresh, publication and incomplete observations. Golden bytes preserve `access.json` and `login.json`. An older agentd consumes the projection with the keeper metadata present. The new key strict-decodes only bounded times, booleans and integers. | Source and fixture checks. |
 | 4. CLI 2.1.321 qualification | Qualify on a scratch home with access-only credentials using the S-1 method. Check the file reload and 401 wait, FD rotation and Remote Control eligibility, child descriptor inheritance, an in-process subagent's next request after parent reload, and the source seen by a separate Bash-launched CLI. Check whether local profiles combine a static CLI token with a live projection. | A verification record identifies the pinned version, observations and delivery path qualified for slice 5. Include a pre-refresh control for any revocation test. | **Required before the scratch-home CLI check.** Apply the account and lifecycle gates below. |
 | 5. H1 handoff | After slice 4, use the qualified wait and file delivery, or a separately reviewed FD delivery design. Shorten publication-to-write delay. | Fake-clock tests cover the old request still in flight after merge, CLI write-back of old `claudeAiOauth` during an `mcpOAuth` update, preserving CLI-owned data, account-change refusal, the local static-source guard and at most one continue. Use §5.1 to compare routine-refresh windows after installation. | Installed acceptance is gated below. |
-| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, B, C and D in their own stories. OP1488 does slice 4 on a loopback fake provider with synthetic tokens. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
+| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) waits for its own design. OP1488 does slice 4 on a loopback fake provider with synthetic tokens. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
 | 6. Early recovery | Source implementation in [OP938](https://work.haynesnetwork.com/work_packages/938) under Q-927-01. The keeper's probe and recovery are off by default. The private journal's `early-recovery.json` v1 key holds attempt history and undelivered page records. The keeper exposes fixed-class Prometheus metrics. | Fake provider verifies that own-token 401 causes one dispatch. Cover stale probes, scheduled races and verified rotation, non-401 errors, CAS and restart, proved-unsent rollback, family-wide revocation, ambiguous send, publish-only recovery, write and probe bounds, the rolling cap, metrics, adoption repair and one sanitized page. A structural test shows no consumer input reaches the refresh decision. Existing intent, unsent-marker and fence tests pass. | Q-927-01 settles the design choice. Tom ruled on the cap in Q-938-01. Live enablement requires the [enablement prerequisites](#enablement-prerequisites). Live enablement and installed acceptance have separate authorization. |
 | 7. Attributed prevention | Use the established cause from slices 0–3 to select the control in §5.3. Qualify any access or transport change before delivery. | Show the attributed action cannot cut off another authorized consumer with the guard in place. Show ordinary inference, bridge lifecycle and keeper rotation still work. Leave this slice pending when attribution or authorized proof is missing. | Explicit approval for any live test that exercises a login, logout, revoke or comparable lifecycle action. |
 
