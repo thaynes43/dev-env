@@ -79,7 +79,6 @@ class Transport(Scenario):
         super().__init__(f"{target}-{fault}-{gap}", target="main" if target == "main" else "subagent",
                          count=3 if target == "background" else 1,
                          background=target == "background", fault=fault)
-        self.role = target
         self.outage = gap
         self.participants = ("main",) if target == "main" else self.workers
         self.stopping = threading.Event()

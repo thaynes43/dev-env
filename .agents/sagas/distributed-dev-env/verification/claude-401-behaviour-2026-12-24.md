@@ -132,6 +132,7 @@ nice -n 19 python3 -B "$dir/interactive.py"
 nice -n 19 python3 -B "$dir/transport.py" --long --fault proxy
 ```
 
+The interactive cases require tmux. The CONNECT cases require OpenSSL.
 Use `--gap`, `--target` and `--fault` for a single transport case. Use
 `--event` and `--state` for a single interactive case. Add
 `--captures <directory>` to save the two synthetic SessionStart dialog
@@ -202,11 +203,36 @@ command wrote zero markers. The 2-second hook timeout terminated each
 waiting process after 1.947–1.965 s. Installing B after the timeout
 produced zero wake requests.
 
-The public [StopFailure reference](https://code.claude.com/docs/en/hooks#stopfailure)
-says the event ignores hook output and exit code except for terminal
-sequences. On 2.1.354, the `asyncRewake` command on this event woke the
-idle CLI and delivered its stderr.
+The public hook reference says StopFailure ignores hook output and exit
+code except for terminal sequences. On 2.1.354, the `asyncRewake` command
+on this event woke the idle CLI and delivered its stderr.
+[StopFailure reference](https://code.claude.com/docs/en/hooks#stopfailure)
 
 The [question](claude-401/captures/question-open.2.1.354.ansi) and
 [permission](claude-401/captures/permission-open.2.1.354.ansi) panes are
 120 by 40 ANSI captures for OP1489. Both use synthetic text.
+
+### Question 11. Loopback HTTPS CONNECT relay
+
+The relay uses `HTTPS_PROXY` and accepts one CONNECT authority for the
+loopback TLS provider. The fixture uses an ephemeral self-signed
+certificate and trusts it only in the scratch CLI environment. The fence
+allows the relay port and rejects direct connections to the provider port.
+The relay closes the open tunnels at the Bash gate and returns HTTP 503
+to CONNECT attempts during the outage. The token file changes before the
+relay accepts new tunnels. The Messages endpoint accepts both synthetic
+token labels.
+
+| Gap | Main | Foreground | Three background workers |
+| ---: | --- | --- | --- |
+| 30 s | 7 at 34.491 | 7 at 36.766 | 7 at 33.116, 34.969, 37.267 |
+| 100 s | 9 at 104.795 | 9 at 100.429 | 9 at 109.931, 104.272, 114.365 |
+| 140 s | 10 at 140.196 | 11 at 171.938 | 11 at 173.432, 10 at 144.486, 10 at 143.668 |
+
+All 15 targets finished in nine cases. Each target's Bash call wrote
+one marker. Each first restored Messages request carried A. The relay
+closed 18 tunnels at the cuts and refused 126 CONNECT requests. The
+140 s background case also had a parent retry sequence with a
+ten-attempt limit. Its first restored request arrived at 140.267 s
+on A. The workers used eleven-attempt sequences and each delivered
+a completion notification.
