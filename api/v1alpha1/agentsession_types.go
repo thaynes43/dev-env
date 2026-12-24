@@ -182,6 +182,8 @@ const (
 // default once. Any other add, remove, or value change is refused.
 // +kubebuilder:validation:XValidation:rule="(!has(self.coordinatorInstructions) && !has(oldSelf.coordinatorInstructions)) || (has(self.coordinatorInstructions) && has(oldSelf.coordinatorInstructions) && self.coordinatorInstructions == oldSelf.coordinatorInstructions) || (!has(oldSelf.coordinatorInstructions) && has(self.coordinatorInstructions) && self.coordinatorInstructions == false)",message="coordinator instruction opt-in is immutable"
 // +kubebuilder:validation:XValidation:rule="(!has(self.coordinatorInstructionPublisher) && !has(oldSelf.coordinatorInstructionPublisher)) || (has(self.coordinatorInstructionPublisher) && has(oldSelf.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher) || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == false)",message="coordinator instruction publisher selection is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.resources) == has(oldSelf.resources) && (!has(self.resources) || self.resources == oldSelf.resources)",message="resources are immutable after create"
+// +kubebuilder:validation:XValidation:rule="!has(self.resources) || (!has(self.caller) && !has(self.workspace) && !has(self.projectCanary) && !has(self.privatePilot))",message="resource choices require an ordinary private session"
 type AgentSessionSpec struct {
 	// PrivatePilot is authored only by the sealed operator route, never a caller override.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="private pilot binding is immutable"
@@ -288,6 +290,10 @@ type AgentSessionSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="immutable after create; only operatingMode and lifecycle may change"
 	// +optional
 	Size SizeClass `json:"size,omitempty"`
+
+	// Resources holds the accepted resource choices for the session.
+	// +optional
+	Resources *SessionResources `json:"resources,omitempty"`
 
 	// SizeResize records the latest accepted increase for the next regular pod.
 	// +optional
@@ -1004,6 +1010,23 @@ type AgentSessionStatus struct {
 	// +listMapKey=key
 	// +optional
 	CoordinatorInstructions []CoordinatorInstructionStatus `json:"coordinatorInstructions,omitempty"`
+}
+
+// SessionResources stores explicit raises above the creation preset.
+// +kubebuilder:validation:MinProperties=1
+type SessionResources struct {
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be a positive quantity up to 8"
+	CPU string `json:"cpu,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be a positive quantity up to 24Gi"
+	Memory string `json:"memory,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be a positive quantity up to 64Gi"
+	Tmp string `json:"tmp,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('9223372036854775807'))",message="home must be a positive quantity in the storage range"
+	Home string `json:"home,omitempty"`
 }
 
 // SessionSizeResize records a grow-only change to the next pod preset.

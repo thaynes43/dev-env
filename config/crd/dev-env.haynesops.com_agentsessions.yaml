@@ -527,6 +527,40 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              resources:
+                description: Resources holds the accepted resource choices for the
+                  session.
+                minProperties: 1
+                properties:
+                  cpu:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: cpu must be a positive quantity up to 8
+                      rule: isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))
+                        && !quantity(self).isGreaterThan(quantity('8'))
+                  home:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: home must be a positive quantity in the storage range
+                      rule: isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))
+                        && !quantity(self).isGreaterThan(quantity('9223372036854775807'))
+                  memory:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: memory must be a positive quantity up to 24Gi
+                      rule: isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))
+                        && !quantity(self).isGreaterThan(quantity('24Gi'))
+                  tmp:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: tmp must be a positive quantity up to 64Gi
+                      rule: isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))
+                        && !quantity(self).isGreaterThan(quantity('64Gi'))
+                type: object
               restore:
                 description: |-
                   Restore is a rescue on the shared volume, <session>/<stamp> (D-67). On
@@ -987,6 +1021,12 @@ spec:
                 && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher)
                 || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher)
                 && self.coordinatorInstructionPublisher == false)
+            - message: resources are immutable after create
+              rule: has(self.resources) == has(oldSelf.resources) && (!has(self.resources)
+                || self.resources == oldSelf.resources)
+            - message: resource choices require an ordinary private session
+              rule: '!has(self.resources) || (!has(self.caller) && !has(self.workspace)
+                && !has(self.projectCanary) && !has(self.privatePilot))'
           status:
             description: |-
               AgentSessionStatus is what the operator and agentd observed. Reconcile is

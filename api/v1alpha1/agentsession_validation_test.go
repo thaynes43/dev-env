@@ -4297,3 +4297,48 @@ func TestHomeResizeFencesResume(t *testing.T) {
 		t.Fatalf("completed request blocked a resume: %v", err)
 	}
 }
+
+func TestSessionResourceChoices(t *testing.T) {
+	c := ctx(t)
+	boundaries := v1alpha1.SessionResources{CPU: "8", Memory: "24Gi", Tmp: "64Gi", Home: "9223372036854775807"}
+	session := taskSession()
+	session.Spec.Resources = &boundaries
+	if err := k8s.Create(c, session); err != nil {
+		t.Fatalf("accept resource boundaries: %v", err)
+	}
+	if err := k8s.Update(c, session); err != nil {
+		t.Fatalf("accept unchanged choices: %v", err)
+	}
+	changed := session.DeepCopy()
+	changed.Spec.Resources.CPU = "7"
+	wantInvalid(t, k8s.Update(c, changed), "immutable")
+	removed := session.DeepCopy()
+	removed.Spec.Resources = nil // An old whole-object writer omits this field.
+	wantInvalid(t, k8s.Update(c, removed), "immutable")
+
+	legacy := taskSession()
+	if err := k8s.Create(c, legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Spec.Resources = &boundaries
+	wantInvalid(t, k8s.Update(c, legacy), "immutable")
+
+	for _, tc := range []struct {
+		field   string
+		choices v1alpha1.SessionResources
+	}{
+		{"resources", v1alpha1.SessionResources{}},
+		{"cpu", v1alpha1.SessionResources{CPU: "8001m"}},
+		{"memory", v1alpha1.SessionResources{Memory: "25769803777"}},
+		{"tmp", v1alpha1.SessionResources{Tmp: "68719476737"}},
+		{"home", v1alpha1.SessionResources{Home: "9223372036854775808"}},
+		{"memory", v1alpha1.SessionResources{Memory: "no"}},
+		{"cpu", v1alpha1.SessionResources{CPU: strings.Repeat("0", 32) + "1"}},
+	} {
+		t.Run(fmt.Sprintf("%s/%+v", tc.field, tc.choices), func(t *testing.T) {
+			s := taskSession()
+			s.Spec.Resources = &tc.choices
+			wantInvalid(t, k8s.Create(c, s), tc.field)
+		})
+	}
+}
