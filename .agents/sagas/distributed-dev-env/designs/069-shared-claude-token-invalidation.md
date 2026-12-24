@@ -612,7 +612,7 @@ timing, on S-1 and on the absence of any other event.
 | Evidence, 2026-12-24 UTC | Session A | Session B |
 | --- | --- | --- |
 | Keeper refresh logged | 19:53:04.1 | 14:33:00.9 |
-| Last accepted answer before it | 19:52:59.0 | 14:33:04 |
+| Last accepted answer before the first 401 | 19:52:59.0 | 14:33:04 |
 | First 401 | 19:53:07.6 | 14:33:08 |
 | New generation written in the pod | 19:54:44.1 | 14:34:18 |
 | Rejections in the gap | 17, 7 of them on subagents | 1 |
