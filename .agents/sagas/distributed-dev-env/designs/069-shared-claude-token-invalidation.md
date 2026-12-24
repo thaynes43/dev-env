@@ -660,18 +660,29 @@ the typing with a Claude Code hook that wakes the session from inside. Two revie
 that no screen check makes typing safe: a person can attach, type and detach between two
 checks, and a phone message uses no terminal at all.
 
-- **The wake.** agentd adds one command hook to the user settings, on `StopFailure` with
-  the matcher `authentication_failed`, with `asyncRewake`. The hook waits for the newer
-  login and exits with code 2. The CLI then starts a turn that carries the hook's text.
-  The same command on `SessionStart` with the matcher `resume` covers a session that
-  restarts while it waits. Other hooks and settings keys stay as they are.
+- **The wake.** agentd starts the session's Claude with one command hook, on
+  `StopFailure` with the matcher `authentication_failed`, with `asyncRewake`. The hook
+  waits for the newer login and exits with code 2. The CLI then starts a turn that carries
+  the hook's text. The same command on `SessionStart` with the matcher `resume` covers a
+  session that restarts while it waits.
+- **Given at launch, not saved.** agentd passes the hook in a file of its own with
+  `--settings`. The settings on the session's volume are not touched, so there is nothing
+  to merge, to clean up or to leave behind for an older image, and another `claude` in the
+  pod does not get the hook. On the pinned CLI a hook in the user settings still ran
+  beside it. If the file cannot be written, agentd starts the session without the hook
+  and reports it.
+- **Only for its own conversation.** The hook ends at once, with no claim, for a native
+  subagent (the callback carries `agent_id`) and for a conversation other than the one
+  agentd launched, so a fork or a compaction does not take over an earlier failure. Before
+  it claims, its launch must still be the current one and that CLI must be alive: in the
+  fixture a hook outlived the CLI that started it.
 - **Nothing is typed.** On the pinned CLI, in a loopback fixture, an idle session began
   the turn about 0.02 s after the hook ended. Unsent text stayed in the box. An open
   question and an open permission dialog stayed open and unanswered, and the text arrived
   after they closed. A running turn finished first.
 - **It gives no approval.** The CLI presents the text as an automated notice that is not
   user input. The text says that the login was renewed, asks Claude to check its last
-  step and go on with work already asked for, and to resume a failed subagent by its ID.
+  step and go on with work already asked for, as the owner last directed. It is fixed.
 - **Only for an older generation.** The failed request must have begun before the applied
   generation's credentials were written. The nearest earlier user or tool-result entry in
   the transcript stands in for the start. It is a proxy: the CLI records no time for the
@@ -687,20 +698,23 @@ checks, and a phone message uses no terminal at all.
   the file again after a 401 (OP1488).
 - The proxy can still be wrong in two ways. The entry may precede the write while the
   first request follows it, or the first try may use the old token and the second the new
-  one. If the new token is also dead, one continue is then sent and rejected. That new
-  failure belongs to the applied generation, so nothing more is sent.
+  one. If the new token is also dead, one wake is then sent and rejected. The limit below
+  stops a second.
+- **Never across a changed account.** Section 5.2's refusal stays as it is, also when a
+  later generation follows the refused one.
 - **Only while the failure is still the last word.** Just before it exits, the hook reads
   the bounded tail again. If a newer turn has begun, the owner has moved on and it ends
   without a wake. A turn that starts in that instant gets one extra notice after it.
-- **Once per failure, also across a resume.** The hook claims the conversation and the
-  failed transcript entry in a saved file before it exits with code 2. A second hook, a
-  new launch or a later generation cannot claim it again. If no turn follows a claim, the
-  case is reported as uncertain and not repeated.
-- **Bounded.** A hook waits at most 24 h, or the longest time the pinned CLI accepts, and
-  ends early when a newer failure replaces its own. It reads two local state files once a
+- **Once per failure and once per generation, also across a resume.** The hook saves an
+  atomic claim before it exits with code 2. It names the conversation, the failed
+  transcript entry and the applied generation. A failure gets one wake, and a conversation
+  gets one wake for each applied generation, so a wake that ends in another 401 waits for
+  the next one. Missing or inconsistent state holds. If no turn follows a claim, the case
+  is reported as uncertain and not repeated.
+- **Bounded.** A wait ends 24 h after the failure, also across a restart, and early when a
+  newer failure replaces it. It reads two local state files once a
   second. It never reads the credentials file. At the limit the case is reported as held.
-- **No fallback to typing.** If hooks are disabled, or the settings cannot be read or
-  changed, agentd reports that and sends nothing. `agent-run msg` still types as before
+- **No fallback to typing.** If hooks are disabled, agentd reports that and sends nothing. `agent-run msg` still types as before
   and is not part of this change.
 - **It rests on behaviour the documentation contradicts.** The hooks page says that an
   `asyncRewake` hook wakes an idle session, and also that `StopFailure` ignores a hook's
@@ -748,16 +762,19 @@ approved apart from this one, which must settle at least:
 7. A trial on one disposable session that measures mount visibility and merge apart,
    with no change to agentd's polling at the same time.
 
-That design must also weigh a second route, which OP1488's results favour. The CLI keeps
-trying a lost connection for about 171 s but a 401 for less than 2 s. If the pod held back
-new provider connections from just before the due refresh until the new generation is
-written, the turn would not fail and nothing would need recovery. In the fixture this held
-for a 100 s gap also when the provider refused the old login afterwards: the main turn and
-three background subagents each got one 401, read the file again and finished 33 to 35 s
-later. It needs no keeper, network policy or access change. It does put a local relay in
-the path of every request, it needs the due time inside the pod, and it helps only
-sessions started on a new image. The longest delivery seen is 100 s and 140 s used the
-last try, so the margin is small. Remote Control and reused connections are untested.
+That design must also weigh a second route, a hypothesis that OP1488's results support.
+The CLI keeps trying a lost connection for about 171 s but a 401 for less than 2 s. If the
+pod refused new provider connections from just before the due refresh until the new
+generation is written, the turn might not fail and nothing would need recovery. In the
+fixture, connections were refused for 100 s and the provider rejected the old login
+afterwards. The main turn and three background subagents each got one 401 and were
+accepted on the new login 33 to 35 s later. The route needs no keeper, network policy or
+access change. It does put a local relay in the path of every request, it needs the due
+time inside the pod, and it helps only sessions started on a new image.
+
+Open points. A connection that is already open can still carry a request with the old
+login. The longest delivery seen is 100 s. At 140 s one subagent used its last try, and
+that run accepted both logins. Remote Control and reused connections are untested.
 
 Rejected: an operator that reads the Secret, a keeper that may patch pods, and a token sent
 through the operator's API. Each widens who can touch the login or the pods.
@@ -817,7 +834,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 
 | Part | Source evidence | Installed evidence |
 | --- | --- | --- |
-| A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, two hooks for one failure, a crash after the claim followed by a resume, a restart while waiting, the time limit, disabled hooks, and settings that already hold other hooks or cannot be read. On the pinned CLI in the fixture: one turn in an idle session; unsent text, a question and a permission dialog left alone; a running turn finishes first; no key is ever sent | A natural refresh with a 401 shows one wake, after the write, with Remote Control registered, and the session goes on with its work |
+| A | First, on the pinned CLI in the fixture: a 401, a real restart with the same conversation and one wake after the new login. Then one turn in an idle session; unsent text, a question and a permission dialog left alone; a running turn finishes first; no key is ever sent; a user's own hook still runs and the user settings file does not change. Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a dead new token, a changed account, a newer user turn, one failure across two refreshes, two failures close together, two hooks racing on a resume, a hook left by a dead CLI, a subagent's callback, a second `claude` in the pod, compaction and a fork, a crash after the claim, an agentd restart with the CLI alive, the time limit across a restart, disabled hooks, and a launch file that cannot be written | A natural refresh with a 401 shows one wake, after the write, with Remote Control registered, and the session goes on with its work. A session resumed on the previous image starts without the hook |
 | C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds, with `no-id` taken from a parent result that has no subagent transcript; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
 | D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; a `no-id` record counted by kind with state unknown; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
