@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -551,6 +552,10 @@ func TestEnvtestHomeResizeRechecksLiveMaximum(t *testing.T) {
 func TestEnvtestRefusedHomeRecordAllowsResume(t *testing.T) {
 	l, key, _ := startLiveResize(t, "home: 40Gi")
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	priority := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: controller.PriorityClassName}, Value: -10}
+	if err := l.k8s.Create(t.Context(), priority); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
 	class := createResizeClass(t, l, "resize-refused-uid", true)
 	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
 	s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
@@ -595,8 +600,10 @@ func TestEnvtestRefusedHomeRecordAllowsResume(t *testing.T) {
 	if err := l.k8s.Get(t.Context(), client.ObjectKeyFromObject(s), &pod); err != nil {
 		t.Fatalf("resume did not mount the replacement claim: %v", err)
 	}
-	if !metav1.IsControlledBy(&pod, s) {
-		t.Fatal("resumed pod was not owned by the session")
+	if !metav1.IsControlledBy(&pod, s) || !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == "home" && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == home.Name
+	}) {
+		t.Fatal("the session's resumed pod did not use the replacement claim")
 	}
 	readResizeClaim(t, l, home, "20Gi")
 }
