@@ -43,10 +43,11 @@ var authErrorMarkers = []string{"oauth token has been revoked", "oauth token has
 const authErrorCode = "authentication_failed"
 
 type continueReceipt struct {
-	Version     int       `json:"version,omitempty"`
-	Generation  uint64    `json:"generation"`
-	Outcome     string    `json:"outcome"` // waiting, sending, sent or skipped
-	EvaluatedAt time.Time `json:"evaluatedAt"`
+	Version        int       `json:"version,omitempty"`
+	Generation     uint64    `json:"generation"`
+	Outcome        string    `json:"outcome"` // waiting, sending, sent or skipped
+	EvaluatedAt    time.Time `json:"evaluatedAt"`
+	UnkeyedThrough time.Time `json:"unkeyedThrough,omitzero"`
 }
 
 // lastTurn is the transcript's last conversational entry.
@@ -297,7 +298,18 @@ func (d *Daemon) continueLaunch() (Launch, agentPid, bool) {
 	p := liveCLI(d.S)
 	return l, p, ok && l.TUI && l.Session == d.Session.Name && l.SessionUID == d.Session.SessionUID &&
 		d.Session.Mode == protocol.ModeRemote && (l.Provider == "" || l.Provider == protocol.AgentClaude) &&
-		slices.Contains(l.Unset, "CLAUDE_CODE_OAUTH_TOKEN") && pidAlive(p)
+		continueUsesFileLogin(l) && pidAlive(p)
+}
+
+func continueUsesFileLogin(l Launch) bool {
+	for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		if !slices.Contains(l.Unset, name) || slices.ContainsFunc(l.Env, func(entry string) bool {
+			return strings.HasPrefix(entry, name+"=")
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Daemon) continueAfterRenewal(ctx context.Context) {
@@ -323,7 +335,10 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	var prev continueReceipt
 	err := readContinueState(d.S.statePath(continueReceiptFile), &prev)
 	havePrev := err == nil
-	if (!havePrev && !isNotExist(err)) || prev.Version > 1 || prev.Generation > applied.Generation {
+	if !havePrev && !isNotExist(err) {
+		return
+	}
+	if havePrev && (prev.Generation == 0 || prev.Generation > applied.Generation || prev.EvaluatedAt.IsZero() || prev.Version > 1) {
 		return
 	}
 	now := d.now()
@@ -374,19 +389,22 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 		d.reportHeldContinue(path, state, continueHeld)
 		return
 	}
-	if !turn.At.After(continueLegacyCutoff(prev)) {
+	unkeyedThrough := continueUnkeyedThrough(prev)
+	if !turn.At.After(prev.EvaluatedAt) || (!unkeyedThrough.IsZero() && !turn.RequestAt.After(unkeyedThrough)) {
 		return
 	}
 	d.sendClaudeContinue(ctx, l, p, applied, turn, path, state)
 }
 
-// Old versions could send on a transcript timestamp slightly ahead of their
-// clock. Include that range when honoring their unkeyed send receipts.
-func continueLegacyCutoff(prev continueReceipt) time.Time {
+// Old receipts named a generation and an evaluation time, not the entry.
+// A later response timestamp alone cannot prove this was a different
+// failure. Require a request that began after the old evaluation, allowing
+// for clock skew. Old waiting receipts can carry a previous send's time.
+func continueUnkeyedThrough(prev continueReceipt) time.Time {
 	if prev.Version == 0 && (prev.Outcome == "sent" || prev.Outcome == "sending" || prev.Outcome == "waiting") {
 		return prev.EvaluatedAt.Add(rejectionSkew)
 	}
-	return prev.EvaluatedAt
+	return prev.UnkeyedThrough
 }
 
 func rememberContinueBaseline(s Settings, generation uint64, now time.Time, prev continueReceipt) {
@@ -396,9 +414,11 @@ func rememberContinueBaseline(s Settings, generation uint64, now time.Time, prev
 	outcome := "skipped"
 	if prev.Generation != 0 {
 		outcome = "waiting"
-		now = continueLegacyCutoff(prev)
+		now = prev.EvaluatedAt
 	}
-	_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{Version: 1, Generation: generation, Outcome: outcome, EvaluatedAt: now})
+	_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{
+		Version: 1, Generation: generation, Outcome: outcome, EvaluatedAt: now, UnkeyedThrough: continueUnkeyedThrough(prev),
+	})
 }
 
 func readClaudeAppliedHistory(s Settings, generation uint64) claudeAuthGeneration {
@@ -419,7 +439,9 @@ func (d *Daemon) continueGenerationRejected(l Launch, gen claudeAuthGeneration, 
 	if status == rejectionValid && marker.Generation == generation {
 		return true
 	}
-	// Also look for errors not yet recorded by the poll's history observer.
+	// Include all retained evidence since the credential write, even from a
+	// prior launch if agentd stopped before recording the rejection.
+	l.CreatedAt = time.Time{}
 	for _, o := range readClaudeAuthObservations(d.S, l, d.now().Add(rejectionSkew)) {
 		if o.Rejected && rejectionMayFollowWrite(o, gen.CredentialWrittenAt) {
 			return true

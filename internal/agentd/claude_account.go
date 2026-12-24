@@ -177,10 +177,13 @@ func skipContinueForAccount(s Settings, generation uint64, now time.Time, havePr
 		return false
 	case accountChanged:
 		if !havePrev || prev.Generation < generation || prev.Outcome == "waiting" {
-			if cutoff := continueLegacyCutoff(prev); cutoff.After(now) {
-				now = cutoff
+			if prev.EvaluatedAt.After(now) {
+				now = prev.EvaluatedAt
 			}
-			_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{Version: 1, Generation: generation, Outcome: continueOutcomeAccountChanged, EvaluatedAt: now})
+			_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{
+				Version: 1, Generation: generation, Outcome: continueOutcomeAccountChanged,
+				EvaluatedAt: now, UnkeyedThrough: continueUnkeyedThrough(prev),
+			})
 		}
 	}
 	return true

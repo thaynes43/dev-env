@@ -25,7 +25,8 @@ import (
 const continueConv = "11111111-aaaa-4bbb-8ccc-222222222222"
 
 // The exact automatic continue after a bracketed paste into Claude Code
-// 2.1.354, using PR 1356's fenced fixture. Cursor: x=60 y=29 width=110 height=32.
+// 2.1.354, using PR 1356's fenced fixture and agentd's default 200-column
+// pane. Cursor: x=71 y=47 width=200 height=50.
 //
 //go:embed testdata/claude-continue-typed.2.1.354.ansi
 var pastedContinueScreen string
@@ -123,7 +124,7 @@ func (rg *continueRig) run(c Cmd) (Result, error) {
 			return Result{Stdout: []byte(rg.cursor)}, nil
 		}
 		if rg.typed != "" {
-			return Result{Stdout: []byte("60 29 110 32")}, nil
+			return Result{Stdout: []byte("71 47 200 50")}, nil
 		}
 		return Result{Stdout: []byte("2 46 110 49")}, nil
 	case "load-buffer":
@@ -949,16 +950,50 @@ func TestClaudeContinueKeepsCompletedFailureReservedAcrossRefreshes(t *testing.T
 
 func TestClaudeContinueHonorsALegacyWaitingReceiptAfterAnUncertainSend(t *testing.T) {
 	rg := newContinueRig(t, protocol.ModeRemote, true, true)
-	failed := loginNow.Add(time.Hour + time.Second)
-	rg.transcript(userTurn(failed.Add(-time.Second)), revokedTurn(failed))
+	at := loginNow.Add(time.Hour)
+	failed := at.Add(5 * time.Minute)
+	rg.transcript(userTurn(at.Add(-time.Second)), revokedTurn(failed))
 	writeJSON(t, rg.s.statePath(continueReceiptFile), continueReceipt{
-		Generation: 1, Outcome: "waiting", EvaluatedAt: loginNow.Add(time.Hour),
+		Generation: 1, Outcome: "waiting", EvaluatedAt: at,
 	})
-	// The old daemon carried the cutoff into "waiting" after a send. It
-	// could have sent a 401 stamped slightly ahead of its clock.
+	// The old daemon carried the cutoff into "waiting" after a send. Its
+	// response timestamp could be far ahead of its evaluation clock.
 	rg.d.Now = func() time.Time { return failed.Add(time.Minute) }
 	rg.generation(2)
 	if rg.continues() != 0 {
 		t.Fatal("legacy waiting receipt allowed a possibly repeated send")
+	}
+	// A request started after the old evaluation is eligible for recovery.
+	rg.transcript(userTurn(failed.Add(-time.Second)), revokedTurn(failed))
+	rg.poll()
+	if rg.enters != 1 {
+		t.Fatal("legacy receipt held a request made after its cutoff")
+	}
+}
+
+func TestClaudeContinueVetoesAChildRejectionFromBeforeResume(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
+	rg.generation(1)
+	boundary := loginNow.Add(2 * time.Hour)
+	now := boundary
+	rg.d.Now = func() time.Time { return now }
+	rg.generation(2)
+	failed := boundary.Add(2 * time.Second)
+	child := filepath.Join(rg.s.ClaudeConfigDir, "projects", "-work-repo", continueConv, "subagents", "agent-fixture.jsonl")
+	writeRaw(t, child, []byte(userTurn(failed.Add(-time.Second))+"\n"+history401(failed, true)+"\n"))
+	rg.appendTurn(userTurn(boundary.Add(-time.Second)), revokedTurn(boundary.Add(time.Second)))
+	now = failed.Add(time.Minute)
+	// The previous daemon stopped before persisting either observation.
+	rg.resumeAgent()
+	rg.d.Now = func() time.Time { return now }
+	rg.pollProduction()
+	if rg.continues() != 0 || strings.Count(rg.logs.String(), continueHeld) != 1 {
+		t.Fatal("a prior launch's retained rejection did not hold recovery")
+	}
+	now = now.Add(time.Minute)
+	rg.generation(3)
+	if rg.enters != 1 {
+		t.Fatal("the prior launch's rejection held a replacement generation")
 	}
 }

@@ -135,15 +135,16 @@ const (
 var recordedFooters = [][]cell{
 	parseCells(footer321),
 	parseCells(footer354),
-	// The pinned CLI colours the whole cycle hint, including its leading
-	// space, when the input box holds a multiline paste.
-	parseCells("  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;248m (shift+tab to cycle)"),
 	// A fresh 2.1.354 session offers the agents shortcut.
 	parseCells(footer354 + " · ← for agents"),
 	// The busy 2.1.354 empty box remains usable for cleanup/delivery.
 	// selectionRow still holds ClassifyInput on the interrupt hint.
 	parseCells(footer354 + "\x1b[39m \x1b[38;5;248m· esc to interrupt"),
 }
+
+// The pinned CLI colours the cycle hint's leading space differently after
+// this multiline paste. Keep the variant specific to exact paste checking.
+var multilineFooter = parseCells("  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;248m (shift+tab to cycle)")
 
 // displayMessageFormat is the display-message format recorded in
 // cursor-and-format-facts.2.1.321.txt. It is a constant so a test can compare
@@ -334,7 +335,7 @@ func findInputBox(lines [][]cell, spinnersHold, multiline bool) (int, int, bool)
 	}
 	footers := 0
 	for i := len(content) - 1; i >= 0; i-- {
-		if !footerOK(lines[content[i]]) {
+		if line := lines[content[i]]; !footerOK(line) && !(multiline && slices.Equal(line, multilineFooter)) {
 			break
 		}
 		footers++
