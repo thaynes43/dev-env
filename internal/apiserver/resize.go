@@ -127,13 +127,13 @@ func (s *Server) requestSizeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	}
 
 	before := sess.DeepCopy()
-	sess.Status.SizeResize = &v1alpha1.SessionSizeResize{
+	sess.Spec.SizeResize = &v1alpha1.SessionSizeResize{
 		Previous: previous, Size: size, HomeUID: homeUID, Caller: c.String(), At: metav1.NewTime(s.now().UTC()),
 	}
 	if err := s.writeSessionResize(ctx, before, sess); err != nil {
 		return 0, nil, err
 	}
-	if sess.Status.SizeResize == nil || sess.Status.SizeResize.Size != size || sess.Status.SizeResize.HomeUID != homeUID {
+	if sess.Spec.SizeResize == nil || sess.Spec.SizeResize.Size != size || sess.Spec.SizeResize.HomeUID != homeUID {
 		return 0, nil, resizeSchemaUnavailable()
 	}
 	s.Log.Info("session size increased", "session", sess.Name, "uid", sess.UID, "previous", previous, "size", size, "caller", c.String())
@@ -150,7 +150,7 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 		return 0, nil, badRequest(invalidSize)
 	}
 	if sess.HomeResizePending() {
-		h := sess.Status.HomeResize
+		h := sess.Spec.HomeResize
 		pending, err := resource.ParseQuantity(h.Storage)
 		if err == nil && h.ClaimUID == string(claim.UID) && pending.Cmp(size) == 0 {
 			return http.StatusAccepted, resizeResult(sess, homeResizeView(h)), nil
@@ -179,23 +179,23 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	}
 
 	before := sess.DeepCopy()
-	sess.Status.HomeResize = &v1alpha1.SessionHomeResize{
+	sess.Spec.HomeResize = &v1alpha1.SessionHomeResize{
 		ClaimUID: string(claim.UID), Previous: current.String(), Storage: size.String(), State: v1alpha1.HomeResizePending,
 		At: metav1.NewTime(s.now().UTC()), Caller: c.String(),
 	}
 	if err := s.writeSessionResize(ctx, before, sess); err != nil {
 		return 0, nil, err
 	}
-	if !sess.HomeResizePending() || sess.Status.HomeResize.Storage != size.String() {
+	if !sess.HomeResizePending() || sess.Spec.HomeResize.Storage != size.String() {
 		return 0, nil, resizeSchemaUnavailable()
 	}
 	s.Log.Info("session HOME resize requested", "session", sess.Name, "uid", sess.UID, "claim", claim.Name, "claimUID", claim.UID,
 		"previous", current.String(), "storage", size.String(), "caller", c.String())
-	return http.StatusAccepted, resizeResult(sess, homeResizeView(sess.Status.HomeResize)), nil
+	return http.StatusAccepted, resizeResult(sess, homeResizeView(sess.Spec.HomeResize)), nil
 }
 
 func (s *Server) writeSessionResize(ctx context.Context, before, after *v1alpha1.AgentSession) error {
-	err := s.Client.Status().Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	err := s.Client.Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if apierrors.IsConflict(err) {
 		return resizeConflict("The session changed during the resize request. Try again.")
 	}
@@ -225,7 +225,7 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 }
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
-	v.HomeResize = homeResizeView(sess.Status.HomeResize)
+	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
 	if s.Live == nil || sess.UID == "" {
 		return
 	}

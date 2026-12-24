@@ -624,7 +624,7 @@ func TestResizedSessionHoldStillUsesSmall(t *testing.T) {
 	tmpl := exampleTemplates(t)
 	s := taskSession()
 	s.Spec.Size = v1alpha1.SizeM
-	s.Status.SizeResize = &v1alpha1.SessionSizeResize{Previous: v1alpha1.SizeM, Size: v1alpha1.SizeL}
+	s.Spec.SizeResize = &v1alpha1.SessionSizeResize{Previous: v1alpha1.SizeM, Size: v1alpha1.SizeL}
 	pod, err := buildHoldPod(s, tmpl)
 	if err != nil {
 		t.Fatal(err)

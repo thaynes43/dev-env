@@ -77,7 +77,7 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 		t.FailNow()
 	}
 
-	t.Run("raise compute preserves UID generation and HOME", func(t *testing.T) {
+	t.Run("raise compute preserves UID and HOME", func(t *testing.T) {
 		result := unmarshal[apiv1.ResizeSessionResult](t, l.want(http.MethodPost, resizePath, human, size, http.StatusOK))
 		if result.SessionUID != string(s.UID) || result.Name != s.Name || result.Size != "L" {
 			t.Fatalf("resize receipt: %+v", result)
@@ -86,9 +86,9 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 		if err := l.k8s.Get(ctx, key, &saved); err != nil {
 			t.Fatal(err)
 		}
-		audit := saved.Status.SizeResize
+		audit := saved.Spec.SizeResize
 		if audit == nil || audit.Previous != "M" || audit.Size != "L" || audit.HomeUID != string(home.UID) || audit.Caller != "human/"+humanSA || audit.At.IsZero() ||
-			saved.UID != s.UID || saved.Generation != s.Generation || saved.Spec.Size != "M" {
+			saved.UID != s.UID || saved.Generation != s.Generation+1 || saved.Spec.Size != "M" {
 			t.Fatalf("resize audit=%+v generation=%d creation size=%s", audit, saved.Generation, saved.Spec.Size)
 		}
 		readResizeClaim(t, l, home, "20Gi")

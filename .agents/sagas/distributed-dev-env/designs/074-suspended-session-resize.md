@@ -107,7 +107,7 @@ Before install, reviewers check these items in order.
 3. Apply the generated CRD through the deployment repository before the new
    operator image. Publish the agent image to distribute the new client.
    An old client still reads the existing views. An old operator ignores the
-   status size override on any pod it next builds, so a rollback needs resolved
+   size override on any pod it next builds, so a rollback needs resolved
    HOME requests and an explicit check of which sessions require their raised
    preset before resuming them. Keep the new schema so it preserves records.
 4. Compare the running-session baseline across rollout. In a separate approved

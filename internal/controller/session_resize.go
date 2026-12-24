@@ -34,6 +34,13 @@ func CheckResizeWindow(s *v1alpha1.AgentSession) error {
 	if codexStopPending(s) {
 		return errors.New("Wait for the current stop operation to finish before resizing the session.")
 	}
+	if h := s.Status.PrivateHistory; h != nil && (h.StopRequest != nil || h.Expiry != nil) {
+		return errors.New("A private HOME stop or expiry is already recorded for this session.")
+	}
+	if rescue := s.Status.Rescue; rescue != nil && !rescue.Superseded && rescue.Result == v1alpha1.RescueFailed &&
+		rescue.Generation == s.Generation && rescue.NotificationKey != "" {
+		return errors.New("Resolve the current rescue incident before resizing the session.")
+	}
 	return nil
 }
 
@@ -118,9 +125,11 @@ func (r *Reconciler) reconcileHomeResize(ctx context.Context, cached *v1alpha1.A
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	record := s.Status.HomeResize
+	before := s.DeepCopy()
+	record := s.Spec.HomeResize
 	record.State, record.Reason = state, reason
-	if err := r.Client.Status().Update(ctx, &s); err != nil {
+	err = r.Client.Patch(ctx, &s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
@@ -154,7 +163,7 @@ func (r *Reconciler) applyHomeResize(ctx context.Context, s *v1alpha1.AgentSessi
 		return "", "", err
 	}
 
-	record := s.Status.HomeResize
+	record := s.Spec.HomeResize
 	if string(claim.UID) != record.ClaimUID {
 		return v1alpha1.HomeResizeRefused, "The original HOME claim changed before expansion.", nil
 	}
