@@ -42,7 +42,6 @@ type claudeWakeLaunch struct {
 	Resume       bool      `json:"resume,omitempty"`
 	FileLogin    bool      `json:"fileLogin,omitempty"`
 	HoldBoot     string    `json:"holdBoot,omitempty"`
-	HoldDisabled bool      `json:"holdDisabled,omitempty"`
 }
 
 type claudeWakeLogin struct {
@@ -109,8 +108,8 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 		!filepath.IsAbs(args[1]) || !conversationIDPattern.MatchString(args[3]) {
 		return 1
 	}
-	parent, err := strconv.Atoi(args[5])
-	if err != nil || parent <= 1 || os.Getppid() != parent {
+	parent, ok := claudeHookParent(args[5])
+	if !ok {
 		return 1
 	}
 	callback, err := readClaudeWakeCallback(stdin)
@@ -144,6 +143,11 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 		case <-tick.C:
 		}
 	}
+}
+
+func claudeHookParent(arg string) (int, bool) {
+	parent, err := strconv.Atoi(arg)
+	return parent, err == nil && parent > 1 && os.Getppid() == parent
 }
 
 type claudeWakeStep uint8

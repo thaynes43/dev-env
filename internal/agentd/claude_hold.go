@@ -1,6 +1,7 @@
 package agentd
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -223,7 +224,7 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	if !ok {
 		return
 	}
-	if launch.HoldDisabled {
+	if claudeHoldHooksDisabled(launch) {
 		h.report(log, u.generation, "hooks disabled", 0, false)
 		return
 	}
@@ -256,6 +257,26 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	}
 	h.active, h.opened = hold, elapsed
 	h.late = u.now.Add(elapsed - u.elapsed).After(due)
+}
+
+func claudeHoldHooksDisabled(launch claudeWakeLaunch) bool {
+	// Match the settings precedence for disableAllHooks. The launch file
+	// adds a hook and does not set or override this preference.
+	for _, path := range []string{
+		"/etc/claude-code/managed-settings.json",
+		filepath.Join(launch.Dir, ".claude", "settings.local.json"),
+		filepath.Join(launch.Dir, ".claude", "settings.json"),
+		filepath.Join(launch.ConfigDir, "settings.json"),
+	} {
+		var settings struct {
+			DisableAllHooks *bool `json:"disableAllHooks"`
+		}
+		raw, err := readBounded(path, 1<<20)
+		if err == nil && json.Unmarshal(raw, &settings) == nil && settings.DisableAllHooks != nil {
+			return *settings.DisableAllHooks
+		}
+	}
+	return false
 }
 
 func (h *claudeHoldMonitor) currentLaunch(s Settings) (claudeWakeLaunch, bool) {

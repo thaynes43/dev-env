@@ -20,20 +20,21 @@ func claudeWakeSettingsName(id string) string {
 }
 
 type claudeWakeCommand struct {
-	Type        string `json:"type"`
-	Command     string `json:"command"`
-	AsyncRewake bool   `json:"asyncRewake"`
-	Timeout     int    `json:"timeout"`
+	Type          string `json:"type"`
+	Command       string `json:"command"`
+	AsyncRewake   bool   `json:"asyncRewake,omitempty"`
+	Timeout       int    `json:"timeout"`
+	StatusMessage string `json:"statusMessage,omitempty"`
 }
 
 type claudeWakeMatcher struct {
-	Matcher string              `json:"matcher"`
+	Matcher string              `json:"matcher,omitempty"`
 	Hooks   []claudeWakeCommand `json:"hooks"`
 }
 
 // prepareClaudeWakeLaunch writes settings private to this invocation. The
 // runner publishes the CLI's process identity after Start returns.
-func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (claudeWakeLaunch, string, error) {
+func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now time.Time) (claudeWakeLaunch, string, error) {
 	if !l.TUI || (l.Provider != "" && l.Provider != protocol.AgentClaude) ||
 		!filepath.IsAbs(stateDir) || !filepath.IsAbs(self) || !filepath.IsAbs(l.ClaudeWakeConfigDir) ||
 		!filepath.IsAbs(l.Dir) || !conversationIDPattern.MatchString(l.ConversationID) {
@@ -60,12 +61,21 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 		AsyncRewake: true,
 		Timeout:     int(claudeWakeCommandLimit / time.Second),
 	}
-	settings, err := json.Marshal(struct {
-		Hooks map[string][]claudeWakeMatcher `json:"hooks"`
-	}{Hooks: map[string][]claudeWakeMatcher{
+	hooks := map[string][]claudeWakeMatcher{
 		"StopFailure":  {{Matcher: authErrorCode, Hooks: []claudeWakeCommand{command}}},
 		"SessionStart": {{Matcher: "resume", Hooks: []claudeWakeCommand{command}}},
-	}})
+	}
+	holdPath := claudeHoldPath(runtimeDir)
+	if launch.FileLogin && l.ExplicitClaudeRC == nil && l.BootID != "" && holdPath != "" &&
+		noSymlinkComponents(runtimeDir) == nil {
+		launch.HoldBoot = l.BootID
+		hooks["PostToolBatch"] = []claudeWakeMatcher{{Hooks: []claudeWakeCommand{
+			claudeHoldCommand(runtimeDir, self, id),
+		}}}
+	}
+	settings, err := json.Marshal(struct {
+		Hooks map[string][]claudeWakeMatcher `json:"hooks"`
+	}{Hooks: hooks})
 	if err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
@@ -74,6 +84,10 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	}
 	if err := saveClaudeWakeLaunch(stateDir, launch, &l, settings); err != nil {
 		return claudeWakeLaunch{}, "", err
+	}
+	if launch.HoldBoot != "" {
+		// This launch cannot publish a hold until its CLI identity is saved.
+		_ = os.Remove(holdPath)
 	}
 	return launch, filepath.Join(stateDir, claudeWakeSettingsName(id)), nil
 }

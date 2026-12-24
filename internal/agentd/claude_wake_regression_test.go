@@ -108,7 +108,7 @@ func TestClaudeWakeGeneratedCommandExitStatus(t *testing.T) {
 			now := time.Now().UTC()
 			l := Launch{TUI: true, ConversationID: wakeConversation, Dir: rg.launch.Dir,
 				ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
-			launch, path, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, binary, now.Add(-time.Minute))
+			launch, path, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "", binary, now.Add(-time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -487,7 +487,7 @@ func TestClaudeWakeLaunchRemovesAbandonedSettings(t *testing.T) {
 	}
 	l := Launch{TUI: true, ConversationID: wakeConversation, Dir: rg.launch.Dir,
 		ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
-	_, current, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "/synthetic/agentd", rg.d.now())
+	_, current, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "", "/synthetic/agentd", rg.d.now())
 	if err != nil {
 		t.Fatal(err)
 	}
