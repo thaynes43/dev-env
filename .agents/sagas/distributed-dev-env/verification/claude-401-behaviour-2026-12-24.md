@@ -173,3 +173,40 @@ refusal and token B after a reset. The fixture returned zero HTTP 401s.
 Recovery when the restored endpoint rejects A is **Unknown** in this
 transport matrix. These timings are individual observations under the
 default retry schedule.
+
+### Question 9. Background hook wakes in the interactive CLI
+
+The fixture runs each CLI in a private tmux server and uses the same
+loopback fence. The cold TUI with a HOME-only state seed stopped at its
+connectivity check. The fence rejected the connection with `EACCES`.
+The fixture starts with onboarding state in `CLAUDE_CONFIG_DIR` and
+trust for its scratch folder.
+
+All 12 cases ran on 2.1.354. Each hook wrote distinct stdout and stderr
+markers when it saw B. The idle cases started a turn without typing
+after the hook exited 2. The Messages request carried token B and marked
+the prompt as a system notification, with the summary `Stop hook feedback`.
+It carried stderr in the lines below.
+
+| Hook and matcher | Idle wake after hook exit | Model-visible reminder |
+| --- | ---: | --- |
+| StopFailure, `authentication_failed` | 27 ms | `Stop hook blocking error from command "StopFailure:authentication_failed": fixture:rewake-from-stderr` |
+| SessionStart, `startup` | 34 ms | `Stop hook blocking error from command "SessionStart:startup": fixture:rewake-from-stderr` |
+| SubagentStart, `general-purpose` | 26 ms | `Stop hook blocking error from command "SubagentStart:general-purpose": fixture:rewake-from-stderr` |
+
+Both dialogs stayed open after each hook exited 2. The fixture waited
+at least two seconds and saw zero wake requests while either dialog was
+open. After Escape dismissed the synthetic dialog, the same reminder
+reached the provider within 71–84 ms in every case. The permission
+command wrote zero markers. The 2-second hook timeout terminated each
+waiting process after 1.947–1.965 s. Installing B after the timeout
+produced zero wake requests.
+
+The public [StopFailure reference](https://code.claude.com/docs/en/hooks#stopfailure)
+says the event ignores hook output and exit code except for terminal
+sequences. On 2.1.354, the `asyncRewake` command on this event woke the
+idle CLI and delivered its stderr.
+
+The [question](claude-401/captures/question-open.2.1.354.ansi) and
+[permission](claude-401/captures/permission-open.2.1.354.ansi) panes are
+120 by 40 ANSI captures for OP1489. Both use synthetic text.

@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -26,6 +27,11 @@ STDOUT = "fixture:rewake-from-stdout"
 QUESTION = "Fixture: pick alpha or beta"
 PERMISSION = "fixture-permission-command"
 SCRIPT = Path(__file__).resolve()
+REMINDER = re.compile(
+    r'^Stop hook blocking error from command "(?:StopFailure:authentication_failed|'
+    r'SessionStart:startup|SubagentStart:general-purpose)": fixture:rewake-from-(?:stderr|stdout)$',
+    re.MULTILINE,
+)
 
 
 def append(path, row):
@@ -126,23 +132,25 @@ def answer(server, request, token):
     commands = ("fixture:auth-cut", "fixture:spawn", "fixture:worker",
                 "fixture:question", "fixture:permission")
     current = next((text for text in reversed(texts) if text in commands), "")
-    remembered = []
-    for text in texts:
-        if STDERR in text or STDOUT in text:
-            # Only return the synthetic reminder, without arbitrary request text.
-            if len(text) <= 500 and text.count("fixture:rewake-") <= 2:
-                remembered.append(text)
-    tool_result = bool(messages and any(
-        block.get("type") == "tool_result" for block in content(messages[-1])))
+    remembered = [line for text in texts for line in REMINDER.findall(text)]
+    expected_tool = {"fixture:spawn": "interactive_agent", "fixture:question": "question",
+                     "fixture:permission": "permission"}.get(current)
+    results = [block for block in blocks if expected_tool and block.get("type") == "tool_result"
+               and block.get("tool_use_id") == f"toolu_fixture_{expected_tool}"]
+    system_notification = any("[SYSTEM NOTIFICATION - NOT USER INPUT]" in text
+                              and "<summary>Stop hook feedback</summary>" in text for text in texts)
     with server.lock:
         rejecting = current == "fixture:auth-cut" and token == "a" and server.swapped is None
         status = 401 if rejecting else 200
         server.rows.append({"at": server.elapsed(), "prompt": current, "token": token,
                             "status": status, "reminder": remembered,
-                            "tool_result": tool_result})
+                            "system_notification": system_notification,
+                            "tool_result": bool(results),
+                            "tool_result_error": any(block.get("is_error") for block in results)})
     if status == 401:
         return 401, []
-    if remembered or tool_result:
+    # A fresh modal request can be grouped with an earlier Agent tool result.
+    if remembered or results:
         return 200, [block_text(DONE)]
     if current == "fixture:spawn":
         return 200, [tool("Agent", "interactive_agent", description="Fixture subagent",
