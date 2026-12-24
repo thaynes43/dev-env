@@ -107,6 +107,7 @@ func TestCoordinatorAlwaysFiltersDirectChildrenAndRefusesForeignRoutes(t *testin
 			{http.MethodGet, "", nil}, {http.MethodDelete, "", nil},
 			{http.MethodGet, "/log", nil}, {http.MethodPost, "/messages", apiv1.MessageRequest{Text: "synthetic"}},
 			{http.MethodPost, "/suspend", nil}, {http.MethodPost, "/resume", nil},
+			{http.MethodPost, "/resize", apiv1.ResizeSessionRequest{Size: "M"}},
 		} {
 			w := f.do(route.method, apiv1.SessionPath(name)+route.suffix, tokCoordinator, route.body)
 			e := wantError(t, w, http.StatusForbidden, apiv1.CodeForbidden)

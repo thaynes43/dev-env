@@ -509,6 +509,21 @@ subject to the HOME archive policy below. The fence covers supported launches
 only; raw exec after the final process reading is not fenced. Nothing is installed
 by this source change.
 
+### Resize a suspended session
+
+Suspend the session, then wait for `agent-run show <name>` to report
+`Suspended`. Run `agent-run resize <name> --size L` to raise the compute
+preset. The next resume uses that preset for the same session, HOME and
+conversation. `show` displays the next preset in `size` and reports the
+current pod's preset if it differs. The resize command requires the same
+caller authority as suspend and resume.
+
+Run `agent-run resize <name> --home 40Gi` separately to grow the existing
+HOME claim. The storage class must allow expansion. Check `show` until the
+request reads `Requested` before resuming. A refused request includes the
+reason. The storage system may finish expanding the filesystem on the next
+mount. Resize leaves the suspension and archive timers in place.
+
 **Reaping a private session (DESIGN-025 section 25).** With private history
 retention on, as the live operator runs, a reaped private task session is not
 rescued to a bundle and its volume is not archived. The operator asks its agent

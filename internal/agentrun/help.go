@@ -49,6 +49,7 @@ Usage:
   agent-run reap <name>...                        end sessions: rescue and archive, or stop a private one
   agent-run suspend <name>...                     rescue and stop sessions, keeping their volumes
   agent-run resume <name>                         start a suspended session again, conversation intact
+  agent-run resize <name> --size L | --home 40Gi   increase compute or HOME for a suspended session
   agent-run rescue list [--session <name>]        list the rescues on the shelf
   agent-run rescue restore <session>/<stamp> (--local | -p "<task>")
                                                   start a session that fetches a rescue
@@ -739,6 +740,17 @@ For a Codex host with a recorded stop in progress, resume requests Running and
 shows what is still waiting. Repeating resume keeps the same stop operation.
 The host is ready after recovery finishes and its replacement becomes ready.
 `,
+	"resize": `Usage: agent-run resize <name> (--size <S|M|L> | --home <quantity>) [-o json]
+
+Suspend the session and wait for its pod to go before resizing it. Use --size
+to raise its compute preset for the next resume. Use --home in a separate
+request to grow its existing HOME claim, for example --home 40Gi. The storage
+class must allow expansion. Check agent-run show for the next pod's size and
+the HOME request state before resuming. Requested means Kubernetes has the
+larger storage request. The filesystem can finish expanding when it mounts.
+Agent-run sends the request once. If the reply is lost, check show before
+requesting a resize again.
+`,
 	"log": `Usage: agent-run log <name> [--tail N] [-o json] [--once]
 
 With --once and -o json, makes one GET without retry or redirect and refuses
@@ -1139,6 +1151,8 @@ Shows one session: phase and node, the scheduler's reason while Pending, repo,
 agent, model and effort, size, the agent's state, branch and head from its last
 heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
+Size is the preset for the next regular pod. Show prints the current pod's
+size if it differs and reports the latest HOME resize request.
 The text view shows the session's level and whether it may start sessions based
 on that level and any effective dispatch raise. An older operator reports Unknown.
 

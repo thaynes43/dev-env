@@ -463,7 +463,11 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	includeClaudeAuthHistory := r.URL.Query().Get(apiv1.ClaudeAuthHistoryQuery) == apiv1.ClaudeAuthHistoryV1
 	includeDispatch := r.URL.Query().Get(apiv1.SessionDispatchQuery) == apiv1.SessionDispatchV1
+	includeResize := r.URL.Query().Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
 	show := func(sess *v1alpha1.AgentSession, v apiv1.Session) (int, any, error) {
+		if includeResize {
+			s.attachResizeDetails(ctx, sess, &v)
+		}
 		if includeDispatch {
 			level := sessionDepth(sess)
 			v.Dispatch = &apiv1.SessionDispatch{Level: level}
@@ -515,7 +519,12 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 		return show(sess, s.sessionDetail(ctx, sess, c, r, opted))
 	}
 	var sess v1alpha1.AgentSession
-	if err := s.get(ctx, key, &sess); err != nil {
+	if includeResize && s.Live != nil {
+		err = s.Live.Get(ctx, key, &sess)
+	} else {
+		err = s.get(ctx, key, &sess)
+	}
+	if err != nil {
 		return 0, nil, fromKubeError(err, "session "+key.Name)
 	}
 	return show(&sess, s.sessionDetail(ctx, &sess, c, r, opted))

@@ -137,15 +137,18 @@ func (a *app) show(ctx context.Context, args []string) error {
 	if asJSON {
 		cmd.c.output = outputJSON
 	}
-	var query url.Values
+	query := url.Values{}
 	if authHistory {
 		if cmd.c.output != outputJSON {
 			return usageError("show --claude-auth-history requires JSON output")
 		}
-		query = url.Values{apiv1.ClaudeAuthHistoryQuery: {apiv1.ClaudeAuthHistoryV1}}
+		query.Set(apiv1.ClaudeAuthHistoryQuery, apiv1.ClaudeAuthHistoryV1)
 	}
 	if cmd.c.output == outputText {
-		query = url.Values{apiv1.SessionDispatchQuery: {apiv1.SessionDispatchV1}}
+		query.Set(apiv1.SessionDispatchQuery, apiv1.SessionDispatchV1)
+	}
+	if !once {
+		query.Set(apiv1.SessionResizeQuery, apiv1.SessionResizeV1)
 	}
 	c, err := a.connect(ctx, cmd.c.conn)
 	if err != nil {
@@ -235,6 +238,15 @@ func (a *app) printSession(s apiv1.Session) {
 	row("repo", "%s from %s", s.Repo, firstOf(s.Base, "origin/main"))
 	row("agent", "%s %s, %s, %s mode", s.Agent, s.Model, effortText(s.Effort), s.Mode)
 	row("size", "%s", firstOf(s.Size, "M"))
+	if s.PodSize != "" {
+		row("current pod size", "%s", s.PodSize)
+	}
+	if h := s.HomeResize; h != nil {
+		row("HOME resize", "%s (%s)", h.Storage, h.State)
+		if h.Reason != "" {
+			row("HOME resize reason", "%s", h.Reason)
+		}
+	}
 	if s.Profile != "" {
 		shown := s.Profile
 		if s.Raise != nil && s.Raise.Ignored == "" && s.Raise.State != "" && s.Raise.State != "ignored" {
