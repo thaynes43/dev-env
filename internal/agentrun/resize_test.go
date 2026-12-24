@@ -23,12 +23,15 @@ func TestResizeCommand(t *testing.T) {
 			return
 		}
 		result := apiv1.ResizeSessionResult{Name: name, SessionUID: "existing-uid", Size: "L"}
-		switch req {
-		case (apiv1.ResizeSessionRequest{Size: "L"}):
+		switch {
+		case req == (apiv1.ResizeSessionRequest{Size: "L"}):
 			writeTestJSON(w, http.StatusOK, result)
-		case (apiv1.ResizeSessionRequest{Home: "40Gi"}):
+		case req == (apiv1.ResizeSessionRequest{Home: "40Gi"}):
 			result.Home = &apiv1.HomeResize{Storage: "40Gi", State: "Pending"}
 			writeTestJSON(w, http.StatusAccepted, result)
+		case req.OperationCount() == 1 && req.Resources != nil && *req.Resources == (apiv1.ComputeResourceChoices{CPU: "6000m", Memory: "16Gi", Tmp: "32Gi"}):
+			result.Resources = &apiv1.ComputeResourceChoices{CPU: "6", Memory: "16Gi", Tmp: "32Gi"}
+			writeTestJSON(w, http.StatusOK, result)
 		default:
 			t.Errorf("unexpected resize request %+v", req)
 			w.WriteHeader(http.StatusBadRequest)
@@ -38,7 +41,12 @@ func TestResizeCommand(t *testing.T) {
 	contains(t, "stdout", h.stdout.String(), "will use size L on its next resume")
 	h.mustRun(ExitOK, "resize", name, "--home", "40Gi", "-o", "json")
 	contains(t, "stdout", h.stdout.String(), "existing-uid", "40Gi", "Pending")
+	h.mustRun(ExitOK, "resize", name, "--cpu", "6000m", "--memory", "16Gi", "--tmp", "32Gi")
+	contains(t, "stdout", h.stdout.String(), "CPU 6, memory 16Gi, /tmp 32Gi")
 	h.mustRun(ExitUsage, "resize", name, "--size", "L", "--home", "40Gi")
+	h.mustRun(ExitUsage, "resize", name, "--size", "L", "--cpu", "6")
+	h.mustRun(ExitUsage, "resize", name, "--home", "40Gi", "--memory", "16Gi")
+	h.mustRun(ExitUsage, "resize", name, "--cpu", "6", "--cpu", "7")
 }
 
 func TestResizeDoesNotResendAnUnconfirmedWrite(t *testing.T) {

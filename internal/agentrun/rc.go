@@ -324,11 +324,14 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 	if decodeErr == nil && projectName.MatchString(view.Name) {
 		r.result.SessionName = view.Name
 	}
-	if decodeErr != nil || !rcValidView(view) || view.Mode != "remote" || view.Agent != agent || view.Model != model || (effort != "" && view.Effort != effort) || (size != "" && view.Size != size) || view.IdempotencyKey != key || (repo != "" && view.Repo != repo) {
+	if decodeErr != nil || !rcValidView(view) || view.Mode != "remote" || view.Agent != agent || view.Model != model || (effort != "" && view.Effort != effort) || !rcAcceptedSize(size, view.Size, r.reused) || view.IdempotencyKey != key || (repo != "" && view.Repo != repo) {
 		return r.finish("unconfirmed", "status_unavailable", "project_inventory_ok", ExitUnconfirmed)
 	}
 	r.result.SessionName, r.result.Repo, r.result.Base = view.Name, view.Repo, view.Base
 	r.result.Size = size
+	if r.reused && size != "" {
+		r.result.Size = view.Size
+	}
 	r.a.errf("Session level %d.", level)
 	r.phase("project_inventory_ok", "ok", "create_response", "accepted_repo_and_base_echoed")
 	return r.follow(ctx, c, view, text)
@@ -367,6 +370,14 @@ func (r *rcRun) connection(ctx context.Context, opts connOpts) (*conn, error) {
 	one := *c
 	one.http, one.rejectOversizeResponse = &hc, true
 	return &one, nil
+}
+
+func rcAcceptedSize(requested, reported string, replay bool) bool {
+	if requested == "" || requested == reported {
+		return true
+	}
+	return replay && (requested == "S" && (reported == "M" || reported == "L") ||
+		requested == "M" && reported == "L")
 }
 
 func rcValidView(v apiv1.Session) bool {

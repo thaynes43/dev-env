@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -37,6 +38,11 @@ func TestResizeCallerAuthority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := coordinatorFixture(t)
 			f.sessionPod("parent", "dev", 0)
+			parent := f.session("parent")
+			parent.CreationTimestamp = metav1.NewTime(f.now.Add(-time.Minute))
+			if err := f.c.Update(t.Context(), parent); err != nil {
+				t.Fatal(err)
+			}
 			workbenchToken := f.sessionPod("workbench", "workbench", 0)
 			f.srv.Policy.WorkbenchServiceAccount = templates.WorkbenchServiceAccount
 			id := f.auth[workbenchToken]
@@ -116,7 +122,7 @@ func TestResizeHomeMaximum(t *testing.T) {
 func resizeFixture(t *testing.T, f *fixture, parent string) string {
 	t.Helper()
 	s := &v1alpha1.AgentSession{
-		ObjectMeta: metav1.ObjectMeta{Name: "resize-target", Namespace: sessionNS, UID: "resize-session"},
+		ObjectMeta: metav1.ObjectMeta{Name: "resize-target", Namespace: sessionNS, UID: "resize-session", CreationTimestamp: metav1.NewTime(f.now)},
 		Spec: v1alpha1.AgentSessionSpec{
 			Agent: v1alpha1.AgentClaude, Mode: v1alpha1.ModeTask, Size: v1alpha1.SizeS,
 			OperatingMode: v1alpha1.OperatingModeSuspended, Parent: parent,

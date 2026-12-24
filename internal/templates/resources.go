@@ -36,17 +36,41 @@ func (t *Templates) EffectiveResources(s *v1alpha1.AgentSession) (ResolvedResour
 	if size.TmpSizeLimit != nil {
 		result.Tmp = size.TmpSizeLimit.DeepCopy()
 	}
-	if s.Spec.Resources == nil {
+	if s.Spec.Resources == nil && s.Spec.ResourceResize == nil {
 		return result, nil
 	}
 	if s.Spec.Caller != "" || s.Spec.Workspace != nil || s.Spec.ProjectCanary != nil || s.Spec.PrivatePilot != nil {
-		return ResolvedResources{}, fmt.Errorf("spec.resources requires an ordinary private session")
+		return ResolvedResources{}, fmt.Errorf("resource overrides require an ordinary private session")
 	}
 	choices, err := v1alpha1.ParseSessionResources(s.Spec.Resources, false)
 	if err != nil {
 		return ResolvedResources{}, fmt.Errorf("spec.resources: %w", err)
 	}
-	// Merge resourceResize into choices here when the grow-only record is added.
+	if resize := s.Spec.ResourceResize; resize != nil {
+		overrides := resize.Overrides.AsResources()
+		raised, err := v1alpha1.ParseSessionResources(&overrides, false)
+		if err != nil {
+			return ResolvedResources{}, fmt.Errorf("spec.resourceResize.overrides: %w", err)
+		}
+		before := resize.Previous.AsResources()
+		previous, err := v1alpha1.ParseSessionResources(&before, false)
+		if err != nil || resize.HomeUID == "" || resize.Caller == "" || resize.At.IsZero() ||
+			(!previous.CPU.IsZero() && raised.CPU.Cmp(previous.CPU) <= 0) ||
+			(!previous.Memory.IsZero() && raised.Memory.Cmp(previous.Memory) <= 0) ||
+			(!previous.Tmp.IsZero() && raised.Tmp.Cmp(previous.Tmp) <= 0) {
+			return ResolvedResources{}, fmt.Errorf("spec.resourceResize has an invalid audit record")
+		}
+
+		if raised.CPU.Cmp(choices.CPU) > 0 {
+			choices.CPU = raised.CPU
+		}
+		if raised.Memory.Cmp(choices.Memory) > 0 {
+			choices.Memory = raised.Memory
+		}
+		if raised.Tmp.Cmp(choices.Tmp) > 0 {
+			choices.Tmp = raised.Tmp
+		}
+	}
 	if choices.CPU.Cmp(*result.Requirements.Limits.Cpu()) > 0 {
 		result.Requirements.Limits[corev1.ResourceCPU] = choices.CPU
 	}

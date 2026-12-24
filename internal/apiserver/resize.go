@@ -2,16 +2,19 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	kjson "sigs.k8s.io/json"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -29,12 +32,9 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	if err != nil {
 		return 0, nil, err
 	}
-	var req apiv1.ResizeSessionRequest
-	if err := decodeJSON(w, r, 1024, &req, true); err != nil {
+	req, err := decodeResizeRequest(w, r)
+	if err != nil {
 		return 0, nil, err
-	}
-	if (req.Size == "") == (req.Home == "") {
-		return 0, nil, badRequest("Specify either a size class or a HOME storage size.")
 	}
 	if s.Live == nil {
 		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The session cannot be read.")
@@ -86,23 +86,69 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return 0, nil, fromKubeError(err, "session HOME")
 	}
 
+	if req.Resources != nil {
+		return s.requestResourceResize(ctx, &sess, string(claim.UID), *req.Resources, c)
+	}
 	if req.Home != "" {
 		return s.requestHomeResize(ctx, &sess, claim, req.Home, c)
 	}
 	return s.requestSizeResize(ctx, &sess, string(claim.UID), v1alpha1.SizeClass(req.Size), c)
 }
 
+func decodeResizeRequest(w http.ResponseWriter, r *http.Request) (apiv1.ResizeSessionRequest, error) {
+	var req apiv1.ResizeSessionRequest
+	var body json.RawMessage
+	if err := decodeJSON(w, r, 1024, &body, false); err != nil {
+		return req, err
+	}
+	var fields struct {
+		Size      json.RawMessage `json:"size"`
+		Home      json.RawMessage `json:"home"`
+		Resources json.RawMessage `json:"resources"`
+	}
+	strict, err := kjson.UnmarshalStrict(body, &fields)
+	if err != nil || len(strict) != 0 {
+		return req, badRequest("Use one resize operation: size, home or resources.")
+	}
+	for _, field := range []struct {
+		raw    json.RawMessage
+		target *string
+	}{{fields.Size, &req.Size}, {fields.Home, &req.Home}} {
+		if field.raw != nil && (json.Unmarshal(field.raw, field.target) != nil || *field.target == "") {
+			return req, badRequest("Specify a nonempty size or HOME quantity.")
+		}
+	}
+	if fields.Resources != nil {
+		if err := v1alpha1.ValidateResourceChoiceJSON(fields.Resources); err != nil {
+			return req, badRequest("Invalid resize resources: %v", err)
+		}
+		wire := struct {
+			apiv1.ComputeResourceChoices
+			Home json.RawMessage `json:"home"`
+		}{}
+		if err := json.Unmarshal(fields.Resources, &wire); err != nil || wire.Home != nil {
+			return req, badRequest("Resize resources may contain only CPU, memory and /tmp.")
+		}
+		req.Resources = &wire.ComputeResourceChoices
+	}
+	if req.OperationCount() != 1 {
+		return req, badRequest("Specify exactly one of size, home or resources.")
+	}
+	return req, nil
+}
+
 // authorizeResize uses the same live Session snapshot as the resize write.
 func (s *Server) authorizeResize(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, req apiv1.ResizeSessionRequest) (*corev1.Pod, error) {
 	switch {
 	case c.kind == kindCoordinator:
-		if req.Home != "" || (req.Size != string(v1alpha1.SizeS) && req.Size != string(v1alpha1.SizeM)) {
+		if sess.Spec.Mode != v1alpha1.ModeTask || req.Resources != nil || req.Home != "" || (req.Size != string(v1alpha1.SizeS) && req.Size != string(v1alpha1.SizeM)) {
 			return nil, coordinatorDenied()
 		}
 		return s.authorizeLifecycleMutation(ctx, sess, c)
 	case c.kind == kindHuman, c.kind == kindClient, s.isWorkbenchSession(c):
 		return nil, nil
-	case c.kind == kindSession && sess.UID != "" && sess.Spec.Parent == c.parent:
+	case c.kind == kindSession && sess.UID != "" && sess.Spec.Parent == c.parent &&
+		c.session != nil && !c.session.CreationTimestamp.IsZero() && !sess.CreationTimestamp.Before(&c.session.CreationTimestamp):
 		return nil, nil
 	default:
 		return nil, forbidden("Resize access is limited to direct children of the caller.")
@@ -215,8 +261,11 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	return http.StatusAccepted, resizeResult(sess, homeResizeView(sess.Spec.HomeResize)), nil
 }
 
-func (s *Server) writeSessionResize(ctx context.Context, before, after *v1alpha1.AgentSession) error {
-	err := s.Client.Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+func (s *Server) writeSessionResize(ctx context.Context, before, after *v1alpha1.AgentSession, opts ...client.PatchOption) error {
+	err := s.Client.Patch(ctx, after, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), opts...)
+	if apierrors.IsBadRequest(err) && strings.Contains(err.Error(), `unknown field "spec.resourceResize`) {
+		return resizeConflict("The installed Session schema cannot record resource increases.")
+	}
 	if apierrors.IsConflict(err) {
 		return resizeConflict("The session changed during the resize request. Try again.")
 	}
@@ -247,7 +296,7 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
-	if sess.Spec.Resources != nil {
+	if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
 		v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess)
 	}
 	if s.Live == nil || sess.UID == "" {

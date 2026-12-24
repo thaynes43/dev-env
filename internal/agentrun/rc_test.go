@@ -1075,3 +1075,30 @@ func TestRCRejectedLoginDuringAgentStartIsNotAnOwnerAction(t *testing.T) {
 		}
 	})
 }
+
+func TestRCSizeReceiptAfterResize(t *testing.T) {
+	for _, tc := range []struct {
+		name, size   string
+		status, exit int
+	}{
+		{"replayed larger", "L", http.StatusOK, ExitPending},
+		{"replayed smaller", "S", http.StatusOK, ExitUnconfirmed},
+		{"new larger", "L", http.StatusCreated, ExitUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			rcServe(h, tc.status, func(int) apiv1.Session {
+				v := rcView(2)
+				v.Size = tc.size
+				return v
+			}, http.StatusAccepted)
+			h.mustRun(tc.exit, rcArgs(h, "--size", "M", "--wait", "0")...)
+			if r := rcResult(t, h); tc.exit == ExitPending && r.Size != "L" {
+				t.Fatalf("replay omitted effective preset: %+v", r)
+			}
+			if rcCountMessages(h) != 0 {
+				t.Fatal("unexpected handoff after replay")
+			}
+		})
+	}
+}
