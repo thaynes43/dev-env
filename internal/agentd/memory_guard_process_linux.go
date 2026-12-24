@@ -22,6 +22,8 @@ func memoryGuardOpenDir(at int, name string) (int, error) {
 	return unix.Openat(at, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 }
 
+func memoryGuardClose(fd int) { _ = unix.Close(fd) }
+
 // read uses caller-owned scratch. Reading to EOF (within the bound) avoids
 // treating a truncated procfs field or partial cgroup read as a valid sample.
 func memoryGuardRead(at int, name string, scratch []byte) ([]byte, error) {
@@ -29,7 +31,7 @@ func memoryGuardRead(at int, name string, scratch []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer unix.Close(fd)
+	defer memoryGuardClose(fd)
 	used := 0
 	for used < len(scratch) {
 		n, err := unix.Read(fd, scratch[used:])
@@ -153,7 +155,7 @@ func (p *memoryGuardProcFS) scan(ctx context.Context, deadline time.Time, limit 
 		return false
 	}
 	dir := os.NewFile(uintptr(fd), "memory guard proc inventory")
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	leaders := 0
 	for names := 0; names < memoryGuardLeaders+256; {
 		if ctx.Err() != nil || !now().Before(deadline) {
@@ -167,7 +169,7 @@ func (p *memoryGuardProcFS) scan(ctx context.Context, deadline time.Time, limit 
 				continue
 			}
 			leaders++
-			if leaders > memoryGuardLeaders || !now().Before(deadline) {
+			if leaders > memoryGuardLeaders || ctx.Err() != nil || !now().Before(deadline) {
 				return false
 			}
 			if !p.scanProcess(pid, limit, prev, next, now) {

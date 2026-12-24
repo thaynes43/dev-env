@@ -47,7 +47,7 @@ func startAgentMemoryGuard(l Launch, stateDir string, child *os.Process, receipt
 			return nil
 		}
 		return func(ctx context.Context) {
-			defer unix.Close(rootFD)
+			defer memoryGuardClose(rootFD)
 			runAgentMemoryGuard(ctx, l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), child.Pid, rootFD, pane, realCodexRemoteProcesses().initExe)
 		}
 	})
@@ -68,7 +68,7 @@ func memoryGuardMarkerAbsent(runtimeDir string, fd int, uid uint32) bool {
 	if err != nil {
 		return false
 	}
-	defer unix.Close(v)
+	defer memoryGuardClose(v)
 	var pinned, visible unix.Stat_t
 	if !memoryGuardRuntimeOK(fd, uid) || unix.Fstat(fd, &pinned) != nil || unix.Fstat(v, &visible) != nil ||
 		pinned.Dev != visible.Dev || pinned.Ino != visible.Ino {
@@ -115,7 +115,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil {
 		return
 	}
-	defer unix.Close(runtimeFD)
+	defer memoryGuardClose(runtimeFD)
 	markerAbsent := func() bool { return memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uid) }
 	if !markerAbsent() || ctx.Err() != nil {
 		return
@@ -129,7 +129,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil {
 		return
 	}
-	defer unix.Close(procFD)
+	defer memoryGuardClose(procFD)
 	var fs unix.Statfs_t
 	if unix.Fstatfs(procFD, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
 		return
@@ -144,7 +144,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil {
 		return
 	}
-	defer unix.Close(self)
+	defer memoryGuardClose(self)
 	own, err := p.read(self, "cgroup")
 	if err != nil {
 		return
@@ -168,7 +168,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil {
 		return
 	}
-	defer unix.Close(initDir)
+	defer memoryGuardClose(initDir)
 	if !p.ownCgroup(initDir) || !cgroup.directMembers(os.Getpid()) || !cgroup.usableLimit(cgroup.pressure().limit) {
 		return
 	}
@@ -181,7 +181,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil {
 		return
 	}
-	defer unix.Close(rootDir)
+	defer memoryGuardClose(rootDir)
 	root := memoryGuardProcess{
 		codexRemoteProcess: codexRemoteProcess{pid: pid, start: receipt.Start},
 		ref:                rootDir,
@@ -211,7 +211,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 		pin: func(pid int) (int, error) {
 			return unix.PidfdOpen(pid, 0)
 		},
-		close:  func(fd int) { _ = unix.Close(fd) },
+		close:  memoryGuardClose,
 		wait:   memoryGuardPidfdWait,
 		send:   func(fd int, sig unix.Signal) error { return unix.PidfdSendSignal(fd, sig, nil, 0) },
 		notify: notify,
@@ -387,22 +387,30 @@ func writeMemoryGuardPane(pane io.Writer, line string) {
 	if !ok {
 		return // An arbitrary writer has no nonblocking write contract.
 	}
+	control, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
 	// Reopen with its own file description so O_NONBLOCK never changes the
 	// regular task output descriptor. One write, no retries on a full pane.
-	fd, err := unix.Open("/proc/self/fd/"+strconv.FormatUint(uint64(f.Fd()), 10), unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
-	if err == nil {
-		defer unix.Close(fd)
+	fd := -1
+	_ = control.Control(func(original uintptr) {
 		var st unix.Stat_t
-		if unix.Fstat(fd, &st) == nil && (st.Mode&unix.S_IFMT == unix.S_IFIFO || st.Mode&unix.S_IFMT == unix.S_IFCHR) {
-			_, _ = unix.Write(fd, []byte(line))
+		if unix.Fstat(int(original), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO && st.Mode&unix.S_IFMT != unix.S_IFCHR {
+			return
 		}
+		fd, _ = unix.Open("/proc/self/fd/"+strconv.FormatUint(uint64(original), 10), unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	})
+	if fd >= 0 {
+		defer memoryGuardClose(fd)
+		_, _ = unix.Write(fd, []byte(line))
 	}
 }
 
 func writeMemoryGuardLog(path, line string) {
 	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_APPEND|unix.O_CREAT|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err == nil {
-		defer unix.Close(fd)
+		defer memoryGuardClose(fd)
 		var st unix.Stat_t
 		if unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
 			_, _ = unix.Write(fd, []byte(line))

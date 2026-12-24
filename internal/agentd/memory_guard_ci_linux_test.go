@@ -128,7 +128,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Munmap(ballast)
+	defer func() { _ = unix.Munmap(ballast) }()
 	for i := 0; i < len(ballast); i += unix.Getpagesize() {
 		ballast[i] = 1
 	}
@@ -193,7 +193,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(runtimeDir)
+	defer func() { _ = os.RemoveAll(runtimeDir) }()
 	runtimeFD := memoryGuardFixtureDir(t, runtimeDir)
 	if !memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uint32(os.Geteuid())) {
 		t.Fatal("fixture runtime directory did not pass the production checks")
@@ -223,7 +223,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer memoryGuardClose(fd)
 	const boot = "ci-fixture-boot"
 	log := filepath.Join(dir, "guard.log")
 	if err := writeJSONFile(filepath.Join(dir, bootFile), bootRecord{BootID: boot}); err != nil {
@@ -301,6 +301,25 @@ func memoryGuardCIThreadCPU(t *testing.T) time.Duration {
 	return time.Duration(used.Utime.Nano() + used.Stime.Nano())
 }
 
+func memoryGuardCIRSS(t *testing.T) uint64 {
+	t.Helper()
+	raw, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if field, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			rss, err := memoryGuardKiB([]byte(field))
+			if err == nil {
+				return rss
+			}
+			break
+		}
+	}
+	t.Fatal("fixture has no process RSS measurement")
+	return 0
+}
+
 func memoryGuardCIScan(t *testing.T, leaders int) {
 	dir := t.TempDir()
 	const limit = 8 * memoryGuardTestGiB
@@ -313,8 +332,7 @@ func memoryGuardCIScan(t *testing.T, leaders int) {
 	f := newMemoryGuardFake(memoryGuardPressure{limit, limit * 82 / 100}, time.Now())
 	g := &f.g
 	g.now = time.Now
-	g.close = func(fd int) { _ = unix.Close(fd) }
-	g.send = func(int, unix.Signal) error { return unix.EPERM } // Never signals in the scanner measurement.
+	g.close = memoryGuardClose
 	g.scan = p.scan
 	g.pss, g.name = p.anonymousPSS, p.displayName
 	var provider, target memoryGuardProcess
@@ -345,10 +363,13 @@ func memoryGuardCIScan(t *testing.T, leaders int) {
 	group := &memoryGuardCgroup{dir: memoryGuardFixtureDir(t, dir)}
 	g.pressure = group.pressure
 	var actions int
-	g.send = func(int, unix.Signal) error {
+	g.send = func(int, unix.Signal) error { // No real signals in the scanner measurement.
 		actions++
 		return unix.EPERM
 	}
+	runtime.GC()
+	baseRSS := memoryGuardCIRSS(t)
+	peakRSS := baseRSS
 	ticker := time.NewTicker(memoryGuardInterval)
 	defer ticker.Stop()
 	runtime.LockOSThread()
@@ -371,16 +392,18 @@ func memoryGuardCIScan(t *testing.T, leaders int) {
 		}
 		cpuStart := memoryGuardCIThreadCPU(t)
 		g.tick(t.Context(), prev, next)
+		g.release(next, prev.processes)
 		cpu += memoryGuardCIThreadCPU(t) - cpuStart
 		walls = append(walls, time.Since(start))
-		g.release(next, prev.processes)
+		peakRSS = max(peakRSS, memoryGuardCIRSS(t))
 	}
 	slices.Sort(walls)
 	p99 := walls[98]
 	millicores := 1000 * float64(cpu) / float64(samples*memoryGuardInterval)
 	budget := map[int]float64{0: 2, 128: 25, 256: 50}[leaders]
-	t.Logf("leaders=%d scan_millicores=%.3f p99_ms=%.3f actionable=%d/%d", leaders, millicores, float64(p99)/float64(time.Millisecond), actions, samples)
-	if millicores >= budget || p99 >= memoryGuardScanTime || leaders > 0 && actions < 99 || leaders == 0 && actions != 0 {
-		t.Fatal("scanner exceeded its CPU or actionable latency budget")
+	extraRSS := float64(peakRSS-baseRSS) / memoryGuardMiB
+	t.Logf("leaders=%d scan_millicores=%.3f p99_ms=%.3f rss_growth_mib=%.3f actionable=%d/%d", leaders, millicores, float64(p99)/float64(time.Millisecond), extraRSS, actions, samples)
+	if millicores >= budget || p99 >= memoryGuardScanTime || extraRSS >= 10 || leaders > 0 && actions < 99 || leaders == 0 && actions != 0 {
+		t.Fatal("scanner exceeded its CPU, memory or actionable latency budget")
 	}
 }

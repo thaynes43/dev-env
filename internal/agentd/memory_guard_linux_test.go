@@ -226,6 +226,12 @@ func TestMemoryGuardStop(t *testing.T) {
 				return f.p.limit / 2, nil
 			}
 		}, nil, nil, ""},
+		{"final-check-overrun", func(f *memoryGuardFake) {
+			f.g.enabled = func() bool {
+				f.at = f.at.Add(memoryGuardScanTime)
+				return true
+			}
+		}, nil, nil, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -436,8 +442,8 @@ func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
 	if _, ok := memoryGuardReceipt(dir, 102); ok {
 		t.Fatal("mismatched receipt accepted")
 	}
-	if memoryGuardRuntimeOK(memoryGuardFixtureDir(t, dir), uint32(os.Geteuid())) {
-		t.Fatal("non-tmpfs runtime directory accepted")
+	if memoryGuardRuntimeOK(memoryGuardFixtureDir(t, dir), uint32(os.Geteuid())+1) {
+		t.Fatal("directory under another UID accepted")
 	}
 	if _, err := memoryGuardOpenAbsoluteDir(""); !errors.Is(err, errMemoryGuardInput) {
 		t.Fatal("empty runtime directory accepted")
@@ -464,8 +470,8 @@ func TestMemoryGuardNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 	const line = "[agentd] Memory guard stopped node (128 MiB anonymous resident)\n"
 	for _, tui := range []bool{false, true} {
 		path := filepath.Join(dir, fmt.Sprintf("log-%t", tui))
@@ -491,5 +497,55 @@ func TestMemoryGuardNotice(t *testing.T) {
 	n, err := unix.Read(int(r.Fd()), raw)
 	if err != nil || string(raw[:max(0, n)]) != line {
 		t.Fatalf("task pane should get one line and TUI none; got %q, %v", raw[:max(0, n)], err)
+	}
+}
+
+func TestMemoryGuardScanCap(t *testing.T) {
+	dir := t.TempDir()
+	for pid := 1; pid <= memoryGuardLeaders+1; pid++ {
+		memoryGuardFakeProc(t, dir, pid, 1, "1000", "/fixture", "42", 1024)
+	}
+	p := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, dir), uid: 1000, cgroup: "/fixture"}
+	now := func() time.Time { return time.Unix(42, 0) }
+	next := make(map[int]memoryGuardProcess)
+	if p.scan(t.Context(), now().Add(memoryGuardScanTime), 4*memoryGuardTestGiB, nil, next, now) {
+		t.Fatal("partial inventory over the cap was usable")
+	}
+	if len(next) != memoryGuardLeaders {
+		t.Fatalf("inventory measured %d leaders; want exactly %d", len(next), memoryGuardLeaders)
+	}
+}
+
+func TestMemoryGuardFullPane(t *testing.T) {
+	var pipe [2]int
+	if err := unix.Pipe2(pipe[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer memoryGuardClose(pipe[0])
+	w := os.NewFile(uintptr(pipe[1]), "memory guard fixture pane")
+	defer func() { _ = w.Close() }()
+	size, err := unix.FcntlInt(uintptr(pipe[1]), unix.F_GETPIPE_SZ, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := unix.Write(pipe[1], make([]byte, size)); err != nil || n != size {
+		t.Fatalf("fill pipe: %d of %d bytes, %v", n, size, err)
+	}
+
+	const line = "[agentd] Memory guard stopped unknown (112 MiB anonymous resident)\n"
+	path := filepath.Join(t.TempDir(), "session.log")
+	notice, finish := memoryGuardNoticeWorker(path, w, false)
+	notice(line)
+	finish()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil && string(raw) == line {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("full pane blocked the session log")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

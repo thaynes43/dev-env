@@ -637,7 +637,10 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		note("native startup receipt is unconfirmed")
 		return 1
 	}
+	stopMemoryGuard := startAgentMemoryGuard(l, stateDir, cmd.Process, pidErr == nil, pane)
+	defer stopMemoryGuard()
 	if err := publishTaskInstruction(nativeLease, l, false, nil, pid); err != nil {
+		stopMemoryGuard()
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		if nativeLease.afterWait(l, cmd.ProcessState, pid, time.Now()) == nil {
@@ -650,8 +653,6 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		return 1
 	}
 
-	stopMemoryGuard := startAgentMemoryGuard(l, stateDir, cmd.Process, pidErr == nil, pane)
-	defer stopMemoryGuard()
 	waitDone := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
