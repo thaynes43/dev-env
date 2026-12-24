@@ -344,8 +344,8 @@ launch mode with missing evidence.
 
 | Work | Likely files and tests |
 | --- | --- |
-| First story, 2–3 engineer days | `internal/agentd/runagent.go`, `settings.go`, new Linux watcher and process files, local notices, fake-input and pidfd tests and the bounded fixture. Update `docs/v2-quickstart.md` and `docs/workflow-guide.md`. |
-| Second story, 1–2 engineer days | `internal/agentd/daemon.go`, `protocol/status.go`, `internal/apiserver/heartbeat.go`, `view.go`, `apiv1/types.go`, `internal/agentrun/sessions.go`, `api/v1alpha1/agentsession_types.go`, generated schema/deepcopy and existing operator metrics wiring. Add heartbeat, metric and CLI tests. Check the existing Codex stop policy's whole-agent-status comparison and cost with the bounded optional field. |
+| First story, 2–3 engineer days | `internal/agentd/runagent.go`, `internal/agentd/settings.go`, new Linux watcher and process files, local notices, fake-input and pidfd tests and the bounded fixture. Update `docs/v2-quickstart.md` and `docs/workflow-guide.md`. |
+| Second story, 1–2 engineer days | `internal/agentd/daemon.go`, `internal/agentd/protocol/status.go`, `internal/apiserver/heartbeat.go`, `internal/apiserver/view.go`, `internal/apiserver/apiv1/types.go`, `internal/agentrun/sessions.go`, `api/v1alpha1/agentsession_types.go`, generated schema/deepcopy and existing operator metrics wiring. Add heartbeat, metric and CLI tests. Check the existing Codex stop policy's whole-agent-status comparison and cost with the bounded optional field. |
 
 Estimate 3–5 engineer days after design review, plus the rollout and trial.
 If exact process identity, latency or CPU budgets fail in the fixture, stop before arming
