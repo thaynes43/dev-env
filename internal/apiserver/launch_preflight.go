@@ -38,7 +38,7 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 		return 0, nil, badRequest("launch preflight selectors are invalid")
 	}
 	for key, values := range q {
-		if !slices.Contains([]string{"agent", "model", "effort", "project", "repo", "profile", "mode", "host", "coordinator"}, key) ||
+		if !slices.Contains([]string{"agent", "model", "effort", "project", "repo", "profile", "mode", "host", "coordinator", "size", "cpu", "memory", "tmp", "home"}, key) ||
 			len(values) != 1 || len(values[0]) > 256 {
 			return 0, nil, badRequest("launch preflight selectors are invalid")
 		}
@@ -67,6 +67,20 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 	if tmpl != nil {
 		result.TemplateRevision, result.AgentImage = tmpl.Revision(), tmpl.Image
 	}
+	if choices, err := preflightResourceChoices(q); err != nil {
+		return 0, nil, err
+	} else if choices != nil || q.Has("size") {
+		if mode == "thread" {
+			return 0, nil, badRequest("resource choices and size apply only to a new session")
+		}
+		if choices != nil {
+			if err := s.authorizeResourceChoices(c); err != nil {
+				return 0, nil, err
+			}
+		}
+		result.ResourceCheck, result.RequestedResources = s.preflightResources(q, tmpl, choices)
+	}
+
 	if mode == "thread" {
 		if q.Get("coordinator") == "true" {
 			if err := protocol.CoordinatorModelEffort(q.Get("model"), q.Get("effort")); err != nil {
@@ -89,6 +103,38 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 		}
 	}
 	return http.StatusOK, result, nil
+}
+
+func preflightResourceChoices(q url.Values) (*v1alpha1.SessionResources, error) {
+	r := v1alpha1.SessionResources{CPU: q.Get("cpu"), Memory: q.Get("memory"), Tmp: q.Get("tmp"), Home: q.Get("home")}
+	for _, key := range []string{"cpu", "memory", "tmp", "home"} {
+		if q.Has(key) && q.Get(key) == "" {
+			return nil, invalid(fieldError(key, "use a nonempty resource quantity"))
+		}
+	}
+	if r == (v1alpha1.SessionResources{}) {
+		return nil, nil
+	}
+	return &r, nil
+}
+
+func (s *Server) preflightResources(q url.Values, t *templates.Templates, choices *v1alpha1.SessionResources) (*apiv1.PreflightFact, *apiv1.RequestedResources) {
+	fact := preflightFact(apiv1.PreflightUnknown, "The resource templates could not be read.")
+	if t == nil {
+		return &fact, nil
+	}
+	if choices != nil && q.Get("project") != "" && s.PrivatePilot != nil {
+		fact = preflightFact(apiv1.PreflightNotReady, "Sealed pilot creates use their fixed resource preset.")
+		return &fact, nil
+	}
+	candidate := &v1alpha1.AgentSession{Spec: v1alpha1.AgentSessionSpec{Size: v1alpha1.SizeClass(q.Get("size")), Resources: choices}}
+	resolved, err := t.AdmitResourceChoices(candidate)
+	if err != nil {
+		fact = preflightFact(apiv1.PreflightNotReady, "%s", err)
+		return &fact, nil
+	}
+	fact = preflightFact(apiv1.PreflightReady, "The resource request fits the template bounds.")
+	return &fact, requestedResources(resolved)
 }
 
 func preflightModel(agent, model, effort string) apiv1.PreflightFact {

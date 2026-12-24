@@ -37,6 +37,7 @@ const threadAPIGrace = 2 * time.Minute
 
 type threadArgs struct {
 	agent, host, project, repo, model, effort, handoff, name, key string
+	resources                                                     *apiv1.ResourceChoices
 	sizeFlag                                                      *string
 	coordinator                                                   bool
 	allowNoWorkers                                                bool
@@ -81,6 +82,7 @@ func (a *app) threadWrite(b []byte, exit int) error {
 
 func (a *app) threadStart(ctx context.Context, args []string) error {
 	cmd := newCommand("thread", outputJSON)
+	choiceFlags := resourceChoiceFlags(cmd.fs)
 	var t threadArgs
 	cmd.fs.BoolVar(&t.coordinator, "coordinator", false, "")
 	cmd.fs.BoolVar(&t.allowNoWorkers, allowNoWorkersFlag, false, "")
@@ -113,13 +115,17 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
-	if t.sizeFlag != nil && p.Route != threadlaunch.RouteSession {
+	t.resources = resourceChoices(choiceFlags)
+	if (t.sizeFlag != nil || t.resources != nil) && p.Route != threadlaunch.RouteSession {
 		if p.Name != "codex" {
 			return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 		}
 		rec := threadlaunch.NewRecorder(p.Name, a.env.Now)
 		result := rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
 		result.Error.Message = "The Codex host already has its size."
+		if t.resources != nil {
+			result.Error.Message = "Resource choices require a new session. The Codex thread uses an existing host."
+		}
 		return a.threadEmit(result, ExitUsage)
 	}
 	if t.coordinator {
@@ -473,6 +479,7 @@ func (a *app) threadInSession(ctx context.Context, cmd *command, t threadArgs) e
 	}
 	r := newRCRun(a)
 	r.wait = t.wait
+	r.resources = t.resources
 	var rc *rcLaunchResult
 	r.sink = func(res rcLaunchResult) { rc = &res }
 	_ = r.startClaude(ctx, cmd.c.conn, t.project, t.repo, "claude", t.model, t.effort, t.handoff, t.key, t.sizeFlag, t.allowNoWorkers)

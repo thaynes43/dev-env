@@ -61,7 +61,6 @@ const (
 	// eviction never helps (DESIGN-001 3.6).
 	tolerationSeconds = 3600
 	uid               = 1000
-	tmpSizeLimit      = "8Gi"
 	grantsSizeLimit   = "16Mi"
 	apiTokenSeconds   = 3600
 	runtimeDir        = "/dev/shm/run-1000"
@@ -342,18 +341,15 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, err
 		}
 	}
-	sizeClass := s.NextPodSize()
+	intent := s
 	if hold {
-		sizeClass = v1alpha1.SizeS
+		intent = &v1alpha1.AgentSession{Spec: v1alpha1.AgentSessionSpec{Size: v1alpha1.SizeS}}
 	}
-	size, err := t.Size(sizeClass)
+	resolved, err := t.EffectiveResources(intent)
 	if err != nil {
 		return nil, err
 	}
-	tmpLimit := resource.MustParse(tmpSizeLimit)
-	if size.TmpSizeLimit != nil {
-		tmpLimit = size.TmpSizeLimit.DeepCopy()
-	}
+	sizeClass, tmpLimit := resolved.Preset, resolved.Tmp
 	doc, err := sessionDocument(s, retentionLatch && !hold)
 	if err != nil {
 		return nil, err
@@ -577,7 +573,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, commonrules.ErrRefused
 		}
 	}
-	resources := corev1.ResourceRequirements{Requests: size.Requests.DeepCopy(), Limits: size.Limits.DeepCopy()}
+	resources := resolved.Requirements
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{

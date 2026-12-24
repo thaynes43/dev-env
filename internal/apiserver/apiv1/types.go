@@ -172,6 +172,8 @@ type CreateSessionRequest struct {
 	Prompt string `json:"prompt,omitempty"`
 	// Size is S, M or L. Empty means M.
 	Size string `json:"size,omitempty"`
+	// Resources raises individual limits and initial HOME above the preset.
+	Resources *ResourceChoices `json:"resources,omitempty"`
 	// Profile is a profile in dev-env-templates. Empty means the templates'
 	// default; a session's child runs on its parent's profile, except that a
 	// workbench session's child runs on the one it names, or the default. A
@@ -267,8 +269,9 @@ type Session struct {
 	Profile     string `json:"profile,omitempty"`
 	// Only the opted-in resize view reports the differing live preset or
 	// the latest HOME resize request.
-	PodSize    string      `json:"podSize,omitempty"`
-	HomeResize *HomeResize `json:"homeResize,omitempty"`
+	PodSize            string              `json:"podSize,omitempty"`
+	HomeResize         *HomeResize         `json:"homeResize,omitempty"`
+	RequestedResources *RequestedResources `json:"requestedResources,omitempty"`
 	// Raise is set only when the session carries a raise annotation
 	// (DESIGN-066). An unraised session omits it, so an older reader of
 	// show --json --once and usage export still accepts the view.

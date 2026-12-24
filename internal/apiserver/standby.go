@@ -23,6 +23,9 @@ const StandbyParent = "dev-env-system/dev-env-operator-standby"
 // idempotency: the runnable's label lookup and circuit breaker decide whether
 // to call.
 func (s *Server) CreateStandby(ctx context.Context, req apiv1.CreateSessionRequest) (string, error) {
+	if req.Resources != nil {
+		return "", invalid(fieldError("resources", "standby creates use their configured preset"))
+	}
 	ctx = withCodexHostAdmission(ctx)
 	c := &caller{kind: kindClient, parent: StandbyParent}
 	sess, err := s.newSession(ctx, req, c)

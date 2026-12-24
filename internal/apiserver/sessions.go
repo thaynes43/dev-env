@@ -69,6 +69,19 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 	}
 	var keys map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &keys)
+	for key := range keys {
+		if !strings.EqualFold(key, "resources") {
+			continue
+		}
+		strict, err := kjson.UnmarshalStrict(raw, &req)
+		if err != nil || len(strict) != 0 {
+			return 0, nil, invalid(fieldError("resources", "use one resources object with unique field names"))
+		}
+		if err := v1alpha1.ValidateResourceChoiceJSON(keys[key]); err != nil {
+			return 0, nil, invalid(fieldError("resources", "%v", err))
+		}
+		break
+	}
 	if c.kind == kindPolicy {
 		// Presence matters: an explicit empty/null effort is still a caller
 		// setting. Match encoding/json's case-insensitive field handling too.
@@ -96,6 +109,9 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		return s.createProjectCanary(ctx, w, c, req.CanaryID)
 	}
 	if req.Project != "" && s.PrivatePilot != nil {
+		if req.Resources != nil {
+			return 0, nil, invalid(fieldError("resources", "sealed pilot creates use their fixed resource preset"))
+		}
 		if c.kind == kindPolicy {
 			return 0, nil, forbidden("CallerPolicy does not admit private pilot sessions")
 		}
@@ -111,6 +127,15 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 	}
 	// A restore is checked against the shelf before the lock: it execs.
 	if req.Restore != "" {
+		if sess.Spec.Resources != nil {
+			// Replays need neither a new ceiling check nor another shelf hold.
+			if replay, err := s.createRetry(ctx, req.IdempotencyKey, sess); replay != nil || err != nil {
+				return createRetryResponse(w, replay, err)
+			}
+			if err := s.admitCreateResources(ctx, sess); err != nil {
+				return 0, nil, err
+			}
+		}
 		if err := s.checkRestore(ctx, req, sess); err != nil {
 			return 0, nil, err
 		}
@@ -121,22 +146,16 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 
 	// A repeat of a key comes first: a retry of a create that succeeded must get
 	// its session back, even when that session is the one that reached a limit.
-	if req.IdempotencyKey != "" {
-		existing, err := s.byIdempotencyKey(ctx, c.parent, req.IdempotencyKey)
-		if err != nil {
-			return 0, nil, err
-		}
-		if existing != nil {
-			if existing.Annotations[v1alpha1.AnnotationRequestHash] != sess.Annotations[v1alpha1.AnnotationRequestHash] {
-				return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict,
-					"idempotency key %q already created session %s with a different request", req.IdempotencyKey, existing.Name)
-			}
-			w.Header().Set("Location", apiv1.SessionPath(existing.Name))
-			return http.StatusOK, view(existing, false), nil
-		}
+	if replay, err := s.createRetry(ctx, req.IdempotencyKey, sess); replay != nil || err != nil {
+		return createRetryResponse(w, replay, err)
 	}
 	if err := s.admitCreateDirect(ctx, c, sess); err != nil {
 		return 0, nil, err
+	}
+	if req.Restore == "" {
+		if err := s.admitCreateResources(ctx, sess); err != nil {
+			return 0, nil, err
+		}
 	}
 
 	base := generatedName(sess.Spec.Repo, s.now())
@@ -247,6 +266,11 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		}
 		err := s.createOrdinaryCodexHost(ctx, sess, c, req)
 		if apierrors.IsAlreadyExists(err) {
+			if sess.Spec.Resources != nil {
+				if replay, err := s.createRetry(ctx, req.IdempotencyKey, sess); replay != nil || err != nil {
+					return createRetryResponse(w, replay, err)
+				}
+			}
 			sess.ResourceVersion = ""
 			continue
 		}
@@ -282,6 +306,7 @@ func (s *Server) runningChildren(ctx context.Context, parent string, agent v1alp
 // byIdempotencyKey finds the caller's unfinished session created with key, the
 // newest if there are several. Budget-bound requests retain their identity after
 // completion too: a finished task cannot silently dispatch that request again.
+// A key that accepted exact resource choices stays bound to that Session.
 func (s *Server) byIdempotencyKey(ctx context.Context, parent, key string) (*v1alpha1.AgentSession, error) {
 	var list v1alpha1.AgentSessionList
 	if err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace),
@@ -291,7 +316,7 @@ func (s *Server) byIdempotencyKey(ctx context.Context, parent, key string) (*v1a
 	var found *v1alpha1.AgentSession
 	for i := range list.Items {
 		it := &list.Items[i]
-		if it.Spec.Parent != parent || (!unfinished(it) && it.Annotations[TaskBudgetUIDAnnotation] == "") {
+		if it.Spec.Parent != parent || (!unfinished(it) && it.Annotations[TaskBudgetUIDAnnotation] == "" && it.Spec.Resources == nil) {
 			continue
 		}
 		if found == nil || it.CreationTimestamp.After(found.CreationTimestamp.Time) {

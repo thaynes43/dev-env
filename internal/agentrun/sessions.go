@@ -241,6 +241,12 @@ func (a *app) printSession(s apiv1.Session) {
 	if s.PodSize != "" {
 		row("current pod size", "%s", s.PodSize)
 	}
+	if r := s.RequestedResources; r != nil {
+		row("requested CPU", "%s request, %s limit", r.CPURequest, r.CPULimit)
+		row("requested memory", "%s request, %s limit", r.MemoryRequest, r.MemoryLimit)
+		row("requested /tmp", "%s", r.TmpLimit)
+		row("requested HOME", "%s", firstOf(r.HomeRequest, "Unknown"))
+	}
 	if h := s.HomeResize; h != nil {
 		row("HOME resize", "%s (%s)", h.Storage, h.State)
 		if h.Reason != "" {

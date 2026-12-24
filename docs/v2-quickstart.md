@@ -81,7 +81,10 @@ To start a Claude coordinator with a handoff file, use `agent-run rc start` or
 `agent-run thread start --agent claude`. Both take `--size S|M|L` and default to
 M. Choose L for a coordinator that runs several local workers, browsers or large
 builds. L reserves 1 CPU and 6Gi of memory. The launch JSON reports `size` when
-the operator confirms the explicit selection.
+the operator confirms the explicit selection. On a fresh create, `--cpu`,
+`--memory`, `--tmp` and `--home` raise individual quantities within configured
+ceilings. Use `agent-run preflight --repo haynes-ops --size M --memory 16Gi`
+to see the requests and limits before launch.
 
 - A session started from a workbench session is a workbench session too. From
   the v1 pod, add `--profile workbench` for one; without it you get the default

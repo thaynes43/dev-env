@@ -527,6 +527,43 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              resources:
+                description: Resources holds the accepted resource choices for the
+                  session.
+                minProperties: 1
+                properties:
+                  cpu:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: cpu must be positive whole millicores up to 8 CPU
+                      rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                  home:
+                    description: |-
+                      Quantities with a binary suffix saturate at MaxInt64 when oversized.
+                      Every exact binary-suffixed value is an even integer below MaxInt64.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: home must be positive whole bytes in the storage range
+                      rule: 'self.matches(''^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$'')
+                        && (self.endsWith(''i'') ? quantity(self).isLessThan(quantity(''9223372036854775807''))
+                        : !quantity(self).isGreaterThan(quantity(''9223372036854775807'')))'
+                  memory:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: memory must be positive whole bytes up to 24Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('24Gi'))
+                  tmp:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: tmp must be positive whole bytes up to 64Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('64Gi'))
+                type: object
               restore:
                 description: |-
                   Restore is a rescue on the shared volume, <session>/<stamp> (D-67). On
@@ -987,6 +1024,12 @@ spec:
                 && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher)
                 || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher)
                 && self.coordinatorInstructionPublisher == false)
+            - message: resources are immutable after create
+              rule: has(self.resources) == has(oldSelf.resources) && (!has(self.resources)
+                || self.resources == oldSelf.resources)
+            - message: resource choices require an ordinary private session
+              rule: '!has(self.resources) || (!has(self.caller) && !has(self.workspace)
+                && !has(self.projectCanary) && !has(self.privatePilot))'
           status:
             description: |-
               AgentSessionStatus is what the operator and agentd observed. Reconcile is

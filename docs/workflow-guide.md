@@ -281,8 +281,20 @@ for a coordinator that runs several local workers, browsers or large builds.
 L reserves 1 CPU and 6Gi of memory. The launch result includes `size` when the
 operator confirms the explicit selection. The `--idempotency-key` identifies
 the launch. While that session is unfinished, the same key with a different
-request, such as another `--size`, is refused. Once it has finished, the key can
-be used again.
+request, such as another `--size`, is refused. Once it has finished, a key
+without resource choices can be used again.
+
+For an ordinary new private-HOME session, `--cpu`, `--memory`, `--tmp` and
+`--home` raise individual values above the preset or initial HOME size. These
+flags work on task, local, interactive and restore creates. Each field needs
+an enabled operator ceiling. CPU requests follow the preset. For a memory
+raise, the request is the greater of the preset request and one quarter of
+the chosen limit, rounded up to a whole byte. Use
+`agent-run preflight --repo dev-env --size M --memory 16Gi` to see resolved
+requests and limits before create. The accepted choices carry through resume
+and pod replacement. A key used with choices stays bound while the Session
+exists, including after a ceiling changes. An existing Codex host keeps its
+resources when a thread starts. A restore uses the caller's new choices.
 
 ### Select the v2 CLI and connection path
 
@@ -1253,11 +1265,14 @@ Use this when Tom must see and drive the thread on his phone.
    `create` and `report`; it does not carry resume or create out, and it
    prints no `thread-launch.v1` line. It exits 0 for any action.
    `--check` writes nothing. A `use` without `--check` still writes the lease.
-   `agent-run --agent codex --interactive` calls select before create, and
-   creates a host only when the choice is `create`. The API repeats this
-   decision with shared counted reservations; direct POSTs cannot bypass
-   the fixed two-retained-host profile bound or running fleet cap. Pending
-   creates count before their first status update.
+   With preset-only sizing, `agent-run --agent codex --interactive` calls
+   select before create. It proceeds when the choice is `create`. A command
+   with resource choices submits them to the create route. The API returns
+   an accepted same-key retry, or uses selection and counted reservations
+   to decide whether it can create a new host. A request with choices is
+   refused when selection chooses an existing host. The two-retained-host
+   profile bound and running fleet cap apply to both paths. Pending creates
+   count before their first status update.
 
    **Capacity (DESIGN-070, source only).** A fresh current-pod cgroup v2 report
    with less than 1 GiB or 20% agent-container memory remaining skips a host

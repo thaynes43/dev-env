@@ -69,20 +69,29 @@ func ReadResizeHome(ctx context.Context, live client.Reader, s *v1alpha1.AgentSe
 		}
 		return nil, err
 	}
-	if claim.UID == "" || claim.ResourceVersion == "" || !claim.DeletionTimestamp.IsZero() ||
-		!controlledBySessionObject(&claim, s) || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
-		return nil, ErrResizeHomeUnavailable
-	}
-	if uid := s.ResizeHomeUID(); uid != "" && uid != string(claim.UID) {
-		return nil, ErrResizeHomeUnavailable
-	}
-	if h := s.Status.PrivateHistory; h != nil && (h.HomeClaim != claim.Name || h.HomeUID != string(claim.UID)) {
-		return nil, ErrResizeHomeUnavailable
-	}
-	if name, uid, recorded := codexStopRecordedHome(s); recorded && (name != claim.Name || uid != string(claim.UID)) {
+	if !MatchesSessionHome(s, &claim) || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
 		return nil, ErrResizeHomeUnavailable
 	}
 	return &claim, nil
+}
+
+// MatchesSessionHome checks the owned claim and every retained identity
+// recorded on the Session. Pending claims can already carry a storage request.
+func MatchesSessionHome(s *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim) bool {
+	if claim.UID == "" || claim.ResourceVersion == "" || !claim.DeletionTimestamp.IsZero() ||
+		claim.Name != HomeClaimName(s.Name) || claim.Namespace != s.Namespace || !controlledBySessionObject(claim, s) {
+		return false
+	}
+	if uid := s.ResizeHomeUID(); uid != "" && uid != string(claim.UID) {
+		return false
+	}
+	if h := s.Status.PrivateHistory; h != nil && (h.HomeClaim != claim.Name || h.HomeUID != string(claim.UID)) {
+		return false
+	}
+	if name, uid, recorded := codexStopRecordedHome(s); recorded && (name != claim.Name || uid != string(claim.UID)) {
+		return false
+	}
+	return true
 }
 
 // PatchResizeHome changes only the request, against the same resource version

@@ -64,8 +64,9 @@ type rcRun struct {
 	wait     time.Duration
 	result   rcLaunchResult
 	// title is role text for this create, already trimmed and checked.
-	title string
-	// errorMessage replaces the fixed code text for a title refusal. It is a
+	title     string
+	resources *apiv1.ResourceChoices
+	// errorMessage replaces the fixed code text for an input refusal. It is a
 	// fixed sentence and does not include the title or the API body.
 	errorMessage string
 	// sink, when set, receives the finished result instead of stdout:
@@ -182,6 +183,7 @@ func (a *app) rc(ctx context.Context, args []string) error {
 // allowed here only. The existing run/restore --project refusals stay intact.
 func (r *rcRun) start(ctx context.Context, args []string) error {
 	cmd := newCommand("rc", outputJSON)
+	choiceFlags := resourceChoiceFlags(cmd.fs)
 	var project, repo, agent, model, effort, handoff, key, titleFlag string
 	var sizeFlag *string
 	allowNoWorkers := cmd.fs.Bool(allowNoWorkersFlag, false, "")
@@ -215,6 +217,7 @@ func (r *rcRun) start(ctx context.Context, args []string) error {
 		return r.finish("failed", "invalid_input", "", ExitUsage)
 	}
 	r.title = title
+	r.resources = resourceChoices(choiceFlags)
 	if agent == "codex" {
 		return r.finish("blocked", "codex_adapter_not_implemented", "", ExitFailed)
 	}
@@ -274,7 +277,7 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 		r.a.errf("%s", warning)
 		return r.finish("blocked", "lead_cannot_dispatch", "api_accepted", ExitFailed)
 	}
-	req := apiv1.CreateSessionRequest{Project: project, Repo: repo, Agent: agent, Mode: "remote", Model: model, Title: r.title, Effort: effort, Size: size, IdempotencyKey: key}
+	req := apiv1.CreateSessionRequest{Project: project, Repo: repo, Agent: agent, Mode: "remote", Model: model, Title: r.title, Effort: effort, Size: size, Resources: r.resources, IdempotencyKey: key}
 	payload, _ := json.Marshal(req)
 	status, raw, err := r.a.send(ctx, c, http.MethodPost, c.url+apiv1.SessionsPath, payload)
 	if err != nil {
@@ -291,6 +294,10 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 		return r.finish("unconfirmed", "status_unavailable", "api_accepted", ExitUnconfirmed)
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
+		if req.Resources != nil && unknownResourcesField(string(raw)) {
+			r.errorMessage = olderOperatorResources
+			return r.finish("failed", "invalid_input", "api_accepted", ExitFailed)
+		}
 		if req.Title != "" && unknownTitleField(string(raw)) {
 			r.errorMessage = olderOperatorTitle
 			return r.finish("failed", "invalid_input", "api_accepted", ExitFailed)

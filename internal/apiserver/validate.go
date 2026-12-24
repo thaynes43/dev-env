@@ -137,7 +137,7 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 	}
 
 	if c.kind == kindCoordinator {
-		if req.Profile != "dev" || (req.Size != "S" && req.Size != "M") || req.Mode != "task" || req.Restore != "" || req.Base != "" || req.Project == "" || (req.Agent != "claude" && req.Agent != "codex" && req.Agent != "cursor") {
+		if req.Resources != nil || req.Profile != "dev" || (req.Size != "S" && req.Size != "M") || req.Mode != "task" || req.Restore != "" || req.Base != "" || req.Project == "" || (req.Agent != "claude" && req.Agent != "codex" && req.Agent != "cursor") {
 			return nil, coordinatorDenied()
 		}
 		if s.Templates == nil {
@@ -421,6 +421,18 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 			return nil, err
 		}
 		spec.CoordinatorInstructions = true
+	}
+
+	if req.Resources != nil {
+		if err := s.authorizeResourceChoices(c); err != nil {
+			return nil, err
+		}
+		values, err := v1alpha1.ParseSessionResources((*v1alpha1.SessionResources)(req.Resources), false)
+		if err != nil {
+			return nil, invalid(fieldError("resources", "%v", err))
+		}
+		spec.Resources = values.Canonical()
+		req.Resources = (*apiv1.ResourceChoices)(spec.Resources)
 	}
 
 	sess := &v1alpha1.AgentSession{
