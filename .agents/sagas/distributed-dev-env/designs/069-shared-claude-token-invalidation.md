@@ -614,7 +614,7 @@ recover once their own pod has the new generation.
 | Last accepted answer before the first 401 | 19:52:59.0 | 14:33:04 |
 | First 401 | 19:53:07.6 | 14:33:08 |
 | New generation written in the pod | 19:54:44.1 | 14:34:18 |
-| Rejections in the gap | 17, 7 of them on subagents | 1 |
+| Rejected requests in the gap | 17, 7 of them from subagents. How many distinct subagents is unknown | 1 |
 
 - S-1 tested it directly on October 6: the old token was refused on the first check,
   22 s after a refresh.
@@ -680,8 +680,7 @@ corrects their timing. It adds no new kind of input.
   what refuses a busy session, because some streaming screens show an empty box. The
   classifier refuses a question, a permission dialog and unsent text. Otherwise no key is
   sent and the next poll looks again. The paste and Enter go to the pane that was checked.
-  The half second between paste and Enter
-  remains, as for every `agent-run msg`.
+  The half second between paste and Enter remains, as for every `agent-run msg`.
 - **Once per failure, also across a resume.** The reservation names the conversation and
   the failed transcript entry, and is saved before anything is typed. A new launch or a
   later generation cannot claim the same failure again. A send that certainly did not
@@ -744,20 +743,30 @@ through the operator's API. Each widens who can touch the login or the pods.
 #### Part C. A record of interrupted subagents (OP1491)
 
 Claude Code documents that a subagent stopped by an API error can be resumed with
-`SendMessage` to its agent ID, with its full history. A new subagent repeats the work
-and its cost. OP1488 checks this for a 401 on the pinned CLI, and part C is built only
-on what it proves.
+`SendMessage` to its agent ID. That
+[starts a new run under the same ID](https://code.claude.com/docs/en/sub-agents#resume-subagents)
+with the full history. It is recovery, not uninterrupted execution. OP1488 showed it for
+a 401 on the pinned CLI, with three simulated subagents.
 
 - On a rejection agentd records each native subagent of the current conversation whose
   transcript ends in an authentication error: agent ID, launch, applied generation, times
   and state. The file is private, versioned, bounded in entries and bytes, and survives
   an agentd restart. It holds no prompt or answer text.
+- Each record has one kind. `before-start`: no accepted answer came before the rejection,
+  so there is little or nothing to recover. `interrupted`: at least one did. `no-id`: the
+  parent's transcript shows an agent result with no ID to resume, as the built-in Explore
+  and Plan agents can give. If the bounded read cannot tell, the kind is `unknown`.
+- Rejected requests and distinct subagents are counted apart. One subagent can have
+  several rejected requests, so a request count never stands for a number of subagents.
+- When the transcript's metadata gives a working directory inside this pod, the record
+  also keeps that path and the commit checked out there when agentd looked. This is a
+  place to look, not proof of what the subagent committed: subagents can share a worktree.
 - It keeps the existing scan bounds (4,096 names, the 32 newest files, bounded tails).
   When a bound is reached the record says its coverage is incomplete. It gives no exact
   count of what it did not read.
 - States say what was seen. `answered` means a response was recorded in that subagent's
-  transcript after the newer generation was written. It does not mean resumed or
-  finished. `stopped` means none was seen. Missing, truncated or unreadable evidence is
+  transcript after the newer generation was written. It does not mean resumed,
+  uninterrupted or finished. `stopped` means none was seen. Missing, truncated or unreadable evidence is
   `unknown`.
 - An incident stays open when the next generation arrives. A subagent that failed under
   one generation is still listed as `stopped` under the next, until it answers, the
@@ -770,9 +779,10 @@ on what it proves.
 
 Session status gains counts of stopped, answered and unknown subagents over the records
 part C keeps for the current launch, whether coverage was complete, how long a rejection
-has stood without a newer login, and whether a continue was held or is uncertain. Each carries the time it was observed and expires on
-that age, not on the heartbeat's, because a fresh heartbeat can repeat an old snapshot. A routine gap reads "login changing over", not "login
-required".
+has stood without a newer login, and whether a continue was held or is uncertain. Rejected requests have their own count.
+Each value carries the time it was observed and expires on that age, not on the
+heartbeat's, because a fresh heartbeat can repeat an old snapshot. A routine gap reads
+"login changing over", not "login required".
 
 The counts and a long rejection (3 minutes) start as dashboard panels and unrouted
 warnings. Nothing here pages. The keeper's existing page for a login that truly needs a
@@ -783,7 +793,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 | Part | Source evidence | Installed evidence |
 | --- | --- | --- |
 | A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, a crash after the paste followed by a resume; no key sent on a busy screen, a question, a permission dialog captured on the pinned CLI, or unsent text | A natural refresh with a 401 shows one continue, after the write |
-| C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully | A disposable session with three small subagents crosses natural refreshes; every stopped ID is in its record |
+| C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
 | D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
 Rollout order, each step with its own approval from Tom:
