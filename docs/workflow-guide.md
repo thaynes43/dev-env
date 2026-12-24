@@ -279,9 +279,10 @@ Pass `--size S|M|L` to `agent-run rc start` or `agent-run thread start --agent
 claude` to choose the new session's resource preset. M is the default. Choose L
 for a coordinator that runs several local workers, browsers or large builds.
 L reserves 1 CPU and 6Gi of memory. The launch result includes `size` when the
-operator confirms the explicit selection. An unfinished session's
-`--idempotency-key` rejects a changed launch request and is free again when the
-session finishes.
+operator confirms the explicit selection. The `--idempotency-key` identifies
+the launch. While that session is unfinished, the same key with a different
+request, such as another `--size`, is refused. Once it has finished, the key can
+be used again.
 
 ### Select the v2 CLI and connection path
 

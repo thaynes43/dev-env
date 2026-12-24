@@ -161,10 +161,14 @@ func TestClaudeLaunchSizeHelp(t *testing.T) {
 	for _, command := range []string{"rc", "thread"} {
 		h := newHarness(t)
 		h.mustRun(ExitOK, command, "start", "--help")
-		for _, phrase := range []string{"[--size S|M|L]", "default M", "L reserves 1 CPU and", "6Gi of", "rejects a changed launch request and is free again when the session finishes."} {
+		for _, phrase := range []string{"[--size S|M|L]", "default M", "L reserves 1 CPU and", "6Gi of"} {
 			if !strings.Contains(h.stdout.String(), phrase) {
 				t.Errorf("%s start help lacks %q", command, phrase)
 			}
+		}
+		const keyWording = "While that session is unfinished, the same key with a different request, such as another --size, is refused. Once it has finished, the key can be used again."
+		if !strings.Contains(strings.Join(strings.Fields(h.stdout.String()), " "), keyWording) {
+			t.Errorf("%s start help lacks %q", command, keyWording)
 		}
 	}
 }

@@ -292,7 +292,8 @@ its bounded startup phases. --title sets optional role text at create. agent-run
 trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
 The idempotency key is always sent and printed; retain it and the session handle.
-An unfinished session's key rejects a changed launch request and is free again when the session finishes.
+While that session is unfinished, the same key with a different request, such as
+another --size, is refused. Once it has finished, the key can be used again.
 --size selects the resource preset (default M). L reserves 1 CPU and 6Gi of
 memory for a coordinator running several local workers, browsers or large builds.
 The JSON result includes size when an explicit --size is confirmed.
@@ -1020,7 +1021,10 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   6Gi of memory for a coordinator running several local workers,
                   browsers or large builds. The JSON result includes size when
                   an explicit --size is confirmed. A Codex host already has its size.
-An unfinished Claude session's idempotency key rejects a changed launch request and is free again when the session finishes.
+                  For a Claude session, --idempotency-key identifies the launch.
+                  While that session is unfinished, the same key with a
+                  different request, such as another --size, is refused. Once
+                  it has finished, the key can be used again.
 --agent cursor|grok
                   refused: not yet qualified.
 
