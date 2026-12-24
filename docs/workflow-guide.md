@@ -275,6 +275,14 @@ stderr. Text `agent-run show <name>` prints the level and whether the
 session may start sessions, including any effective dispatch raise. The
 operator still enforces its existing limits when accepting a create.
 
+Pass `--size S|M|L` to `agent-run rc start` or `agent-run thread start --agent
+claude` to choose the new session's resource preset. M is the default. Choose L
+for a coordinator that runs several local workers, browsers or large builds.
+L reserves 1 CPU and 6Gi of memory. The launch result includes `size` when the
+operator confirms the explicit selection. An unfinished session's
+`--idempotency-key` rejects a changed launch request and is free again when the
+session finishes.
+
 ### Select the v2 CLI and connection path
 
 Do not build current source merely to obtain a client: a source checkout is not
