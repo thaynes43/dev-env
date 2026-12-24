@@ -1012,20 +1012,22 @@ type AgentSessionStatus struct {
 	CoordinatorInstructions []CoordinatorInstructionStatus `json:"coordinatorInstructions,omitempty"`
 }
 
-// SessionResources stores explicit raises above the creation preset.
+// SessionResources stores explicit raises in canonical whole millicores or bytes.
 // +kubebuilder:validation:MinProperties=1
 type SessionResources struct {
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be a positive quantity up to 8"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be positive whole millicores up to 8 CPU"
 	CPU string `json:"cpu,omitempty"`
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be a positive quantity up to 24Gi"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be positive whole bytes up to 24Gi"
 	Memory string `json:"memory,omitempty"`
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be a positive quantity up to 64Gi"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be positive whole bytes up to 64Gi"
 	Tmp string `json:"tmp,omitempty"`
+	// Quantities with a binary suffix saturate at MaxInt64 when oversized.
+	// Every exact binary-suffixed value is an even integer below MaxInt64.
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('9223372036854775807'))",message="home must be a positive quantity in the storage range"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && (self.endsWith('i') ? quantity(self).isLessThan(quantity('9223372036854775807')) : !quantity(self).isGreaterThan(quantity('9223372036854775807')))",message="home must be positive whole bytes in the storage range"
 	Home string `json:"home,omitempty"`
 }
 

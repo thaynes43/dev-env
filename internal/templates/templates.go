@@ -427,15 +427,15 @@ func Parse(data map[string]string) (*Templates, error) {
 	if len(strict) > 0 {
 		return nil, fmt.Errorf("%s: %w", Key, errors.Join(strict...))
 	}
-	if t.ResourceCeilings == nil {
-		var raw struct {
-			ResourceCeilings json.RawMessage `json:"resourceCeilings"`
-		}
-		if err := json.Unmarshal(j, &raw); err != nil {
-			return nil, fmt.Errorf("%s: %w", Key, err)
-		}
-		if raw.ResourceCeilings != nil {
-			return nil, fmt.Errorf("%s: resourceCeilings must be an object", Key)
+	var resourcePolicy struct {
+		Ceilings json.RawMessage `json:"resourceCeilings"`
+	}
+	if err := json.Unmarshal(j, &resourcePolicy); err != nil {
+		return nil, fmt.Errorf("%s: %w", Key, err)
+	}
+	if resourcePolicy.Ceilings != nil {
+		if err := v1alpha1.ValidateResourceChoiceJSON(resourcePolicy.Ceilings); err != nil {
+			return nil, fmt.Errorf("%s: resourceCeilings: %w", Key, err)
 		}
 	}
 	if err := t.Validate(); err != nil {

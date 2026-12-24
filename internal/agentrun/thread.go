@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/threadlaunch"
@@ -38,7 +37,7 @@ const threadAPIGrace = 2 * time.Minute
 
 type threadArgs struct {
 	agent, host, project, repo, model, effort, handoff, name, key string
-	resources                                                     *v1alpha1.SessionResources
+	resources                                                     *apiv1.ResourceChoices
 	sizeFlag                                                      *string
 	coordinator                                                   bool
 	allowNoWorkers                                                bool

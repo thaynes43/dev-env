@@ -6,11 +6,11 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
-func resourceChoiceFlags(fs *flag.FlagSet) *v1alpha1.SessionResources {
-	choices := &v1alpha1.SessionResources{}
+func resourceChoiceFlags(fs *flag.FlagSet) *apiv1.ResourceChoices {
+	choices := &apiv1.ResourceChoices{}
 	for name, target := range map[string]*string{
 		"cpu": &choices.CPU, "memory": &choices.Memory,
 		"tmp": &choices.Tmp, "home": &choices.Home,
@@ -26,14 +26,14 @@ func resourceChoiceFlags(fs *flag.FlagSet) *v1alpha1.SessionResources {
 	return choices
 }
 
-func resourceChoices(choices *v1alpha1.SessionResources) *v1alpha1.SessionResources {
-	if *choices == (v1alpha1.SessionResources{}) {
+func resourceChoices(choices *apiv1.ResourceChoices) *apiv1.ResourceChoices {
+	if *choices == (apiv1.ResourceChoices{}) {
 		return nil
 	}
 	return choices
 }
 
-func setResourceQuery(q url.Values, choices *v1alpha1.SessionResources) {
+func setResourceQuery(q url.Values, choices *apiv1.ResourceChoices) {
 	if choices == nil {
 		return
 	}
@@ -54,7 +54,7 @@ func unknownResourcesField(message string) bool {
 		strings.Contains(message, `unknown field \"resources\"`)
 }
 
-func resourceCreateRefusal(err error, choices *v1alpha1.SessionResources) error {
+func resourceCreateRefusal(err error, choices *apiv1.ResourceChoices) error {
 	if err != nil && choices != nil && unknownResourcesField(err.Error()) {
 		return fail(ExitFailed, "%s", olderOperatorResources)
 	}

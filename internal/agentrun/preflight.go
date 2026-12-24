@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/version"
@@ -24,7 +23,7 @@ const (
 type launchPreflightInput struct {
 	agent, model, effort, project, repo, profile, mode, host, name string
 	size                                                           string
-	resources                                                      *v1alpha1.SessionResources
+	resources                                                      *apiv1.ResourceChoices
 	coordinator, allowNoWorkers                                    bool
 }
 

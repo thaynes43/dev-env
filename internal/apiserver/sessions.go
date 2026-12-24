@@ -74,8 +74,11 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 			continue
 		}
 		strict, err := kjson.UnmarshalStrict(raw, &req)
-		if err != nil || len(strict) != 0 || req.Resources == nil {
-			return 0, nil, invalid(fieldError("resources", "use one non-null resources object with unique field names"))
+		if err != nil || len(strict) != 0 {
+			return 0, nil, invalid(fieldError("resources", "use one resources object with unique field names"))
+		}
+		if err := v1alpha1.ValidateResourceChoiceJSON(keys[key]); err != nil {
+			return 0, nil, invalid(fieldError("resources", "%v", err))
 		}
 		break
 	}

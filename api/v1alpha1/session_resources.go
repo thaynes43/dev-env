@@ -20,40 +20,42 @@ const (
 	MaxSessionTmp    = 64 << 30
 )
 
-// UnmarshalJSON distinguishes an omitted choice from an explicit null or
-// empty string. The same representation is used for the template ceilings.
-func (s *SessionResources) UnmarshalJSON(data []byte) error {
-	var raw struct {
+// ValidateResourceChoiceJSON distinguishes an omitted field from an explicit
+// null or empty string in submitted choices and ceilings. Stored Sessions use
+// the CRD's shape and the quantity checks when resolving their intent.
+func ValidateResourceChoiceJSON(data []byte) error {
+	var raw *struct {
 		CPU    json.RawMessage `json:"cpu"`
 		Memory json.RawMessage `json:"memory"`
 		Tmp    json.RawMessage `json:"tmp"`
 		Home   json.RawMessage `json:"home"`
 	}
-	if string(data) == "null" {
-		return errors.New("resource choices must be an object")
-	}
 	strict, err := kjson.UnmarshalStrict(data, &raw)
-	if err := errors.Join(append(strict, err)...); err != nil {
+	if err != nil {
 		return err
 	}
-	var parsed SessionResources
+	if len(strict) > 0 {
+		return errors.Join(strict...)
+	}
+	if raw == nil {
+		return errors.New("use a resource choices object")
+	}
 	for _, field := range []struct {
 		name string
 		raw  json.RawMessage
-		dest *string
 	}{
-		{"cpu", raw.CPU, &parsed.CPU},
-		{"memory", raw.Memory, &parsed.Memory},
-		{"tmp", raw.Tmp, &parsed.Tmp},
-		{"home", raw.Home, &parsed.Home},
+		{"cpu", raw.CPU},
+		{"memory", raw.Memory},
+		{"tmp", raw.Tmp},
+		{"home", raw.Home},
 	} {
 		if field.raw != nil {
-			if err := json.Unmarshal(field.raw, field.dest); err != nil || *field.dest == "" {
+			var value string
+			if err := json.Unmarshal(field.raw, &value); err != nil || value == "" {
 				return fmt.Errorf("%s must be a nonempty quantity string", field.name)
 			}
 		}
 	}
-	*s = parsed
 	return nil
 }
 

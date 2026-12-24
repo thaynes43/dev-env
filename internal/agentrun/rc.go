@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/sessiontitle"
@@ -66,7 +65,7 @@ type rcRun struct {
 	result   rcLaunchResult
 	// title is role text for this create, already trimmed and checked.
 	title     string
-	resources *v1alpha1.SessionResources
+	resources *apiv1.ResourceChoices
 	// errorMessage replaces the fixed code text for an input refusal. It is a
 	// fixed sentence and does not include the title or the API body.
 	errorMessage string

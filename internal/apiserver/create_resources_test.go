@@ -49,7 +49,7 @@ func TestResourceCreateRetryAndRequestedView(t *testing.T) {
 	req := task()
 	req.Repo = "resource-fixture"
 	req.IdempotencyKey = "resource-fixture"
-	req.Resources = &v1alpha1.SessionResources{CPU: "6000m", Memory: "16384Mi", Tmp: "16Gi", Home: "40Gi"}
+	req.Resources = &apiv1.ResourceChoices{CPU: "6000m", Memory: "16384Mi", Tmp: "16Gi", Home: "40Gi"}
 	created := unmarshal[apiv1.Session](t, l.want(http.MethodPost, apiv1.SessionsPath, human, req, http.StatusCreated))
 	var stored v1alpha1.AgentSession
 	key := client.ObjectKey{Namespace: sessionNS, Name: created.Name}
@@ -126,7 +126,7 @@ func TestResourceCreateRefusesInvalidWireAndMissingCeilings(t *testing.T) {
 	}
 	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{CPU: "8"}
 	req := task()
-	req.Resources = &v1alpha1.SessionResources{CPU: "6", Tmp: "16Gi"}
+	req.Resources = &apiv1.ResourceChoices{CPU: "6", Tmp: "16Gi"}
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
 	wantError(t, w, http.StatusUnprocessableEntity, apiv1.CodeInvalid)
 	if !strings.Contains(w.Body.String(), "tmp has no configured resource ceiling") || f.sessionCount() != 0 {
@@ -139,7 +139,7 @@ func TestResourceCreatePreservesCallerGates(t *testing.T) {
 	bindCatalogFixture(t, f)
 	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{CPU: "8", Home: "40Gi"}
 	req := coordinatorTask()
-	req.Resources = &v1alpha1.SessionResources{CPU: "8"}
+	req.Resources = &apiv1.ResourceChoices{CPU: "8"}
 	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokCoordinator, req), http.StatusForbidden, apiv1.CodeForbidden)
 	req.Size = "L"
 	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokCoordinator, req), http.StatusForbidden, apiv1.CodeForbidden)
@@ -149,7 +149,7 @@ func TestResourceCreatePreservesCallerGates(t *testing.T) {
 	}
 
 	req = task()
-	req.Size, req.Resources = "L", &v1alpha1.SessionResources{Home: "40Gi"}
+	req.Size, req.Resources = "L", &apiv1.ResourceChoices{Home: "40Gi"}
 	for _, tok := range []string{tokHuman, tokClient, f.sessionPod("ordinary-parent", "dev", 0)} {
 		if w := f.do(http.MethodPost, apiv1.SessionsPath, tok, req); w.Code != http.StatusCreated {
 			t.Fatalf("ordinary caller refused: %d %s", w.Code, w.Body.String())
@@ -167,7 +167,7 @@ func TestResourceCreatePreservesCallerGates(t *testing.T) {
 
 	policy := meatballFixture(t, meatballPolicy())
 	r := meatballRequest()
-	r.Resources = &v1alpha1.SessionResources{Memory: "16Gi"}
+	r.Resources = &apiv1.ResourceChoices{Memory: "16Gi"}
 	wantError(t, policy.do(http.MethodPost, apiv1.SessionsPath, tokMeatball, r), http.StatusForbidden, apiv1.CodeForbidden)
 }
 
@@ -181,7 +181,7 @@ func TestResourceCreateUsesStrictSchemaAdmission(t *testing.T) {
 	}})
 	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{CPU: "8"}
 	req := task()
-	req.Resources = &v1alpha1.SessionResources{CPU: "6"}
+	req.Resources = &apiv1.ResourceChoices{CPU: "6"}
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
 	wantError(t, w, http.StatusServiceUnavailable, apiv1.CodeUnavailable)
 	if !strings.Contains(w.Body.String(), "schema does not support resource choices") || f.sessionCount() != 0 {
@@ -202,7 +202,7 @@ func TestRestoreUsesNewResourceChoices(t *testing.T) {
 	f.srv.Shelf = sh
 	req := task()
 	req.Restore, req.IdempotencyKey = old+"/20261001-1200", "restore-fixture"
-	req.Resources = &v1alpha1.SessionResources{Home: "40Gi"}
+	req.Resources = &apiv1.ResourceChoices{Home: "40Gi"}
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("restore: %d %s", w.Code, w.Body)
@@ -303,7 +303,7 @@ func TestResourcesOnCodexHostPreserveReuseRules(t *testing.T) {
 	selectReq := apiv1.CodexHostSelectRequest{Repo: "dev-env", Profile: "dev", LaunchID: codexTestLaunch}
 	f.wantChoice(f.do(http.MethodPost, apiv1.CodexHostsSelectPath+"?check=true", tokClient, selectReq), "use", "paired", "")
 	req := capacityCreate(false)
-	req.Size, req.Resources = "M", &v1alpha1.SessionResources{Memory: "24Gi"}
+	req.Size, req.Resources = "M", &apiv1.ResourceChoices{Memory: "24Gi"}
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokClient, req)
 	if w.Code != http.StatusConflict || f.sessionCount() != 1 {
 		t.Fatalf("choice substituted a reusable host: %d %s", w.Code, w.Body)

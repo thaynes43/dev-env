@@ -5,14 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 func TestCreateResourceFlagsSurviveRetry(t *testing.T) {
 	h := newHarness(t)
 	attempts := 0
-	want := v1alpha1.SessionResources{CPU: "6", Memory: "16Gi", Tmp: "32Gi", Home: "40Gi"}
+	want := apiv1.ResourceChoices{CPU: "6", Memory: "16Gi", Tmp: "32Gi", Home: "40Gi"}
 	h.api.handle = func(w http.ResponseWriter, r *http.Request, body []byte) {
 		req := decodeCreate(t, body)
 		if r.Method != http.MethodPost || r.URL.Path != apiv1.SessionsPath ||

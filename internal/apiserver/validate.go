@@ -427,12 +427,12 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 		if err := s.authorizeResourceChoices(c); err != nil {
 			return nil, err
 		}
-		values, err := v1alpha1.ParseSessionResources(req.Resources, false)
+		values, err := v1alpha1.ParseSessionResources((*v1alpha1.SessionResources)(req.Resources), false)
 		if err != nil {
 			return nil, invalid(fieldError("resources", "%v", err))
 		}
-		req.Resources = values.Canonical()
-		spec.Resources = req.Resources
+		spec.Resources = values.Canonical()
+		req.Resources = (*apiv1.ResourceChoices)(spec.Resources)
 	}
 
 	sess := &v1alpha1.AgentSession{

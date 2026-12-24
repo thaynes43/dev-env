@@ -28,6 +28,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	canaryfixture "github.com/thaynes43/dev-env/internal/projectcanary/testutil"
 	"github.com/thaynes43/dev-env/internal/testenv"
 )
 
@@ -4323,6 +4324,12 @@ func TestSessionResourceChoices(t *testing.T) {
 	legacy.Spec.Resources = &boundaries
 	wantInvalid(t, k8s.Update(c, legacy), "immutable")
 
+	milli := taskSession()
+	milli.Spec.Resources = &v1alpha1.SessionResources{CPU: "4500m", Memory: "1536Mi", Tmp: "10G", Home: "40Gi"}
+	if err := k8s.Create(c, milli); err != nil {
+		t.Fatalf("accept canonical millicores and bytes: %v", err)
+	}
+
 	for _, tc := range []struct {
 		field   string
 		choices v1alpha1.SessionResources
@@ -4332,6 +4339,11 @@ func TestSessionResourceChoices(t *testing.T) {
 		{"memory", v1alpha1.SessionResources{Memory: "25769803777"}},
 		{"tmp", v1alpha1.SessionResources{Tmp: "68719476737"}},
 		{"home", v1alpha1.SessionResources{Home: "9223372036854775808"}},
+		{"home", v1alpha1.SessionResources{Home: "9Ei"}},
+		{"cpu", v1alpha1.SessionResources{CPU: "1500u"}},
+		{"memory", v1alpha1.SessionResources{Memory: "1.5"}},
+		{"tmp", v1alpha1.SessionResources{Tmp: "1.5"}},
+		{"home", v1alpha1.SessionResources{Home: "1.5"}},
 		{"memory", v1alpha1.SessionResources{Memory: "no"}},
 		{"cpu", v1alpha1.SessionResources{CPU: strings.Repeat("0", 32) + "1"}},
 	} {
@@ -4339,6 +4351,30 @@ func TestSessionResourceChoices(t *testing.T) {
 			s := taskSession()
 			s.Spec.Resources = &tc.choices
 			wantInvalid(t, k8s.Create(c, s), tc.field)
+		})
+	}
+}
+
+func TestSessionResourceChoicesRefuseFixedRoutes(t *testing.T) {
+	workspace := taskSession()
+	workspace.Spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "projects-v2"}
+	for _, tc := range []struct {
+		name string
+		s    *v1alpha1.AgentSession
+	}{
+		{"workspace", workspace},
+		{"summoned", summonedTask()},
+		{"canary", canaryfixture.New(t, "claude", "default/fixture").Session},
+		{"sealed pilot", canaryfixture.NewPilot(t).Session(t, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.s
+			s.ObjectMeta = metav1.ObjectMeta{Name: name(), Namespace: ns}
+			if err := k8s.Create(ctx(t), s.DeepCopy(), client.DryRunAll); err != nil {
+				t.Fatalf("invalid fixed-resource fixture: %v", err)
+			}
+			s.Spec.Resources = &v1alpha1.SessionResources{CPU: "8"}
+			wantInvalid(t, k8s.Create(ctx(t), s), "resource choices require an ordinary private session")
 		})
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
@@ -174,7 +173,7 @@ type CreateSessionRequest struct {
 	// Size is S, M or L. Empty means M.
 	Size string `json:"size,omitempty"`
 	// Resources raises individual limits and initial HOME above the preset.
-	Resources *v1alpha1.SessionResources `json:"resources,omitempty"`
+	Resources *ResourceChoices `json:"resources,omitempty"`
 	// Profile is a profile in dev-env-templates. Empty means the templates'
 	// default; a session's child runs on its parent's profile, except that a
 	// workbench session's child runs on the one it names, or the default. A
