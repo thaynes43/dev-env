@@ -67,6 +67,9 @@ type Daemon struct {
 	loginStopPending bool
 	// claudeSyncErr is the last projection outcome logged (nil: applied).
 	claudeSyncErr error
+	// unboundClaudeWake is the last held failure reported while its launch
+	// settings or wake state could not be published.
+	unboundClaudeWake string
 	// rejectionFaults are the failure classes of the rejection marker already
 	// logged (cleared when the class succeeds); unpersisted is a rejection agentd
 	// saw but could not write, shown in the heartbeat so a failed write does not

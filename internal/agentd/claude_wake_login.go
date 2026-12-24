@@ -12,7 +12,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/codexauth"
 )
 
-var errClaudeWakeBusy = errors.New("Claude wake state is busy")
+var errClaudeWakeBusy = errors.New("claude wake state is busy")
 
 // The login file is also the lock inode. Agentd clears its verdict before
 // applying the projection and publishes a complete verdict under the same

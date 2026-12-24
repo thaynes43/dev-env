@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -264,7 +265,7 @@ func TestClaudeWakeFailedCredentialWrite(t *testing.T) {
 	}
 	publish(t, rg.live, projAccess(2, 9*time.Hour))
 	rg.at(failed.Add(time.Minute))
-	if err := rg.d.applyClaudeAccessWithWriter(func(string, []byte) error { return os.ErrPermission }); err != ErrClaudeAccess {
+	if err := rg.d.applyClaudeAccessWithWriter(func(string, []byte) error { return os.ErrPermission }); !errors.Is(err, ErrClaudeAccess) {
 		t.Fatalf("expected credentials write failure, got %v", err)
 	}
 	if step := watch.check(rg.d.now()); step != wakeWait || rg.claims().Generation != 0 {
@@ -617,5 +618,27 @@ func TestClaudeWakeLegacyReceiptRefusesLinksAndOversizeFiles(t *testing.T) {
 	}
 	if _, err := readLegacyClaudeContinue(stateDir, 2); err == nil {
 		t.Fatal("an oversized file was accepted as an old receipt")
+	}
+}
+
+func TestClaudeWakeReportsUnclaimedFailureWithoutWakeLaunch(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	_, failed := rg.afterFailure()
+	l := Launch{BootID: "b1", TUI: true, Provider: protocol.AgentClaude,
+		ConversationID: wakeConversation, Dir: rg.launch.Dir, CreatedAt: loginNow,
+		ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
+	if err := writeJSONFile(rg.s.statePath(launchFile), l); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{claudeWakeLaunchFile, claudeWakeClaimsName(wakeConversation)} {
+		if err := os.Remove(rg.s.statePath(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rg.at(failed.Add(claudeWakeHookDelay))
+	rg.d.observeClaudeWake()
+	rg.d.observeClaudeWake()
+	if strings.Count(rg.logs.String(), wakeHookAbsent.message()) != 1 {
+		t.Fatal("the live TUI should get one held report even without wake launch state")
 	}
 }

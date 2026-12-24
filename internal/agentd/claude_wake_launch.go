@@ -103,7 +103,7 @@ func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *La
 		if starting == nil {
 			var previous claudeWakeLaunch
 			if readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous) != nil || previous.ID != launch.ID {
-				return errors.New("Claude wake launch was replaced")
+				return errors.New("claude wake launch was replaced")
 			}
 		} else if err := initializeClaudeWakeClaims(stateDir, *starting); err != nil {
 			return err
@@ -121,14 +121,14 @@ func initializeClaudeWakeClaims(stateDir string, l Launch) error {
 	}
 	var previous claudeWakeLaunch
 	if err := readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("Claude wake claim history is missing")
+		return errors.New("claude wake claim history is missing")
 	}
 	if l.Resume {
 		var original Launch
 		data, err := regularPrivateBytes(filepath.Join(stateDir, launchFile), 512<<10)
 		if err != nil || json.Unmarshal(data, &original) != nil ||
 			original.ConversationID != l.ConversationID || original.ClaudeWakeConfigDir != "" {
-			return errors.New("Claude wake claim history is missing on resume")
+			return errors.New("claude wake claim history is missing on resume")
 		}
 	}
 	return newClaudeWakeClaims(l.ConversationID).save(stateDir)

@@ -89,7 +89,7 @@ func newClaudeWakeClaims(conversation string) claudeWakeClaims {
 func (c claudeWakeClaims) save(stateDir string) error {
 	raw, err := json.Marshal(c)
 	if err != nil || len(raw) > claudeWakeStateSize || len(c.Failures) > claudeWakeMaxFailures {
-		return errors.New("Claude wake claims exceed the bound")
+		return errors.New("claude wake claims exceed the bound")
 	}
 	return writeFileDurable(filepath.Join(stateDir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
 }
@@ -116,6 +116,9 @@ func (d *Daemon) observeClaudeWake() {
 	}
 	file, err := openClaudeWakeLogin(d.S.StateDir, false)
 	if err != nil {
+		if !errors.Is(err, errClaudeWakeBusy) {
+			d.reportUnboundClaudeWake()
+		}
 		return
 	}
 	defer func() { _ = file.Close() }()
@@ -124,6 +127,12 @@ func (d *Daemon) observeClaudeWake() {
 	if readClaudeWakeJSON(d.S.StateDir, claudeWakeLaunchFile, &launch) != nil || launch.Version != 1 ||
 		!launch.FileLogin || launch.ConfigDir != d.S.ClaudeConfigDir || !filepath.IsAbs(launch.Dir) ||
 		!conversationIDPattern.MatchString(launch.Conversation) {
+		d.reportUnboundClaudeWake()
+		return
+	}
+	var live agentPid
+	if readClaudeWakeJSON(d.S.StateDir, pidFile, &live) == nil && live != launch.CLI && pidAlive(live) {
+		d.reportUnboundClaudeWake()
 		return
 	}
 	turn := claudeWakeLastTurn(launch)
@@ -132,6 +141,7 @@ func (d *Daemon) observeClaudeWake() {
 	}
 	claims, err := readClaudeWakeClaims(d.S.StateDir, launch.Conversation)
 	if err != nil {
+		d.reportUnboundClaudeWake()
 		return
 	}
 	now := d.now()
@@ -170,4 +180,26 @@ func maxWakeTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// A settings or ledger write can fail while the original provider launch
+// still succeeds. The ordinary launch and PID can report that held failure
+// even when there is no writable wake ledger to record the report.
+func (d *Daemon) reportUnboundClaudeWake() {
+	l, ok := currentLaunch(d.S)
+	var p agentPid
+	if !ok || !l.TUI || l.ClaudeWakeConfigDir == "" || l.ClaudeWakeConfigDir != d.S.ClaudeConfigDir ||
+		!claudeWakeUsesFileLogin(l) || !conversationIDPattern.MatchString(l.ConversationID) ||
+		readClaudeWakeJSON(d.S.StateDir, pidFile, &p) != nil || !pidAlive(p) {
+		return
+	}
+	turn := claudeWakeLastTurn(claudeWakeLaunch{ConfigDir: l.ClaudeWakeConfigDir, Dir: l.Dir, Conversation: l.ConversationID})
+	if !turn.Revoked || d.now().Sub(maxWakeTime(l.CreatedAt, turn.At)) < claudeWakeHookDelay {
+		return
+	}
+	key := l.ConversationID + "/" + claudeWakeFailureKey(turn)
+	if d.unboundClaudeWake != key && d.Log != nil {
+		d.unboundClaudeWake = key
+		d.Log.Info(wakeHookAbsent.message())
+	}
 }
