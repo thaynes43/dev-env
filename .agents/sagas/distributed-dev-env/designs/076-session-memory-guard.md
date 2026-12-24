@@ -14,7 +14,7 @@ source and public documentation. [OP1475 notes 13731 and 13735](https://work.hay
 
 ## 1. Mechanism
 
-Ship an opt-in Linux watcher in agentd. When enabled, give it read-only
+Ship an opt-in Linux watcher in `agentd run-agent`. When enabled, give it read-only
 cgroup and process inputs and authority to signal one descendant of the
 current session's provider CLI. Start with ordinary per-session task and
 TUI pods. Codex native threads on shared hosts and tools running in
@@ -47,8 +47,8 @@ behavior.
 
 ## 2. Timing and CPU
 
-Sample the container every 200 ms while the provider CLI is live. Above 60%
-working set, read process measurements on the same tick. Below 60%, read
+Sample the container every 200 ms while the provider CLI is live. At 60%
+working set or higher, read process measurements on the same tick. Below 60%, read
 only the three cgroup files. Use one polling worker, bounded reads, no
 shell commands, and no work backlog. Enumerate at most 256 process leaders
 per tick. Per process, budget three small procfs reads for identity, memory
@@ -70,7 +70,8 @@ runs a second scan concurrently.
 Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms for
 SIGTERM and a target of 150 ms for exit and reclaim after SIGKILL. This
 totals 500 ms when a previous process sample is available. A jump from
-below 60% may cost one extra tick to establish growth, for 700 ms. Both
+below 60% or a newly observed candidate may cost one extra tick to
+establish growth, for 700 ms. Both
 budgets assume the watcher is scheduled on time and memory is released on
 exit. A 0.82 GiB/s rise needs about 0.41 GiB of headroom in 500 ms, or
 0.57 GiB in 700 ms.
@@ -143,14 +144,15 @@ because its current lineage no longer proves ownership.
 
 ## 4. Thresholds and choice
 
-Resolve agentd's own cgroup v2 directory using `/proc/self/cgroup` and
-`/proc/self/mountinfo`, preserving the mount root and verifying membership.
+Resolve the `run-agent` process's own cgroup v2 directory using
+`/proc/self/cgroup` and `/proc/self/mountinfo`, preserving the mount root
+and verifying it is the session container's cgroup.
 Reuse the source pattern in [the test environment measurement](../../../../internal/testenv/measurement.go).
-Read finite positive `memory.max`, `memory.current` and `memory.stat` every
-tick from that exact cgroup. Skip if a tighter ancestor is visible or the
-container scope cannot be established. Never substitute a preset, request
-or pod annotation for the actual limit. A new limit resets the growth
-history before the next decision.
+Read `memory.max`, `memory.current` and `memory.stat` every tick from
+that exact cgroup. Require a finite, positive `memory.max` and valid
+usage and stat data. Skip if a tighter ancestor is visible or the
+container scope cannot be established. Use the actual limit for every
+decision. A new limit resets the growth history.
 
 Use `max(0, memory.current - inactive_file)` as the working-set estimate.
 This discounts cold file pages and can still include hot file pages and
@@ -175,10 +177,11 @@ Begin an intervention only when all of these hold.
 Anonymous RSS is cheap and approximate. The final proportional check
 discounts shared pages. Process totals still cannot prove how much charged
 memory an exit will free. Below 80% the watcher leaves even a very large
-build alone. A steady, large build can also coexist with a smaller process
-that grows too fast to qualify. A legitimate single process that dominates
-and keeps growing under pressure can meet these rules. The tool opt-in is
-where its owner accepts that trade-off. [Linux process RSS](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [Proportional resident memory](https://docs.kernel.org/filesystems/proc.html)
+build alone. When a smaller process drives the growth, a steady build
+does not qualify. A legitimate single process that dominates and keeps
+growing under pressure can meet these rules. The pod-level opt-in
+accepts that trade-off. Tom's rollout decision governs any change to
+the default. [Linux process RSS](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [Proportional resident memory](https://docs.kernel.org/filesystems/proc.html)
 
 ## 5. Stop one process
 
@@ -190,8 +193,8 @@ exit before reporting a stop. Check pressure again during the next regular
 tick. If the proof fails,
 the target is stuck, or the pressure persists, record that outcome and
 leave all other processes alone. A disappearing PID before a successful
-signal is a skip. Never freeze a target, signal a group, or wait in the
-daemon's heartbeat or launch path.
+signal is a skip. Keep the watcher off `run-agent`'s CLI wait and I/O
+paths. Never freeze a target or signal a group.
 
 Allow one intervention per pressure episode. After sending a signal, rearm
 only after five continuous seconds below 65% working set. A timeout,
