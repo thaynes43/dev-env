@@ -1,0 +1,83 @@
+package agentd
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+)
+
+const claudeWakeSettingsPrefix = "claude-wake-settings-"
+
+type claudeWakeCommand struct {
+	Type        string `json:"type"`
+	Command     string `json:"command"`
+	AsyncRewake bool   `json:"asyncRewake"`
+	Timeout     int    `json:"timeout"`
+}
+
+type claudeWakeMatcher struct {
+	Matcher string              `json:"matcher"`
+	Hooks   []claudeWakeCommand `json:"hooks"`
+}
+
+// prepareClaudeWakeLaunch writes settings private to this invocation. The
+// runner publishes the CLI's process identity after Start returns.
+func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (claudeWakeLaunch, string, error) {
+	if !l.TUI || (l.Provider != "" && l.Provider != protocol.AgentClaude) ||
+		!filepath.IsAbs(stateDir) || !filepath.IsAbs(self) || !filepath.IsAbs(l.ClaudeWakeConfigDir) ||
+		!filepath.IsAbs(l.Dir) || !conversationIDPattern.MatchString(l.ConversationID) {
+		return claudeWakeLaunch{}, "", errors.New("invalid Claude wake launch")
+	}
+	id, err := newUUID()
+	if err != nil {
+		return claudeWakeLaunch{}, "", err
+	}
+	launch := claudeWakeLaunch{
+		Version: 1, ID: id, Conversation: l.ConversationID,
+		ConfigDir: l.ClaudeWakeConfigDir, Dir: l.Dir, StartedAt: now.UTC(),
+		Runner: agentPid{Pid: os.Getpid(), Start: procStartTime(os.Getpid())},
+		Resume: l.Resume, FileLogin: claudeWakeUsesFileLogin(l),
+	}
+	command := claudeWakeCommand{
+		Type: "command",
+		Command: "exec " + shellQuote(self) + " claude-wake-hook --state-dir " + shellQuote(stateDir) +
+			" --launch " + shellQuote(id),
+		AsyncRewake: true,
+		Timeout:     int(claudeWakeLimit / time.Second),
+	}
+	settings, err := json.Marshal(struct {
+		Hooks map[string][]claudeWakeMatcher `json:"hooks"`
+	}{Hooks: map[string][]claudeWakeMatcher{
+		"StopFailure":  {{Matcher: authErrorCode, Hooks: []claudeWakeCommand{command}}},
+		"SessionStart": {{Matcher: "resume", Hooks: []claudeWakeCommand{command}}},
+	}})
+	if err != nil {
+		return claudeWakeLaunch{}, "", err
+	}
+	path := filepath.Join(stateDir, claudeWakeSettingsPrefix+id+".json")
+	if err := writeFileAtomic(path, settings, 0o600); err != nil {
+		return claudeWakeLaunch{}, "", err
+	}
+	if err := writeJSONFile(filepath.Join(stateDir, claudeWakeLaunchFile), launch); err != nil {
+		_ = os.Remove(path)
+		return claudeWakeLaunch{}, "", err
+	}
+	return launch, path, nil
+}
+
+func claudeWakeUsesFileLogin(l Launch) bool {
+	for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		if !slices.Contains(l.Unset, name) || slices.ContainsFunc(l.Env, func(entry string) bool {
+			return strings.HasPrefix(entry, name+"=")
+		}) {
+			return false
+		}
+	}
+	return true
+}

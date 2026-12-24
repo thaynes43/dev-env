@@ -31,6 +31,7 @@ type claudeWakeLaunch struct {
 	Runner       agentPid  `json:"runner"`
 	CLI          agentPid  `json:"cli"`
 	Resume       bool      `json:"resume,omitempty"`
+	FileLogin    bool      `json:"fileLogin,omitempty"`
 }
 
 type claudeWakeLogin struct {

@@ -416,6 +416,9 @@ func buildExplicitClaudeRCLaunch(s Settings, sess protocol.Session, ws protocol.
 		BootID: bootID, CreatedAt: now.UTC(), TUI: true, Resume: true,
 		ExplicitClaudeRC: &ExplicitClaudeRCLaunch{Version: 1, RequestID: req.RequestID, SessionUID: req.SessionUID, NativeConversation: req.NativeConversation, Title: req.Title},
 	}
+	if s.ClaudeLiveFile != "" {
+		l.ClaudeWakeConfigDir = s.ClaudeConfigDir
+	}
 	if !explicitInteractiveRC(l) {
 		return Launch{}, errors.New("explicit continuation argv is not one interactive remote-control resume")
 	}
