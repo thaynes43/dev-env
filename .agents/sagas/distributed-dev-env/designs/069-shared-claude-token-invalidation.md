@@ -755,7 +755,8 @@ a 401 on the pinned CLI, with three simulated subagents.
 - Each record has one kind. `before-start`: no accepted answer came before the rejection,
   so there is little or nothing to recover. `interrupted`: at least one did. `no-id`: the
   parent's transcript shows an agent result with no ID to resume, as the built-in Explore
-  and Plan agents can give. If the bounded read cannot tell, the kind is `unknown`.
+  and Plan agents can give; its state is always `unknown`, because it has no transcript to
+  read. If the bounded read cannot tell, the kind is `unknown`.
 - Rejected requests and distinct subagents are counted apart. One subagent can have
   several rejected requests, so a request count never stands for a number of subagents.
 - When the transcript's metadata gives a working directory inside this pod, the record
@@ -777,7 +778,8 @@ a 401 on the pinned CLI, with three simulated subagents.
 
 #### Part D. Visible and truthful state (OP1492)
 
-Session status gains counts of stopped, answered and unknown subagents over the records
+Session status gains counts of subagents by state (stopped, answered, unknown) and, beside
+them, by kind (before-start, interrupted, no-id, unknown), over the records
 part C keeps for the current launch, whether coverage was complete, how long a rejection
 has stood without a newer login, and whether a continue was held or is uncertain. Rejected requests have their own count.
 Each value carries the time it was observed and expires on that age, not on the
@@ -794,7 +796,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 | --- | --- | --- |
 | A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, a crash after the paste followed by a resume; no key sent on a busy screen, a question, a permission dialog captured on the pinned CLI, or unsent text | A natural refresh with a 401 shows one continue, after the write |
 | C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
-| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
+| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; a `no-id` record counted by kind with state unknown; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
 Rollout order, each step with its own approval from Tom:
 
@@ -823,7 +825,7 @@ suite at a time on two CPUs under `nice -n 19`.
 | 3. Keeper provenance | Add the separate journal Secret key and counters in §5.1. Keep projection documents compatible and record rotation and refresh-expiry presence. | Fake-clock worker cases for adoption, refresh, publication and incomplete observations. Golden bytes preserve `access.json` and `login.json`. An older agentd consumes the projection with the keeper metadata present. The new key strict-decodes only bounded times, booleans and integers. | Source and fixture checks. |
 | 4. CLI 2.1.321 qualification | Qualify on a scratch home with access-only credentials using the S-1 method. Check the file reload and 401 wait, FD rotation and Remote Control eligibility, child descriptor inheritance, an in-process subagent's next request after parent reload, and the source seen by a separate Bash-launched CLI. Check whether local profiles combine a static CLI token with a live projection. | A verification record identifies the pinned version, observations and delivery path qualified for slice 5. Include a pre-refresh control for any revocation test. | **Required before the scratch-home CLI check.** Apply the account and lifecycle gates below. |
 | 5. H1 handoff | After slice 4, use the qualified wait and file delivery, or a separately reviewed FD delivery design. Shorten publication-to-write delay. | Fake-clock tests cover the old request still in flight after merge, CLI write-back of old `claudeAiOauth` during an `mcpOAuth` update, preserving CLI-owned data, account-change refusal, the local static-source guard and at most one continue. Use §5.1 to compare routine-refresh windows after installation. | Installed acceptance is gated below. |
-| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) waits for its own design. OP1488 does slice 4 on a loopback fake provider with synthetic tokens. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
+| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) waits for its own design. OP1488 does the file-reload and 401 parts of slice 4 on a loopback fake provider with synthetic tokens. The rest of slice 4 stays open: descriptor rotation and inheritance, Remote Control, a separately launched CLI and static-token profiles. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
 | 6. Early recovery | Source implementation in [OP938](https://work.haynesnetwork.com/work_packages/938) under Q-927-01. The keeper's probe and recovery are off by default. The private journal's `early-recovery.json` v1 key holds attempt history and undelivered page records. The keeper exposes fixed-class Prometheus metrics. | Fake provider verifies that own-token 401 causes one dispatch. Cover stale probes, scheduled races and verified rotation, non-401 errors, CAS and restart, proved-unsent rollback, family-wide revocation, ambiguous send, publish-only recovery, write and probe bounds, the rolling cap, metrics, adoption repair and one sanitized page. A structural test shows no consumer input reaches the refresh decision. Existing intent, unsent-marker and fence tests pass. | Q-927-01 settles the design choice. Tom ruled on the cap in Q-938-01. Live enablement requires the [enablement prerequisites](#enablement-prerequisites). Live enablement and installed acceptance have separate authorization. |
 | 7. Attributed prevention | Use the established cause from slices 0–3 to select the control in §5.3. Qualify any access or transport change before delivery. | Show the attributed action cannot cut off another authorized consumer with the guard in place. Show ordinary inference, bridge lifecycle and keeper rotation still work. Leave this slice pending when attribution or authorized proof is missing. | Explicit approval for any live test that exercises a login, logout, revoke or comparable lifecycle action. |
 
