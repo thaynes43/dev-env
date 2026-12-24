@@ -52,10 +52,12 @@ func strictSessionJSON(raw []byte) bool {
 }
 
 func strictSessionViewJSON(raw []byte, includeHistory bool) bool {
+	excluded := []string{"podSize", "homeResize"}
 	if includeHistory {
-		return strictWireJSON(raw, reflect.TypeFor[apiv1.Session]())
+		return strictWireJSON(raw, reflect.TypeFor[apiv1.Session](), excluded...)
 	}
-	return strictWireJSON(raw, reflect.TypeFor[apiv1.Session](), "claudeAuthHistory", "claudeAuthHistoryReportedAt")
+	excluded = append(excluded, "claudeAuthHistory", "claudeAuthHistoryReportedAt")
+	return strictWireJSON(raw, reflect.TypeFor[apiv1.Session](), excluded...)
 }
 
 // strictWireJSON walks raw against the canonical exported JSON tags of the

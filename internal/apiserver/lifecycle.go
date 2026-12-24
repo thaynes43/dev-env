@@ -51,10 +51,7 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			}
 			return 0, nil, fromKubeError(err, "session "+key.Name)
 		}
-		if c.kind == kindCoordinator && (sess.Spec.Parent != c.parent || sess.UID == "") {
-			return 0, nil, coordinatorDenied()
-		}
-		if err := s.authorizeChildMutation(ctx, &sess, c); err != nil {
+		if _, err := s.authorizeLifecycleMutation(ctx, &sess, c); err != nil {
 			return 0, nil, err
 		}
 		if mode == v1alpha1.OperatingModeRunning {
@@ -85,6 +82,14 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		}
 		var binding *homeguard.Binding
 		if mode == v1alpha1.OperatingModeRunning {
+			if sess.HomeResizePending() {
+				return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "Wait for the HOME resize request to finish before resuming the session.")
+			}
+			if sess.ResizeHomeUID() != "" {
+				if _, err := controller.ReadResizeHome(ctx, s.Live, &sess); err != nil {
+					return 0, nil, resizeConflict("The original HOME claim cannot be verified for resume.")
+				}
+			}
 			var guardErr error
 			binding, guardErr = homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 			if guardErr != nil || binding != nil && controller.CheckOriginalHome(ctx, s.Live, &sess, binding, false) != nil {

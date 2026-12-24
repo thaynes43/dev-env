@@ -262,6 +262,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.raise(ctx, rest)
 	case "resume":
 		return a.resume(ctx, rest)
+	case "resize":
+		return a.resize(ctx, rest)
 	case "log":
 		return a.log(ctx, rest)
 	case "msg":

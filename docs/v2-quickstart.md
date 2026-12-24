@@ -447,6 +447,8 @@ and its descendants. Codex threads on a shared host are outside its scope.
 | `agent-run log <name>` | The end of its log. |
 | `agent-run msg <name> "<text>"` | Types a message into its TUI. |
 | `agent-run suspend <name>` | Saves its Git work, stops the pod, keeps the volume. Tasks differ, below. |
+| `agent-run resize <name> --size L` | Raises the compute preset after the session's pod has stopped. |
+| `agent-run resize <name> --home 40Gi` | Requests more storage on the suspended session's existing HOME. |
 | `agent-run resume <name>` | A new pod on the same volume, same conversation. |
 | `agent-run reap <name>` | Saves its Git work, stops it, removes its volume. Tasks differ, below. |
 | `agent-run fleet` | What runs where, and what is on an old version. |
@@ -455,6 +457,13 @@ and its descendants. Codex threads on a shared host are outside its scope.
 
 - Suspend anything you may want to continue. Reap only what is finished: the
   conversation goes with the volume. The Git work stays in a rescue bundle.
+- To resize, suspend and wait until `agent-run show <name>` reports
+  `Suspended`. Use `--size` to move up within S, M and L. Use `--home` in a
+  separate request to grow the same claim if its
+  storage class permits expansion. If you requested more HOME, wait for
+  `show` to report `Requested` before resuming. The filesystem may finish
+  expanding on the next mount. The session and conversation keep their
+  original identity.
 - `agent-run rescue list` shows the bundles. `agent-run rescue restore
   <session>/<stamp> --local` starts a new session that holds the saved work in a
   Git ref, `refs/rescued/heads/rescue/<session>-<stamp>`. The files are not put

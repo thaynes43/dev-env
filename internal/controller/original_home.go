@@ -23,21 +23,25 @@ func CheckOriginalHome(ctx context.Context, live client.Reader, s *v1alpha1.Agen
 		return homeguard.ErrUnsafe
 	}
 	var fresh v1alpha1.AgentSession
-	var pvc corev1.PersistentVolumeClaim
-	var pv corev1.PersistentVolume
 	if err := live.Get(ctx, client.ObjectKeyFromObject(s), &fresh); err != nil {
 		return originalHomeReadError(err)
 	}
 	if fresh.UID != s.UID || fresh.ResourceVersion != s.ResourceVersion {
 		return homeguard.ErrUnsafe
 	}
+	return checkOriginalHomeVolumes(ctx, live, &fresh, b, running)
+}
+
+func checkOriginalHomeVolumes(ctx context.Context, live client.Reader, s *v1alpha1.AgentSession, b *homeguard.Binding, running bool) error {
+	var pvc corev1.PersistentVolumeClaim
+	var pv corev1.PersistentVolume
 	if err := live.Get(ctx, client.ObjectKey{Namespace: b.Namespace, Name: b.Claim()}, &pvc); err != nil {
 		return originalHomeReadError(err)
 	}
 	if err := live.Get(ctx, client.ObjectKey{Name: b.PV}, &pv); err != nil {
 		return originalHomeReadError(err)
 	}
-	sb, _ := json.Marshal(&fresh)
+	sb, _ := json.Marshal(s)
 	cb, _ := json.Marshal(&pvc)
 	vb, _ := json.Marshal(&pv)
 	return b.Verify(sb, cb, vb, running)

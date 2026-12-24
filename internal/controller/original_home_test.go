@@ -32,6 +32,21 @@ func originalFixture() (*v1alpha1.AgentSession, *corev1.PersistentVolumeClaim, *
 	v := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: b.PV, UID: "pv-uid", Finalizers: []string{"kubernetes.io/pv-protection"}}, Spec: corev1.PersistentVolumeSpec{ClaimRef: &corev1.ObjectReference{APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: s.Namespace, Name: c.Name, UID: c.UID}}, Status: corev1.PersistentVolumeStatus{Phase: corev1.VolumeBound}}
 	return s, c, v, b
 }
+
+func TestResizeChecksOriginalHomeWhileSuspended(t *testing.T) {
+	s, c, v, b := originalFixture()
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	ctx := context.Background()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, v).Build()
+	if err := CheckResizeOriginalHome(ctx, cl, s, &b); err != nil {
+		t.Fatalf("suspended original HOME: %v", err)
+	}
+	c.UID = "replacement-home"
+	cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, v).Build()
+	if err := CheckResizeOriginalHome(ctx, cl, s, &b); !errors.Is(err, homeguard.ErrUnsafe) {
+		t.Fatalf("replacement HOME was not refused: %v", err)
+	}
+}
 func TestOriginalHomeRecreationAndRace(t *testing.T) {
 	for _, race := range []string{"unchanged", "missing after acceptance", "deleting after acceptance", "changed before create"} {
 		t.Run(race, func(t *testing.T) {

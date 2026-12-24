@@ -59,6 +59,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -86,8 +87,9 @@ type Server struct {
 	// TitleRename names the sessions whose heartbeat answers carry a title.
 	// The zero value names none: those heartbeats stay the empty 204 of main,
 	// so agentd types nothing. The title route itself stays on.
-	TitleRename  TitleRename
-	OriginalHome *homeguard.Binding // nil leaves original-HOME admission off
+	TitleRename       TitleRename
+	OriginalHome      *homeguard.Binding // nil leaves original-HOME admission off
+	HomeResizeMaximum *resource.Quantity // nil disables HOME growth
 	// PortalConversationTargets is an explicit Session UID to name read scope; nil disables it.
 	PortalConversationTargets map[string]string
 	// PortalMessageTargets is an explicit session-name to immutable UID action scope. Nil disables the command endpoint.
@@ -412,6 +414,9 @@ func (s *Server) Handler() http.Handler {
 	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/resume", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPost: s.resumeSession,
+	}}))
+	mux.Handle(apiv1.SessionsPath+"/{name}/resize", s.serve(route{coordinator: true, methods: map[string]handler{
+		http.MethodPost: s.resizeSession,
 	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/title", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPut: s.setTitle,
