@@ -421,11 +421,12 @@ A cutoff immediately after a refresh could otherwise wait almost 5 h 20 m for
 the next scheduled one. Section 5.4 handles that case.
 
 Qualify bounded reload and retry of the failed authentication request on a
-newer same-account credential. The fallback sends one continue per applied
-generation for a 401 attributed to an older generation. The rejection marker
-and the fallback compare the request and failure times with the applied
-receipt time. A failure on the current generation waits for the next one
-without changing the continue receipt. Keep the account change refusal.
+newer same-account credential. The fallback sends at most one continue per
+applied generation for a 401 attributed to an older generation. The rejection
+marker and the fallback compare the request and failure times with the
+applied receipt time. A failure on the current generation waits for the next
+one without changing the continue receipt. An undated 401 stays ineligible
+until there is a dated failure to attribute. Keep the account change refusal.
 Keep automatic recovery at the authentication request level,
 with no replay of the task or completed tools. A parent process reload can
 cover an in-process subagent's next request. If the subagent already failed,

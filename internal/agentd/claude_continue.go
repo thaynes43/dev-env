@@ -335,7 +335,7 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	}
 	// An error older than the previous evaluation belongs to a generation that
 	// was already handled.
-	stale := havePrev && !turn.At.IsZero() && !turn.At.After(prev.EvaluatedAt)
+	stale := havePrev && !turn.At.After(prev.EvaluatedAt)
 	if !turn.Revoked || stale {
 		// A replacement may reach the pod before the client records its old-token
 		// failure. Keep that generation eligible until a new error arrives. Its

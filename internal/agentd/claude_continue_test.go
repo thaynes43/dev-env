@@ -500,6 +500,32 @@ func TestClaudeContinueUsesThe401TimeWhenRequestTimeIsMissing(t *testing.T) {
 	}
 }
 
+func TestClaudeContinueNeedsADated401(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(acceptedTurn(loginNow.Add(time.Minute)))
+	rg.generation(1)
+	now := loginNow.Add(2 * time.Hour)
+	rg.d.Now = func() time.Time { return now }
+	rg.generation(2)
+	waiting := rg.continueOutcome()
+	failed := now.Add(time.Minute)
+	now = failed
+	rg.appendTurn(userTurn(failed.Add(-time.Second)),
+		`{"type":"assistant","isApiErrorMessage":true,"apiErrorStatus":401}`)
+	rg.poll()
+	now = now.Add(time.Minute)
+	rg.generation(3)
+	rg.poll()
+	if rg.continues() != 0 || rg.continueOutcome() != waiting {
+		t.Fatal("an undated 401 used a recovery opportunity")
+	}
+	rg.appendTurn(revokedTurn(failed))
+	rg.poll()
+	if got := rg.continues(); got != 1 {
+		t.Errorf("continues after a dated 401 = %d, want 1", got)
+	}
+}
+
 // A failure's timestamp may precede observation of the replacement generation
 // even though its transcript entry becomes visible only afterward.
 func TestClaudeContinueHandlesDelayedPersistedAuthError(t *testing.T) {
