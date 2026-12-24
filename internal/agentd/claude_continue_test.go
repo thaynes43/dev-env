@@ -91,6 +91,7 @@ func newContinueRig(t *testing.T, mode string, projected, running bool) *continu
 
 func (rg *continueRig) startAgent() {
 	cli := exec.Command("sleep", "30")
+	cli.Env = []string{}
 	if err := cli.Start(); err != nil {
 		rg.t.Fatal(err)
 	}
@@ -130,7 +131,17 @@ func (rg *continueRig) write() {
 // generation publishes generation g and runs one poll's worth of work.
 func (rg *continueRig) generation(g uint64) {
 	publish(rg.t, rg.live, projAccess(g, 9*time.Hour))
-	rg.poll()
+	path := rg.s.statePath("claude-access-generation.json")
+	var before, after claudeReceipt
+	_ = readJSONFile(path, &before)
+	rg.d.syncClaudeAccess()
+	if err := readJSONFile(path, &after); err == nil && after.Generation != before.Generation {
+		now := rg.d.now()
+		if err := os.Chtimes(path, now, now); err != nil {
+			rg.t.Fatal(err)
+		}
+	}
+	rg.d.continueAfterRenewal(context.Background())
 }
 
 func (rg *continueRig) poll() {
@@ -396,6 +407,7 @@ func TestClaudeContinueNotSentWhileTheProjectionIsRefused(t *testing.T) {
 func TestClaudeContinueWaitsOutAnInFlightRequest(t *testing.T) {
 	rg := newContinueRig(t, protocol.ModeRemote, true, true)
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)), userTurn(loginNow.Add(2*time.Hour)))
+	rg.d.Now = func() time.Time { return loginNow.Add(2*time.Hour + 30*time.Second) }
 	rg.generation(1)
 	rg.poll()
 	if rg.continues() != 0 {
@@ -405,6 +417,7 @@ func TestClaudeContinueWaitsOutAnInFlightRequest(t *testing.T) {
 		t.Fatal("a receipt was written while a user turn was last")
 	}
 	rg.appendTurn(revokedTurn(loginNow.Add(2*time.Hour + time.Minute)))
+	rg.d.Now = func() time.Time { return loginNow.Add(2*time.Hour + time.Minute) }
 	rg.poll()
 	rg.poll()
 	if rg.continues() != 1 {
@@ -431,7 +444,7 @@ func TestClaudeContinueHandlesAuthErrorAfterHealthyMergeEvaluation(t *testing.T)
 	rg.restart()
 	rg.d.Now = func() time.Time { return loginNow.Add(3*time.Hour + 15*time.Second) }
 	rg.poll()
-	rg.appendTurn(userTurn(loginNow.Add(3*time.Hour + time.Second)))
+	rg.appendTurn(userTurn(loginNow.Add(3*time.Hour - time.Second)))
 	rg.poll()
 	if rg.continues() != 0 {
 		t.Fatal("sent over an in-flight user request")
@@ -448,6 +461,35 @@ func TestClaudeContinueHandlesAuthErrorAfterHealthyMergeEvaluation(t *testing.T)
 		t.Fatal("repeated recovery after a confirmed send")
 	}
 	rg.assertNoToken()
+}
+
+func TestClaudeContinueUsesThe401TimeWhenRequestTimeIsMissing(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(acceptedTurn(loginNow.Add(time.Minute)))
+	rg.generation(1)
+	now := loginNow.Add(2 * time.Hour)
+	rg.d.Now = func() time.Time { return now }
+	rg.generation(2)
+	waiting := rg.continueOutcome()
+	now = now.Add(time.Minute)
+	rg.appendTurn(revokedTurn(now))
+	rg.pollProduction()
+	if got := rg.continues(); got != 0 {
+		t.Errorf("continues with an undated request on generation 2 = %d, want 0", got)
+	}
+	if got := rg.continueOutcome(); got != waiting {
+		t.Errorf("continue receipt changed while holding the 401: %+v -> %+v", waiting, got)
+	}
+	var rejection claudeRejection
+	if err := readJSONFile(rg.s.statePath(rejectionFile), &rejection); err != nil || rejection.Generation != 2 {
+		t.Errorf("rejection for generation 2: %+v, %v", rejection, err)
+	}
+	now = now.Add(time.Minute)
+	rg.generation(3)
+	rg.poll()
+	if got := rg.continues(); got != 1 {
+		t.Errorf("continues after generation 3 = %d, want 1", got)
+	}
 }
 
 // A failure's timestamp may precede observation of the replacement generation
