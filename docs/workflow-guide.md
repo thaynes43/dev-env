@@ -588,6 +588,46 @@ projection.
 The keeper's optional own-token probe and incident record are described in
 [Keeper-owned Claude authentication](keeper-claude-auth.md).
 
+### Session memory guard
+
+The Linux guard in `agentd run-agent` is off by default. An approved
+disposable launch can set `DEV_ENV_MEMORY_GUARD=1` before boot. With a
+verified container memory limit, it samples the working set every 200 ms.
+At 80% or higher it can send SIGTERM to one growing tool below the live
+provider CLI. It can escalate to SIGKILL if the same process is still alive
+after 100 ms and the pressure and ownership checks still pass. After sending
+a signal, it waits for five continuous seconds below 65% before another
+intervention can begin.
+
+The session log says whether the guard armed, with a short reason if it
+could not. It also records a later disarm or a skipped size confirmation.
+A size confirmation that runs out of time is skipped for that process
+until the next episode. A stop records a fixed outcome, an allowlisted
+tool name or `unknown`, and the tool's proportional anonymous resident size.
+A task can also show a stop in its diagnostic pane.
+
+To disable an enabled invocation from inside its session, run
+`touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once observed,
+the marker disables any pending escalation and keeps the guard off for that
+invocation. A signal already in progress can complete. The marker survives a
+container restart in the same pod sandbox. A replacement sandbox starts
+without it. Leave the launch option unset for future pods.
+
+The guard needs a writable, private runtime directory and a verified image
+Claude or Codex CLI in the session container. It protects nested image CLIs
+and executables named `claude`, `claude.exe`, `codex` or `codex-exec-server`.
+A renamed copy of a CLI is not recognised as a CLI. Tools started with
+`nohup` or in another tmux window fall outside the guard when they leave the CLI's
+process tree. A legitimate linker can be stopped even if it would peak below
+the container limit. The guard misses growth spread
+across small processes, shared pages that fail the proportional memory
+check, and bursts that use the remaining headroom between samples. A
+tighter ancestor limit or node-level pressure can also exhaust memory.
+Shared Codex hosts are outside the guard's scope. The kernel's usual OOM
+policy still applies.
+
+[DESIGN-076](../.agents/sagas/distributed-dev-env/designs/076-session-memory-guard.md)
+
 ### Start a bounded coordinator on a tracker item
 
 Source contract: [DESIGN-060 section 7.2](../.agents/sagas/distributed-dev-env/designs/060-meatball-front-door.md#72-coordinator-cli-contract-op527-2026-11-10).

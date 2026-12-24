@@ -350,6 +350,8 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 	// the registration view. Thread persistence, served-model lookup, the end
 	// post, and the task result read l only after that reader has finished.
 	registrationLaunch := l
+	stopMemoryGuard := startAgentMemoryGuard(registrationLaunch, stateDir, cmd.Process, pidErr == nil, pane)
+	defer stopMemoryGuard()
 	taskTimeout := l.Timeout
 	codex := codexStream{capture: capture}
 	cursor := cursorStream{}
@@ -400,12 +402,17 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 		}
 	}()
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		stopMemoryGuard()
+		waitDone <- err
+	}()
 
 	var mu sync.Mutex
 	timedOut := false
 	var killTimer *time.Timer
 	stop := func(why string) {
+		stopMemoryGuard()
 		mu.Lock()
 		defer mu.Unlock()
 		if killTimer != nil {
@@ -621,7 +628,7 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		return 127
 	}
 	pid := cmd.Process.Pid
-	_ = writeJSONFile(filepath.Join(stateDir, pidFile), agentPid{Pid: pid, Start: procStartTime(pid)})
+	pidErr := writeJSONFile(filepath.Join(stateDir, pidFile), agentPid{Pid: pid, Start: procStartTime(pid)})
 	if err := nativeLease.recordStarted(l, pid); err != nil {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -630,7 +637,10 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		note("native startup receipt is unconfirmed")
 		return 1
 	}
+	stopMemoryGuard := startAgentMemoryGuard(l, stateDir, cmd.Process, pidErr == nil, pane)
+	defer stopMemoryGuard()
 	if err := publishTaskInstruction(nativeLease, l, false, nil, pid); err != nil {
+		stopMemoryGuard()
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		if nativeLease.afterWait(l, cmd.ProcessState, pid, time.Now()) == nil {
@@ -644,7 +654,11 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 	}
 
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		stopMemoryGuard()
+		waitDone <- err
+	}()
 	exited := make(chan struct{})
 	var mu sync.Mutex
 	var killTimer *time.Timer
@@ -654,6 +668,7 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 			case <-exited:
 				return
 			case sig := <-signals:
+				stopMemoryGuard()
 				mu.Lock()
 				if killTimer == nil {
 					note("received %s: SIGTERM to the agent (pid %d)", sig, pid)

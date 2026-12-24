@@ -420,6 +420,28 @@ agent-run --project dev-env --agent codex --model gpt-6-luna -p "Summarize the o
   seconds. On 2026-10-20 a Claude task and a Codex task both finished on
   `libretto`, a repo that was not in the catalog the day before.
 
+### Session memory guard
+
+The memory guard is off by default. A pod launched with
+`DEV_ENV_MEMORY_GUARD=1` can stop one growing tool process under its live
+agent CLI when that process accounts for most of the memory growth near the
+container limit. The session log says whether the guard armed and gives a
+short reason if it could not. For tasks, a stop can also appear in the pane.
+
+To turn it off from inside an enabled session, run
+`touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once the guard
+sees the marker it stays off for that invocation. A signal already in
+progress can complete. The marker lasts until the pod sandbox is replaced.
+Leave the launch setting unset for future pods.
+
+Sudden bursts and growth spread over several tools can still exhaust memory.
+The guard only watches descendants of the session's Claude or Codex CLI.
+A renamed copy of a CLI is not recognised as a CLI.
+Tools started with `nohup` or in another tmux window fall outside the guard
+when they leave the CLI's process tree. A legitimate linker can be stopped
+even if it would peak below the container limit. Codex threads on a shared
+host are outside its scope.
+
 ## 4. Stop, continue, finish
 
 | Command | What it does |
