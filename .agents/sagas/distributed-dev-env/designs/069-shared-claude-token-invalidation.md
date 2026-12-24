@@ -42,9 +42,8 @@ main-chain assistant auth error. A native in-process subagent shares the
 parent CLI's credential, and the two rejections point to the process-wide
 token. The receipt confirms delivery of a prompt to the main thread. It
 provides no evidence that the subagent resumed or that a later request was
-accepted. Agentd waits for a newer applied generation before sending a
-continue for a rejected request. The classifier skips sidechains, so a
-sidechain-only 401 can disappear after a successful parent turn. [Continue eligibility and send](../../../../internal/agentd/claude_continue.go),
+accepted. The legacy classifier skips sidechains, so a sidechain-only 401 can
+disappear after a successful parent turn. [Continue eligibility and send](../../../../internal/agentd/claude_continue.go#L311-L348),
 [sidechain filter](../../../../internal/agentd/claude_continue.go#L164-L181).
 
 An unexpired access token was rejected, the keeper's refresh credential was
@@ -421,13 +420,8 @@ A cutoff immediately after a refresh could otherwise wait almost 5 h 20 m for
 the next scheduled one. Section 5.4 handles that case.
 
 Qualify bounded reload and retry of the failed authentication request on a
-newer same-account credential. The fallback sends at most one continue per
-applied generation for a 401 attributed to an older generation. The rejection
-marker and the fallback compare the request and failure times with the
-applied receipt time. A failure on the current generation waits for the next
-one without changing the continue receipt. An undated 401 stays ineligible
-until there is a dated failure to attribute. Keep the account change refusal.
-Keep automatic recovery at the authentication request level,
+newer same-account credential. Keep the one-continue fallback and account
+change refusal. Keep automatic recovery at the authentication request level,
 with no replay of the task or completed tools. A parent process reload can
 cover an in-process subagent's next request. If the subagent already failed,
 the parent decides whether to redispatch its unfinished work. Agentd's
