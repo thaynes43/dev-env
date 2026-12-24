@@ -1,0 +1,106 @@
+# DESIGN-074 | Resize a suspended session
+
+[OP1474](https://work.haynesnetwork.com/work_packages/1474) adds a grow-only
+resize for a Session with its original HOME and no pod. Authority and scope
+come from the coordinator's work order and [OP950 note 13713](https://work.haynesnetwork.com/work_packages/950/activity#activity-13713).
+[ADR-036](../adrs/036-suspended-session-resize.md) records the storage contract.
+
+## API and lifecycle
+
+`POST /v1/sessions/{name}/resize` accepts exactly one of `size` (S, M or L)
+and `home` (a positive Kubernetes storage quantity). Changing compute and
+HOME uses two requests so each has its own result. An equal value is an
+idempotent read of the accepted state. A lower value is refused. S may
+advance directly to L. A request for a session with a pod receives “Suspend
+the session before resizing it.” A suspended intent by itself is insufficient:
+the operator must already report Suspended, there must be no pod at the
+session name on a live read, and the owned HOME claim must exist. A reap,
+archive, summoned session, fixed canary or sealed pilot, or a shared-workspace
+session with its own preservation contract is outside this route. Owner,
+identity, conversation, HOME, archive timers and lifecycle fields carry over.
+
+The route uses the same authentication, caller gates and Session mutation
+authorization as suspend and resume. Read the target Session directly once per
+resize, check coordinator parent and executor ownership from that snapshot and
+its live pod, and compare-and-swap on the Session resource version. A conflict
+asks for a fresh request. Keep the resume-side host, task-budget, original-HOME
+and named/bounded admission restrictions. Changing compute cannot reserve a
+launch slot. Resume makes its normal independent decision before building a
+pod. Kubernetes scheduling still decides whether nodes have room for the
+larger preset, with the normal Pending reason if scheduling cannot place it.
+
+There are no new caller classes, grants, Roles or admission policies. The CRD
+cannot distinguish a bare status writer from the operator. The existing
+subresource boundary is essential: users of the session API and bare clients
+without the existing trusted `agentsessions/status` permission cannot supply
+the resize record. A main resource patch ignores status, and the original
+`spec.size` field rule `self == oldSelf` remains. Before install, verify this
+boundary against deployed authorization.
+
+## Compute and audit
+
+Keep the creation value in `spec.size`. Write the previous preset, selected
+preset, authenticated caller and UTC time together in `status.sizeResize`.
+Log successful changes with the Session UID and both presets. Keeping the
+override out of spec preserves the generation used to fence rescue, Codex
+stop and retained-HOME evidence. The CRD permits the first record or an
+advance only when both versions of the Session are Suspended, report no pod
+and have no archive record. Each advance starts from the previous selected
+preset or the creation preset. The record cannot be cleared. The controller
+uses the override only for regular pod compute. A rescue hold still uses S.
+The HOME claim keeps its name, UID, storage class and request across compute
+resize. The controller uses the original template-based provisioning path
+for initial creation only.
+
+## HOME
+
+Use the current bound, owned claim and read its current requested storage.
+This has the operator's existing PVC patch permission. A server dry-run
+increase on that claim checks the same Kubernetes admission used for the
+eventual change, including `PersistentVolumeClaimResize` and any applicable
+quota. Rely on that enabled admission to require a class with
+`allowVolumeExpansion: true`. This avoids adding a cluster-wide StorageClass
+read. Surface the refusal reason. [Kubernetes PVC expansion](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)
+
+On a successful preflight, record the claim UID, previous and desired
+request, caller, time and Pending state in Session status with an optimistic
+lock. Pending keeps the Session in suspended intent. The session reconciler
+processes the pending request before its normal pod, hold, archive or HOME
+work. It confirms the current intent, pod absence and claim identity live,
+then patches only the storage request with a claim resource version
+precondition. It records Requested after the write, or Refused and a reason
+after a definitive failure. Resume can proceed once the controller has
+resolved the request. An ambiguous write is resolved by rereading the same
+claim. A request that was overtaken by a larger request never lowers storage.
+Kubernetes may expand the backing volume asynchronously and may require the
+next regular mount to expand the filesystem.
+
+Templates specify the initial HOME quantity and profile settings contain no
+HOME maximum. Carry the upper-bound decision to the coordinator in the PR
+before installation. Existing Kubernetes storage quotas and policy still
+apply. This design adds no numeric policy limit.
+
+## Client and review
+
+`agent-run resize <name> --size L` and `agent-run resize <name> --home 40Gi`
+have text and JSON output. The existing Session view's `size` value shows the
+next compute preset. `show` can opt into resize details and reads a different
+current preset from the live owned pod's size label, including a hold at S.
+The portal's existing view of the lifecycle phase stays read-only. No default
+Session or usage export response gains a key.
+
+Before install, reviewers check these items in order.
+
+1. Confirm the exact CEL rules fit the cost budget and verify main resource
+   and status subresource permissions, pod absence and the shared owner gate.
+2. Confirm PVC patch admission rejects non-expandable storage classes and
+   check the HOME maximum decision and relevant namespace quotas.
+3. Apply the generated CRD through the deployment repository before the new
+   operator image. Publish the agent image to distribute the new client.
+   An old client still reads the existing views. An old operator ignores the
+   status size override on any pod it next builds, so a rollback needs resolved
+   HOME requests and an explicit check of which sessions require their raised
+   preset before resuming them. Keep the new schema so it preserves records.
+4. Compare the running-session baseline across rollout. In a separate approved
+   acceptance, suspend and resize one test session, compare Session and HOME
+   UIDs, resume it, and confirm the preset and same conversation.
