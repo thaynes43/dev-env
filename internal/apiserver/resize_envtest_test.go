@@ -327,7 +327,7 @@ func createResizeClass(t *testing.T, l *live, name string, expand bool) string {
 func createResizeSession(t *testing.T, l *live, token, class string, size v1alpha1.SizeClass) (*v1alpha1.AgentSession, *corev1.PersistentVolumeClaim) {
 	t.Helper()
 	ctx := context.Background()
-	req := apiv1.CreateSessionRequest{Repo: "dev-env", Agent: "claude", Model: "claude-opus-5-5", Mode: "remote", Size: string(size)}
+	req := apiv1.CreateSessionRequest{Repo: class, Agent: "claude", Model: "claude-opus-5-5", Mode: "remote", Size: string(size)}
 	created := unmarshal[apiv1.Session](t, l.want(http.MethodPost, apiv1.SessionsPath, token, req, http.StatusCreated))
 	l.want(http.MethodPost, apiv1.SessionSuspendPath(created.Name), token, nil, http.StatusAccepted)
 	var s v1alpha1.AgentSession
@@ -385,6 +385,24 @@ func createResizeSession(t *testing.T, l *live, token, class string, size v1alph
 			}
 		})
 	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		var pod corev1.Pod
+		if err := l.k8s.Get(ctx, key, &pod); apierrors.IsNotFound(err) {
+			return
+		} else if err != nil {
+			t.Errorf("read local resize pod fixture: %v", err)
+			return
+		}
+		if !metav1.IsControlledBy(&pod, &s) {
+			t.Errorf("resize pod fixture has an unexpected owner")
+			return
+		}
+		if err := l.k8s.Delete(ctx, &pod, client.GracePeriodSeconds(0), client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete local resize pod fixture: %v", err)
+		}
+	})
+
 	return &s, home
 }
 
