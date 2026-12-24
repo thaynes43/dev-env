@@ -250,19 +250,24 @@ gauge. The report grants no lifecycle authority.
 
 Default off in the agent image. A later approved disposable launch sets
 `DEV_ENV_MEMORY_GUARD=1` before boot. Arm only with a real, mode-0700
-`XDG_RUNTIME_DIR` owned by the session UID on container-local tmpfs.
+`XDG_RUNTIME_DIR` owned by the session UID on writable, pod-private tmpfs.
 An unset variable or failed directory check leaves the watcher off.
 Ordinary session pods use `/dev/shm/run-1000`, prepared by
-[renderRuntimeDir](../../../../internal/agentd/render.go).
+[renderRuntimeDir](../../../../internal/agentd/render.go). With pod IPC
+and no mount override, containerd creates the sandbox's tmpfs and bind
+mounts it at `/dev/shm` in the container. Require non-host IPC for the
+rollout and confirm mount scope in the disposable proof. The local check
+verifies tmpfs, ownership and mode. [containerd sandbox tmpfs](https://github.com/containerd/containerd/blob/v2.1.0/internal/cri/server/podsandbox/sandbox_run_linux.go#L266-L279) · [containerd container mount](https://github.com/containerd/containerd/blob/v2.1.0/internal/cri/server/container_create.go#L1057-L1082)
 
 Stop interventions by creating
 `$XDG_RUNTIME_DIR/dev-env-memory-guard.disabled`. Check the marker relative
 to the verified directory at startup and immediately before each signal.
 A present marker or untrustworthy read disables the watcher. Once
 observed, latch off and cancel pending escalation for the invocation.
-A signal already in progress can complete. The marker is lost when the
-container restarts or the pod is replaced. Set the launch option off
-for future pods. There is no remote toggle or new permission.
+A signal already in progress can complete. On the pod sandbox's tmpfs,
+the marker survives a container restart in the same sandbox. It is lost
+when the sandbox is replaced, including on pod replacement. Set the
+launch option off for future pods. There is no remote toggle or new permission.
 
 Watcher failures leave the ordinary tool launch, wait, heartbeat and
 kernel policy in place. Keep polling and best-effort reporting out of
@@ -331,8 +336,9 @@ limit from the measured baseline of the real agent so the test can cross
 and runtime security settings. If there is no authorized low-limit
 launch, leave installed acceptance pending and retain the CI fixture
 result. Do not fill a standard session's memory with ballast.
-Record the image digest, container memory limit, mount options, pidfd
-and proc access, and baseline idle scan cost. Check the same agent
+Record the image digest, container memory limit, cgroup mount options,
+the scope of the runtime directory mount, pidfd and proc access, and
+baseline idle scan cost. Check the same agent
 conversation continues and the pod UID, container start and restart count
 are unchanged across the stop, and that the browser or build tool reports
 its failure. Check the local line and the disable marker. Qualify fresh
