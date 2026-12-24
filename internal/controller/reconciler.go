@@ -423,6 +423,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if s.HomeResizePending() {
+		return r.reconcileHomeResize(ctx, &s)
+	}
 	// DESIGN-064 6.6: retain a summoned outcome before any lifecycle cleanup.
 	// Row 1 also uses taskResult's pure projection of stored task evidence;
 	// only the ordinary observer below writes status.taskResult (OP740 Q-4).
@@ -1468,6 +1471,17 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.codexHostErr = err
 		return nil
 	}
+	if s.ResizeHomeUID() != "" {
+		home, err := ReadResizeHome(ctx, r.APIReader, s)
+		if err != nil {
+			if errors.Is(err, ErrResizeHomeUnavailable) {
+				obs.buildErr = err
+				return nil
+			}
+			return err
+		}
+		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
+	}
 
 	// Every resource-building caller, including a stored shared-workspace
 	// lifecycle, must pass the summoned-session gate (OP777, G1).
@@ -2063,6 +2077,8 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 		return v1alpha1.PhasePending, notReady("TemplatesInvalid", obs.templatesErr.Error())
 	case obs.pod.missing && errors.As(obs.buildErr, new(sessionInvalidError)):
 		return v1alpha1.PhaseFailed, notReady("SessionInvalid", obs.buildErr.Error())
+	case obs.pod.missing && errors.Is(obs.buildErr, ErrResizeHomeUnavailable):
+		return v1alpha1.PhasePending, notReady("OriginalHomeUnavailable", obs.buildErr.Error())
 	case obs.pod.missing && obs.buildErr != nil:
 		return v1alpha1.PhasePending, notReady("PodSpecInvalid", obs.buildErr.Error())
 	case obs.pod.missing:

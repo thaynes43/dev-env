@@ -620,6 +620,26 @@ func TestHoldPodShape(t *testing.T) {
 	assertOnlyOwnerIsSession(t, pod.OwnerReferences, s)
 }
 
+func TestResizedSessionHoldStillUsesSmall(t *testing.T) {
+	tmpl := exampleTemplates(t)
+	s := taskSession()
+	s.Spec.Size = v1alpha1.SizeM
+	s.Status.SizeResize = &v1alpha1.SessionSizeResize{Previous: v1alpha1.SizeM, Size: v1alpha1.SizeL}
+	pod, err := buildHoldPod(s, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small, err := tmpl.Size(v1alpha1.SizeS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pod.Spec.Containers[0].Resources
+	if pod.Labels[v1alpha1.LabelSize] != "S" || !apiequality.Semantic.DeepEqual(got.Requests, small.Requests) ||
+		!apiequality.Semantic.DeepEqual(got.Limits, small.Limits) {
+		t.Fatalf("resized session hold did not keep S: labels=%v resources=%+v", pod.Labels, got)
+	}
+}
+
 func TestHoldPodExcludesAgentProfileMounts(t *testing.T) {
 	for _, tc := range []struct {
 		name, profile, resolvedProfile, githubSecret, githubMount string

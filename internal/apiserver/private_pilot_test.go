@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -376,7 +377,19 @@ func TestPrivatePilotPreflightRealSchemaAdmission(t *testing.T) {
 		t.Fatal("captured installed spec schema fingerprint changed")
 	}
 	versions := old.Object["spec"].(map[string]any)["versions"].([]any)
-	versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)["properties"].(map[string]any)["spec"] = installedSpec
+	openAPI := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
+	fields := openAPI["properties"].(map[string]any)
+	fields["spec"] = installedSpec
+	// The captured spec predates privatePilot and resize. Remove the modern
+	// cross-resource resize rules that depend on that absent spec field.
+	validations := openAPI["x-kubernetes-validations"].([]any)
+	openAPI["x-kubernetes-validations"] = slices.DeleteFunc(validations, func(entry any) bool {
+		rule := entry.(map[string]any)["rule"].(string)
+		return strings.Contains(rule, ".sizeResize") || strings.Contains(rule, ".homeResize")
+	})
+	statusFields := fields["status"].(map[string]any)["properties"].(map[string]any)
+	delete(statusFields, "sizeResize")
+	delete(statusFields, "homeResize")
 	t.Logf("captured installed/released spec schema SHA256=%x", sha256.Sum256(oldJSON))
 	if err := realClient.Update(ctx, old); err != nil {
 		t.Fatal(err)

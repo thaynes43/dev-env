@@ -342,7 +342,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, err
 		}
 	}
-	sizeClass := s.Spec.Size
+	sizeClass := s.NextPodSize()
 	if hold {
 		sizeClass = v1alpha1.SizeS
 	}
@@ -361,13 +361,13 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 
 	labels := sessionLabels(s, profileName)
 	maps.Copy(labels, profile.Labels)
+	labels[v1alpha1.LabelSize] = string(sizeClass)
 	revision, err := sessionTemplateRevision(s, t)
 	if err != nil {
 		return nil, err
 	}
 	labels[v1alpha1.LabelRevision] = revision
 	if hold {
-		labels[v1alpha1.LabelSize] = string(v1alpha1.SizeS)
 		labels[v1alpha1.LabelHold] = "true"
 	}
 

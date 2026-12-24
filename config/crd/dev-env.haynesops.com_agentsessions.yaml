@@ -326,6 +326,7 @@ spec:
                 enum:
                 - Running
                 - Suspended
+                maxLength: 9
                 type: string
               parent:
                 description: |-
@@ -517,11 +518,13 @@ spec:
                   rule: self == oldSelf
               size:
                 default: M
-                description: Size picks the requests and limits preset.
+                description: Size picks the initial requests and limits preset and
+                  HOME storage class.
                 enum:
                 - S
                 - M
                 - L
+                maxLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: immutable after create; only operatingMode and lifecycle
@@ -3276,6 +3279,49 @@ spec:
                 - version
                 - writerGeneration
                 type: object
+              homeResize:
+                description: HomeResize records the most recent grow request for the
+                  retained claim.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  claimUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  reason:
+                    maxLength: 256
+                    type: string
+                  state:
+                    description: SessionHomeResizeState is the outcome of submitting
+                      a PVC storage request.
+                    enum:
+                    - Pending
+                    - Requested
+                    - Refused
+                    maxLength: 9
+                    type: string
+                  storage:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - claimUID
+                - previous
+                - state
+                - storage
+                type: object
               nodeName:
                 description: NodeName is the node the pod runs on.
                 type: string
@@ -3321,6 +3367,7 @@ spec:
                 - Suspended
                 - Archived
                 - Failed
+                maxLength: 9
                 type: string
               podName:
                 description: PodName is the session's pod. It equals the session's
@@ -4440,6 +4487,52 @@ spec:
                   is admitted. A replacement claim is never adopted into this lifecycle.
                 maxLength: 128
                 type: string
+              sizeResize:
+                description: SizeResize records the latest accepted increase for the
+                  next regular pod.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  homeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                  size:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - homeUID
+                - previous
+                - size
+                type: object
+                x-kubernetes-validations:
+                - message: the next pod size may only increase
+                  rule: (self.previous == 'S' && self.size in ['M', 'L']) || (self.previous
+                    == 'M' && self.size == 'L')
               summon:
                 description: |-
                   Summon records the summoned session's admission and its terminal
@@ -5399,6 +5492,44 @@ spec:
           rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
             || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
             || has(oldSelf.spec.workspace) || has(self.status)'
+        - message: a recorded size resize cannot be cleared or moved to a different
+            HOME
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.sizeResize) || (has(self.status)
+            && has(self.status.sizeResize) && self.status.sizeResize.homeUID == oldSelf.status.sizeResize.homeUID)'
+        - message: the HOME identity recorded by a HOME resize cannot change
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.homeResize) || (has(self.status)
+            && has(self.status.homeResize) && self.status.homeResize.claimUID == oldSelf.status.homeResize.claimUID)'
+        - message: size and HOME resize records must refer to the same HOME
+          rule: '!has(self.status) || !has(self.status.sizeResize) || !has(self.status.homeResize)
+            || self.status.sizeResize.homeUID == self.status.homeResize.claimUID'
+        - message: the next pod size may only increase on a suspended session with
+            no pod
+          rule: '!has(self.status) || !has(self.status.sizeResize) || (has(oldSelf.status)
+            && has(oldSelf.status.sizeResize) && self.status.sizeResize == oldSelf.status.sizeResize)
+            || (has(oldSelf.status) && has(oldSelf.status.phase) && oldSelf.status.phase
+            == ''Suspended'' && has(self.status.phase) && self.status.phase == ''Suspended''
+            && !has(oldSelf.status.podName) && !has(self.status.podName) && !has(oldSelf.status.archivedAt)
+            && !has(self.status.archivedAt) && has(oldSelf.spec.operatingMode) &&
+            oldSelf.spec.operatingMode == ''Suspended'' && has(self.spec.operatingMode)
+            && self.spec.operatingMode == ''Suspended'' && !has(self.spec.caller)
+            && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot)
+            && self.status.sizeResize.previous == (has(oldSelf.status.sizeResize)
+            ? oldSelf.status.sizeResize.size : (has(oldSelf.spec.size) ? oldSelf.spec.size
+            : ''M'')))'
+        - message: a pending HOME resize requires a suspended session with no pod
+          rule: '!has(self.status) || !has(self.status.homeResize) || self.status.homeResize.state
+            != ''Pending'' || (has(self.spec.operatingMode) && self.spec.operatingMode
+            == ''Suspended'' && has(self.status.phase) && self.status.phase == ''Suspended''
+            && !has(self.status.podName) && !has(self.status.archivedAt) && !has(self.spec.caller)
+            && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot))'
+        - message: a pending HOME resize request cannot be replaced
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.homeResize) || oldSelf.status.homeResize.state
+            != ''Pending'' || (has(self.status) && has(self.status.homeResize) &&
+            self.status.homeResize.claimUID == oldSelf.status.homeResize.claimUID
+            && self.status.homeResize.previous == oldSelf.status.homeResize.previous
+            && self.status.homeResize.storage == oldSelf.status.homeResize.storage
+            && self.status.homeResize.caller == oldSelf.status.homeResize.caller &&
+            self.status.homeResize.at == oldSelf.status.homeResize.at)'
     served: true
     storage: true
     subresources:

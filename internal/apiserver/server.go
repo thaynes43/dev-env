@@ -413,6 +413,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(apiv1.SessionsPath+"/{name}/resume", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPost: s.resumeSession,
 	}}))
+	mux.Handle(apiv1.SessionsPath+"/{name}/resize", s.serve(route{coordinator: true, methods: map[string]handler{
+		http.MethodPost: s.resizeSession,
+	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/title", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPut: s.setTitle,
 	}}))

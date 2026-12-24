@@ -4194,3 +4194,89 @@ func TestCodexStopLostSourceMustEnterRecoveryHoldBeforeRemoval(t *testing.T) {
 	nextStop.RecoveryHoldRescueAttempted = nil
 	writeCodexStopStatus(t, next)
 }
+
+func TestSizeResizeStatusRequiresSuspension(t *testing.T) {
+	c := ctx(t)
+	s := remoteSession()
+	s.Spec.Size = v1alpha1.SizeS
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+	const change = `{"status":{"sizeResize":{"previous":"S","size":"M","homeUID":"claim-a","caller":"client/test","at":"2026-12-24T14:00:00Z"}}}`
+	patch := client.RawPatch(types.MergePatchType, []byte(change))
+	wantInvalid(t, k8s.Status().Patch(c, s, patch), "the next pod size may only increase on a suspended session with no pod")
+
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase, s.Status.PodName = v1alpha1.PhaseSuspended, s.Name
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Status().Patch(c, s, patch), "the next pod size may only increase on a suspended session with no pod")
+
+	s.Status.PodName = ""
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"size":"L"}}`))), "spec.size")
+	// Even in the right state, a main resource patch cannot author status.
+	if err := k8s.Patch(c, s, patch); err != nil || s.Status.SizeResize != nil {
+		t.Fatalf("main resource patch wrote resize status: %+v, %v", s.Status.SizeResize, err)
+	}
+
+	generation := s.Generation
+	if err := k8s.Status().Patch(c, s, patch); err != nil {
+		t.Fatal(err)
+	}
+	if s.Status.SizeResize == nil || s.NextPodSize() != v1alpha1.SizeM || s.Spec.Size != v1alpha1.SizeS || s.Generation != generation {
+		t.Fatalf("resize status changed the creation preset or generation: %+v", s)
+	}
+	skippedHistory := client.RawPatch(types.MergePatchType, []byte(`{"status":{"sizeResize":{"previous":"S","size":"L"}}}`))
+	wantInvalid(t, k8s.Status().Patch(c, s, skippedHistory), "the next pod size may only increase on a suspended session with no pod")
+	next := client.RawPatch(types.MergePatchType, []byte(`{"status":{"sizeResize":{"previous":"M","size":"L"}}}`))
+	if err := k8s.Status().Patch(c, s, next); err != nil || s.NextPodSize() != v1alpha1.SizeL {
+		t.Fatalf("second resize to L: next=%s, %v", s.NextPodSize(), err)
+	}
+	wantInvalid(t, k8s.Status().Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"status":{"sizeResize":null}}`))), "a recorded size resize cannot be cleared or moved")
+
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("unchanged resize record blocked a resume: %v", err)
+	}
+}
+
+func TestHomeResizeStatusFencesResume(t *testing.T) {
+	c := ctx(t)
+	s := remoteSession()
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.HomeResize = &v1alpha1.SessionHomeResize{
+		ClaimUID: "claim-a", Previous: "20Gi", Storage: "40Gi", At: metav1.Now(), Caller: "client/test", State: v1alpha1.HomeResizePending,
+	}
+	wantInvalid(t, k8s.Status().Update(c, s), "a pending HOME resize requires a suspended session with no pod")
+	// Spec updates retain only the stored status. Set the pending record after
+	// the new suspended state is stored.
+	record := s.Status.HomeResize.DeepCopy()
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase, s.Status.HomeResize = v1alpha1.PhaseSuspended, record
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Status().Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"status":{"homeResize":{"claimUID":"replacement"}}}`))), "a pending HOME resize request cannot be replaced")
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	wantInvalid(t, k8s.Update(c, s), "a pending HOME resize requires a suspended session with no pod")
+	cleared := client.RawPatch(types.MergePatchType, []byte(`{"status":{"homeResize":{"state":"Requested"}}}`))
+	if err := k8s.Status().Patch(c, s, cleared); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("completed request blocked a resume: %v", err)
+	}
+}

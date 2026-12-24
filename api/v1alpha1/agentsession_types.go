@@ -68,6 +68,7 @@ const (
 // SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
 // numbers are template data in haynes-ops (D-04), not code.
 // +kubebuilder:validation:Enum=S;M;L
+// +kubebuilder:validation:MaxLength=1
 type SizeClass string
 
 const (
@@ -79,6 +80,7 @@ const (
 // OperatingMode is the desired state of the session's pod. Suspended deletes the
 // pod, after a rescue, and keeps the volume.
 // +kubebuilder:validation:Enum=Running;Suspended
+// +kubebuilder:validation:MaxLength=9
 type OperatingMode string
 
 const (
@@ -101,6 +103,7 @@ const (
 
 // SessionPhase is the lifecycle state of DESIGN-001 4.1.
 // +kubebuilder:validation:Enum=Pending;Running;Idle;Draining;Suspended;Archived;Failed
+// +kubebuilder:validation:MaxLength=9
 type SessionPhase string
 
 const (
@@ -280,7 +283,7 @@ type AgentSessionSpec struct {
 	// +optional
 	Prompt string `json:"prompt,omitempty"`
 
-	// Size picks the requests and limits preset.
+	// Size picks the initial requests and limits preset and HOME storage class.
 	// +kubebuilder:default=M
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="immutable after create; only operatingMode and lifecycle may change"
 	// +optional
@@ -816,6 +819,14 @@ type CoordinatorInstructionStatus struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructions) || (has(self.coordinatorInstructions) && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions) && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur, cur.key == old.key)))",message="instruction delivery records cannot be removed or replaced"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) || oldSelf.codexRemoteStop.phase != 'RemovalCommitted' || self.codexRemoteStop.phase != 'RecoveryRequired' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at) || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation) || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded) && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp || oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result || oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt",message="a consistent committed Codex stop removal cannot return to recovery"
 type AgentSessionStatus struct {
+	// SizeResize records the latest accepted increase for the next regular pod.
+	// +optional
+	SizeResize *SessionSizeResize `json:"sizeResize,omitempty"`
+
+	// HomeResize records the most recent grow request for the retained claim.
+	// +optional
+	HomeResize *SessionHomeResize `json:"homeResize,omitempty"`
+
 	// +optional
 	SessionDirectory *SessionDirectoryReceipt `json:"sessionDirectory,omitempty"`
 	// Phase is the lifecycle state.
@@ -993,6 +1004,53 @@ type AgentSessionStatus struct {
 	// +listMapKey=key
 	// +optional
 	CoordinatorInstructions []CoordinatorInstructionStatus `json:"coordinatorInstructions,omitempty"`
+}
+
+// SessionSizeResize records a grow-only change, without changing generation.
+// +kubebuilder:validation:XValidation:rule="(self.previous == 'S' && self.size in ['M', 'L']) || (self.previous == 'M' && self.size == 'L')",message="the next pod size may only increase"
+type SessionSizeResize struct {
+	Previous SizeClass   `json:"previous"`
+	Size     SizeClass   `json:"size"`
+	At       metav1.Time `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	HomeUID string `json:"homeUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string `json:"caller"`
+}
+
+// SessionHomeResizeState is the outcome of submitting a PVC storage request.
+// +kubebuilder:validation:Enum=Pending;Requested;Refused
+// +kubebuilder:validation:MaxLength=9
+type SessionHomeResizeState string
+
+const (
+	HomeResizePending   SessionHomeResizeState = "Pending"
+	HomeResizeRequested SessionHomeResizeState = "Requested"
+	HomeResizeRefused   SessionHomeResizeState = "Refused"
+)
+
+// SessionHomeResize binds an authorized request to the exact retained claim.
+// Requested confirms the PVC write. Kubernetes handles physical expansion.
+type SessionHomeResize struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	ClaimUID string `json:"claimUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Previous string `json:"previous"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Storage string      `json:"storage"`
+	At      metav1.Time `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string                 `json:"caller"`
+	State  SessionHomeResizeState `json:"state"`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Reason string `json:"reason,omitempty"`
 }
 
 // PrivateHistoryStatus retains private identity independently of live Pod fields.
@@ -2258,6 +2316,12 @@ type RescuedRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStopCapability)",message="Codex stop capability cannot be removed"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop evidence cannot be erased with status"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop capability cannot be erased with status"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.sizeResize) || (has(self.status) && has(self.status.sizeResize) && self.status.sizeResize.homeUID == oldSelf.status.sizeResize.homeUID)",message="a recorded size resize cannot be cleared or moved to a different HOME"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.homeResize) || (has(self.status) && has(self.status.homeResize) && self.status.homeResize.claimUID == oldSelf.status.homeResize.claimUID)",message="the HOME identity recorded by a HOME resize cannot change"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.sizeResize) || !has(self.status.homeResize) || self.status.sizeResize.homeUID == self.status.homeResize.claimUID",message="size and HOME resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.sizeResize) || (has(oldSelf.status) && has(oldSelf.status.sizeResize) && self.status.sizeResize == oldSelf.status.sizeResize) || (has(oldSelf.status) && has(oldSelf.status.phase) && oldSelf.status.phase == 'Suspended' && has(self.status.phase) && self.status.phase == 'Suspended' && !has(oldSelf.status.podName) && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == 'Suspended' && has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot) && self.status.sizeResize.previous == (has(oldSelf.status.sizeResize) ? oldSelf.status.sizeResize.size : (has(oldSelf.spec.size) ? oldSelf.spec.size : 'M')))",message="the next pod size may only increase on a suspended session with no pod"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.homeResize) || self.status.homeResize.state != 'Pending' || (has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && has(self.status.phase) && self.status.phase == 'Suspended' && !has(self.status.podName) && !has(self.status.archivedAt) && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot))",message="a pending HOME resize requires a suspended session with no pod"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.homeResize) || oldSelf.status.homeResize.state != 'Pending' || (has(self.status) && has(self.status.homeResize) && self.status.homeResize.claimUID == oldSelf.status.homeResize.claimUID && self.status.homeResize.previous == oldSelf.status.homeResize.previous && self.status.homeResize.storage == oldSelf.status.homeResize.storage && self.status.homeResize.caller == oldSelf.status.homeResize.caller && self.status.homeResize.at == oldSelf.status.homeResize.at)",message="a pending HOME resize request cannot be replaced"
 type AgentSession struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
