@@ -120,6 +120,32 @@ func TestResizeHomeMaximum(t *testing.T) {
 	}
 }
 
+func TestShowRequestedResourcesUnknownReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, cpu, want string
+		templates       bool
+	}{
+		{"unreadable templates", "3", "The resource templates could not be read.", false},
+		{"invalid record", "bogus", "The recorded resources or preset could not be resolved.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			resizeFixture(t, f, "")
+			s := f.session("resize-target")
+			s.Spec.Resources = &v1alpha1.SessionResources{CPU: tc.cpu}
+			if err := f.c.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			f.tmplOK = tc.templates
+			w := f.do(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", tokHuman, nil)
+			got := decode[apiv1.Session](t, w)
+			if w.Code != http.StatusOK || got.RequestedResources != nil || got.RequestedResourcesUnknown != tc.want {
+				t.Fatalf("requested resources status %d, values %+v, reason %q", w.Code, got.RequestedResources, got.RequestedResourcesUnknown)
+			}
+		})
+	}
+}
+
 func resizeFixture(t *testing.T, f *fixture, parent string) string {
 	t.Helper()
 	s := &v1alpha1.AgentSession{

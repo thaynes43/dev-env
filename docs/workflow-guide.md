@@ -532,6 +532,7 @@ the record alone. One decrease or excess refuses the whole request.
 The next pod uses the largest value for each field from the selected preset
 and the session's accepted choices. Resume keeps the session, HOME and
 conversation.
+A restored or recreated parent cannot resize children created before it.
 
 Run `agent-run resize <name> --home 40Gi` in a separate request to grow the
 existing claim. HOME growth needs a configured maximum and a storage class
@@ -540,6 +541,8 @@ that permits expansion. Wait for `Pending` to resolve before resuming.
 capacity and expansion errors separately. The filesystem may finish expanding
 on the next mount. A refused request includes its reason. The suspension and
 archive deadlines continue to run during a resize.
+If a recorded HOME claim is missing, `show` names it and the session waits
+for HOME recovery before it can start.
 
 **Reaping a private session (DESIGN-025 section 25).** With private history
 retention on, as the live operator runs, a reaped private task session is not

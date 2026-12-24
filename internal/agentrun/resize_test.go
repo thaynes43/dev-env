@@ -86,6 +86,17 @@ func TestShowResizeDetailsOptIn(t *testing.T) {
 	}
 }
 
+func TestShowNamesMissingRecordedHome(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		s := showOnceSession()
+		s.HomeClaim = &apiv1.HomeClaimResources{UnavailableReason: "The recorded HOME claim home-" + s.Name + " is gone. The session needs HOME recovery before it can start."}
+		writeTestJSON(w, http.StatusOK, s)
+	}
+	h.mustRun(ExitOK, "show", showOnceSession().Name)
+	contains(t, "stdout", h.stdout.String(), "HOME claim:", "home-"+showOnceSession().Name+" is gone")
+}
+
 func TestExactResizeReceiptMustCoverAllFields(t *testing.T) {
 	h := newHarness(t)
 	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {

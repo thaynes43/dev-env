@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -184,7 +185,7 @@ func (s *Server) requestSizeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	}
 
 	if h := sess.Spec.HomeResize; h != nil && h.ClaimUID != homeUID {
-		return 0, nil, resizeConflict("The installed schema requires the preset resize to match the prior HOME request's claim.")
+		return 0, nil, resizeConflict(fmt.Sprintf("A preset increase must use the recorded HOME claim %s (UID %s).", controller.HomeClaimName(sess.Name), h.ClaimUID))
 	}
 	before := sess.DeepCopy()
 	sess.Spec.SizeResize = &v1alpha1.SessionSizeResize{
@@ -238,17 +239,19 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 		return 0, nil, resizeConflict(refusal)
 	}
 	if h := sess.Spec.HomeResize; h != nil && h.ClaimUID != string(claim.UID) {
-		return 0, nil, resizeConflict("The installed schema preserves the claim identity of the prior HOME request.")
+		return 0, nil, resizeConflict(fmt.Sprintf("A HOME increase must use the recorded HOME claim %s (UID %s).", claim.Name, h.ClaimUID))
 	}
 	if current.Sign() <= 0 || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
 		return 0, nil, resizeConflict("The HOME claim has no expandable storage class or existing storage request.")
 	}
 	if err := controller.PatchResizeHome(ctx, s.Client, claim, size, client.DryRunAll); err != nil {
+		var latest corev1.PersistentVolumeClaim
+		readErr := s.Live.Get(ctx, client.ObjectKeyFromObject(claim), &latest)
+		if apierrors.IsNotFound(readErr) || (readErr == nil && (latest.UID != claim.UID || latest.ResourceVersion != claim.ResourceVersion)) || apierrors.IsConflict(err) {
+			return 0, nil, resizeConflict("The HOME claim changed during preflight. Try again.")
+		}
 		if reason := controller.HomeResizeAdmissionRefusal(err); reason != "" {
 			return 0, nil, resizeConflict(reason)
-		}
-		if apierrors.IsConflict(err) {
-			return 0, nil, resizeConflict("The HOME claim changed during preflight. Try again.")
 		}
 		return 0, nil, fromKubeError(err, "HOME expansion preflight")
 	}
@@ -315,13 +318,16 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
-	if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
-		claim, beforeProvisioning := s.sessionHomeClaim(ctx, sess)
+	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {
+		claim, beforeProvisioning, missing := s.sessionHomeClaim(ctx, sess)
 		if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
 			v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess, claim, beforeProvisioning)
 		}
 		if sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
 			v.HomeClaim = homeClaimResources(claim)
+		}
+		if missing && sess.HasResizeHomeRecord() {
+			v.HomeClaim = &apiv1.HomeClaimResources{UnavailableReason: controller.MissingResizeHomeMessage(sess)}
 		}
 	}
 
@@ -356,26 +362,25 @@ func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.A
 	return requested, ""
 }
 
-// The boolean is true only when a missing claim can still be initial intent
-// for a HOME that has never been provisioned.
-func (s *Server) sessionHomeClaim(ctx context.Context, sess *v1alpha1.AgentSession) (*corev1.PersistentVolumeClaim, bool) {
+func (s *Server) sessionHomeClaim(ctx context.Context, sess *v1alpha1.AgentSession) (claim *corev1.PersistentVolumeClaim, beforeProvisioning, missing bool) {
 	if s.Live == nil || sess.UID == "" {
-		return nil, false
+		return nil, false, false
 	}
 	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	var claim corev1.PersistentVolumeClaim
-	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &claim)
-	if apierrors.IsNotFound(err) && sess.ResizeHomeUID() == "" && sess.Spec.HomeResize == nil && sess.Status.PrivateHistory == nil &&
-		sess.Status.CodexRemoteStop == nil && binding == nil {
-		return nil, true
+	var home corev1.PersistentVolumeClaim
+	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
+	if apierrors.IsNotFound(err) {
+		// A missing claim can be initial intent only when there is no prior binding.
+		initial := !sess.HasResizeHomeRecord() && sess.Status.PrivateHistory == nil && sess.Status.CodexRemoteStop == nil && binding == nil
+		return nil, initial, true
 	}
-	if err != nil || !controller.MatchesSessionHome(sess, &claim) || (binding != nil && string(claim.UID) != binding.PVCUID) {
-		return nil, false
+	if err != nil || !controller.MatchesSessionHome(sess, &home) || (binding != nil && string(home.UID) != binding.PVCUID) {
+		return nil, false, false
 	}
-	return &claim, false
+	return &home, false, false
 }
 
 func homeClaimResources(claim *corev1.PersistentVolumeClaim) *apiv1.HomeClaimResources {

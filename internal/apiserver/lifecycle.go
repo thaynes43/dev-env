@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -85,10 +86,11 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			if sess.HomeResizePending() {
 				return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "Wait for the HOME resize request to finish before resuming the session.")
 			}
-			if sess.ResizeHomeUID() != "" {
-				if _, err := controller.ReadResizeHome(ctx, s.Live, &sess); err != nil {
-					return 0, nil, resizeConflict("The original HOME claim cannot be verified for resume.")
+			if _, err := controller.ReadResizeHomeForStart(ctx, s.Live, &sess); err != nil {
+				if errors.Is(err, controller.ErrResizeHomeMissing) {
+					return 0, nil, resizeConflict(controller.MissingResizeHomeMessage(&sess))
 				}
+				return 0, nil, resizeConflict("The original HOME claim cannot be verified for resume.")
 			}
 			var guardErr error
 			binding, guardErr = homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)

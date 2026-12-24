@@ -708,6 +708,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 	// A hold pod (D-55) is never the pod a session wants: when the session
 	// wants its pod again, the guard lets the hold pod go first.
 	hold := !obs.pod.missing && obs.pod.foreign == "" && isHoldPod(obs.pod.obj)
+	if obs.pod.missing && obs.claim.missing && s.HasResizeHomeRecord() && s.Status.ArchivedAt == nil && s.DeletionTimestamp.IsZero() {
+		_, err := ReadResizeHomeForStart(ctx, r.APIReader, &s)
+		if errors.Is(err, ErrResizeHomeMissing) {
+			obs.buildErr = err
+		}
+	}
 
 	var result ctrl.Result
 	switch {
@@ -720,6 +726,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		// An archived session's volume is gone, so a new pod would start its
 		// task again on a new volume: it is never resumed (D-62). It stays
 		// Archived until it is reaped or restored from its bundle.
+	case !wantsPodGone(&s) && errors.Is(obs.buildErr, ErrResizeHomeMissing):
+		// Keep the rescue proof while the loss of HOME holds a recorded start.
 	case !wantsPodGone(&s) && !hold:
 		// A session that wants its pod can change its volume again: through
 		// a new pod, or through the rescued pod itself when a resume came
@@ -766,7 +774,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 			return res, err
 		}
 		result = res
-	case !obs.claim.missing:
+	case !obs.claim.missing || s.HasResizeHomeRecord():
 		// A suspended session with no pod: its archive timer (D-09, D-62).
 		// Once the archive is recorded it is due whatever the clock says, so
 		// a delete that an operator restart interrupted is finished.
@@ -1032,15 +1040,17 @@ func (r *Reconciler) startHoldPod(ctx context.Context, s *v1alpha1.AgentSession,
 		obs.removalBlocked = fmt.Errorf("%w; no hold pod can start until the templates are fixed: %w", why, obs.templatesErr)
 		return nil
 	}
-	if s.ResizeHomeUID() != "" {
-		home, err := ReadResizeHome(ctx, r.APIReader, s)
-		if errors.Is(err, ErrResizeHomeUnavailable) {
-			obs.removalBlocked = err
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	home, err := ReadResizeHomeForStart(ctx, r.APIReader, s)
+	switch {
+	case errors.Is(err, ErrResizeHomeMissing):
+		obs.removalBlocked = errors.New(MissingResizeHomeMessage(s))
+		return nil
+	case errors.Is(err, ErrResizeHomeUnavailable):
+		obs.removalBlocked = err
+		return nil
+	case err != nil:
+		return err
+	case home != nil:
 		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
 	}
 	pod, err := r.holdPod(s, obs.templates)
@@ -1210,6 +1220,7 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 	if fresh.UID != s.UID {
 		return ctrl.Result{}, false, homeguard.ErrUnsafe
 	}
+	// A resize can be admitted after Reconcile read a non-Pending cache entry.
 	if fresh.HomeResizePending() {
 		return ctrl.Result{RequeueAfter: time.Second}, false, nil
 	}
@@ -1244,6 +1255,16 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 	if (obs.claim.missing || obs.claim.foreign != "") && s.DeletionTimestamp.IsZero() {
 		if obs.claim.foreign != "" {
 			obs.removalBlocked = errors.New("a volume of the session's name is not the session's; the operator leaves it alone")
+		}
+		if archiveDue && errors.Is(obs.buildErr, ErrResizeHomeMissing) && rescued(&fresh) {
+			// The HOME is already gone. Record the archive against the normal
+			// rescue proof after confirming that no pod has appeared either.
+			if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, true, err
+			}
+			if written, err := r.recordArchive(ctx, s, obs.now); err != nil || !written {
+				return ctrl.Result{RequeueAfter: time.Second}, true, err
+			}
 		}
 		return ctrl.Result{}, false, nil
 	}
@@ -1333,6 +1354,7 @@ func (r *Reconciler) recordArchive(ctx context.Context, s *v1alpha1.AgentSession
 		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &fresh); err != nil {
 			return false, client.IgnoreNotFound(err)
 		}
+		// Each retry must reject a HOME resize admitted after the archive decision.
 		switch {
 		case fresh.UID != s.UID, !fresh.DeletionTimestamp.IsZero(), fresh.Spec.OperatingMode != v1alpha1.OperatingModeSuspended,
 			fresh.HomeResizePending(), codexStopPending(&fresh), codexStopRecordsChanged(s, &fresh), !rescued(&fresh),
@@ -1485,15 +1507,14 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.codexHostErr = err
 		return nil
 	}
-	if s.ResizeHomeUID() != "" {
-		home, err := ReadResizeHome(ctx, r.APIReader, s)
-		if err != nil {
-			if errors.Is(err, ErrResizeHomeUnavailable) {
-				obs.buildErr = err
-				return nil
-			}
-			return err
-		}
+	home, err := ReadResizeHomeForStart(ctx, r.APIReader, s)
+	switch {
+	case errors.Is(err, ErrResizeHomeUnavailable), errors.Is(err, ErrResizeHomeMissing):
+		obs.buildErr = err
+		return nil
+	case err != nil:
+		return err
+	case home != nil:
 		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
 	}
 
@@ -2076,11 +2097,20 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	case obs.pod.missing && !s.DeletionTimestamp.IsZero() && (obs.archived || (rescued(s) && volumeTerminating(obs))):
 		return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the volume %s was deleted after the rescue %s; the session goes once the volume is gone", HomeClaimName(s.Name), s.Status.Rescue.Stamp))
 	case obs.pod.missing && s.DeletionTimestamp.IsZero() && (s.Status.ArchivedAt != nil || obs.archived || (volumeTerminating(obs) && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended && rescued(s))):
+		if obs.claim.missing && s.HasResizeHomeRecord() {
+			return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the recorded HOME claim %s is gone. Restore the session from its rescue bundle (D-62)", HomeClaimName(s.Name)))
+		}
 		stamp := ""
 		if s.Status.Rescue != nil {
 			stamp = s.Status.Rescue.Stamp
 		}
 		return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the archive timer deleted the volume %s after the rescue %s; an archived session is not resumed, because a new volume would start its task again: restore it from its bundle instead (D-62)", HomeClaimName(s.Name), stamp))
+	case obs.pod.missing && errors.Is(obs.buildErr, ErrResizeHomeMissing):
+		phase := v1alpha1.PhasePending
+		if s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended {
+			phase = v1alpha1.PhaseSuspended
+		}
+		return phase, notReady("OriginalHomeUnavailable", MissingResizeHomeMessage(s))
 	case obs.pod.missing && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended:
 		return v1alpha1.PhaseSuspended, notReady("Suspended", "the session is suspended; its volume is kept")
 	case obs.pod.missing && !s.DeletionTimestamp.IsZero():

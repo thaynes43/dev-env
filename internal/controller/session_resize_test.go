@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -363,5 +364,108 @@ func TestHomeResizeCoordinationWithArchiveDeadline(t *testing.T) {
 	}
 	if err := c.Get(t.Context(), req.NamespacedName, &saved); err != nil || saved.Status.ArchivedAt == nil {
 		t.Fatalf("normal archival did not proceed: %v %+v", err, saved.Status)
+	}
+}
+
+func TestHomeResizeYieldsToDueTaskExpiry(t *testing.T) {
+	s, claim := pendingHomeResize()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	s.Spec.HomeResize.At = metav1.NewTime(now)
+	s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{
+		HomeClaim: claim.Name, HomeUID: string(claim.UID),
+		LastExecutor:     &v1alpha1.PrivateExecutorStatus{PodUID: "stopped-task"},
+		ExecutorTerminal: &v1alpha1.PrivateExecutorTerminalStatus{PodUID: "stopped-task"},
+	}
+	cm := homeResizeTemplates(t, "40Gi")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim, cm).Build()
+	r := Reconciler{
+		Client: c, APIReader: c, Templates: client.ObjectKeyFromObject(cm), Now: func() time.Time { return now },
+		TaskSessionCleanup: true, PrivateTerminalRecord: true, PrivateExecutorStop: true,
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizeRefused, homeResizeExpiryDue, "20Gi")
+}
+
+func TestHomeResizeChecksLiveSessionVersionBeforePatch(t *testing.T) {
+	s, claim := pendingHomeResize()
+	cm := homeResizeTemplates(t, "40Gi")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim, cm).Build()
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	changed := s.DeepCopy()
+	changed.Annotations = map[string]string{"fixture": "new-version"}
+	if err := c.Update(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+	r := Reconciler{Client: c, APIReader: c, Templates: client.ObjectKeyFromObject(cm), Now: func() time.Time { return s.Spec.HomeResize.At.Time }}
+	state, reason := r.applyHomeResize(t.Context(), s)
+	if state != v1alpha1.HomeResizePending || reason != "The session changed or could not be read before expansion." {
+		t.Errorf("stale version gave %s with reason %q", state, reason)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizePending, "", "20Gi")
+}
+
+func TestHomeResizeRechecksDeadlineBeforePatch(t *testing.T) {
+	s, claim := pendingHomeResize()
+	due := s.Spec.HomeResize.At.Add(homeResizeTimeout)
+	now := due.Add(-time.Second)
+	cm := homeResizeTemplates(t, "40Gi")
+	claimReads := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim, cm).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			switch obj.(type) {
+			case *corev1.PersistentVolumeClaim:
+				claimReads++
+			case *corev1.ConfigMap:
+				now = due
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+				t.Fatal("patched HOME after the deadline elapsed during the template read")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := Reconciler{Client: c, APIReader: c, Templates: client.ObjectKeyFromObject(cm), Now: func() time.Time { return now }}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	if claimReads != 2 {
+		t.Errorf("observed %d claim reads before refusal, want 2", claimReads)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizeRefused, homeResizeTimedOut, "20Gi")
+}
+
+func TestMissingRecordedHomeArchivesWithRescue(t *testing.T) {
+	s, claim := pendingHomeResize()
+	s.Finalizers = []string{Finalizer}
+	s.Spec.HomeResize.State = v1alpha1.HomeResizeRefused
+	s.Status.SuspendedAt = ptr.To(metav1.NewTime(time.Now().Add(-2 * time.Hour)))
+	s.Spec.Lifecycle = &v1alpha1.Lifecycle{ArchiveAfter: &metav1.Duration{Duration: time.Hour}}
+	s.Status.Rescue = &v1alpha1.RescueStatus{PodUID: "stopped-pod", Result: v1alpha1.RescueVerified}
+	cm := homeResizeTemplates(t, "")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s).WithObjects(s, cm).Build()
+	r := Reconciler{Client: c, APIReader: c, Templates: client.ObjectKeyFromObject(cm)}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	var saved v1alpha1.AgentSession
+	if err := c.Get(t.Context(), req.NamespacedName, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if ready := meta.FindStatusCondition(saved.Status.Conditions, ConditionPodReady); saved.Status.ArchivedAt == nil || ready == nil || ready.Reason != "Archived" {
+		t.Fatalf("missing HOME kept the due session from archiving: %+v", saved.Status)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(claim), &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("archive recreated HOME: %v", err)
+	}
+	if err := c.Get(t.Context(), req.NamespacedName, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("archive created a pod: %v", err)
 	}
 }

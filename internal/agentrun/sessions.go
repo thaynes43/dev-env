@@ -255,7 +255,9 @@ func (a *app) printSession(s apiv1.Session) {
 			row("HOME resize reason", "%s", h.Reason)
 		}
 	}
-	if home := s.HomeClaim; home != nil {
+	if home := s.HomeClaim; home != nil && home.UnavailableReason != "" {
+		row("HOME claim", "%s", home.UnavailableReason)
+	} else if home != nil {
 		row("HOME claim request", "%s", firstOf(home.Request, "Unknown"))
 		row("HOME claim capacity", "%s", firstOf(home.Capacity, "Unknown"))
 		if len(home.ResizeErrors) > 0 {

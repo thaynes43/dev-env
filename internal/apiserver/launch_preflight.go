@@ -147,7 +147,10 @@ func (s *Server) preflightResources(ctx context.Context, q url.Values, t *templa
 		candidate.Spec.Repo = "resource-preflight"
 		candidate.Spec.Agent = v1alpha1.AgentKind(q.Get("agent"))
 		candidate.Spec.Model = q.Get("model")
-		candidate.Spec.Mode = v1alpha1.ModeLocal
+		candidate.Spec.Mode = v1alpha1.SessionMode(q.Get("mode"))
+		if candidate.Spec.Mode == v1alpha1.ModeTask {
+			candidate.Spec.Prompt = "resource preflight"
+		}
 		if err := s.Client.Create(ctx, candidate, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict)); err != nil {
 			fact = preflightFact(apiv1.PreflightUnknown, "The installed Session schema could not be checked.")
 			if staleResourcesCRD(err) {

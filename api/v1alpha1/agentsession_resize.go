@@ -16,6 +16,12 @@ func (s *AgentSession) HomeResizePending() bool {
 	return s.Spec.HomeResize != nil && s.Spec.HomeResize.State == HomeResizePending
 }
 
+// HasResizeHomeRecord includes Refused requests, which release the UID binding
+// but still prevent a later start from provisioning a fresh HOME.
+func (s *AgentSession) HasResizeHomeRecord() bool {
+	return s.Spec.HomeResize != nil || s.ResizeHomeUID() != ""
+}
+
 // ResizeHomeUID tracks the existing claim across later starts of a resized
 // session. Absence preserves the legacy creation path.
 func (s *AgentSession) ResizeHomeUID() string {

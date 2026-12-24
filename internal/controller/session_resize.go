@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -50,6 +51,11 @@ func ResizeWindowRefusal(s *v1alpha1.AgentSession) string {
 const ResizeHomeUnavailable = "Resize requires the session's original bound HOME claim."
 
 var ErrResizeHomeUnavailable = errors.New("cannot verify the resized session's original bound HOME claim")
+var ErrResizeHomeMissing = errors.New("the recorded HOME claim is missing")
+
+func MissingResizeHomeMessage(s *v1alpha1.AgentSession) string {
+	return fmt.Sprintf("The recorded HOME claim %s is gone. The session needs HOME recovery before it can start.", HomeClaimName(s.Name))
+}
 
 // CheckResizeOriginalHome uses the same volume binding checks as resume, but
 // accepts a suspended Session already read live and fenced by the caller.
@@ -64,6 +70,20 @@ func CheckResizeOriginalHome(ctx context.Context, live client.Reader, s *v1alpha
 // ReadResizeHome checks ownership against the live Session UID and any recorded
 // retained-HOME identity. It never finds a claim via a mutable label.
 func ReadResizeHome(ctx context.Context, live client.Reader, s *v1alpha1.AgentSession) (*corev1.PersistentVolumeClaim, error) {
+	return readResizeHome(ctx, live, s, false)
+}
+
+// ReadResizeHomeForStart checks retained HOME before a resume or pod build.
+// A Refused record allows a recovered claim with a new UID, but still proves
+// that the session previously had HOME and must never provision an empty one.
+func ReadResizeHomeForStart(ctx context.Context, live client.Reader, s *v1alpha1.AgentSession) (*corev1.PersistentVolumeClaim, error) {
+	if !s.HasResizeHomeRecord() {
+		return nil, nil
+	}
+	return readResizeHome(ctx, live, s, true)
+}
+
+func readResizeHome(ctx context.Context, live client.Reader, s *v1alpha1.AgentSession, starting bool) (*corev1.PersistentVolumeClaim, error) {
 	if live == nil {
 		return nil, ErrResizeHomeUnavailable
 	}
@@ -71,11 +91,15 @@ func ReadResizeHome(ctx context.Context, live client.Reader, s *v1alpha1.AgentSe
 	var claim corev1.PersistentVolumeClaim
 	if err := live.Get(ctx, key, &claim); err != nil {
 		if apierrors.IsNotFound(err) {
+			if starting {
+				return nil, ErrResizeHomeMissing
+			}
 			return nil, ErrResizeHomeUnavailable
 		}
 		return nil, err
 	}
-	if !MatchesSessionHome(s, &claim) || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+	if !MatchesSessionHome(s, &claim) ||
+		((!starting || s.ResizeHomeUID() != "") && (claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "")) {
 		return nil, ErrResizeHomeUnavailable
 	}
 	return &claim, nil

@@ -3,6 +3,7 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -239,7 +240,7 @@ func TestEnvtestResizedSessionCannotStartWithoutOriginalHome(t *testing.T) {
 		t.Fatalf("expected a missing HOME, got %v", err)
 	}
 	e := unmarshal[apiv1.ErrorResponse](t, l.want(http.MethodPost, apiv1.SessionResumePath(s.Name), human, nil, http.StatusConflict))
-	if e.Error.Message != "The original HOME claim cannot be verified for resume." {
+	if !strings.Contains(e.Error.Message, home.Name+" is gone") {
 		t.Fatalf("unexpected resume refusal: %+v", e)
 	}
 
@@ -269,6 +270,90 @@ func TestEnvtestResizedSessionCannotStartWithoutOriginalHome(t *testing.T) {
 	}
 	if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(home), &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("replacement HOME appeared: %v", err)
+	}
+}
+
+func TestEnvtestRecordedHomeLossHoldsRebuild(t *testing.T) {
+	l, key, _ := startLiveResize(t, "home: 40Gi")
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	r := controller.Reconciler{Client: l.k8s, APIReader: l.k8s, Templates: key}
+	for _, state := range []v1alpha1.SessionHomeResizeState{v1alpha1.HomeResizeRefused, v1alpha1.HomeResizePending, v1alpha1.HomeResizeRequested} {
+		for _, withSize := range []bool{false, true} {
+			name := strings.ToLower(string(state))
+			if withSize {
+				name += "-with-preset"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				class := createResizeClass(t, l, "resize-loss-"+name, true)
+				s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+				sessionKey, claimKey := client.ObjectKeyFromObject(s), client.ObjectKeyFromObject(home)
+				path := apiv1.SessionResizePath(s.Name)
+				if withSize {
+					l.want(http.MethodPost, path, human, apiv1.ResizeSessionRequest{Size: "M"}, http.StatusOK)
+				}
+				l.want(http.MethodPost, path, human, apiv1.ResizeSessionRequest{Home: "40Gi"}, http.StatusAccepted)
+				if err := l.k8s.Get(ctx, sessionKey, s); err != nil {
+					t.Fatal(err)
+				}
+				if state != v1alpha1.HomeResizePending {
+					s.Spec.HomeResize.State = state
+					if err := l.k8s.Update(ctx, s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				home.Finalizers = nil // envtest has no PVC protection controller
+				if err := l.k8s.Update(ctx, home); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.k8s.Delete(ctx, home); err != nil {
+					t.Fatal(err)
+				}
+				wantMissing := home.Name + " is gone"
+				show := unmarshal[apiv1.Session](t, l.want(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", human, nil, http.StatusOK))
+				if show.HomeClaim == nil || !strings.Contains(show.HomeClaim.UnavailableReason, wantMissing) {
+					t.Errorf("show did not identify missing HOME: %+v", show.HomeClaim)
+				}
+				req := ctrl.Request{NamespacedName: sessionKey}
+				if state == v1alpha1.HomeResizePending {
+					l.want(http.MethodPost, apiv1.SessionResumePath(s.Name), human, nil, http.StatusConflict)
+					if _, err := r.Reconcile(ctx, req); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.k8s.Get(ctx, sessionKey, s); err != nil {
+					t.Fatal(err)
+				}
+				if s.HomeResizePending() || s.Status.Phase != v1alpha1.PhaseSuspended {
+					t.Fatalf("a missing claim should settle the request and keep the session suspended: %+v", s.Spec.HomeResize)
+				}
+				ready := meta.FindStatusCondition(s.Status.Conditions, controller.ConditionPodReady)
+				if ready == nil || ready.Reason != "OriginalHomeUnavailable" || !strings.Contains(ready.Message, wantMissing) {
+					t.Errorf("suspended session condition = %+v", ready)
+				}
+				e := unmarshal[apiv1.ErrorResponse](t, l.want(http.MethodPost, apiv1.SessionResumePath(s.Name), human, nil, http.StatusConflict))
+				if !strings.Contains(e.Error.Message, wantMissing) {
+					t.Errorf("resume refusal = %q", e.Error.Message)
+				}
+				// Simulate a start intent recorded before the claim disappeared.
+				s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+				if err := l.k8s.Update(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.k8s.Get(ctx, claimKey, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+					t.Errorf("replacement HOME appeared: %v", err)
+				}
+				if err := l.k8s.Get(ctx, sessionKey, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+					t.Errorf("replacement executor appeared: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -480,10 +565,128 @@ func TestEnvtestRefusedHomeRecordAllowsResume(t *testing.T) {
 	}
 	// The installed schema still preserves the historic UID on both legacy
 	// resize operations. Neither operation may touch the replacement claim.
-	l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, apiv1.ResizeSessionRequest{Home: "40Gi"}, http.StatusConflict)
-	l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, apiv1.ResizeSessionRequest{Size: "M"}, http.StatusConflict)
+	for _, tc := range []struct {
+		name string
+		req  apiv1.ResizeSessionRequest
+	}{
+		{"HOME refusal names the prior claim", apiv1.ResizeSessionRequest{Home: "40Gi"}},
+		{"preset refusal names the prior claim", apiv1.ResizeSessionRequest{Size: "M"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := unmarshal[apiv1.ErrorResponse](t, l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, tc.req, http.StatusConflict))
+			if !strings.Contains(e.Error.Message, home.Name) || !strings.Contains(e.Error.Message, "UID different-claim") {
+				t.Fatalf("refusal did not identify the recorded claim: %q", e.Error.Message)
+			}
+		})
+	}
 	readResizeClaim(t, l, home, "20Gi")
 	l.want(http.MethodPost, resumePath, human, nil, http.StatusAccepted)
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := l.k8s.Get(t.Context(), client.ObjectKeyFromObject(s), &pod); err != nil {
+		t.Fatalf("resume did not mount the replacement claim: %v", err)
+	}
+	if !metav1.IsControlledBy(&pod, s) {
+		t.Fatal("resumed pod was not owned by the session")
+	}
+	readResizeClaim(t, l, home, "20Gi")
+}
+
+func TestEnvtestHomeResizeDryRunReportsStaleClaimVersion(t *testing.T) {
+	var writes atomic.Int32
+	l := startLiveWith(t, func(s *Server) {
+		s.ResizeTemplates = func(ctx context.Context) (*templates.Templates, error) {
+			tmpl, err := s.Templates(ctx)
+			if err == nil {
+				tmpl.ResourceCeilings = &v1alpha1.SessionResources{Home: "40Gi"}
+			}
+			return tmpl, err
+		}
+		c := s.Client
+		s.Client = resizePatchClient{Client: c,
+			patch: func(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				claim, ok := obj.(*corev1.PersistentVolumeClaim)
+				if !ok || writes.Add(1) != 1 {
+					return c.Patch(ctx, obj, patch, opts...)
+				}
+				var fresh corev1.PersistentVolumeClaim
+				if err := s.Live.Get(ctx, client.ObjectKeyFromObject(claim), &fresh); err != nil {
+					return err
+				}
+				fresh.Annotations = map[string]string{"fixture": "new-version"}
+				if err := c.Update(ctx, &fresh); err != nil {
+					return err
+				}
+				err := c.Patch(ctx, obj, patch, opts...)
+				if !apierrors.IsInvalid(err) {
+					t.Errorf("stale JSON patch should return 422 from kube-apiserver, got %v", err)
+				}
+				return err
+			},
+		}
+	})
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-stale-home-version", true)
+	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+	path := apiv1.SessionResizePath(s.Name)
+	request := apiv1.ResizeSessionRequest{Home: "40Gi"}
+	e := unmarshal[apiv1.ErrorResponse](t, l.want(http.MethodPost, path, human, request, http.StatusConflict))
+	if e.Error.Message != "The HOME claim changed during preflight. Try again." {
+		t.Fatalf("stale-claim refusal = %q", e.Error.Message)
+	}
+	if err := l.k8s.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil || s.Spec.HomeResize != nil {
+		t.Fatalf("stale dry run changed the session: %+v, %v", s.Spec.HomeResize, err)
+	}
+	readResizeClaim(t, l, home, "20Gi")
+	l.want(http.MethodPost, path, human, request, http.StatusAccepted)
+	readResizeClaim(t, l, home, "20Gi")
+}
+
+type resizePatchClient struct {
+	client.Client
+	patch func(context.Context, client.Object, client.Patch, ...client.PatchOption) error
+}
+
+func (c resizePatchClient) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+	return c.patch(ctx, obj, p, opts...)
+}
+
+func TestEnvtestResourcePreflightByAgent(t *testing.T) {
+	l := startLiveWith(t, func(s *Server) {
+		read := s.Templates
+		s.Templates = func(ctx context.Context) (*templates.Templates, error) {
+			tmpl, err := read(ctx)
+			if err == nil {
+				tmpl.ResourceCeilings = &v1alpha1.SessionResources{CPU: "8"}
+			}
+			return tmpl, err
+		}
+	})
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	for _, tc := range []struct{ agent, mode, model string }{
+		{"claude", "local", "claude-opus-5-5"},
+		{"codex", "remote", "gpt-6-luna"},
+		{"cursor", "task", "grok-code-fast-1"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			q := url.Values{"agent": {tc.agent}, "mode": {tc.mode}, "model": {tc.model}, "size": {"S"}, "cpu": {"3"}}
+			got := unmarshal[apiv1.LaunchPreflight](t, l.want(http.MethodGet, apiv1.LaunchPreflightPath+"?"+q.Encode(), human, nil, http.StatusOK))
+			if got.ResourceCheck == nil || got.ResourceCheck.State != apiv1.PreflightReady || got.RequestedResources == nil || got.RequestedResources.CPULimit != "3" {
+				t.Fatalf("resource preflight = %+v, resources = %+v", got.ResourceCheck, got.RequestedResources)
+			}
+		})
+	}
+	var sessions v1alpha1.AgentSessionList
+	if err := l.k8s.List(t.Context(), &sessions, client.InNamespace(sessionNS)); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions.Items {
+		if strings.HasPrefix(s.Name, "resource-preflight-") {
+			t.Fatalf("preflight persisted %s", s.Name)
+		}
+	}
 }
 
 func TestEnvtestHomePatchChecksClaimUIDAndVersion(t *testing.T) {

@@ -159,6 +159,41 @@ func TestHomeExpiryDeletesOnlyAfterVerifyAndReleases(t *testing.T) {
 	}
 }
 
+func TestMissingRecordedHomeFinishesProvenExpiry(t *testing.T) {
+	f := newExpiryFixture(t, nil)
+	f.toArchived(t)
+	f.reconcileDeleting(t, 1)
+	if e := f.expiry(t); e.Phase != v1alpha1.HomeExpiryDeleting {
+		t.Fatalf("expected prior expiry proof, got %+v", e)
+	}
+	f.update(t, func(s *v1alpha1.AgentSession) {
+		s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
+			ClaimUID: string(f.home.UID), Previous: "20Gi", Storage: "40Gi", State: v1alpha1.HomeResizeRequested,
+		}
+	})
+	// The claim disappeared once the expiry's deletion intent was durable.
+	home := f.claim(t)
+	home.Finalizers = nil
+	if err := f.c.Update(t.Context(), home); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Delete(t.Context(), home); err != nil {
+		t.Fatal(err)
+	}
+	priorDeletes := len(f.claimDeletes())
+	f.reconcileDeleting(t, 1)
+	if e := f.expiry(t); e.Phase != v1alpha1.HomeExpiryExpired || e.HomeDeletedAt == nil {
+		t.Fatalf("a resize record kept the missing HOME from expiring: %+v", e)
+	}
+	f.reconcileDeleting(t, 1)
+	if err := f.c.Get(t.Context(), client.ObjectKeyFromObject(f.s), &v1alpha1.AgentSession{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("reaped session with proven expiry stayed: %v", err)
+	}
+	if len(f.claimDeletes()) != priorDeletes || f.claim(t) != nil {
+		t.Fatal("expiry attempted to delete or recreate the absent HOME")
+	}
+}
+
 // T2 and T12's archive part: the entry removed, or one byte changed, after
 // Archived refuses archive_missing or archive_mismatch, and nothing is
 // deleted; the same in Deleting, also after a restart that fell between the
