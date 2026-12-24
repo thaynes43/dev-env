@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.118.0](https://github.com/thaynes43/dev-env/compare/v2.117.0...v2.118.0) (2026-12-24)
+
+
+### Features
+
+* **agent-run:** choose the size of a Claude coordinator ([#1343](https://github.com/thaynes43/dev-env/issues/1343)) ([53a2bf5](https://github.com/thaynes43/dev-env/commit/53a2bf5be0e7321183b2aeee21adf8e587cdce74))
+* **operator:** resize suspended sessions ([#1347](https://github.com/thaynes43/dev-env/issues/1347)) ([65e280b](https://github.com/thaynes43/dev-env/commit/65e280bb445cbd808d6cc96a7f7537809d64d987))
+
 ## [2.117.0](https://github.com/thaynes43/dev-env/compare/v2.116.1...v2.117.0) (2026-12-22)
 
 
