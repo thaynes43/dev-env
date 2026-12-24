@@ -7,7 +7,7 @@
 - **Revision 2, 2026-12-24 (OP1487):** section 5.5 traces the recurring cut-offs to
   the routine keeper refresh and designs a truthful continue, a record of
   interrupted subagents and visible state. Faster delivery is a direction that needs
-  its own design. Revised twice after the independent reviews of PR #1354.
+  its own design. Revised after each of the independent review rounds on PR #1354.
   It replaces slice 5's plan. No rollout is authorized by this revision.
 - **Tracking:** [OP927](https://work.haynesnetwork.com/work_packages/927), epic
   #91, distributed dev-env saga. Implementation and installed acceptance need
@@ -627,10 +627,12 @@ recover once their own pod has the new generation.
   kubelet's Secret volume sync and agentd's own poll and merge. The two have not been
   measured apart.
 - The CLI gives up within about 2 s of a 401. On 2.1.354 (OP1488, loopback fake
-  provider) it tries twice, 0.6 s apart, reads the file again before the second try, and
-  survives only when the new token lands within about 1.7 s. No tested setting extends
-  that. A native subagent that sends a request in the gap ends as failed. Its transcript
-  stays on disk.
+  provider) it tries twice about 0.6 s apart while the file is unchanged, and reads the
+  file again before the second try. When the new token lands in time it is used on the
+  second or a third try. The edge is a band: swaps up to about 1.7 s after the first 401
+  usually survived and later ones usually failed. The exact cutoff is unknown. No tested
+  setting extends it. A native subagent whose retries end inside the gap ends as failed.
+  Its transcript stays on disk.
 - A reset connection is treated differently: 11 tries over about 171 s. In one main-turn
   test with a gap of 0.8 s, the next try after the file changed used the new token.
   Longer gaps and subagents have not been tested this way.
@@ -656,8 +658,9 @@ agentd already types one continue after a renewal. This part only removes sends 
 corrects their timing. It adds no new kind of input.
 
 - **Only for an older generation.** The failed request must have begun before the applied
-  generation's credentials were written. "Begun" is the time of the nearest earlier user
-  or tool-result entry in the transcript. A rejection of the applied generation, on the
+  generation's credentials were written. The nearest earlier user or tool-result entry in
+  the transcript stands in for the start. It is a proxy: the CLI records no time for the
+  request itself and no token. A rejection of the applied generation, on the
   main chain or a subagent, sends nothing and leaves the session eligible for the next
   one. This fixes the false "continued after the login was renewed" at 19:53:17, which
   was typed onto the dead token.
@@ -667,20 +670,25 @@ corrects their timing. It adds no new kind of input.
   the bounded tail and the failure came after the write, agentd sends nothing and reports
   the session as waiting for its owner. There is no grace period: the pinned CLI reads
   the file again after a 401 (OP1488).
-- One case can still be wrong. A request that began before the write may have made its
-  second try with the new token. If that token is also dead, one continue is sent and
-  fails with another 401, which costs no tokens. That new failure belongs to the applied
-  generation, so nothing more is sent.
+- The proxy can still be wrong in two ways. The entry may precede the write while the
+  first request follows it, or the first try may use the old token and the second the new
+  one. If the new token is also dead, one continue is then sent and rejected. That new
+  failure belongs to the applied generation, so nothing more is sent.
 - **Only into an idle session with an empty input box.** agentd holds the delivery lock
   and requires what the rename requires: the CLI's own status is idle, the same pane is in
-  the foreground, and `sessiontitle.ClassifyInput` finds one empty box. That classifier
-  refuses a busy screen, a question, a permission dialog and unsent text. Otherwise no
-  key is sent and the next poll looks again. The half second between paste and Enter
+  the foreground, and `sessiontitle.ClassifyInput` finds one empty box. The CLI status is
+  what refuses a busy session, because some streaming screens show an empty box. The
+  classifier refuses a question, a permission dialog and unsent text. Otherwise no key is
+  sent and the next poll looks again. The paste and Enter go to the pane that was checked.
+  The half second between paste and Enter
   remains, as for every `agent-run msg`.
 - **Once per failure, also across a resume.** The reservation names the conversation and
   the failed transcript entry, and is saved before anything is typed. A new launch or a
   later generation cannot claim the same failure again. A send that certainly did not
   reach the terminal may be tried again. An uncertain one is reported, not repeated.
+- **Where a report goes.** Each held or uncertain case writes one fixed agentd log line
+  for a failure, which reaches Loki with the pod's log. That is the whole report in
+  rollout step 1. Part D adds it to session status.
 
 The text of the continue does not change. The advice to resume a failed subagent by its
 ID belongs in the shared agent rules, where it also covers a session whose subagents
@@ -753,15 +761,16 @@ on what it proves.
   `unknown`.
 - An incident stays open when the next generation arrives. A subagent that failed under
   one generation is still listed as `stopped` under the next, until it answers, the
-  launch changes or 24 h pass.
+  launch changes or 24 h pass. When it answers, its record changes to `answered` and is
+  kept for 24 h or until the launch changes, so both states can be counted.
 - It is passive. agentd types nothing for a subagent, starts no agent and replays no
   tool. Claude Code itself tells the parent that a subagent failed.
 
 #### Part D. Visible and truthful state (OP1492)
 
-Session status gains counts of stopped, answered and unknown subagents over the open
-incidents of the current launch, whether coverage was complete, and how long a rejection
-has stood without a newer login. Each carries the time it was observed and expires on
+Session status gains counts of stopped, answered and unknown subagents over the records
+part C keeps for the current launch, whether coverage was complete, how long a rejection
+has stood without a newer login, and whether a continue was held or is uncertain. Each carries the time it was observed and expires on
 that age, not on the heartbeat's, because a fresh heartbeat can repeat an old snapshot. A routine gap reads "login changing over", not "login
 required".
 
@@ -775,7 +784,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 | --- | --- | --- |
 | A | Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a second try on a dead new token, a newer user turn, one failure across two refreshes, a crash after the paste followed by a resume; no key sent on a busy screen, a question, a permission dialog captured on the pinned CLI, or unsent text | A natural refresh with a 401 shows one continue, after the write |
 | C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully | A disposable session with three small subagents crosses natural refreshes; every stopped ID is in its record |
-| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
+| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
 
 Rollout order, each step with its own approval from Tom:
 
