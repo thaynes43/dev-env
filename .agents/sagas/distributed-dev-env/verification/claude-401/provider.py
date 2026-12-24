@@ -34,6 +34,10 @@ class Provider(ThreadingHTTPServer):
         self.rows = []
         self.lock = threading.Lock()
 
+    def shutdown_request(self, connection):
+        # A reset response uses SO_LINGER=0. Close without sending FIN first.
+        self.close_request(connection)
+
     def elapsed(self):
         return round(time.monotonic() - self.start, 3)
 

@@ -53,7 +53,7 @@ def install_filter(port):
     checked(LIBC.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
     restrict_tcp(port)
 
-    load, equal, ge, ret = 0x20, 0x15, 0x35, 0x06
+    load, equal, ge, mask, ret = 0x20, 0x15, 0x35, 0x54, 0x06
     allow, deny, notify = 0x7FFF0000, 0x00050000 | errno.EPERM, 0x7FC00000
     instructions = [
         (load, 0, 0, 4),  # seccomp_data.arch
@@ -69,6 +69,15 @@ def install_filter(port):
     instructions.extend([
         (equal, 0, 1, 41),  # socket
         (ret, 0, 0, notify),
+        (equal, 0, 8, 53),  # socketpair, used for subprocess pipes
+        (load, 0, 0, 16),
+        (equal, 1, 0, socket.AF_UNIX),
+        (ret, 0, 0, deny),
+        (load, 0, 0, 24),
+        (mask, 0, 0, 0xF),
+        (equal, 1, 0, socket.SOCK_STREAM),
+        (ret, 0, 0, deny),
+        (ret, 0, 0, allow),
         (equal, 1, 0, 54),  # setsockopt
         (ret, 0, 0, allow),
         (load, 0, 0, 24),  # level
