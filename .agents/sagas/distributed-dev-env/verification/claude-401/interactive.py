@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
 
 from loopback import Fence
+from observe import objects
 from provider import DONE, MODEL, block_text, tool
 from run import content
 from runner import environment, fixture, preflight, scratch, seed, write_token
@@ -37,7 +39,7 @@ def hook(config, log):
 
     def mark(state):
         append(log, {"state": state, "event": payload["hook_event_name"],
-                     "error": payload.get("error")})
+                     "at": time.monotonic(), "error": payload.get("error")})
 
     def terminated(*_):
         mark("terminated")
@@ -147,17 +149,21 @@ def answer(server, request, token):
             {"question": QUESTION, "header": "Fixture", "options": options,
              "multiSelect": False}])]
     if current == "fixture:permission":
-        return 200, [tool("Bash", "permission", command=f"printf '%s\\n' {PERMISSION}",
+        command = f"printf '%s\\n' {PERMISSION} > permission-marker"
+        return 200, [tool("Bash", "permission", command=command,
                           description="Print a synthetic fixture marker")]
     return 200, [block_text(DONE)]
 
 
 def get_events(path):
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return list(objects(path))
 
 
 def at_prompt(screen):
-    return ("❯" in screen and "────────────────" in screen
+    rows = screen.splitlines()
+    borders = [i for i, row in enumerate(rows) if row.startswith("────────────────")]
+    return (len(borders) >= 2 and borders[-1] == borders[-2] + 2
+            and rows[borders[-2] + 1].startswith("❯")
             and "esc to interrupt" not in screen and "esc to cancel" not in screen)
 
 
@@ -233,11 +239,18 @@ def run(cli, event, state, captures):
             with server.lock:
                 return [row for row in server.rows if row["at"] >= at_swap and row["reminder"]]
 
+        if state != "timeout":
+            exited = wait_for(lambda: any(row["state"] == "exit-2" for row in get_events(log)))
+            if not exited:
+                raise RuntimeError("the hook did not observe the replacement")
+        if state in ("permission", "question"):
+            result["dialog_open_at_hook_exit"] = modal_open(state, pane.screen())
         result["while_waiting"] = wait_for(wake_rows, timeout=2) or []
         if state in ("permission", "question"):
             result["dialog_still_open"] = modal_open(state, pane.screen())
             if result["dialog_still_open"]:
                 # Dismiss the synthetic dialog. The fixture grants no permission.
+                result["dismissal"] = server.elapsed()
                 pane.keys("Escape")
             if not result["while_waiting"]:
                 result["after_dismissal"] = wait_for(wake_rows, timeout=3) or []
@@ -246,26 +259,42 @@ def run(cli, event, state, captures):
             "hook" in line.lower() and ("timed out" in line.lower() or "timeout exceeded" in line.lower())
             for line in debug_lines
         )
-        result.update(swap=at_swap, hook_events=get_events(log), requests=server.rows)
+        result.update(swap=at_swap, requests=server.rows,
+                      hook_events=[{**row, "at": round(row["at"] - server.start, 3)}
+                                   for row in get_events(log)])
+        if state == "permission":
+            result["permission_tool_ran"] = (work / "permission-marker").exists()
         return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--claude", default="/usr/local/bin/claude")
+    parser.add_argument("--claude", default=shutil.which("claude"))
     parser.add_argument("--event", choices=EVENTS)
     parser.add_argument("--state", choices=STATES)
     parser.add_argument("--captures", type=Path)
     args = parser.parse_args()
+    if not args.claude:
+        parser.error("Claude Code 2.1.354 must be installed")
     if args.captures:
         args.captures.mkdir(parents=True, exist_ok=True)
     cli = str(Path(args.claude).resolve())
     preflight(cli)
     cases = [(event, state) for event in ((args.event,) if args.event else EVENTS)
              for state in ((args.state,) if args.state else STATES)]
+    def case_result(case):
+        try:
+            return run(cli, *case, args.captures)
+        except RuntimeError as error:
+            return {"event": case[0], "state": case[1], "case_error": str(error)}
+
+    failed = False
     with ThreadPoolExecutor(max_workers=2) as pool:
-        for result in pool.map(lambda case: run(cli, *case, args.captures), cases):
+        for result in pool.map(case_result, cases):
             print(json.dumps(result, sort_keys=True), flush=True)
+            failed |= "case_error" in result
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

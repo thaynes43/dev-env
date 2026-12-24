@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -178,9 +179,11 @@ class Transport(Scenario):
                     result = {"timeout": True}
                 finally:
                     self.stopping.set()
-                    control.result()
-                    if fence.listener is not None:
-                        fence.close()
+                    try:
+                        control.result()
+                    finally:
+                        if fence.listener is not None:
+                            fence.close()
             result.update(case=self.name, cut=server.cut, swap=server.swapped,
                           end=server.elapsed(), rows=server.rows,
                           sidechains=sorted(self.transcript_ids()),
@@ -212,12 +215,14 @@ def selected_debug(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--claude", default="/usr/local/bin/claude")
+    parser.add_argument("--claude", default=shutil.which("claude"))
     parser.add_argument("--long", action="store_true", help="run the long-gap grid")
     parser.add_argument("--gap", type=float)
     parser.add_argument("--target", choices=TARGETS)
     parser.add_argument("--fault", choices=FAULTS)
     args = parser.parse_args()
+    if not args.claude:
+        parser.error("Claude Code 2.1.354 must be installed")
     if args.long == (args.gap is not None) or (args.gap is not None and not 0 <= args.gap <= 180):
         parser.error("choose --long or one --gap between 0 and 180")
     cli = str(Path(args.claude).resolve())
