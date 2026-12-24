@@ -220,8 +220,8 @@ jobs:
           if [ "$(stat -f -c '%T' /sys/fs/cgroup)" != cgroup2fs ] ||
              ! sudo systemd-run --quiet --wait --collect --property=MemoryMax=256M --property=CPUQuota=100% \
                --property=MemorySwapMax=0 /usr/bin/unshare --ipc --pid --fork --mount-proc /bin/true; then
-            echo '::warning::Missing bounded memory guard evidence. This runner cannot provide an isolated cgroup v2 fixture.'
-            exit 0
+            echo '::error::Missing bounded memory guard evidence. This runner cannot provide an isolated cgroup v2 fixture.'
+            exit 1
           fi
           fixture="$(mktemp -d "${RUNNER_TEMP}/memory-guard.XXXXXX")"
           trap 'rm -rf "$fixture"' EXIT
