@@ -95,11 +95,19 @@ The wrapper registers its own short-lived launch over a private Unix socket
 before starting the command and remains its parent. Bind the registration
 to the kernel's peer pidfd and same-UID credentials, the current
 boot and container cgroup, and a live ancestor matching the provider
-launch receipt. Start the tool normally if registration is unavailable.
-A caller cannot register an arbitrary PID. The registration expires when
-the wrapper exits or its connection closes. A manually enrolled launch
-should contain just the tool and its helpers. Put session authentication
-and other control commands outside such a launch.
+launch receipt. A caller cannot register an arbitrary PID. The registration
+expires when the wrapper exits or its connection closes. Put only the tool
+and its helpers in the enrolled launch. Keep session authentication and
+other control commands outside it.
+
+Use `SO_PEERPIDFD` (Linux 6.5+) and `SO_PEERCRED` for the registration.
+Set close-on-exec on socket and process descriptors. Cap enrollment at 16
+wrappers and wait at most 50 ms for registration. On fallback, exec the
+command directly. A registered wrapper owns its command's wait and keeps
+its ordinary stdio, signal and exit behavior. Losing the watcher closes
+the registration without signaling the command. The socket is local to
+the container and mode 0600. Same-UID code already has same-UID signal
+rights. [Unix peer identity](https://manpages.debian.org/unstable/manpages/unix.7.en.html#SO_PEERPIDFD)
 
 The watcher only considers a process strictly below a live registered
 wrapper. Agentd, tini, tmux, `run-agent`, the current provider CLI and its
@@ -157,7 +165,9 @@ Begin an intervention only when all of these hold.
 - The same eligible process has `RssAnon` at least 40% of the limit. Its
   increase is at least 0.25% of the limit per 200 ms and accounts for at least
   half the working-set increase. Use actual elapsed time for the growth
-  floor and discard a pair more than 250 ms apart.
+  floor and discard a pair more than 250 ms apart. This deliberately misses
+  steady usage and sustained growth below 0.05, 0.10 or 0.30 GiB/s at 4, 8 or
+  24 GiB respectively.
 - Confirm the largest such candidate by anonymous bytes. Its `Pss_Anon`
   is at least 40% of the limit and at least 80% of its sampled `RssAnon`.
   Break exact ties by greater growth, then skip a remaining tie. If the
@@ -176,8 +186,9 @@ where its owner accepts that trade-off. [Linux process RSS](https://man7.org/lin
 Send SIGTERM to the exact pidfd. If it is still alive after 100 ms, check the
 same boot, enable state, identity and lineage and a fresh working set at or
 above 80% of the same limit. Send SIGKILL through the same pidfd only if all
-checks still pass. Confirm exit on the pidfd before reporting a stop.
-Check pressure again during the next regular tick. If the proof fails,
+checks still pass. Poll the pidfd for up to another 150 ms to confirm
+exit before reporting a stop. Check pressure again during the next regular
+tick. If the proof fails,
 the target is stuck, or the pressure persists, record that outcome and
 leave all other processes alone. A disappearing PID before a successful
 signal is a skip. Never freeze a target, signal a group, or wait in the
@@ -203,12 +214,13 @@ and can contain arbitrary text. Never copy raw names, IDs, command lines,
 paths, environments or process output into the event.
 
 Keep the latest bounded result in this boot's memory. Carry it on the
-existing authenticated heartbeat as optional diagnostic data. Store it
-inside `status.agent`, bound to the operator-observed pod UID and agentd
-boot, with a fixed outcome and time. Confirm that it belongs to the
-current fresh heartbeat before showing it in text and JSON
-`agent-run show`. Old agents, absent evidence and replacement boots omit
-it. The operator exports one aggregate gauge,
+existing authenticated heartbeat as optional diagnostic data. Store the
+fixed outcome and event time inside `status.agent`, bound to the
+operator-observed pod UID and container start identity and the agentd
+boot. Compare those identities and require a heartbeat at most three
+intervals old before showing the event in text and JSON `agent-run show`.
+This also hides old evidence across an in-place container restart. Old
+agents and absent evidence omit the field. The operator exports one aggregate gauge,
 `dev_env_memory_guard_sessions{outcome="stopped|unconfirmed"}`, with one
 series per fixed outcome value and a count of fresh current sessions
 whose last intervention had that outcome. No process, session or pod
@@ -248,13 +260,15 @@ intervention. That is why enrollment is explicit and the default is off.
   Test SIGTERM success, time-bounded SIGKILL, reduced pressure, disable
   racing with escalation, denial, stuck exit and one intervention per
   episode. Assert that protected processes never receive signals.
-- Run one separately authorized, isolated cgroup-v2 fixture with
+- Run one isolated cgroup-v2 fixture in CI with
   `memory.max=256 MiB` and a one-CPU limit. Use a tiny test executable as
   provider stand-in. Enroll a child that touches a fixed number of pages in
-  ≤8 MiB batches separated by sleeps, then waits. Cap child allocation at
-  128 MiB and total fixture allocation below 240 MiB even with the
-  watcher disabled. Add bounded anonymous ballast to cross 80% without an
-  actual OOM and keep an independent sibling answering a ping. Prove that
+  2 MiB batches 200 ms apart, then waits. Cap the child at 128 MiB. Set
+  fixed anonymous ballast after measuring the fixture's baseline so the
+  pre-child working set is about 96 MiB. Abort if the baseline leaves
+  insufficient room to keep the total below 240 MiB through the entire
+  bounded ramp, including with the watcher disabled. Keep an independent
+  sibling answering a ping. Prove that
   only the enrolled child exits, the provider and sibling still reply, the
   notice and metric appear, and `memory.events` records no OOM kill.
   A missing isolated cgroup fixture is missing evidence. Do not replace it
@@ -278,12 +292,17 @@ work in [PR 1344](https://github.com/thaynes43/dev-env/pull/1344) (DESIGN-074)
 and bounded sizing in [PR 1342](https://github.com/thaynes43/dev-env/pull/1342)
 (DESIGN-075) do not gate this design.
 
-Enable only on a newly created disposable session for acceptance. Record
-the image digest, container memory limit, mount options, pidfd and proc
-access, and baseline idle scan cost. Run the same bounded child and
-sibling proof in that disposable environment with a safe, separately
-approved fixture limit. Check the same agent conversation continues, the
-pod UID and container start and restart count are unchanged across the
+Enable only on a newly created disposable session for acceptance. Use a
+separately approved one-off low-limit launch for the fixture. Set its
+limit from the measured baseline of the real agent so the test can cross
+80% with small allocations under its own cap. Keep the S/M/L presets
+and runtime security settings. If there is no authorized low-limit
+launch, leave installed acceptance pending and retain the CI fixture
+result. Do not fill a standard session's memory with ballast.
+Record the image digest, container memory limit, mount options, pidfd
+and proc access, and baseline idle scan cost. Check the same agent
+conversation continues and the pod UID, container start and restart count
+are unchanged across the
 stop, and the browser or build tool reports its failure. Check the local
 line, fresh `show` and metric, then verify the disable command takes
 effect. If testing a later normal suspend and resume of the disposable
