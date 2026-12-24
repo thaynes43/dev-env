@@ -163,14 +163,22 @@ func TestMemoryGuardArming(t *testing.T) {
 			f.readers.pidfdAlive = func(int) bool { return false }
 		}},
 		{"canceled", "canceled", func(*testing.T, *memoryGuardArmFixture) {}},
+		{"canceled-before-start", "canceled", func(*testing.T, *memoryGuardArmFixture) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMemoryGuardArmFixture(t)
 			tc.edit(t, f)
-			ctx, cancel := context.WithCancel(t.Context())
+			// Bound the run if a regression omits the armed line that normally cancels it.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			if tc.name == "canceled" {
+			switch tc.name {
+			case "canceled":
 				cancel()
+			case "canceled-before-start":
+				f.readers.pidfdAlive = func(int) bool {
+					cancel()
+					return true
+				}
 			}
 			var lines []string
 			f.readers.run(ctx, f.launch, f.state, f.runtime, f.pid, 99, f.images,
