@@ -339,7 +339,7 @@ func (g *memoryGuard) tick(ctx context.Context, prev memoryGuardReading, next ma
 }
 
 func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuardProcess, fd int, limit uint64, deadline time.Time) bool {
-	if ctx.Err() != nil || !g.now().Before(deadline) || !g.lineage(ctx, target, deadline) {
+	if ctx.Err() != nil || !g.now().Before(deadline) {
 		return false
 	}
 	if !g.alive() || !g.sameBoot() || !g.scope(limit) {
@@ -350,6 +350,9 @@ func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuar
 		return false
 	}
 	if dead, err := g.wait(fd, 0); err != nil || dead {
+		return false
+	}
+	if !g.lineage(ctx, target, deadline) {
 		return false
 	}
 	if !g.enabled() {

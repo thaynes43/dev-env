@@ -144,8 +144,8 @@ Select only one qualifying process leader. A descendant running either
 image CLI is protected even if it is the largest process. Its own tools
 can qualify. A local MCP server, browser or build below a CLI can be stopped
 if it is the dominant growing process. Recheck the root and the finalist's
-executables before either signal. Choose a single browser process. Shared and inherited
-pages can be counted twice if browser RSS is summed. If memory is spread
+executables before either signal. Choose a single browser process. Shared
+and inherited pages can be counted twice if browser RSS is summed. If memory is spread
 across small renderers, skip the tree. A detached browser or server
 reparented to PID 1 is outside the boundary even if seen earlier. Skip it
 because its current lineage no longer proves ownership.
@@ -306,8 +306,8 @@ intervention. That is why the default is off until a reviewed rollout.
 - Run one isolated cgroup-v2 fixture in CI with
   `memory.max=256 MiB` and a one-CPU limit. Use a tiny test executable as
   provider stand-in. Run an allocator below an intermediate process so the
-  guard walks more than one real procfs link. The allocator touches a fixed number of pages in
-  2 MiB batches 200 ms apart, then waits. Cap the child at 128 MiB. Set
+  guard walks more than one real procfs link. The allocator touches a fixed
+  number of pages in 2 MiB batches 200 ms apart, then waits. Cap it at 128 MiB. Set
   fixed anonymous ballast after measuring the fixture's baseline so the
   pre-child working set is about 96 MiB. Abort if the baseline leaves
   insufficient room to keep the total below 240 MiB through the entire
@@ -347,7 +347,9 @@ launch, leave installed acceptance pending and retain the CI fixture
 result. Do not fill a standard session's memory with ballast.
 Record the image digest, container memory limit, cgroup mount options,
 the scope of the runtime directory mount, pidfd and proc access, and
-baseline idle scan cost. Measure `smaps_rollup` latency at representative
+baseline idle scan cost. Verify that the launched Claude and Codex processes
+match their image executables and that the guard arms for each. Measure
+`smaps_rollup` latency at representative
 resident sizes, including the incident's roughly 18 GiB case, under the
 reviewed disposable resource budget. Check how much of the 100 ms confirmation
 budget remains for the final checks. Check the same agent

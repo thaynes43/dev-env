@@ -866,6 +866,38 @@ func TestMemoryGuardProcessExitDuringScan(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardScansProtectedExecutables(t *testing.T) {
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "claude")
+	memoryGuardWriteFixture(t, claude, "fixture image executable")
+	images := memoryGuardFixtureImages(t, dir, claude)
+	p := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, dir), uid: 1000, cgroup: "/fixture", images: images}
+	for _, tc := range []struct {
+		pid        int
+		executable string
+		protected  bool
+	}{
+		{101, claude, true},
+		{102, filepath.Join(dir, "codex"), true},
+		{103, "node", false},
+		{104, "missing", true},
+	} {
+		path := memoryGuardFakeProc(t, dir, tc.pid, 2, "1000", "/fixture", "42", 1024)
+		memoryGuardFixtureExe(t, path, tc.executable)
+		next := make(map[int]memoryGuardProcess)
+		if !p.scanProcess(tc.pid, 2*memoryGuardMiB, nil, next, time.Now) {
+			t.Fatal("qualifying-size process skipped the scan")
+		}
+		got, ok := next[tc.pid]
+		if ok && got.ref >= 0 {
+			memoryGuardClose(got.ref)
+		}
+		if !ok || got.protected != tc.protected {
+			t.Fatalf("executable %s protected = %t, want %t", filepath.Base(tc.executable), got.protected, tc.protected)
+		}
+	}
+}
+
 func TestMemoryGuardFullPane(t *testing.T) {
 	var pipe [2]int
 	if err := unix.Pipe2(pipe[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
