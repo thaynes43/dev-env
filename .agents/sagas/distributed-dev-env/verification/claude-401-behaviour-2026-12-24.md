@@ -45,7 +45,7 @@ requests. Concurrent events can coalesce. The provider shape follows the
 | --- | --- |
 | 1. File-mode retries and recovery edge | Without a swap, the main, foreground and background tests each sent two A requests. The second came 0.590, 0.582 and 0.588 s after the first, respectively. In each isolated run an inotify access preceded the second request. The main test also saw a final file access after its last 401. A 0.201 s swap made the second request send B. A later swap could produce a third request on B after two A rejections. With the full model ID pinned, the main survived a gap of 1.710 s and the foreground subagent survived 1.775 s. The three main edge runs at 1.709 s produced two successes. The three subagent edge runs at 1.841 s failed. An earlier suite observed both survive 1.776 s. An exact maximum for every turn is **Unknown**. |
 | 2. Settings | `CLAUDE_CODE_OAUTH_401_WAIT_MS=60000` still gave two A requests. The main exited at 1.913 s and the foreground subagent had already failed when the file changed at 2.300 s. The public `CLAUDE_CODE_MAX_RETRIES=0` setting kept two A requests but shortened the first interval to 0.260–0.278 s and the all-A run to 0.670 s. A swap at 0.401 s produced a third request and succeeded at 0.547 s. `CLAUDE_CODE_MAX_RETRIES=4` and `CLAUDE_CODE_RETRY_WATCHDOG=1` each gave two A requests and ended at 1.728 s and 1.795 s, respectively. The public watchdog covers capacity errors. No tested setting extended the 401 recovery window. |
-| 3. Transport failure | The full TCP reset run sent 11 attempts, 10 retries, over 171.345 s and 178.724 s in two runs. In the swap case, resets at 0 and 0.620 s carried A. The file changed at 0.802 s. The request at 1.848 s carried B and succeeded directly. The unchanged-file reset retry had zero scratch-file access events. The B request had one. Connection-refusal timing is **Unknown**. The fixture exercised TCP resets. |
+| 3. Transport failure | The full TCP reset run sent 11 attempts, 10 retries, over 171.345 s and 178.724 s in two runs. In the swap case, resets at 0 and 0.620 s carried A. The file changed at 0.802 s. The request at 1.848 s carried B and succeeded directly. The unchanged-file reset retry had zero scratch-file access events. The B request had one. The follow-up in Question 10 measures TCP refusals. |
 | 4. Parent result and ID | Foreground returned an Agent `tool_result` with `is_error: true` and string content. It carried the API termination message, fixture authentication detail and the ID that matched the sidechain filename. Background returned an asynchronous launch `tool_result` with an `agentId` in its content. The failure notification carried `task-id`, `tool-use-id`, `output-file`, `status` and `summary`. Its status was `failed`, the summary carried the fixture error, and `task-id` matched the sidechain ID. This agent had only produced tool calls before failure. |
 | 5. Resume one and three | In the one-agent foreground and three-agent background runs, the replacement let the parent issue `SendMessage` to the IDs visible in its request context. Each request still had five wire messages. The resume marker arrived as a new text block in the existing user message that carried the Bash result. Each resumed request carried the original prompt, the previous Bash call, its result marker (`fixture:marker-one`, `fixture:marker-two` or `fixture:marker-three`) and the new resume marker. All four workers finished in their respective runs. The marker files showed one Bash execution each. |
 | 6. Stop hooks | The 401 fired one subagent `StopFailure` per failed subagent with `error: authentication_failed` and the synthetic error in `last_assistant_message`. `SubagentStop` was observed after each successful resume. The concurrent failure case recorded three of each, in that order by phase. Field names are below. |
@@ -118,3 +118,58 @@ The public documentation describes the
 The synthetic cases qualify the pinned headless CLI. Production delivery,
 automatic redispatch after a keeper refresh and installed acceptance are
 outside this evidence.
+
+
+## Follow-up transport and interactive cases
+
+The standard suite still runs questions 1–8. Run these commands one at a time.
+Each command starts at most two CLIs.
+
+```sh
+dir=.agents/sagas/distributed-dev-env/verification/claude-401
+nice -n 19 python3 -B "$dir/transport.py" --long
+nice -n 19 python3 -B "$dir/interactive.py"
+nice -n 19 python3 -B "$dir/transport.py" --long --fault proxy
+```
+
+Use `--gap`, `--target` and `--fault` for a single transport case. Use
+`--event` and `--state` for a single interactive case. Add
+`--captures <directory>` to save the two synthetic SessionStart dialog
+captures.
+
+The long tests let each target run a marker-writing Bash call before the
+outage. The tool holds its result until the fault is active. This puts retries
+after a completed side effect. The refusal case removes the listener from
+the same fenced port and confirms `ECONNREFUSED` before releasing the tool.
+The reset case accepts the request and resets the TCP connection. Both allow
+the first Messages request after transport recovery to reveal which file
+token the CLI sends. The provider accepts either synthetic token in this
+experiment. The token file changes at the same time the transport returns.
+
+
+### Question 10. TCP reset and refusal
+
+Each entry gives the recovery attempt and the time in seconds since the
+cut. The first attempt starts just after the Bash gate releases. For the
+three background workers, times are in worker order (one, two, three).
+The provider counted resets per worker. For refusals, the CLI debug
+log counted failed attempts and the provider recorded the recovered
+requests.
+
+| Gap | Fault | Main | Foreground | Three background workers |
+| ---: | --- | --- | --- | --- |
+| 30 s | Reset | 7 at 36.399 | 7 at 34.183 | 7 at 33.788, 36.305, 36.120 |
+| 30 s | Refused | 7 at 37.316 | 7 at 33.023 | 7 at 35.781, 35.098, 35.180 |
+| 100 s | Reset | 9 at 110.601 | 9 at 106.322 | 9 at 104.732, 108.165, 104.447 |
+| 100 s | Refused | 9 at 101.903 | 9 at 109.363 | 9 at 108.667, 105.665, 104.889 |
+| 140 s | Reset | 10 at 149.875 | 10 at 143.336 | 10 at 151.449, 10 at 145.609, 11 at 176.055 |
+| 140 s | Refused | 10 at 146.149 | 10 at 146.989 | 10 at 149.321, 141.629, 141.855 |
+
+All 30 target turns finished in 18 cases. The parent received completed
+notifications from every background worker. Each target's Bash call
+wrote one marker. Each subagent had one initial successful request.
+The first restored Messages request always carried token A after a
+refusal and token B after a reset. The fixture returned zero HTTP 401s.
+Recovery when the restored endpoint rejects A is **Unknown** in this
+transport matrix. These timings are individual observations under the
+default retry schedule.
