@@ -335,10 +335,11 @@ func findInputBox(lines [][]cell, spinnersHold, multiline bool) (int, int, bool)
 	}
 	footers := 0
 	for i := len(content) - 1; i >= 0; i-- {
-		if line := lines[content[i]]; !footerOK(line) && !(multiline && slices.Equal(line, multilineFooter)) {
-			break
+		if line := lines[content[i]]; footerOK(line) || (multiline && slices.Equal(line, multilineFooter)) {
+			footers++
+			continue
 		}
-		footers++
+		break
 	}
 	if footers < 1 {
 		return 0, 0, false
