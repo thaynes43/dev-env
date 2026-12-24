@@ -651,7 +651,7 @@ changes the launch id and the restart count; this changes neither.
 
 The gap cannot be zero while one refresh ends the shared token. Parts A, C and D stop
 agentd making it worse and make what is left recoverable and visible. They are ready to
-build. Part B would shorten the gap. It is a direction only and is not approved here.
+build. Part B is about the gap itself. Its design is DESIGN-077.
 
 #### Part A. A continue only after a newer login (OP1489)
 
@@ -736,7 +736,12 @@ no tool call ran twice.
 Not yet shown: a wake with Remote Control registered, and what a real model does with the
 notice. The fixture's model is a script. Both are installed evidence.
 
-#### Part B. Faster delivery: a direction, not approved here (OP1490)
+#### Part B. The gap itself: see DESIGN-077 (OP1490)
+
+[DESIGN-077](077-hold-agents-during-login-change.md) is part B's design. It takes neither
+route below. Agents wait between two steps while the login changes. It adds no keeper
+signal, no writer in the operator and no patch of a pod, so the seven conditions below do
+not apply to it. They stay as the entry list if the annotation route is ever taken up.
 
 Kubernetes documents that updating a pod annotation can trigger an immediate refresh of
 mounted keys ([task page](https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/#mounted-configmaps-are-updated-automatically)).
@@ -847,7 +852,7 @@ Rollout order, each step with its own approval from Tom:
 1. The agent image with part A, for new sessions only (the hold set to the new digest),
    tried on one disposable session over at least three natural refreshes.
 2. Parts C and D in a later image, after the schema copy part D needs.
-3. Part B only after its own design is approved.
+3. Part B after DESIGN-077 is approved, in one image with part A if both are ready.
 
 A running session keeps its agentd until it is next resumed. No step restarts, suspends
 or messages a running session, and each step compares pod UIDs and container start times
@@ -869,7 +874,7 @@ suite at a time on two CPUs under `nice -n 19`.
 | 3. Keeper provenance | Add the separate journal Secret key and counters in §5.1. Keep projection documents compatible and record rotation and refresh-expiry presence. | Fake-clock worker cases for adoption, refresh, publication and incomplete observations. Golden bytes preserve `access.json` and `login.json`. An older agentd consumes the projection with the keeper metadata present. The new key strict-decodes only bounded times, booleans and integers. | Source and fixture checks. |
 | 4. CLI 2.1.321 qualification | Qualify on a scratch home with access-only credentials using the S-1 method. Check the file reload and 401 wait, FD rotation and Remote Control eligibility, child descriptor inheritance, an in-process subagent's next request after parent reload, and the source seen by a separate Bash-launched CLI. Check whether local profiles combine a static CLI token with a live projection. | A verification record identifies the pinned version, observations and delivery path qualified for slice 5. Include a pre-refresh control for any revocation test. | **Required before the scratch-home CLI check.** Apply the account and lifecycle gates below. |
 | 5. H1 handoff | After slice 4, use the qualified wait and file delivery, or a separately reviewed FD delivery design. Shorten publication-to-write delay. | Fake-clock tests cover the old request still in flight after merge, CLI write-back of old `claudeAiOauth` during an `mcpOAuth` update, preserving CLI-owned data, account-change refusal, the local static-source guard and at most one continue. Use §5.1 to compare routine-refresh windows after installation. | Installed acceptance is gated below. |
-| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) waits for its own design. OP1488 does the file-reload and 401 parts of slice 4 on a loopback fake provider with synthetic tokens. The rest of slice 4 stays open: descriptor rotation and inheritance, Remote Control, a separately launched CLI and static-token profiles. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
+| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) is DESIGN-077. OP1488 does the file-reload and 401 parts of slice 4 on a loopback fake provider with synthetic tokens. The rest of slice 4 stays open: descriptor rotation and inheritance, Remote Control, a separately launched CLI and static-token profiles. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
 | 6. Early recovery | Source implementation in [OP938](https://work.haynesnetwork.com/work_packages/938) under Q-927-01. The keeper's probe and recovery are off by default. The private journal's `early-recovery.json` v1 key holds attempt history and undelivered page records. The keeper exposes fixed-class Prometheus metrics. | Fake provider verifies that own-token 401 causes one dispatch. Cover stale probes, scheduled races and verified rotation, non-401 errors, CAS and restart, proved-unsent rollback, family-wide revocation, ambiguous send, publish-only recovery, write and probe bounds, the rolling cap, metrics, adoption repair and one sanitized page. A structural test shows no consumer input reaches the refresh decision. Existing intent, unsent-marker and fence tests pass. | Q-927-01 settles the design choice. Tom ruled on the cap in Q-938-01. Live enablement requires the [enablement prerequisites](#enablement-prerequisites). Live enablement and installed acceptance have separate authorization. |
 | 7. Attributed prevention | Use the established cause from slices 0–3 to select the control in §5.3. Qualify any access or transport change before delivery. | Show the attributed action cannot cut off another authorized consumer with the guard in place. Show ordinary inference, bridge lifecycle and keeper rotation still work. Leave this slice pending when attribution or authorized proof is missing. | Explicit approval for any live test that exercises a login, logout, revoke or comparable lifecycle action. |
 

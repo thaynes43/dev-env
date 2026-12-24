@@ -9,8 +9,9 @@ refused at once, and each pod has the new one 4 to 100 s later. Claude Code give
 about 2 s after a refused login. A main turn stops, and native subagents end as failed.
 DESIGN-069 part A wakes the main session afterwards. It does not bring a subagent back.
 
-This design avoids the failure. Agents wait between two steps until the new login is in
-the pod.
+This design avoids most of these failures. Agents wait between two steps until the new
+login is in the pod. The time of the change is predicted, so a hold is best effort. Part A
+stays as the backstop.
 
 ## 2. Decision
 
@@ -21,43 +22,52 @@ hold open, the hook waits. Otherwise it returns at once.
 
 | Route | Evidence on Claude Code 2.1.354, loopback fixture | Decision |
 | --- | --- | --- |
-| Hold between steps | The provider refused the old login from the cut. Main turn and three background subagents, gaps of 15, 20 and 100 s: no request was refused, the first request after the gap used the new login, and each tool ran once. A failed tool call gave the same result. Without the hook the main turn and all three subagents failed | Chosen |
-| Refuse connections in the gap, through a local relay | Turns finished through 140 s, one on its last try (PR 1359) | Kept in reserve. It puts a relay in the path of every request. It cannot see a new request inside an open TLS connection |
-| Ask the kubelet to deliver sooner, with a pod annotation | Not tested | Not needed first. It shortens the gap and does not close it, and it needs a new keeper signal and a new writer in the operator |
+| Hold between steps | The provider refused the old login from the cut. `PostToolBatch`, main turn and three background subagents, gaps of 15 and 100 s: no request was refused, the first request after the gap used the new login, and each tool ran once. A failed tool call gave the same result at 15 s. `PostToolUse` gave the same at 20 s, also for a foreground subagent, and at 100 s. Without the hook the main turn and all three subagents failed | Chosen |
+| Refuse connections in the gap, through a local relay | Turns finished through 140 s, some on their last try (PR 1359). The relay closed open tunnels at the cut. After it the CLI sent the old login first, which that fixture still accepted | Kept in reserve. It puts a relay in the path of every request, and it must first be tested against a provider that refuses the old login |
+| Ask the kubelet to deliver sooner, with a pod annotation | Not tested | Kept in reserve. It could help sessions already running and every kind of request. It shortens the gap and does not close it, and it needs a new keeper signal and a new writer in the operator |
 
 It needs no keeper, operator, network, access or CRD change. The credentials file and its
 delivery stay as they are.
 
 ## 3. When a hold opens and closes
 
-- **The time comes from the login itself.** The keeper refreshes when one third of the
-  login's life is left. agentd already parses the expiry. With a life of 8 h the refresh
-  is due 2 h 40 m before the expiry. The four refreshes up to 19:53:04 on December 24
-  were 5 h 20 m 3 to 4 s apart, and the login issued then expires at 03:53:04, 8 h later
-  to the second.
-- **The 8 h is checked, not trusted.** The projection carries no issue time. agentd opens
-  a hold only if this generation's recorded credentials write came 0 to 5 minutes after
-  the expiry minus 8 h. If not, the life is unknown and no hold opens.
-- **Opens** 5 s before the due time. **Closes** when a newer generation's credentials
-  write is recorded, or 180 s after the due time. The keeper looks every 30 s, and the
-  longest delivery seen is 100 s.
-- **Once for each generation.** A hold that reached its limit does not open again.
-- **At the limit agents go on.** If the refresh did not happen, the old login still works
-  and nothing was lost but time. If it happened and delivery is late, requests fail as
-  they do today and part A wakes the session.
+- **The time is predicted from the login.** The keeper refreshes when one third of the
+  login's life is left, at its next look, and it looks about every 30 s. agentd already
+  parses the expiry. With a life of 8 h the refresh is due 2 h 40 m before the expiry. The
+  four refreshes up to 19:53:04 on December 24 were 5 h 20 m 3 to 4 s apart, and the login
+  issued then expires at 03:53:04, 8 h later to the second.
+- **The 8 h is an assumption.** The projection carries no issue time, so agentd cannot
+  prove it. A session started in the middle of a generation has seen no arrival at all,
+  and it still gets a hold. No hold opens when there is evidence against the prediction:
+  more than 8 h are left on the login, a generation that arrived while this agentd was
+  running came before its expiry minus 8 h or more than 5 minutes after it, or the
+  launch's last hold ended with no newer login. A new login that arrives inside a
+  predicted window clears that evidence. A wrong prediction costs one pause.
+- **Opens** 15 s before the due time. **Closes** when a newer generation's credentials
+  write is recorded, or 180 s after the due time. The longest delivery seen is 100 s.
+- **Once for each generation.** agentd saves that a generation has had its hold before it
+  opens one. A restart or a resumed launch never grants the same generation a second.
+- **At the limit agents go on.** Often the refresh has not happened and the old login
+  still works, but agentd cannot know that. If delivery is late, requests fail as they do
+  today and part A wakes the main session. A keeper retry adds a minute, so a retry with
+  a slow delivery can outlast the hold.
 
 ## 4. The hook
 
-- agentd writes a small hold file with the launch, the generation and an absolute end
-  time, and removes it to close. The hook command first tests for the file in the shell,
-  so an ordinary step costs one short shell start.
-- With a hold open, the hook looks at the file four times a second. It ends when the file
-  is gone, the end time has passed or the launch differs. A dead agentd cannot hold an
-  agent past the end time.
-- **It always lets the agent go on.** Every error, unknown argument and unreadable file
-  ends with exit code 0 and no output. Exit code 2 would stop the agent loop, so a test
-  proves that no path returns it. The hook's `timeout` in the launch file is 240 s, above
-  its own limit.
+- **The end is elapsed time, not a wall clock.** agentd writes one hold file, in one
+  atomic step, to the pod's runtime directory, which is memory and not the session's
+  volume. It names the launch, the boot, the generation and an end on the kernel's
+  since-boot clock. The end never changes. A step of the wall clock in either direction
+  has no effect.
+- The hook command first tests for the file in the shell, so an ordinary step costs one
+  short shell start. With a hold open it looks at the file four times a second. It ends
+  when the file is gone, malformed or unreadable, when the end has passed, when the launch
+  or boot differs, or after 200 s of its own. A dead agentd cannot hold an agent past the
+  end, and the next batch sees the same end.
+- **It always lets the agent go on.** The launch command ends with `exit 0` whatever the
+  hook did, also after a crash. Exit code 2 would stop the agent loop. The command is
+  separate from part A's, whose code 2 has a meaning. The `timeout` in the launch file is
+  240 s, above the hook's own limit.
 - It never reads the credentials file or a transcript, and prints nothing. The hook's
   `statusMessage` tells a person at the screen that the Claude login is changing.
 - A user's own hooks still run. If hooks are disabled, there is no hold and agentd reports
@@ -66,10 +76,11 @@ delivery stay as they are.
 ## 5. What it does not cover
 
 - **Requests that do not follow a tool batch.** These are a prompt from the owner, a turn
-  started by a background notice, a subagent's first request and a compaction. The build
-  first tests `UserPromptSubmit` and `SubagentStart` holds in the fixture. Each is added
-  only if it delays the request, keeps the owner's text and can be interrupted. The rest
-  stay with part A.
+  started by a background notice, a subagent's first request, a compaction, a turn that a
+  `Stop` or `SubagentStop` hook continues, and a request that a user's own hook makes. The
+  build only tests `UserPromptSubmit` and `SubagentStart` holds in the fixture. Adding
+  one is a later story, and only if it delays the request, keeps the owner's text and can
+  be interrupted.
 - **A request in flight at the change.** One accepted before the refresh is expected to
   finish: a session on December 24 recorded an accepted answer 3 s after a refresh. This
   is an observation, not a guarantee.
@@ -78,20 +89,22 @@ delivery stay as they are.
 - **Sessions already running.** The hook is given at launch, so a session gets it when it
   is next resumed on an image that has it. Codex sessions are not affected.
 
-The cost is a pause of up to about 3 minutes, 4 or 5 times a day, and only for an agent
+The cost is a pause of up to 3 minutes and 15 s, 4 or 5 times a day, and only for an agent
 that reaches a step boundary inside the hold. The usual pause is the pod's delivery time
-plus up to 30 s.
+plus up to 45 s.
 
 ## 6. Acceptance
 
 | Stage | Evidence |
 | --- | --- |
-| Source, pinned CLI in the fixture | The cases of section 2 from the repository's harness, with a control that fails without the hook. A subagent started during a hold. Parallel tool calls. An interrupt during a hold. A user's own `PostToolBatch` hook. The result for `UserPromptSubmit` and `SubagentStart` |
-| Source, Go tests with a fake clock | The due time and the 8 h check, a late write, a missed refresh, a late delivery, a second generation, a stale file, a wrong launch, a dead agentd, a restart during a hold, a clock step, unreadable state, no path to exit code 2, no hold for a task or for Codex |
+| Source, pinned CLI in the fixture | The `PostToolBatch` cases of section 2 from the repository's harness, checked for each worker, with a control that fails without the hook. Parallel tool calls. A user's own `PostToolBatch` hook. A hook the CLI ends at its timeout and a hook that crashes: the tool result still reaches the model. An owner's interrupt during a hold: the turn stays cancelled, unsent text stays, and the tool has run once. A result, not a build, for `UserPromptSubmit` and `SubagentStart` |
+| Source, Go tests with a fake clock | The due time; each kind of evidence against it; the first generation after a launch in mid-life; a login life of 8 h 1 m; a late write; a missed refresh; a keeper retry; a late delivery; a wall clock step in both directions with agentd stopped; a stale, malformed or foreign hold file; a restart and a resume during a hold, with no second hold; no path to exit code 2; no hold for a task or for Codex |
 | Installed | One disposable session with three small subagents crosses three natural refreshes with Remote Control registered. No refused request in the hold, the length of each hold, and no tool side effect twice. A measured shell cost for an ordinary step |
 
-The metric is refused requests per refresh. The baseline is December 24, 19:53: 17 in one
-session, 7 of them from subagents.
+The measure is refused requests per refresh, with requests that followed a tool batch
+counted apart from the others. agentd logs one line for each generation: held and
+released, reached the limit, armed late, or no hold and why. The baseline is December 24,
+19:53: 17 in one session, 7 of them from subagents.
 
 ## 7. Order
 
@@ -100,8 +113,8 @@ session, 7 of them from subagents.
 3. One image with both, tried on one disposable session. It needs Tom's approval, as does
    each wider step. No running session is restarted for it.
 
-Rollback is the previous image. The hook is not saved in the session's settings, and a
-leftover hold file has an end time.
+Rollback is the previous image, for launches from then on. The hook is not saved in the
+session's settings, and a leftover hold file has an end.
 
 ## 8. Open points
 
@@ -109,5 +122,7 @@ leftover hold file has an end time.
   hold, because the hook adds no text.
 - The fixture's hold was a file that the test removed. The timing rule of section 3 has
   not run in a pod.
-- If the keeper's rule or the provider's login life changes, the 8 h check fails and holds
-  stop. agentd logs that once per generation, so it does not go unnoticed.
+- The prediction has no proof. If the keeper's rule or the provider's login life changes,
+  a hold can open at the wrong time. The log line for each generation shows it. A due time
+  published by the keeper would remove the guess. It is a keeper change and is not asked
+  for here.
