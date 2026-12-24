@@ -743,6 +743,8 @@ request to grow its existing HOME claim, for example --home 40Gi. The storage
 class must allow expansion. Check agent-run show for the next pod's size and
 the HOME request state before resuming. Requested means Kubernetes has the
 larger storage request. The filesystem can finish expanding when it mounts.
+Agent-run sends the request once. If the reply is lost, check show before
+requesting a resize again.
 `,
 	"log": `Usage: agent-run log <name> [--tail N] [-o json] [--once]
 

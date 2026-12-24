@@ -28,9 +28,13 @@ func (a *app) resize(ctx context.Context, args []string) error {
 		return err
 	}
 	var result apiv1.ResizeSessionResult
-	_, err = a.call(ctx, c, http.MethodPost, apiv1.SessionResizePath(url.PathEscape(pos[0])), nil, req, &result)
+	path := apiv1.SessionResizePath(url.PathEscape(pos[0]))
+	_, err = a.callOnce(ctx, c, http.MethodPost, path, req, &result)
 	if err != nil {
 		return err
+	}
+	if result.Name != pos[0] || result.SessionUID == "" || (result.Home == nil) != (req.Home == "") {
+		return unconfirmed(http.MethodPost, path, "the resize receipt did not identify the requested session and operation")
 	}
 	if cmd.c.output == outputJSON {
 		return a.printJSON(result)

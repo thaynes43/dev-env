@@ -41,6 +41,17 @@ func TestResizeCommand(t *testing.T) {
 	h.mustRun(ExitUsage, "resize", name, "--size", "L", "--home", "40Gi")
 }
 
+func TestResizeDoesNotResendAnUnconfirmedWrite(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		apiError(w, http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The outcome is unavailable.")
+	}
+	h.mustRun(ExitUnconfirmed, "resize", name, "--size", "L")
+	if len(h.api.requests()) != 1 || len(h.sleeps) != 0 {
+		t.Fatal("unconfirmed resize was retried")
+	}
+}
+
 func TestShowResizeDetailsOptIn(t *testing.T) {
 	h := newHarness(t)
 	h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
