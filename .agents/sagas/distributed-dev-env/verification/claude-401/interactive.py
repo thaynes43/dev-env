@@ -71,6 +71,8 @@ def fenced_pane(spec_path):
     fence = Fence(spec["port"])
     try:
         process = fence.spawn(spec["argv"], cwd=spec["work"], env=spec["env"])
+        if spec.get("pid_file"):
+            Path(spec["pid_file"]).write_text(str(process.pid))
 
         def terminate(*_):
             if process.poll() is None:

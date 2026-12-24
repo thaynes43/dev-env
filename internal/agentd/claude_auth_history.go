@@ -240,6 +240,16 @@ func recordClaudeApplied(s Settings, generation uint64, confirmedAt, writtenAt t
 	})
 }
 
+func readClaudeAppliedHistory(s Settings, generation uint64) claudeAuthGeneration {
+	h, _, _ := readClaudeAuthHistory(s)
+	for _, g := range h.Generations {
+		if g.AppliedGeneration == generation {
+			return g
+		}
+	}
+	return claudeAuthGeneration{}
+}
+
 func claudeHistoryLaunch(s Settings, mode string, l Launch) claudeAuthLaunch {
 	source := claudeSourceUnknown
 	switch {
@@ -270,6 +280,13 @@ func (d *Daemon) observeClaudeAuthHistory() {
 	var observations []claudeAuthObservation
 	if l.TUI && launch.Source == claudeSourceProjection {
 		observations = readClaudeAuthObservations(d.S, l, d.now())
+		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
+		for i := range observations {
+			o := &observations[i]
+			if o.entryID != "" && o.RequestAt.IsZero() {
+				o.RequestAt = claims.requestAt(o.entryID, o.Stamp.At)
+			}
+		}
 	}
 	updateClaudeAuthHistory(d.S, func(h *claudeAuthHistory) {
 		h.Launch = &launch
@@ -277,8 +294,18 @@ func (d *Daemon) observeClaudeAuthHistory() {
 		// can rebuild its lower bracket from accepted responses in the tail.
 		for _, o := range observations {
 			if o.Rejected {
+				if !o.Sidechain && o.RequestAt.IsZero() && claudeWakeNeedsRequestTime(l, o.parentTailClipped) {
+					continue
+				}
 				if g := h.generationAt(o.Stamp); g != nil {
-					g.reject(o, launch)
+					// A response can follow a write even though its request
+					// began on the older generation. Keep it off the new one.
+					if !o.RequestAt.IsZero() && o.RequestAt.Before(g.CredentialWrittenAt) {
+						g = h.generationAt(claudeAuthTime{At: o.RequestAt})
+					}
+					if g != nil {
+						g.reject(o, launch)
+					}
 				}
 			}
 		}

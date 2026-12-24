@@ -22,18 +22,18 @@ import (
 const historyBootID = "0123456789ab"
 
 type claudeHistoryRig struct {
-	*continueRig
+	*wakeRig
 	now     time.Time
 	created time.Time
 }
 
 func newClaudeHistoryRig(t *testing.T) *claudeHistoryRig {
 	t.Helper()
-	r := &claudeHistoryRig{continueRig: newContinueRig(t, protocol.ModeRemote, true, false),
+	r := &claudeHistoryRig{wakeRig: newWakeRig(t, protocol.ModeRemote, true, false),
 		now: loginNow.Add(time.Hour), created: loginNow.Add(time.Hour + time.Second)}
 	writeJSON(t, r.s.statePath(bootFile), bootRecord{BootID: historyBootID})
 	writeJSON(t, r.s.statePath(launchFile), Launch{
-		BootID: historyBootID, CreatedAt: r.created, ConversationID: continueConv, TUI: true, Dir: "/work/repo",
+		BootID: historyBootID, CreatedAt: r.created, ConversationID: wakeConversation, TUI: true, Dir: "/work/repo",
 	})
 	pid := os.Getpid()
 	writeJSON(t, r.s.statePath(pidFile), agentPid{Pid: pid, Start: procStartTime(pid)})
@@ -78,7 +78,7 @@ func history401At(timestamp string, sidechain bool) string {
 
 func (r *claudeHistoryRig) childTranscript(name string, line string) {
 	r.t.Helper()
-	path := filepath.Join(r.s.ClaudeConfigDir, "projects", "-work-repo", continueConv, "subagents", name)
+	path := filepath.Join(r.s.ClaudeConfigDir, "projects", "-work-repo", wakeConversation, "subagents", name)
 	writeRaw(r.t, path, []byte(line+"\n"))
 }
 
@@ -115,7 +115,7 @@ func TestClaudeAuthHistorySidechain401SurvivesParentSuccess(t *testing.T) {
 		!g.FirstRejection.At.Equal(refused) || !g.LastAccepted.At.Equal(accepted) || !g.LastAcceptedBeforeFirstRejection.IsZero() {
 		t.Fatalf("sidechain history = %+v", g)
 	}
-	if _, err := os.Lstat(r.s.statePath(rejectionFile)); !errors.Is(err, os.ErrNotExist) || r.continues() != 0 {
+	if _, err := os.Lstat(r.s.statePath(rejectionFile)); !errors.Is(err, os.ErrNotExist) || r.wakeCount() != 0 {
 		t.Fatal("diagnostic evidence changed the live rejection marker or continue behavior")
 	}
 }
@@ -494,7 +494,7 @@ func TestClaudeAuthHistorySeparatesNativeChildrenWithoutPersistingIDs(t *testing
 	if count := h.Generations[0].RejectionCount; count != 2 {
 		t.Fatalf("two children at the same timestamp counted %d times", count)
 	}
-	for _, private := range []string{"agent-a1", "agent-b2", continueConv} {
+	for _, private := range []string{"agent-a1", "agent-b2", wakeConversation} {
 		if bytes.Contains(raw, []byte(private)) {
 			t.Fatal("history included a transcript identifier")
 		}
@@ -504,7 +504,7 @@ func TestClaudeAuthHistorySeparatesNativeChildrenWithoutPersistingIDs(t *testing
 func TestClaudeAuthHistoryFindsNewestChildWithinScanCap(t *testing.T) {
 	r := newClaudeHistoryRig(t)
 	r.apply(1)
-	dir := filepath.Join(r.s.ClaudeConfigDir, "projects", "-work-repo", continueConv, "subagents")
+	dir := filepath.Join(r.s.ClaudeConfigDir, "projects", "-work-repo", wakeConversation, "subagents")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestClaudeAuthHistoryRetainsLaunchAttributionAcrossResume(t *testing.T) {
 	resumedAt := r.now.Add(time.Second)
 	writeJSON(t, r.s.statePath(bootFile), bootRecord{BootID: laterBoot})
 	writeJSON(t, r.s.statePath(resumeFile), Launch{
-		BootID: laterBoot, CreatedAt: resumedAt, ConversationID: continueConv, TUI: true, Dir: "/work/repo", Resume: true,
+		BootID: laterBoot, CreatedAt: resumedAt, ConversationID: wakeConversation, TUI: true, Dir: "/work/repo", Resume: true,
 	})
 	last := resumedAt.Add(time.Second)
 	r.appendTurn(history401(last, true))
@@ -573,7 +573,7 @@ func TestClaudeAuthHistoryIgnoresPreLaunchRejectionAfterResume(t *testing.T) {
 	resumedAt := r.created.Add(time.Minute)
 	writeJSON(t, r.s.statePath(bootFile), bootRecord{BootID: laterBoot})
 	writeJSON(t, r.s.statePath(resumeFile), Launch{
-		BootID: laterBoot, CreatedAt: resumedAt, ConversationID: continueConv, TUI: true, Dir: "/work/repo", Resume: true,
+		BootID: laterBoot, CreatedAt: resumedAt, ConversationID: wakeConversation, TUI: true, Dir: "/work/repo", Resume: true,
 	})
 	after := resumedAt.Add(time.Second)
 	r.transcript(history401(resumedAt.Add(-time.Second), false), history401(after, false))
@@ -826,7 +826,7 @@ func TestClaudeAuthHistoryOnlyWritesSanitizedFields(t *testing.T) {
 	if err := readJSONFile(r.s.statePath("claude-access-generation.json"), &receipt); err != nil || receipt.Fingerprint == "" {
 		t.Fatal("missing legacy receipt fingerprint")
 	}
-	for _, private := range []string{receipt.Fingerprint, projToken(1), projAccount, projOrg, projMCP, continueConv, "synthetic private text"} {
+	for _, private := range []string{receipt.Fingerprint, projToken(1), projAccount, projOrg, projMCP, wakeConversation, "synthetic private text"} {
 		if bytes.Contains(raw, []byte(private)) {
 			t.Fatal("the history contains fixture credential, identity or transcript data")
 		}

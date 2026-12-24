@@ -34,10 +34,13 @@ func (t claudeAuthTime) end() time.Time {
 }
 
 type claudeAuthObservation struct {
-	Stamp     claudeAuthTime
-	Sidechain bool
-	Rejected  bool
-	Count     uint8
+	entryID           string
+	parentTailClipped bool
+	RequestAt         time.Time
+	Stamp             claudeAuthTime
+	Sidechain         bool
+	Rejected          bool
+	Count             uint8
 }
 
 // Native child transcripts live under the launch's conversation directory.
@@ -54,7 +57,10 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	}
 	defer func() { _ = dir.Close() }()
 	parent := readClaudeAuthTail(dir, l.ConversationID+".jsonl", transcriptTailBytes)
-	observations := appendClaudeAuthObservations(nil, parent, l.CreatedAt, now, false)
+	observations := appendClaudeAuthObservations(nil, parent.data, l.CreatedAt, now, false)
+	for i := range observations {
+		observations[i].parentTailClipped = parent.clipped
+	}
 
 	children, err := portalOpenDirectory(filepath.Join(project, l.ConversationID, "subagents"))
 	if err != nil {
@@ -96,16 +102,22 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	for _, child := range recent {
 		tail := readClaudeAuthTail(children, child.name, claudeAuthChildTail)
 		clear(seen)
-		for _, o := range appendClaudeAuthObservations(nil, tail, l.CreatedAt, now, true) {
+		for _, o := range appendClaudeAuthObservations(nil, tail.data, l.CreatedAt, now, true) {
 			at := o.Stamp.At
 			if seen[at] {
 				continue
 			}
 			seen[at] = true
 			merged := byTimestamp[at]
+			if merged.Count == 0 {
+				byTimestamp[at] = o
+				continue
+			}
 			if o.Stamp.PrecisionNanos > merged.Stamp.PrecisionNanos {
-				o.Count = merged.Count
-				merged = o
+				merged.Stamp = o.Stamp
+			}
+			if !merged.RequestAt.IsZero() && (o.RequestAt.IsZero() || o.RequestAt.After(merged.RequestAt)) {
+				merged.RequestAt = o.RequestAt
 			}
 			merged.Count++
 			byTimestamp[at] = merged
@@ -120,28 +132,34 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	return observations
 }
 
-func readClaudeAuthTail(dir *os.File, name string, limit int64) []byte {
+func readClaudeAuthTail(dir *os.File, name string, limit int64) claudeTranscriptTail {
 	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil
+		return claudeTranscriptTail{}
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return nil
+		return claudeTranscriptTail{}
 	}
-	raw, _ := boundedTranscriptTail(f, fi.Size(), limit)
-	return raw
+	return boundedTranscriptTail(f, fi.Size(), limit)
 }
 
 func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []byte, launchAt, now time.Time, nativeChild bool) []claudeAuthObservation {
+	var requestAt time.Time
 	for line := range bytes.SplitSeq(tail, []byte("\n")) {
 		var e transcriptEntry
-		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" {
+		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
+		if e.Type == "user" && (nativeChild || !e.IsSidechain) {
+			requestAt = at
+		}
+		if e.Type != "assistant" {
+			continue
+		}
 		if err != nil || at.Before(launchAt) {
 			continue
 		}
@@ -158,7 +176,14 @@ func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []b
 		if !rejected && (sidechain || e.IsAPIError || len(e.APIErrorStatus) != 0 || len(e.Error) != 0 || !acceptedResponse(e.Message)) {
 			continue
 		}
-		observations = append(observations, claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1})
+		o := claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1}
+		if rejected && !sidechain {
+			o.entryID = e.ID
+		}
+		if rejected && (nativeChild || !sidechain) && !requestAt.After(at) {
+			o.RequestAt = requestAt
+		}
+		observations = append(observations, o)
 	}
 	return observations
 }
@@ -174,4 +199,12 @@ func claudeTimestampPrecision(timestamp string) int64 {
 		}
 	}
 	return precision
+}
+
+// A response entirely before a write, or a known request before the write,
+// is evidence about an older login. For the history and the rejection veto,
+// retain a later response even if its request start was outside the tail.
+func rejectionMayFollowWrite(o claudeAuthObservation, writtenAt time.Time) bool {
+	return !writtenAt.IsZero() && o.Stamp.end().After(writtenAt) &&
+		(o.RequestAt.IsZero() || !o.RequestAt.Before(writtenAt))
 }

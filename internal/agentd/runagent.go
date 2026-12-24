@@ -587,7 +587,23 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 			_ = f.Close()
 		}
 	}
-	cmd := exec.Command(l.Argv[0], l.Argv[1:]...)
+	argv := l.Argv
+	var wake claudeWakeLaunch
+	if l.ClaudeWakeConfigDir != "" {
+		self, err := os.Executable()
+		if err == nil {
+			var settingsPath string
+			wake, settingsPath, err = prepareClaudeWakeLaunch(l, stateDir, self, time.Now())
+			if err == nil {
+				defer func() { _ = os.Remove(settingsPath) }()
+				argv = append([]string{l.Argv[0], "--settings", settingsPath}, l.Argv[1:]...)
+			}
+		}
+		if err != nil {
+			note("Claude wake settings could not be written")
+		}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = l.Dir
 	cmd.Env = agentEnv(os.Environ(), l)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, pane, pane
@@ -628,7 +644,14 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		return 127
 	}
 	pid := cmd.Process.Pid
-	pidErr := writeJSONFile(filepath.Join(stateDir, pidFile), agentPid{Pid: pid, Start: procStartTime(pid)})
+	identity := agentPid{Pid: pid, Start: procStartTime(pid)}
+	pidErr := writeJSONFile(filepath.Join(stateDir, pidFile), identity)
+	if wake.ID != "" {
+		wake.CLI = identity
+		if err := saveClaudeWakeLaunch(stateDir, wake, nil, nil); err != nil {
+			note("Claude wake launch could not be confirmed")
+		}
+	}
 	if err := nativeLease.recordStarted(l, pid); err != nil {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()

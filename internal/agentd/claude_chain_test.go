@@ -1,7 +1,6 @@
 package agentd
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +14,6 @@ import (
 // The chain below is synthetic and credential-free. It runs the production poll
 // sequence (Daemon.pollClaude) so the order is pinned, not mirrored: a published
 // generation is merged, a 401 turn is seen, and exactly one continue is sent.
-
-func (rg *continueRig) pollProduction() { rg.d.pollClaude(context.Background()) }
 
 // publishKubelet writes the projection the way a kubelet Secret volume updates it:
 // a fresh timestamped directory, then an atomic swap of the ..data symlink.
@@ -55,43 +52,43 @@ func publishKubelet(t *testing.T, live string, gen int, a claudeauth.Access) {
 // One production poll merges the new generation and then continues. Running the
 // continue before the merge, or without the merge, sends nothing in that poll.
 func TestClaudeChainPollClaudePinsProductionOrder(t *testing.T) {
-	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 	publish(t, rg.live, projAccess(1, 9*time.Hour))
 	rg.pollProduction()
 	rg.appendTurn(userTurn(loginNow.Add(2*time.Hour)), revokedTurn(loginNow.Add(2*time.Hour+time.Minute)))
 	rg.d.Now = func() time.Time { return loginNow.Add(3 * time.Hour) }
 	rg.pollProduction()
-	if rg.continues() != 0 {
+	if rg.wakeCount() != 0 {
 		t.Fatal("sent before a new generation was published")
 	}
 	publish(t, rg.live, projAccess(2, 9*time.Hour))
 	rg.pollProduction()
-	if rg.continues() != 1 {
-		t.Fatalf("one production poll must merge generation 2 and then continue once: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Fatalf("one production poll must merge generation 2 and then continue once: %d", rg.wakeCount())
 	}
 }
 
 // keeper-format bytes -> kubelet layout -> merge -> 401 turn -> one continue, and
 // no second continue for the same generation across polls and a restart.
-func TestClaudeChainPublishToContinueOnce(t *testing.T) {
-	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+func TestClaudeChainPublishToWakeOnce(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 	publishKubelet(t, rg.live, 1, projAccess(1, 9*time.Hour))
 	rg.pollProduction()
-	if rg.continues() != 0 {
+	if rg.wakeCount() != 0 {
 		t.Fatal("sent on a healthy first generation")
 	}
 	rg.appendTurn(userTurn(loginNow.Add(2*time.Hour)), revokedTurn(loginNow.Add(2*time.Hour+time.Minute)))
 	rg.d.Now = func() time.Time { return loginNow.Add(3 * time.Hour) }
 	rg.pollProduction()
-	if rg.continues() != 0 {
+	if rg.wakeCount() != 0 {
 		t.Fatal("sent before generation 2")
 	}
 	publishKubelet(t, rg.live, 2, projAccess(2, 9*time.Hour))
 	rg.pollProduction()
-	if rg.continues() != 1 {
-		t.Fatalf("continues after generation 2: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Fatalf("continues after generation 2: %d", rg.wakeCount())
 	}
 	for i := 0; i < 5; i++ {
 		rg.pollProduction()
@@ -99,12 +96,12 @@ func TestClaudeChainPublishToContinueOnce(t *testing.T) {
 	rg.restart()
 	rg.d.Now = func() time.Time { return loginNow.Add(3 * time.Hour) }
 	rg.pollProduction()
-	if rg.continues() != 1 {
-		t.Errorf("repeated polls or a restart sent again: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Errorf("repeated polls or a restart sent again: %d", rg.wakeCount())
 	}
-	var rc continueReceipt
-	if err := readJSONFile(rg.s.statePath(continueReceiptFile), &rc); err != nil || rc.Generation != 2 || rc.Outcome != "sent" {
-		t.Errorf("receipt %+v %v", rc, err)
+	claims, err := readClaudeWakeClaims(rg.s.StateDir, wakeConversation)
+	if err != nil || claims.Generation != 2 {
+		t.Errorf("claim generation %d, error %v", claims.Generation, err)
 	}
 	rg.assertNoToken()
 }
@@ -112,15 +109,15 @@ func TestClaudeChainPublishToContinueOnce(t *testing.T) {
 // Material that must not start a retry: a lower generation, a
 // document naming refresh material, and a send whose receipt says it may have happened.
 func TestClaudeChainRefusedMaterialNeverRetries(t *testing.T) {
-	setup := func(t *testing.T) *continueRig {
-		rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	setup := func(t *testing.T) *wakeRig {
+		rg := newWakeRig(t, protocol.ModeRemote, true, true)
 		rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 		publish(t, rg.live, projAccess(2, 9*time.Hour))
 		rg.pollProduction()
 		rg.appendTurn(userTurn(loginNow.Add(2*time.Hour)), revokedTurn(loginNow.Add(2*time.Hour+time.Minute)))
 		rg.d.Now = func() time.Time { return loginNow.Add(3 * time.Hour) }
 		rg.pollProduction()
-		if rg.continues() != 0 {
+		if rg.wakeCount() != 0 {
 			t.Fatal("sent without a new generation")
 		}
 		return rg
@@ -129,7 +126,7 @@ func TestClaudeChainRefusedMaterialNeverRetries(t *testing.T) {
 		rg := setup(t)
 		publish(t, rg.live, projAccess(1, 9*time.Hour))
 		rg.pollProduction()
-		if rg.continues() != 0 {
+		if rg.wakeCount() != 0 {
 			t.Error("a rolled-back generation started a continue")
 		}
 		var receipt claudeReceipt
@@ -146,20 +143,20 @@ func TestClaudeChainRefusedMaterialNeverRetries(t *testing.T) {
 		tampered := strings.Replace(string(raw), "{", `{"refreshToken":"`+canaryRefresh+`",`, 1)
 		writeRaw(t, rg.live, []byte(tampered))
 		rg.pollProduction()
-		if rg.continues() != 0 {
+		if rg.wakeCount() != 0 {
 			t.Error("a document naming refresh material started a continue")
 		}
 		rg.assertNoToken()
 	})
 	t.Run("a send that may have happened", func(t *testing.T) {
 		rg := setup(t)
-		if err := writeJSONFile(rg.s.statePath(continueReceiptFile), continueReceipt{Generation: 3, Outcome: "sending", EvaluatedAt: loginNow.Add(3 * time.Hour)}); err != nil {
+		if err := writeJSONFile(rg.s.statePath(legacyClaudeContinueFile), map[string]any{"generation": 3, "outcome": "sending", "evaluatedAt": loginNow.Add(3 * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		publish(t, rg.live, projAccess(3, 9*time.Hour))
 		rg.pollProduction()
 		rg.pollProduction()
-		if rg.continues() != 0 {
+		if rg.wakeCount() != 0 {
 			t.Error("repeated an uncertain send")
 		}
 	})
@@ -170,7 +167,7 @@ func TestClaudeChainRefusedMaterialNeverRetries(t *testing.T) {
 // records the account and sends no automatic continue for a generation of another
 // account; same-account behaviour is unchanged (every other chain test).
 func TestClaudeChainStopsAtAnAccountChange(t *testing.T) {
-	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 	publish(t, rg.live, projAccess(2, 9*time.Hour))
 	rg.pollProduction()
@@ -182,7 +179,7 @@ func TestClaudeChainStopsAtAnAccountChange(t *testing.T) {
 	publish(t, rg.live, other)
 	rg.pollProduction()
 	rg.pollProduction()
-	if rg.continues() != 0 {
-		t.Fatalf("a continue was sent for a generation of another account: %d", rg.continues())
+	if rg.wakeCount() != 0 {
+		t.Fatalf("a continue was sent for a generation of another account: %d", rg.wakeCount())
 	}
 }

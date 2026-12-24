@@ -67,6 +67,11 @@ type Daemon struct {
 	loginStopPending bool
 	// claudeSyncErr is the last projection outcome logged (nil: applied).
 	claudeSyncErr error
+	// Log one hold until the wake verdict can be published again.
+	claudeWakePublicationHeld bool
+	// Keep the latest failure's reports in memory when the ledger is unwritable.
+	lastClaudeWakeFailure string
+	lastClaudeWakeReports claudeWakeReport
 	// rejectionFaults are the failure classes of the rejection marker already
 	// logged (cleared when the class succeeds); unpersisted is a rejection agentd
 	// saw but could not write, shown in the heartbeat so a failed write does not
@@ -369,7 +374,7 @@ func (d *Daemon) startAgent(ctx context.Context, ws protocol.Workspace, repo Ste
 	if d.projectsClaude() {
 		// Projection mode: apply the keeper's login before anything starts.
 		// A pod-owned login on this HOME is a conflict, not a wait.
-		if err := syncClaudeAccess(d.S, d.now(), d.now, writeClaudePrivateAtomic); errors.Is(err, ErrClaudeLoginConflict) {
+		if err := d.applyClaudeAccessForWake(); errors.Is(err, ErrClaudeLoginConflict) {
 			return newStep(name, nil, err), err.Error()
 		}
 	}
@@ -711,15 +716,15 @@ func (d *Daemon) projectsClaude() bool {
 
 // pollClaude runs the per-poll steps that follow the Codex sync and the decision
 // dispatch, in a fixed order: merge a published Claude generation, observe a
-// provider rejection, poll the remote logins, then continue after a renewal. The
-// continue must run after the merge of the same poll.
+// provider rejection, poll the remote logins, then record auth and hook evidence.
+// The hook claims against the serialized result of the projection write.
 func (d *Daemon) pollClaude(ctx context.Context) {
 	d.syncClaudeAccess()
 	d.observeClaudeRejection()
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
-	d.continueAfterRenewal(ctx)
 	d.observeClaudeAuthHistory()
+	d.observeClaudeWake()
 }
 
 // syncClaudeAccess follows the keeper's newest generation on each poll. It
@@ -728,7 +733,7 @@ func (d *Daemon) syncClaudeAccess() {
 	if !d.projectsClaude() {
 		return
 	}
-	err := syncClaudeAccess(d.S, d.now(), d.now, writeClaudePrivateAtomic)
+	err := d.applyClaudeAccessForWake()
 	if errors.Is(err, d.claudeSyncErr) || (err == nil && d.claudeSyncErr == nil) {
 		return
 	}

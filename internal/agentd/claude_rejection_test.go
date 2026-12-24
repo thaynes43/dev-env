@@ -29,14 +29,14 @@ import (
 
 // rejectionRig drives the poll in the daemon's own order: sync, observe, continue.
 type rejectionRig struct {
-	*continueRig
+	*wakeRig
 	clk  time.Time
 	life time.Duration
 }
 
 func newRejectionRig(t *testing.T) *rejectionRig {
 	t.Helper()
-	rr := &rejectionRig{continueRig: newContinueRig(t, protocol.ModeRemote, true, true), clk: loginNow.Add(time.Hour), life: 9 * time.Hour}
+	rr := &rejectionRig{wakeRig: newWakeRig(t, protocol.ModeRemote, true, true), clk: loginNow.Add(time.Hour), life: 9 * time.Hour}
 	rr.useClock()
 	return rr
 }
@@ -52,9 +52,7 @@ func (rr *rejectionRig) restartAgentd() {
 func (rr *rejectionRig) advance(d time.Duration) { rr.clk = rr.clk.Add(d) }
 
 func (rr *rejectionRig) poll() {
-	rr.d.syncClaudeAccess()
-	rr.d.observeClaudeRejection()
-	rr.d.continueAfterRenewal(context.Background())
+	rr.pollProduction()
 }
 
 // publishGeneration applies generation g at the clock; the receipt's mtime is
@@ -147,8 +145,8 @@ func TestRejectionRecordedWhileLocalTokenUnexpired(t *testing.T) {
 	if strings.Contains(text, "logged in") {
 		t.Errorf("status text %q still claims a usable login", text)
 	}
-	if len(rr.sent) != 0 {
-		t.Errorf("the gap sent %d messages; want none until a newer generation merges", len(rr.sent))
+	if rr.wakes != 0 {
+		t.Errorf("the gap sent %d messages; want none until a newer generation merges", rr.wakes)
 	}
 }
 
@@ -180,8 +178,8 @@ func TestRejectionClearsWhenNextGenerationVisibleAndFenceHolds(t *testing.T) {
 	if !again.ObservedAt.Equal(first.ObservedAt) {
 		t.Fatalf("observedAt moved from %v to %v: the first sight must win", first.ObservedAt, again.ObservedAt)
 	}
-	if len(rr.sent) != 0 {
-		t.Fatalf("%d sends before the next generation", len(rr.sent))
+	if rr.wakes != 0 {
+		t.Fatalf("%d sends before the next generation", rr.wakes)
 	}
 	rr.publishGeneration(2)
 	if rr.markerExists() {
@@ -190,13 +188,13 @@ func TestRejectionClearsWhenNextGenerationVisibleAndFenceHolds(t *testing.T) {
 	if !rr.readyOrLoggedIn() {
 		t.Errorf("status after the next generation = %q", rr.text())
 	}
-	// The existing fence: exactly one continue, however many polls follow.
+	// The existing fence: exactly one wake, however many polls follow.
 	for range 3 {
 		rr.advance(5 * time.Second)
 		rr.poll()
 	}
-	if len(rr.sent) != 1 {
-		t.Fatalf("%d continue sends for one generation; want exactly 1", len(rr.sent))
+	if rr.wakes != 1 {
+		t.Fatalf("%d continue sends for one generation; want exactly 1", rr.wakes)
 	}
 	// The old 401 is still the last turn. It predates generation 2 and must not
 	// be charged to it.
@@ -238,8 +236,8 @@ func TestRejectionGenerationRebindingSaysNothingAboutTheNextGeneration(t *testin
 	if !ok || m.Generation != 2 || !rr.rejected() || !strings.Contains(rr.text(), "generation 2") {
 		t.Fatalf("marker = %+v, %v; text %q; want generation 2 rejected", m, ok, rr.text())
 	}
-	if len(rr.sent) != 1 {
-		t.Errorf("%d sends; the second failure must not buy a second continue for the same generation", len(rr.sent))
+	if rr.wakes != 1 {
+		t.Errorf("%d sends; the second failure must not buy a second continue for the same generation", rr.wakes)
 	}
 }
 
@@ -272,8 +270,8 @@ func TestRejectionSurvivesAgentdRestartInsideTheGap(t *testing.T) {
 	if !rr.rejected() {
 		t.Errorf("text after the restart = %q", rr.text())
 	}
-	if len(rr.sent) != 0 {
-		t.Errorf("restart inside the gap sent %d messages", len(rr.sent))
+	if rr.wakes != 0 {
+		t.Errorf("restart inside the gap sent %d messages", rr.wakes)
 	}
 	// Restart again across the next generation: still one continue.
 	rr.advance(29 * time.Second)
@@ -281,8 +279,8 @@ func TestRejectionSurvivesAgentdRestartInsideTheGap(t *testing.T) {
 	rr.publishGeneration(2)
 	rr.restartAgentd()
 	rr.poll()
-	if len(rr.sent) != 1 || rr.markerExists() {
-		t.Errorf("sends %d, marker present %v after restarts across the next generation", len(rr.sent), rr.markerExists())
+	if rr.wakes != 1 || rr.markerExists() {
+		t.Errorf("sends %d, marker present %v after restarts across the next generation", rr.wakes, rr.markerExists())
 	}
 }
 
@@ -578,22 +576,26 @@ func TestRejectionNotRecordedWhenNotAttributable(t *testing.T) {
 	}
 }
 
-func TestRejectionObservationNeverTouchesTheContinueReceipt(t *testing.T) {
+func TestRejectionObservationPreservesTheLegacyReceipt(t *testing.T) {
 	rr := newRejectionRig(t)
 	rr.publishGeneration(1)
 	rr.advance(10 * time.Minute)
 	rr.transcript(revokedTurn(rr.clk))
-	before, _ := os.ReadFile(rr.s.statePath(continueReceiptFile))
+	want := []byte(`{"generation":1,"outcome":"sent","evaluatedAt":"2026-12-01T00:00:00Z"}`)
+	if err := os.WriteFile(rr.s.statePath(legacyClaudeContinueFile), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(rr.s.statePath(legacyClaudeContinueFile))
 	rr.d.observeClaudeRejection()
-	after, _ := os.ReadFile(rr.s.statePath(continueReceiptFile))
+	after, _ := os.ReadFile(rr.s.statePath(legacyClaudeContinueFile))
 	if string(before) != string(after) {
 		t.Errorf("observing a rejection changed the continue receipt:\n%s\n%s", before, after)
 	}
 	if !rr.markerExists() {
 		t.Fatal("the rejection was not recorded")
 	}
-	if len(rr.sent) != 0 {
-		t.Errorf("observing a rejection sent %d messages", len(rr.sent))
+	if rr.wakes != 0 {
+		t.Errorf("observing a rejection sent %d messages", rr.wakes)
 	}
 }
 
@@ -1138,9 +1140,8 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 			t.Error("pinned: the nearest user entry is after the apply, so it is recorded")
 		}
 	})
-	t.Run("a credentials write that failed and later succeeds: failures meanwhile are charged to the new generation", func(t *testing.T) {
-		// The receipt is written before the credentials. Between the two the CLI
-		// still holds the old token; its 401 is dated after the receipt.
+	t.Run("the request-start proxy is later than the recorded credentials write", func(t *testing.T) {
+		// The proxy attributes this turn by time. It carries no token identity.
 		rr, applied := apply(t)
 		rr.transcript(userTurn(applied.Add(5*time.Second)), revokedTurn(applied.Add(10*time.Second)))
 		rr.poll()
@@ -1150,7 +1151,7 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 	})
 	t.Run("a backward clock step loses the observation", func(t *testing.T) {
 		rr, applied := apply(t)
-		// The refused turn is stamped before the receipt's mtime (the clock stepped back).
+		// The refused turn is stamped before the credentials write (the clock stepped back).
 		rr.transcript(revokedTurn(applied.Add(-time.Second)))
 		rr.poll()
 		if rr.markerExists() {

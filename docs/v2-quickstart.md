@@ -663,6 +663,11 @@ nobody signs in per session.
   followed at 05:50, as expected, and sessions read it, and generation 4 by
   12:13, when you checked the status on your phone. The ChatGPT token is good
   until 2026-10-29, so its first automatic refresh has not come due yet.
+- In a projected Claude TUI launched with wake hooks, an older-login 401 can
+  start one recovery turn after a newer login is written. Claude receives a
+  system notice to check its last step and follow the owner's last direction.
+  The hook waits up to 24 hours. Agentd logs when a failure is held or a
+  claimed wake has no observed turn.
 - Headless Claude tasks do not use the keeper's login. They keep their own
   long-lived token, as in v1.
 - **Renew the Claude login about once a month.** It lapses about 30 days after
@@ -681,15 +686,10 @@ nobody signs in per session.
   cutover; after that only the v2 route is left.
 - **ChatGPT login.** Same shape, a device sign-in. It is needed only when the
   keeper reports NeedsLogin. It was renewed on 2026-10-19.
-- **A turn that fails on a bad token.** agentd puts the keeper's token back in
-  the pod within about 5 seconds, and the next turn works (proven from a session
-  on 2026-10-20, Claude and Codex). Resend the failed message yourself. The
-  automatic "continue" is meant for a turn that failed before the keeper
-  published a new token. In 2.37.0 it did not recognise the Claude CLI's real
-  error; 2.38.0 fixes that (#473). Proven from a session on 2.38.0, with a new
-  token generation simulated: the session got the continue message and finished
-  the prompt that had failed. A real keeper refresh setting it off has not been
-  seen yet.
+- **A turn that fails on a bad token.** Agentd restores the keeper's token in
+  the pod. A later turn worked after the token was restored in Claude and Codex
+  on 2026-10-20. If a recovery turn is held or unavailable, check the login
+  status before resending your message.
 
 ### Renew the keeper login from v2
 

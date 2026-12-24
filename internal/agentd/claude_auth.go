@@ -137,7 +137,7 @@ func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCr
 
 	// A record that cannot be written must not stop the pod following new
 	// generations: the credentials still merge, and the missing record keeps the
-	// automatic continue off until a later poll writes it.
+	// wake held until a later poll writes it.
 	_ = recordClaudeAccount(s, a)
 
 	// Persist the generation fence first: if the credentials write fails, an
