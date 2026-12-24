@@ -72,7 +72,8 @@ func TestMemoryGuardCIFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, mount, path, err := resolveMemoryGuardCgroup(self, mounts)
-	if err != nil || !strings.HasSuffix(path, "/dev-env-memory-guard-fixture.service") {
+	unit := filepath.Base(path)
+	if err != nil || unit != "dev-env-memory-guard-fixture-1.service" && unit != "dev-env-memory-guard-fixture-2.service" {
 		t.Fatal("fixture requires its own CI service cgroup")
 	}
 	group, err := openMemoryGuardCgroup(mount, path)
@@ -122,7 +123,12 @@ func memoryGuardCINext(t *testing.T, ctx context.Context, lines <-chan memoryGua
 func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 22*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, standIn)
+	allocator := filepath.Join(filepath.Dir(standIn), "allocator")
+	images, err := memoryGuardImageExecutables(standIn, "/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, standIn, allocator)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -236,7 +242,7 @@ func memoryGuardCIStop(t *testing.T, group *memoryGuardCgroup, standIn string) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		runAgentMemoryGuard(guardCtx, Launch{BootID: boot, TUI: true, LogPath: log}, dir, runtimeDir, pid, fd, io.Discard, memoryGuardCIInit)
+		runAgentMemoryGuard(guardCtx, Launch{BootID: boot, TUI: true, LogPath: log}, dir, runtimeDir, pid, fd, io.Discard, memoryGuardCIInit, images)
 	}()
 	defer func() { stop(); <-stopped }()
 	ask("go")
@@ -346,12 +352,13 @@ func memoryGuardCIScan(t *testing.T, leaders int) {
 		case 2:
 			memoryGuardWriteFixture(t, filepath.Join(path, "stat"), memoryGuardFakeStat(2, os.Getpid(), "provider", "42"))
 			provider = memoryGuardTestProc(pid, os.Getpid(), memoryGuardFixtureDir(t, path), 0, time.Time{})
+			p.images = memoryGuardFixtureImages(t, dir, filepath.Join(path, "node"))
 		case 3:
 			target = memoryGuardTestProc(pid, 2, memoryGuardFixtureDir(t, path), limit*49/100, time.Time{})
 		}
 	}
 	g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
-		return p.lineage(ctx, provider, target, deadline, g.now)
+		return p.lineage(ctx, provider, "claude", target, deadline, g.now)
 	}
 	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.max"), strconv.FormatUint(limit, 10)+"\n")
 	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.stat"), "inactive_file 0\n")

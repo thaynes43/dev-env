@@ -3,14 +3,17 @@
 package agentd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,6 +107,16 @@ func TestMemoryGuardChoice(t *testing.T) {
 			p.ref++
 			b.processes[3] = p
 		}, 0},
+		{"changed-start-ticks", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.start = "43"
+			b.processes[3] = p
+		}, 0},
+		{"protected-cli", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.protected = true
+			b.processes[3] = p
+		}, 0},
 		{"reparented-outside-provider", func(a, b *memoryGuardReading) {
 			p := b.processes[3]
 			p.parent = 1
@@ -113,8 +126,18 @@ func TestMemoryGuardChoice(t *testing.T) {
 			p := b.processes[3]
 			p.parent = 4
 			b.processes[3] = p
-			b.processes[4] = memoryGuardTestProc(4, 2, -1, 0, b.at)
+			nested := memoryGuardTestProc(4, 2, -1, 0, b.at)
+			nested.protected = true
+			b.processes[4] = nested
 		}, 3},
+		{"unowned-intermediate", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.parent = 4
+			b.processes[3] = p
+			middle := memoryGuardTestProc(4, 2, -1, 0, b.at)
+			middle.owned = false
+			b.processes[4] = middle
+		}, 0},
 		{"exact-tie", func(a, b *memoryGuardReading) {
 			for _, r := range []*memoryGuardReading{a, b} {
 				r.processes[4] = memoryGuardTestProc(4, 2, 44, r.processes[3].anon, r.at)
@@ -219,16 +242,37 @@ func TestMemoryGuardStop(t *testing.T) {
 		{"denied", func(f *memoryGuardFake) { f.signalError = unix.EPERM }, []unix.Signal{unix.SIGTERM}, nil, ""},
 		{"vanished-before-send", func(f *memoryGuardFake) { f.signalError = unix.ESRCH }, []unix.Signal{unix.SIGTERM}, nil, ""},
 		{"pidfd-unavailable", func(f *memoryGuardFake) { f.g.pin = func(int) (int, error) { return -1, unix.ENOSYS } }, nil, nil, ""},
+		{"root-exited", func(f *memoryGuardFake) { f.g.alive = func() bool { return false } }, nil, nil, ""},
+		{"target-pidfd-exited", func(f *memoryGuardFake) {
+			f.g.wait = func(int, time.Duration) (bool, error) { return true, nil }
+		}, nil, nil, ""},
 		{"unreadable-pss", func(f *memoryGuardFake) { f.g.pss = func(int) (uint64, error) { return 0, os.ErrPermission } }, nil, nil, ""},
+		{"insufficient-pss", func(f *memoryGuardFake) {
+			f.g.pss = func(int) (uint64, error) { return f.p.limit / 3, nil }
+		}, nil, nil, ""},
 		{"scan-overrun", func(f *memoryGuardFake) {
-			f.g.pss = func(int) (uint64, error) {
+			f.g.lineage = func(context.Context, memoryGuardProcess, time.Time) bool {
 				f.at = f.at.Add(memoryGuardScanTime)
+				return true
+			}
+		}, nil, nil, ""},
+		{"slow-pss-within-confirmation-budget", func(f *memoryGuardFake) {
+			f.termExited = true
+			f.g.pss = func(int) (uint64, error) {
+				f.at = f.at.Add(75 * time.Millisecond)
 				return f.p.limit / 2, nil
 			}
+		}, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stopped"},
+		{"pss-overrun", func(f *memoryGuardFake) {
+			f.g.pss = func(int) (uint64, error) {
+				f.at = f.at.Add(memoryGuardConfirmTime)
+				return f.p.limit / 2, nil
+			}
+			f.g.pin = func(int) (int, error) { panic("confirmation expired before opening a pidfd") }
 		}, nil, nil, ""},
 		{"final-check-overrun", func(f *memoryGuardFake) {
 			f.g.enabled = func() bool {
-				f.at = f.at.Add(memoryGuardScanTime)
+				f.at = f.at.Add(memoryGuardConfirmTime)
 				return true
 			}
 		}, nil, nil, ""},
@@ -327,9 +371,33 @@ func memoryGuardFakeProc(t testing.TB, root string, pid, parent int, uid, group,
 	memoryGuardWriteFixture(t, filepath.Join(dir, "stat"), memoryGuardFakeStat(pid, parent, "candidate", start))
 	memoryGuardWriteFixture(t, filepath.Join(dir, "status"), fmt.Sprintf("Uid:\t%s\t%s\t%s\t%s\nRssAnon:\t%d kB\n", uid, uid, uid, uid, kb))
 	memoryGuardWriteFixture(t, filepath.Join(dir, "cgroup"), "0::"+group+"\n")
-	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "node\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "MainThread\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "node"), "fixture executable")
+	memoryGuardFixtureExe(t, dir, "node")
 	memoryGuardWriteFixture(t, filepath.Join(dir, "smaps_rollup"), fmt.Sprintf("Pss_Anon:\t%d kB\n", kb))
 	return dir
+}
+
+func memoryGuardFixtureExe(t testing.TB, dir, executable string) {
+	t.Helper()
+	link := filepath.Join(dir, "exe")
+	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(executable, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func memoryGuardFixtureImages(t testing.TB, dir, claude string) memoryGuardExecutables {
+	t.Helper()
+	codex := filepath.Join(dir, "codex")
+	memoryGuardWriteFixture(t, codex, "second fixture executable")
+	images, err := memoryGuardImageExecutables(claude, codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return images
 }
 
 func memoryGuardFixtureDir(t testing.TB, path string) int {
@@ -342,23 +410,146 @@ func memoryGuardFixtureDir(t testing.TB, path string) int {
 	return fd
 }
 
+func TestMemoryGuardImageExecutable(t *testing.T) {
+	dir := t.TempDir()
+	bin, err := os.ReadFile("/bin/cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, body []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, body, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	claude, codex, copyInHome := write("claude", bin), write("codex", bin), write("home-copy", bin)
+	script := write("script", []byte("#!/bin/sh\nread line\n"))
+	shim := write("shim", []byte("#!/bin/sh\n\"$1\" \"$2\" \"$3\" &\nprintf 'child %s\\n' \"$!\"\nwait\n"))
+	ready := filepath.Join(dir, "ready")
+	memoryGuardWriteFixture(t, ready, "ready\n")
+	fifo := filepath.Join(dir, "hold")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	images, err := memoryGuardImageExecutables(claude, codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, "/proc"), images: images}
+	for _, tc := range []struct {
+		name, provider, path string
+		want                 bool
+	}{
+		{"real-claude", "claude", claude, true},
+		{"legacy-claude", "", claude, true},
+		{"real-codex", "codex", codex, true},
+		{"wrong-provider", "claude", codex, false},
+		{"home-copy", "claude", copyInHome, false},
+		{"script", "claude", script, false},
+		{"shim-with-cli-child", "claude", shim, false},
+		{"cursor", "cursor", claude, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args []string
+			if tc.path == shim {
+				args = []string{claude, ready, fifo}
+			}
+			cmd := exec.Command(tc.path, args...)
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stdin.Close() }()
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL) // Only this test's new process group.
+				_ = cmd.Wait()
+			}()
+			if tc.path == shim {
+				if err := stdout.(*os.File).SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				lines := bufio.NewScanner(stdout)
+				var child int
+				hasReady := false
+				for i := 0; i < 2 && lines.Scan(); i++ {
+					if raw, ok := strings.CutPrefix(lines.Text(), "child "); ok {
+						child, err = strconv.Atoi(raw)
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						hasReady = lines.Text() == "ready"
+					}
+				}
+				if child <= 1 || !hasReady {
+					t.Fatalf("shim did not start its real CLI child: %v", lines.Err())
+				}
+				childFD, err := proc.open(child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer memoryGuardClose(childFD)
+				if !proc.providerExecutable(childFD, "claude") {
+					t.Fatal("shim child did not exec the fixture CLI")
+				}
+			}
+			fd, err := proc.open(cmd.Process.Pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer memoryGuardClose(fd)
+			if got := proc.providerExecutable(fd, tc.provider); got != tc.want {
+				t.Fatalf("executable eligible = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMemoryGuardLiveChecks(t *testing.T) {
-	for _, name := range []string{"allowed", "rename", "identity", "lineage", "uid", "cgroup", "exit", "login-helper", "marker", "cancel", "reused-during-pin", "provider-root"} {
+	for _, name := range []string{
+		"allowed", "rename", "identity", "lineage", "lineage-changes-during-walk", "uid", "cgroup", "intermediate-cgroup",
+		"exit", "login-helper", "marker", "cancel", "reused-during-pin", "provider-root", "root-identity", "root-parent", "root-exec",
+		"nested-claude", "nested-codex", "exec-after-term",
+	} {
 		t.Run(name, func(t *testing.T) {
 			proc := t.TempDir()
 			const root, victim, nested = 101, 103, 105
 			const uid, group, start = "1000", "/fixture", "42"
 			rootPath := memoryGuardFakeProc(t, proc, root, os.Getpid(), uid, group, start, 1024)
 			victimPath := memoryGuardFakeProc(t, proc, victim, nested, uid, group, start, 5*memoryGuardTestGiB/1024)
-			memoryGuardFakeProc(t, proc, nested, root, uid, group, start, 1024)
+			nestedPath := memoryGuardFakeProc(t, proc, nested, root, uid, group, start, 1024)
 			memoryGuardFakeProc(t, proc, 107, 1, uid, group, start, 1024) // Separate platform helper.
-			fs := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, proc), uid: 1000, cgroup: group}
+			claude := filepath.Join(rootPath, "node")
+			images := memoryGuardFixtureImages(t, proc, claude)
+			memoryGuardFixtureExe(t, nestedPath, claude) // A tool below a CLI remains eligible.
+			fs := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, proc), uid: 1000, cgroup: group, images: images}
 			provider := memoryGuardTestProc(root, os.Getpid(), memoryGuardFixtureDir(t, rootPath), 0, time.Time{})
 			target := memoryGuardTestProc(victim, nested, memoryGuardFixtureDir(t, victimPath), 4*memoryGuardTestGiB, time.Time{})
 			at := time.Unix(42, 0)
 			f := newMemoryGuardFake(memoryGuardPressure{8 * memoryGuardTestGiB, 7 * memoryGuardTestGiB}, at)
+			checkingKill := false
 			f.g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
-				return fs.lineage(ctx, provider, target, deadline, f.g.now)
+				calls := 0
+				return fs.lineage(ctx, provider, "claude", target, deadline, func() time.Time {
+					calls++
+					if checkingKill && name == "lineage-changes-during-walk" && calls == 2 {
+						// The intermediate was read on the upward walk. Reparent it
+						// after validating the root, before the downward checks.
+						memoryGuardWriteFixture(t, filepath.Join(nestedPath, "stat"), memoryGuardFakeStat(nested, 1, "intermediate", start))
+					}
+					return f.g.now()
+				})
 			}
 			f.g.pss, f.g.name = fs.anonymousPSS, fs.displayName
 			f.killExited = true
@@ -375,9 +566,16 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			if name == "provider-root" {
 				target = provider
 			}
+			switch name {
+			case "nested-claude":
+				memoryGuardFixtureExe(t, victimPath, claude)
+			case "nested-codex":
+				memoryGuardFixtureExe(t, victimPath, filepath.Join(proc, "codex"))
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f.afterTerm = func() {
+				checkingKill = true
 				switch name {
 				case "rename":
 					memoryGuardWriteFixture(t, filepath.Join(victimPath, "stat"), memoryGuardFakeStat(victim, nested, "new ) \nname", start))
@@ -389,6 +587,16 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 					memoryGuardWriteFixture(t, filepath.Join(victimPath, "status"), "Uid:\t1001\t1001\t1001\t1001\nRssAnon:\t5242880 kB\n")
 				case "cgroup":
 					memoryGuardWriteFixture(t, filepath.Join(victimPath, "cgroup"), "0::/elsewhere\n")
+				case "intermediate-cgroup":
+					memoryGuardWriteFixture(t, filepath.Join(nestedPath, "cgroup"), "0::/elsewhere\n")
+				case "root-identity":
+					memoryGuardWriteFixture(t, filepath.Join(rootPath, "stat"), memoryGuardFakeStat(root, os.Getpid(), "provider", "43"))
+				case "root-parent":
+					memoryGuardWriteFixture(t, filepath.Join(rootPath, "stat"), memoryGuardFakeStat(root, 1, "provider", start))
+				case "root-exec":
+					memoryGuardFixtureExe(t, rootPath, filepath.Join(victimPath, "node"))
+				case "exec-after-term":
+					memoryGuardFixtureExe(t, victimPath, claude)
 				case "exit":
 					if err := os.Remove(filepath.Join(victimPath, "stat")); err != nil {
 						t.Fatal(err)
@@ -406,13 +614,37 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			switch name {
 			case "allowed", "rename":
 				want = append(want, unix.SIGKILL)
-			case "reused-during-pin", "provider-root":
+			case "reused-during-pin", "provider-root", "nested-claude", "nested-codex":
 				want = nil
 			}
 			if !slices.Equal(f.signals, want) {
 				t.Fatalf("signals %v, want %v", f.signals, want)
 			}
 		})
+	}
+}
+
+func TestMemoryGuardArmingScope(t *testing.T) {
+	yes := func() bool { return true }
+	if !memoryGuardStartupAllowed(t.Context(), yes, yes) || memoryGuardStartupAllowed(t.Context(), yes, func() bool { return false }) {
+		t.Fatal("arming must require the session's PID 1")
+	}
+	if memoryGuardStartupAllowed(t.Context(), func() bool { return false }, yes) {
+		t.Fatal("arming ignored the off marker")
+	}
+	dir, ancestor := t.TempDir(), t.TempDir()
+	cgroup := &memoryGuardCgroup{dir: memoryGuardFixtureDir(t, dir), ancestors: []int{memoryGuardFixtureDir(t, ancestor)}}
+	memoryGuardWriteFixture(t, filepath.Join(dir, "cgroup.procs"), "1\n42\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.max"), "1000\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.current"), "800\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.stat"), "inactive_file 0\n")
+	memoryGuardWriteFixture(t, filepath.Join(ancestor, "memory.max"), "max\n")
+	if !cgroup.canArm(42, true) || cgroup.canArm(43, true) || cgroup.canArm(42, false) {
+		t.Fatal("arming must require direct membership for init and the launcher")
+	}
+	memoryGuardWriteFixture(t, filepath.Join(ancestor, "memory.max"), "999\n")
+	if cgroup.canArm(42, true) {
+		t.Fatal("armed with a tighter ancestor limit")
 	}
 }
 
@@ -473,11 +705,52 @@ func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardRuntimePath(t *testing.T) {
+	uid := uint32(os.Geteuid())
+	plain := t.TempDir()
+	plainFD := memoryGuardFixtureDir(t, plain)
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(plainFD, &fs); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Type != unix.TMPFS_MAGIC && memoryGuardMarkerAbsent(plain, plainFD, uid) {
+		t.Fatal("armed on a runtime directory outside tmpfs")
+	}
+	tmpfs, err := os.MkdirTemp("/dev/shm", "memory-guard-runtime-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpfs) })
+	visible := filepath.Join(tmpfs, "visible")
+	if err := os.Mkdir(visible, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pinned := memoryGuardFixtureDir(t, visible)
+	if !memoryGuardMarkerAbsent(visible, pinned, uid) {
+		t.Fatal("a matching private runtime tmpfs with no marker should allow arming")
+	}
+	if err := os.Rename(visible, filepath.Join(tmpfs, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(visible, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGuardMarkerAbsent(visible, pinned, uid) {
+		t.Fatal("a replaced visible path still authorized the pinned directory")
+	}
+}
+
 func TestMemoryGuardNotice(t *testing.T) {
 	dir := t.TempDir()
 	proc := &memoryGuardProcFS{}
 	fd := memoryGuardFixtureDir(t, dir)
-	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "node\nprivate\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "MainThread\n")
+	memoryGuardFixtureExe(t, dir, "/test-tools/node")
+	if got := proc.displayName(fd); got != "node" {
+		t.Fatalf("display name = %q, want node", got)
+	}
+	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "node\n")
+	memoryGuardFixtureExe(t, dir, "/test-tools/private-name")
 	if got := proc.displayName(fd); got != "unknown" {
 		t.Fatalf("unreviewed display name %q", got)
 	}

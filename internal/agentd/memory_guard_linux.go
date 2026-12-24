@@ -18,6 +18,11 @@ import (
 
 const memoryGuardOffMarker = "dev-env-memory-guard.disabled"
 
+const (
+	memoryGuardClaudePath = "/usr/local/bin/claude"
+	memoryGuardCodexPath  = "/usr/local/bin/codex"
+)
+
 // Only this gate can start a worker. When disabled it does not call prepare,
 // which owns all guard-specific filesystem access and provider pinning.
 func startMemoryGuardWorker(setting string, prepare func() func(context.Context)) func() {
@@ -49,7 +54,10 @@ func startAgentMemoryGuard(l Launch, stateDir string, child *os.Process, receipt
 		}
 		return func(ctx context.Context) {
 			defer memoryGuardClose(rootFD)
-			runAgentMemoryGuard(ctx, l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), child.Pid, rootFD, pane, realCodexRemoteProcesses().initExe)
+			images, err := memoryGuardImageExecutables(memoryGuardClaudePath, memoryGuardCodexPath)
+			if err == nil {
+				runAgentMemoryGuard(ctx, l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), child.Pid, rootFD, pane, realCodexRemoteProcesses().initExe, images)
+			}
 		}
 	})
 }
@@ -132,7 +140,12 @@ func memoryGuardPidfdAlive(fd int) bool {
 	return err == nil && !dead
 }
 
-func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, pane io.Writer, isSessionInit func() bool) {
+func memoryGuardStartupAllowed(ctx context.Context, markerAbsent, isSessionInit func() bool) bool {
+	// Refuse a shared or host PID namespace before reading its proc mount.
+	return ctx.Err() == nil && markerAbsent() && isSessionInit()
+}
+
+func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir string, pid, rootFD int, pane io.Writer, isSessionInit func() bool, images memoryGuardExecutables) {
 	uid := uint32(os.Geteuid())
 	runtimeFD, err := memoryGuardOpenAbsoluteDir(runtimeDir)
 	if err != nil {
@@ -140,12 +153,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	}
 	defer memoryGuardClose(runtimeFD)
 	markerAbsent := func() bool { return memoryGuardMarkerAbsent(runtimeDir, runtimeFD, uid) }
-	if !markerAbsent() || ctx.Err() != nil {
-		return
-	}
-	// Refuse a shared or host PID namespace. The ordinary session image
-	// starts under its own tini. Its PID 1 must also be in the guard's cgroup.
-	if !isSessionInit() {
+	if !memoryGuardStartupAllowed(ctx, markerAbsent, isSessionInit) {
 		return
 	}
 	procFD, err := memoryGuardOpenAbsoluteDir("/proc")
@@ -162,7 +170,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 	if err != nil || string(selfLink[:n]) != strconv.Itoa(os.Getpid()) {
 		return // pidfd_open and the proc mount must name the same PID namespace.
 	}
-	p := &memoryGuardProcFS{root: procFD, uid: uint64(uid)}
+	p := &memoryGuardProcFS{root: procFD, uid: uint64(uid), images: images}
 	self, err := p.open(os.Getpid())
 	if err != nil {
 		return
@@ -192,12 +200,12 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 		return
 	}
 	defer memoryGuardClose(initDir)
-	if !p.ownCgroup(initDir) || !cgroup.directMembers(os.Getpid()) || !cgroup.usableLimit(cgroup.pressure().limit) {
+	if !cgroup.canArm(os.Getpid(), p.ownCgroup(initDir)) {
 		return
 	}
 	bootMatches := func() bool { return memoryGuardBootMatches(stateDir, l.BootID) }
 	receipt, ok := memoryGuardReceipt(stateDir, pid)
-	if !ok || !bootMatches() || !memoryGuardPidfdAlive(rootFD) {
+	if !ok || !bootMatches() {
 		return
 	}
 	rootDir, err := p.open(pid)
@@ -209,8 +217,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 		codexRemoteProcess: codexRemoteProcess{pid: pid, start: receipt.Start},
 		ref:                rootDir,
 	}
-	cur, ok := p.validate(rootDir, root.codexRemoteProcess)
-	if !ok || cur.parent != os.Getpid() || !memoryGuardPidfdAlive(rootFD) {
+	if !p.validRoot(root, l.Provider) || !memoryGuardPidfdAlive(rootFD) {
 		return
 	}
 	notify, finish := memoryGuardNoticeWorker(l.LogPath, pane, l.TUI)
@@ -227,7 +234,7 @@ func runAgentMemoryGuard(ctx context.Context, l Launch, stateDir, runtimeDir str
 		},
 		scan: p.scan,
 		lineage: func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
-			return p.lineage(ctx, root, target, deadline, time.Now)
+			return p.lineage(ctx, root, l.Provider, target, deadline, time.Now)
 		},
 		pss:  p.anonymousPSS,
 		name: p.displayName,
@@ -356,8 +363,15 @@ func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, targ
 	if ctx.Err() != nil || !g.now().Before(deadline) || !g.lineage(ctx, target, deadline) {
 		return
 	}
+	// The smaps walk scales with resident memory. Give it and the final
+	// pre-signal proof their own budget after the cheap scan and walk.
+	now := g.now()
+	if ctx.Err() != nil || !now.Before(deadline) {
+		return
+	}
+	deadline = now.Add(memoryGuardConfirmTime)
 	pss, err := g.pss(target.ref)
-	if err != nil || !memoryGuardConfirmsAnon(p, target.anon, pss) || !g.now().Before(deadline) {
+	if err != nil || !memoryGuardConfirmsAnon(p, target.anon, pss) || ctx.Err() != nil || !g.now().Before(deadline) {
 		return
 	}
 	fd, err := g.pin(target.pid)

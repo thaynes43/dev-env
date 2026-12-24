@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,7 +52,55 @@ type memoryGuardProcFS struct {
 	root    int
 	cgroup  string
 	uid     uint64
+	images  memoryGuardExecutables
 	scratch [memoryGuardProcRead]byte
+}
+
+type memoryGuardFileID struct {
+	dev, ino uint64
+}
+
+type memoryGuardExecutables struct {
+	claude, codex memoryGuardFileID
+}
+
+func memoryGuardExecutable(at int, path string) (memoryGuardFileID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstatat(at, path, &st, 0); err != nil {
+		return memoryGuardFileID{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return memoryGuardFileID{}, errMemoryGuardInput
+	}
+	return memoryGuardFileID{uint64(st.Dev), uint64(st.Ino)}, nil
+}
+
+func memoryGuardImageExecutables(claudePath, codexPath string) (memoryGuardExecutables, error) {
+	claude, err := memoryGuardExecutable(unix.AT_FDCWD, claudePath)
+	if err != nil {
+		return memoryGuardExecutables{}, err
+	}
+	codex, err := memoryGuardExecutable(unix.AT_FDCWD, codexPath)
+	return memoryGuardExecutables{claude, codex}, err
+}
+
+func (p *memoryGuardProcFS) providerExecutable(dir int, provider string) bool {
+	var want memoryGuardFileID
+	switch provider {
+	case "", protocol.AgentClaude: // Legacy Claude launches omit Provider.
+		want = p.images.claude
+	case protocol.AgentCodex:
+		want = p.images.codex
+	default:
+		return false
+	}
+	got, err := memoryGuardExecutable(dir, "exe")
+	return err == nil && got == want
+}
+
+func (p *memoryGuardProcFS) protectedExecutable(dir int) bool {
+	id, err := memoryGuardExecutable(dir, "exe")
+	return err != nil || id == p.images.claude || id == p.images.codex
 }
 
 func (p *memoryGuardProcFS) open(pid int) (int, error) {
@@ -222,6 +272,9 @@ func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[in
 	}
 	if proc.owned && proc.anon >= memoryGuardCeilRatio(limit, 20, 100) {
 		retained = true
+		if proc.anon >= memoryGuardCeilRatio(limit, 40, 100) {
+			proc.protected = p.protectedExecutable(fd)
+		}
 	} else {
 		proc.ref = -1
 	}
@@ -242,10 +295,15 @@ func (p *memoryGuardProcFS) validate(dir int, want codexRemoteProcess) (codexRem
 	return cur, err == nil && proc.owned
 }
 
+func (p *memoryGuardProcFS) validRoot(root memoryGuardProcess, provider string) bool {
+	cur, ok := p.validate(root.ref, root.codexRemoteProcess)
+	return ok && cur.parent == os.Getpid() && p.providerExecutable(root.ref, provider)
+}
+
 // Each link is read through a retained directory. After reaching the pinned
 // root, recheck the same links root-to-leaf so a disappearing intermediate
 // or a changed parent invalidates the walk.
-func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess, finalist memoryGuardProcess, deadline time.Time, now func() time.Time) bool {
+func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess, provider string, finalist memoryGuardProcess, deadline time.Time, now func() time.Time) bool {
 	if finalist.pid == root.pid || finalist.ref < 0 {
 		return false
 	}
@@ -278,8 +336,7 @@ func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess
 		}
 		parent = cur.parent
 	}
-	cur, ok := p.validate(root.ref, root.codexRemoteProcess)
-	if !ok || cur.parent != os.Getpid() {
+	if !p.validRoot(root, provider) || !now().Before(deadline) {
 		return false
 	}
 	for i := count - 1; i >= 0; i-- {
@@ -290,7 +347,8 @@ func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess
 			return false
 		}
 	}
-	return true
+	// The leaf may have exec'd since selection or during the TERM wait.
+	return !p.protectedExecutable(finalist.ref)
 }
 
 func (p *memoryGuardProcFS) anonymousPSS(dir int) (uint64, error) {
@@ -316,9 +374,10 @@ func (p *memoryGuardProcFS) anonymousPSS(dir int) (uint64, error) {
 }
 
 func (p *memoryGuardProcFS) displayName(dir int) string {
-	raw, err := p.read(dir, "comm")
-	if err == nil {
-		switch name := string(bytes.TrimSuffix(raw, []byte{'\n'})); name {
+	var raw [unix.PathMax]byte
+	n, err := unix.Readlinkat(dir, "exe", raw[:])
+	if err == nil && n < len(raw) {
+		switch name := filepath.Base(string(raw[:n])); name {
 		case "node", "bun", "deno", "python", "python3", "chrome", "chromium", "go", "java":
 			return name
 		}

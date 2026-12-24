@@ -52,8 +52,9 @@ working set or higher, read process measurements on the same tick.
 Below 60%, read only the three cgroup files. Use one polling worker, bounded reads, no
 shell commands, and no work backlog. Enumerate at most 256 process leaders
 per tick. Per process, budget three small procfs reads for identity, memory
-and membership. Read `smaps_rollup` only for the single finalist after the
-cheap checks pass.
+and membership. Check the executable identity of processes that reach the
+size floor. Read `smaps_rollup` only for the single finalist after the cheap
+checks pass.
 
 At 100 leaders this is at most 1,500 small process reads/s during pressure
 sampling. At an assumed 10 microseconds of CPU per open/read/close and
@@ -62,25 +63,29 @@ parse, that is about 15 ms of CPU/s (15 millicores). At 256 it is about
 overhead additional. The build must measure the bounded scanner with fixture
 data for 128 and 256 leaders. Budget 25 and 50 millicores respectively
 during pressure sampling, below 2 millicores for cgroup-only sampling, and
-50 ms wall time at the 99th percentile for an actionable scan including the
-final identity and PSS checks. Use single-digit MiB of extra resident
-memory. A scan that overruns 50 ms makes no decision. The next tick never
-runs a second scan concurrently.
+50 ms wall time at the 99th percentile for inventory, selection and the
+initial live lineage check. Use single-digit MiB of extra resident memory.
+Give the finalist a separate 100 ms for `smaps_rollup` and the final checks
+before SIGTERM. The kernel walks mappings and resident pages for that read.
+If either deadline expires or the read finishes after cancellation, discard
+the result. A kernel read already in progress can finish after its deadline.
+The next tick never runs a second scan concurrently.
 
-Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms for
-SIGTERM and a target of 150 ms for exit and reclaim after SIGKILL. This
-totals 500 ms when a previous process sample is available. A jump from
-below 60% or a newly observed candidate may cost one extra tick to
-establish growth, for 700 ms. Both budgets assume the watcher is scheduled
-on time and memory is released on
-exit. A 0.82 GiB/s rise needs about 0.41 GiB of headroom in 500 ms, or
-0.57 GiB in 700 ms.
+Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms to confirm
+the finalist, 100 ms to wait after SIGTERM, 50 ms to revalidate before
+SIGKILL and a target of 150 ms for exit and reclaim. This totals 650 ms when
+a previous process sample is available. A jump from below 60% or a newly
+observed candidate may cost one extra tick to establish growth, for 850 ms.
+Both budgets assume the watcher is scheduled on time and memory is released
+on exit. A 0.82 GiB/s rise needs about 0.53 GiB of headroom in 650 ms, or
+0.70 GiB in 850 ms. Keep the bounded small-process CI fixture's 500 ms
+stop-and-reclaim ceiling from its qualifying sample.
 
-| Live limit | Action threshold | Nominal headroom | Approximate growth that can use it before 500 ms / 700 ms |
+| Live limit | Action threshold | Nominal headroom | Approximate growth that can use it before 650 ms / 850 ms |
 | --- | --- | --- | --- |
-| 4 GiB | 3.2 GiB working set | 0.8 GiB | 1.6 / 1.1 GiB/s |
-| 8 GiB | 6.4 GiB working set | 1.6 GiB | 3.2 / 2.3 GiB/s |
-| 24 GiB | 19.2 GiB working set | 4.8 GiB | 9.6 / 6.9 GiB/s |
+| 4 GiB | 3.2 GiB working set | 0.8 GiB | 1.2 / 0.9 GiB/s |
+| 8 GiB | 6.4 GiB working set | 1.6 GiB | 2.5 / 1.9 GiB/s |
+| 24 GiB | 19.2 GiB working set | 4.8 GiB | 7.4 / 5.6 GiB/s |
 
 Rates above those figures can exhaust the reserve before the watcher can
 act. So can a single jump across the reserve, heavy CPU throttling,
@@ -106,7 +111,10 @@ show when all the gates aligned or how much actual headroom was left.
 Start the watcher in the `agentd run-agent` process for a running task
 or TUI after its CLI has started and its PID and start-ticks receipt
 has been recorded. Pin that exact CLI from the child handle and receipt
-before arming. Stop watching when the CLI exits or the launcher shuts
+before arming. Compare `exe` through the pinned proc directory with the
+device and inode of the matching image binary at `/usr/local/bin/claude`
+or `/usr/local/bin/codex`. Only Claude and Codex can arm the watcher. Stop
+watching when the CLI exits or the launcher shuts
 down. A missing or mismatched receipt leaves the watcher idle.
 The watcher only considers strict descendants of that live CLI in the
 same container and UID.
@@ -132,11 +140,11 @@ identity, protected ancestry or unavailable pidfds cause a skip. Reuse the exact
 pattern from [Codex remote stop](../../../../internal/agentd/codex_remote_processes.go)
 without its full-tree stop. [Linux proc directory lifetime](https://docs.kernel.org/filesystems/proc.html) · [PID-fd signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
 
-Select only one qualifying process leader. A local MCP server, browser,
-build or nested agent CLI below the main CLI counts as tool work. The
-watcher may stop it if it is the dominant growing process. That can
-interrupt its tool calls or its nested work. Other workers and the main
-CLI keep running. Choose a single browser process. Shared and inherited
+Select only one qualifying process leader. A descendant running either
+image CLI is protected even if it is the largest process. Its own tools
+can qualify. A local MCP server, browser or build below a CLI can be stopped
+if it is the dominant growing process. Recheck the root and the finalist's
+executables before either signal. Choose a single browser process. Shared and inherited
 pages can be counted twice if browser RSS is summed. If memory is spread
 across small renderers, skip the tree. A detached browser or server
 reparented to PID 1 is outside the boundary even if seen earlier. Skip it
@@ -206,9 +214,9 @@ still applies.
 
 The first build writes a fixed line such as
 `[agentd] Memory guard stopped node (3480 MiB anonymous resident)`.
-Report an unconfirmed stop with a distinct fixed verb. Publish a reviewed
-display name and the proportional anonymous size. Use `unknown` for other
-names. Linux process names are mutable and can contain arbitrary text.
+Report an unconfirmed stop with a distinct fixed verb. Publish the executable's
+base name only if it is on the allowlist. Use `unknown` otherwise. Publish
+the proportional anonymous size with it.
 Keep raw process names, IDs, command lines, paths, environments and tool
 output out of the event.
 
@@ -297,7 +305,8 @@ intervention. That is why the default is off until a reviewed rollout.
   the local notice routing and redaction with synthetic names.
 - Run one isolated cgroup-v2 fixture in CI with
   `memory.max=256 MiB` and a one-CPU limit. Use a tiny test executable as
-  provider stand-in. Run a child that touches a fixed number of pages in
+  provider stand-in. Run an allocator below an intermediate process so the
+  guard walks more than one real procfs link. The allocator touches a fixed number of pages in
   2 MiB batches 200 ms apart, then waits. Cap the child at 128 MiB. Set
   fixed anonymous ballast after measuring the fixture's baseline so the
   pre-child working set is about 96 MiB. Abort if the baseline leaves
@@ -338,7 +347,10 @@ launch, leave installed acceptance pending and retain the CI fixture
 result. Do not fill a standard session's memory with ballast.
 Record the image digest, container memory limit, cgroup mount options,
 the scope of the runtime directory mount, pidfd and proc access, and
-baseline idle scan cost. Check the same agent
+baseline idle scan cost. Measure `smaps_rollup` latency at representative
+resident sizes, including the incident's roughly 18 GiB case, under the
+reviewed disposable resource budget. Check how much of the 100 ms confirmation
+budget remains for the final checks. Check the same agent
 conversation continues and the pod UID, container start and restart count
 are unchanged across the stop, and that the browser or build tool reports
 its failure. Check the local line and the disable marker. Qualify fresh

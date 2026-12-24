@@ -117,6 +117,10 @@ func (g *memoryGuardCgroup) directMembers(self int) bool {
 	return haveInit && haveSelf
 }
 
+func (g *memoryGuardCgroup) canArm(self int, initInCgroup bool) bool {
+	return initInCgroup && g.directMembers(self) && g.usableLimit(g.pressure().limit)
+}
+
 // max is mapped to zero only for an ancestor. The sampled cgroup always
 // needs a positive finite limit.
 func (g *memoryGuardCgroup) limit(dir int) (uint64, error) {

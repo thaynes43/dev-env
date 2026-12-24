@@ -1,4 +1,4 @@
-/* Inert provider, sibling and bounded allocator for the CI cgroup fixture. */
+/* Inert provider, sibling, intermediate and allocator for the CI fixture. */
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -44,9 +44,31 @@ static int sibling(int input, int output) {
     return 0;
 }
 
-int main(void) {
+static int intermediate(const char *path) {
+    pid_t allocator = fork();
+    if (allocator < 0)
+        return 2;
+    if (allocator == 0) {
+        execl(path, path, "--allocate", (char *)NULL);
+        _exit(2);
+    }
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(allocator, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != allocator || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+        return 2;
+    return 0;
+}
+
+int main(int argc, char **argv) {
     if (setvbuf(stdout, NULL, _IOLBF, 0))
         return 2;
+    if (argc != 2)
+        return 2;
+    if (!strcmp(argv[1], "--allocate"))
+        return allocate();
     int ping[2], pong[2];
     if (pipe(ping) || pipe(pong))
         return 2;
@@ -62,23 +84,23 @@ int main(void) {
     close(pong[1]);
     puts("ready");
     char command[32];
-    pid_t allocator = 0;
+    pid_t middle = 0;
     while (fgets(command, sizeof(command), stdin)) {
-        if (!strcmp(command, "go\n") && !allocator) {
-            allocator = fork();
-            if (allocator < 0)
+        if (!strcmp(command, "go\n") && !middle) {
+            middle = fork();
+            if (middle < 0)
                 return 2;
-            if (allocator == 0) {
+            if (middle == 0) {
                 close(ping[1]);
                 close(pong[0]);
-                _exit(allocate());
+                _exit(intermediate(argv[1]));
             }
             int status;
             pid_t waited;
             do {
-                waited = waitpid(allocator, &status, 0);
+                waited = waitpid(middle, &status, 0);
             } while (waited < 0 && errno == EINTR);
-            if (waited != allocator || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+            if (waited != middle || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
                 return 2;
             puts("allocator stopped");
         } else if (!strcmp(command, "ping\n")) {

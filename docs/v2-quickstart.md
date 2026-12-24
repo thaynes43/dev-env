@@ -434,9 +434,12 @@ sees the marker it stays off for that invocation. A signal already in
 progress can complete. The marker lasts until the pod sandbox is replaced.
 Leave the launch setting unset for future pods.
 
-Sudden bursts, growth spread over several tools and detached tools can
-still exhaust memory. The guard applies to the session's own provider CLI
-and its descendants. Codex threads on a shared host are outside its scope.
+Sudden bursts and growth spread over several tools can still exhaust memory.
+The guard only watches descendants of the session's Claude or Codex CLI.
+Tools started with `nohup` or in another tmux window fall outside the guard
+when they leave the CLI's process tree. A legitimate linker can be stopped
+even if it would peak below the container limit. Codex threads on a shared
+host are outside its scope.
 
 ## 4. Stop, continue, finish
 

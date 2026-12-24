@@ -8,14 +8,15 @@ import (
 )
 
 const (
-	memoryGuardInterval = 200 * time.Millisecond
-	memoryGuardPairAge  = 250 * time.Millisecond
-	memoryGuardScanTime = 50 * time.Millisecond
-	memoryGuardTermWait = 100 * time.Millisecond
-	memoryGuardKillWait = 150 * time.Millisecond
-	memoryGuardQuiet    = 5 * time.Second
-	memoryGuardLeaders  = 256
-	memoryGuardMiB      = 1 << 20
+	memoryGuardInterval    = 200 * time.Millisecond
+	memoryGuardPairAge     = 250 * time.Millisecond
+	memoryGuardScanTime    = 50 * time.Millisecond
+	memoryGuardConfirmTime = 100 * time.Millisecond
+	memoryGuardTermWait    = 100 * time.Millisecond
+	memoryGuardKillWait    = 150 * time.Millisecond
+	memoryGuardQuiet       = 5 * time.Second
+	memoryGuardLeaders     = 256
+	memoryGuardMiB         = 1 << 20
 )
 
 type memoryGuardPressure struct {
@@ -43,6 +44,7 @@ type memoryGuardProcess struct {
 	sampledAt time.Time
 	ref       int // Anchored proc directory; numeric PID alone never pairs samples.
 	owned     bool
+	protected bool // An image CLI or an executable whose identity could not be read.
 }
 
 type memoryGuardReading struct {
@@ -79,7 +81,7 @@ func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int) (memoryGua
 	tied := false
 	for pid, proc := range cur.processes {
 		old, ok := prev.processes[pid]
-		if !ok || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
+		if !ok || proc.protected || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
 			proc.anon < minSize || proc.anon <= old.anon || !memoryGuardDescends(cur.processes, root, pid) {
 			continue
 		}

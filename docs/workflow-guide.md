@@ -610,8 +610,12 @@ invocation. A signal already in progress can complete. The marker survives a
 container restart in the same pod sandbox. A replacement sandbox starts
 without it. Leave the launch option unset for future pods.
 
-The guard needs a writable, private runtime directory and a provable live
-process and container identity. It misses detached tools, growth spread
+The guard needs a writable, private runtime directory and a verified image
+Claude or Codex CLI in the session container. It protects nested instances
+of either image CLI and can still stop their tools. Tools started with `nohup`
+or in another tmux window fall outside the guard when they leave the CLI's
+process tree. A legitimate linker can be stopped even if it would peak below
+the container limit. The guard misses growth spread
 across small processes, shared pages that fail the proportional memory
 check, and bursts that use the remaining headroom between samples. A
 tighter ancestor limit or node-level pressure can also exhaust memory.
