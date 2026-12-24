@@ -70,8 +70,9 @@ before SIGTERM. The kernel walks mappings and resident pages for that read.
 If either deadline expires or the read finishes after cancellation, discard
 the result. A kernel read already in progress can finish after its deadline.
 The next tick never runs a second scan concurrently. If the proportional
-memory read overruns, log one fixed line and skip that PID and start-ticks
-pair until the episode resets. Another process can still qualify.
+memory read overruns twice for the same PID and start-ticks pair in an
+episode, log one fixed line and skip that process until the episode resets.
+Another process can still qualify.
 
 Allow 200 ms to notice threshold crossing, 50 ms to choose, 100 ms to confirm
 the finalist, 100 ms to wait after SIGTERM, 50 ms to revalidate before
