@@ -14,18 +14,19 @@ source and public documentation. [OP1475 notes 13731 and 13735](https://work.hay
 
 ## 1. Mechanism
 
-Ship an opt-in Linux watcher in agentd. Give it read-only cgroup and process
-inputs and authority to signal one process under an explicitly enrolled tool
-launch. Start with ordinary per-session pods and a local browser or build
-invoked through a shell tool. Codex native threads on shared hosts and tools
-running in another container or pod are outside this ownership boundary.
+Ship an opt-in Linux watcher in agentd. When enabled, give it read-only
+cgroup and process inputs and authority to signal one descendant of the
+current session's provider CLI. Start with ordinary per-session task and
+TUI pods. Codex native threads on shared hosts and tools running in
+another container or pod are outside this ownership boundary.
 
 | Option | Decision and reason |
 | --- | --- |
-| Watcher | Use one per enrolled session. It reacts to actual resident pressure in the container and can spare the agent even when the agent made the last allocation. |
+| Watcher | Use one per live provider invocation in an enabled session. It reacts to actual resident pressure in the container and can spare the agent even when the agent made the last allocation. |
 | Child cgroups | Drop this option. The [session pod builder](../../../../internal/controller/pod.go) runs UID 1000 with runtime-default seccomp, a read-only root, all capabilities dropped and no escalation. It provides neither a writable cgroup mount nor a delegated subtree. The runtime normally mounts cgroups read-only. Creating a child and moving tasks require mount and delegation rights the template does not supply. The container's populated cgroup would also need restructuring to distribute the memory controller to child cgroups. These are source and runtime contract conclusions. Verify the actual mount and read access in the later disposable proof. [containerd mount behavior](https://github.com/containerd/containerd/blob/v2.1.0/internal/cri/opts/spec_linux_opts.go) · [Linux cgroup delegation](https://docs.kernel.org/admin-guide/cgroup-v2.html#delegation) |
 | Blanket launch limit | Decline. `RLIMIT_AS` counts virtual space and can reject `mmap` or automatic stack growth. Chromium's allocator, V8 in Node and the Go heap reserve address space ahead of use. `RLIMIT_DATA` limits the data segment and heap and also constrains some `mmap` calls on Linux. Both can make a healthy process fail allocation while the container has room, neither caps the sum of a browser tree, and inherited defaults would reach the provider or its normal tools. [Linux resource limits](https://man7.org/linux/man-pages/man2/getrlimit.2.html) · [Chromium PartitionAlloc](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/allocator/partition_allocator/PartitionAlloc.md) · [V8 address reservation](https://v8.dev/blog/pointer-compression) · [Go heap reservations](https://go.dev/src/runtime/malloc.go) |
 | Kubelet setting | Defer to Tom. Kubernetes 1.35 sets `memory.oom.group=1` for cgroup v2 containers by default. `singleProcessOOMKill: true` prevents the kubelet from setting it across the node. It would alter failure behavior for every household workload there and lets the kernel choose the victim, which can be the agent. [Kubernetes 1.35 kubelet configuration](https://v1-35.docs.kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/#kubelet-config-k8s-io-v1beta1-KubeletConfiguration) · [Kubernetes 1.35 source](https://github.com/kubernetes/kubernetes/blob/v1.35.0/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go) |
+| Protect individual tasks from kernel OOM | Decline. The kernel exempts tasks with `oom_score_adj=-1000` from group OOM kills. Lowering the value below its privileged floor requires `CAP_SYS_RESOURCE`, which the session container drops. Setting the exemption would require a security change and would still let the kernel kill the other unprotected workers together. [Linux OOM group exemption](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files) · [Linux OOM adjustment permissions](https://docs.kernel.org/filesystems/proc.html#proc-pid-oom-score-adj-adjust-the-oom-killer-score) |
 | Combination | Keep tool-specific heap limits available to tool owners as a first line of defense and use the watcher as the backstop. Node's `--max-old-space-size` covers V8 old space, and Go's `GOMEMLIMIT` is a soft limit for Go-managed memory. Native buffers and browser children still need container headroom. Apply those knobs only to a workload with a measured budget. [Node CLI flags](https://nodejs.org/docs/latest-v24.x/api/cli.html#--max-old-space-sizesize-in-mib) · [Go memory limit](https://go.dev/doc/gc-guide#Memory_limit) |
 
 The [image entrypoint](../../../../images/agent/Dockerfile) runs agentd under
@@ -46,7 +47,7 @@ behavior.
 
 ## 2. Timing and CPU
 
-Sample the container every 200 ms while a tool launch is enrolled. Above 60%
+Sample the container every 200 ms while the provider CLI is live. Above 60%
 working set, read process measurements on the same tick. Below 60%, read
 only the three cgroup files. Use one polling worker, bounded reads, no
 shell commands, and no work backlog. Enumerate at most 256 process leaders
@@ -84,47 +85,44 @@ Rates above those figures can exhaust the reserve before the watcher can
 act. So can a single jump across the reserve, heavy CPU throttling,
 unreclaimable pages, a stalled victim, or a tighter ancestor limit or node
 OOM. The kernel can run out of reclaimable memory earlier than the
-working-set estimate suggests. The incident's average is within the timing
-budget on paper. The samples cannot establish that the tool would have
-qualified in time.
+working-set estimate suggests.
+
+For the incident's 24 GiB limit, the first eligible intervention would be
+at or above 19.2 GiB working set. At that threshold the nominal reserve
+would be 4.8 GiB, or about 5.9 seconds at the observed average rate.
+The same live CLI descendant would have needed at least 9.6 GiB of both
+anonymous RSS and proportional anonymous memory, along with the growth
+checks below. At the observed average cgroup growth, the half-growth
+rule would require about 0.082 GiB of anonymous RSS growth in 200 ms,
+above the 0.060 GiB floor. The OOM record's roughly 21.65 GiB of anonymous
+memory exceeds the size floor. The two aggregate usage samples and the
+end-of-incident kernel reading give no working-set history, process PSS
+or ancestry and no short-interval growth measurements. They cannot
+show when all the gates aligned or how much actual headroom was left.
 
 ## 3. Eligibility and process identity
 
-Offer `agent-run memory-guard run -- <tool> ...` inside an enabled pod.
-The wrapper registers its own short-lived launch over a private Unix socket
-before starting the command and remains its parent. Bind the registration
-to the kernel's peer pidfd and same-UID credentials, the current
-boot and container cgroup, and a live ancestor matching the provider
-launch receipt. A caller cannot register an arbitrary PID. The registration
-expires when the wrapper exits or its connection closes. Put only the tool
-and its helpers in the enrolled launch. Keep session authentication and
-other control commands outside it.
+Start the watcher in the `agentd run-agent` process for a running task
+or TUI after its CLI has started and its PID and start-ticks receipt
+has been recorded. Pin that exact CLI from the child handle and receipt
+before arming. Stop watching when the CLI exits or the launcher shuts
+down. A missing or mismatched receipt leaves the watcher idle.
+The watcher only considers strict descendants of that live CLI in the
+same container and UID.
 
-Use `SO_PEERPIDFD` (Linux 6.5+) and `SO_PEERCRED` for the registration.
-Set close-on-exec on socket and process descriptors. Cap enrollment at 16
-wrappers and wait at most 50 ms for registration. On fallback, exec the
-command directly. A registered wrapper owns its command's wait and keeps
-its ordinary stdio, signal and exit behavior. Losing the watcher closes
-the registration without signaling the command. The socket is local to
-the container and mode 0600. Same-UID code already has same-UID signal
-rights. [Unix peer identity](https://manpages.debian.org/unstable/manpages/unix.7.en.html#SO_PEERPIDFD)
-
-The watcher only considers a process strictly below a live registered
-wrapper. Agentd, tini, tmux, `run-agent`, the current provider CLI and its
-platform login helper and login subtree never qualify. Their launch roles
-are established at creation. The pane CLI is an ancestor. The
-platform login branch and daemon and tmux helpers have no eligible
-ancestor. Protect any future session-owned helper inside an enrolled
-branch by launch identity before enabling that integration. Skip unknown
-or reparented branches. A watcher that simply exempts a list of process
-names cannot establish this boundary.
+Agentd, tini, tmux, `run-agent` and that CLI are the root itself or
+outside its descendant tree. The platform login helper and its children
+start in a separate tmux session. They never qualify. Validate this
+topology for each provider enabled in a rollout. A future platform
+login helper below the CLI would need an explicit protected launch
+identity before enabling the watcher for that provider.
 
 Track process leader PID and start ticks for growth across scans. Hold the
 candidate's proc directory reference from the first sample to the second,
 for candidates above half the size floor. Read measurements relative to it.
 Open a pidfd for the finalist while that proc reference still resolves to
 the same live process. Recheck the candidate's identity, UID, cgroup and
-unbroken lineage to the enrolled wrapper and provider immediately before
+unbroken lineage to the pinned provider CLI immediately before
 each signal. Use the retained pidfd for all signals and exit polling. A
 reused PID cannot retarget the old proc directory or pidfd. A rename cannot
 change eligibility. Scope is the launch role, including a tool's own
@@ -133,14 +131,15 @@ ancestry or unavailable pidfds cause a skip. Reuse the exact-process
 pattern from [Codex remote stop](../../../../internal/agentd/codex_remote_processes.go)
 without its full-tree stop. [Linux proc directory lifetime](https://docs.kernel.org/filesystems/proc.html) · [PID-fd signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
 
-For a browser, the wrapper may cover the main process, renderers and
-helpers. Select only one qualifying process leader. Do not add browser RSS
-values together, since shared and inherited pages can be counted twice.
-A browser may fail its current test or close tabs as a result. If its
-memory is spread across small renderers, or the tool re-parents out of
-the enrolled tree, skip it. The first build provides no automatic
-coverage for arbitrary provider-spawned work. The browser test that the
-incident describes would need to run through the wrapper to be eligible.
+Select only one qualifying process leader. A local MCP server, browser,
+build or nested agent CLI below the main CLI counts as tool work. The
+watcher may stop it if it is the dominant growing process. That can
+interrupt its tool calls or its nested work. Other workers and the main
+CLI keep running. Choose a single browser process. Shared and inherited
+pages can be counted twice if browser RSS is summed. If memory is spread
+across small renderers, skip the tree. A detached browser or server
+reparented to PID 1 is outside the boundary even if seen earlier. Skip it
+because its current lineage no longer proves ownership.
 
 ## 4. Thresholds and choice
 
@@ -202,51 +201,64 @@ still applies.
 
 ## 6. Report the intervention
 
-The registered shell-tool wrapper returns a bounded diagnostic on its
-normal stderr path so the agent can see it with the tool result. Agentd
-also emits one line through the pane or task diagnostic writer and log.
-Do not type into the pane or insert anything into native provider stdout.
-Do not wait for the tool or diagnostic writer from the signal path.
-Use a fixed message such as `[agentd] Memory guard stopped node (1536 MiB anonymous resident)`.
-Publish only a closed set of reviewed display names and the measured
-size. Use `unknown` for other names. Linux process names are mutable
-and can contain arbitrary text. Never copy raw names, IDs, command lines,
-paths, environments or process output into the event.
+The first build writes a fixed line such as
+`[agentd] Memory guard stopped node (3480 MiB anonymous resident)`.
+Report an unconfirmed stop with a distinct fixed verb. Publish a reviewed
+display name and the proportional anonymous size. Use `unknown` for other
+names. Linux process names are mutable and can contain arbitrary text.
+Keep raw process names, IDs, command lines, paths, environments and tool
+output out of the event.
 
-Keep the latest bounded result in this boot's memory. Carry it on the
-existing authenticated heartbeat as optional diagnostic data. Store the
-fixed outcome and event time inside `status.agent`, bound to the
-operator-observed pod UID and container start identity and the agentd
-boot. Compare those identities and require a heartbeat at most three
-intervals old before showing the event in text and JSON `agent-run show`.
-This also hides old evidence across an in-place container restart. Old
-agents and absent evidence omit the field. The operator exports one aggregate gauge,
-`dev_env_memory_guard_sessions{outcome="stopped|unconfirmed"}`, with one
-series per fixed outcome value and a count of fresh current sessions
-whose last intervention had that outcome. No process, session or pod
-labels. Repeated heartbeats cannot inflate the gauge. Display and
-metrics are advisory and grant no lifecycle authority.
+[run-agent](../../../../internal/agentd/runagent.go) already sends task
+diagnostics to the pane and the session log. The provider's native stdout
+feeds a separate event parser. Send the line through the task diagnostic
+path with bounded, best-effort output. Skip a blocked pane and keep the
+log attempt independent. The agent can read the line in its own log.
+Printing in the pane does not deliver a provider message.
+
+The TUI currently shares the provider's foreground terminal and
+`runTUI` can print lifecycle notes to the pane and log. An asynchronous
+line inside the running full-screen UI can interfere with its rendering.
+Use the existing session log, which the agent can read from its tools.
+There is no safe unsolicited, provider-independent TUI message path.
+The CLI can also observe its tool's ordinary error or exit result.
+Never send keystrokes or write into the live provider's stream.
+Decouple notification writes from sampling, signaling and provider I/O
+with a one-entry, nonblocking handoff.
+
+The second build passes the latest bounded result from `run-agent` to
+agentd through a single boot-scoped local record and carries it on the
+authenticated heartbeat. Store the fixed outcome and event time inside `status.agent`,
+bound to the operator-observed pod UID and container start identity and
+the agentd boot. Show it in text and JSON `agent-run show` only if the
+identities match and the heartbeat is at most three intervals old.
+Old agents, replacement starts and absent evidence omit the field.
+Export one aggregate `dev_env_memory_guard_sessions` gauge with the two
+fixed `outcome` values `stopped` and `unconfirmed`. Each series counts
+fresh current sessions whose last intervention had that outcome.
+Omit process and session labels. Repeated heartbeats cannot inflate the
+gauge. The report grants no lifecycle authority.
 
 ## 7. Fail open and switch off
 
 Default off in the agent image. A later approved disposable launch
-sets `DEV_ENV_MEMORY_GUARD=1` for that pod's daemon and enrolls a tool.
-An in-session `agent-run memory-guard disable` cancels pending escalation
-and prevents all further signals for that daemon boot. Serialize
-disable with signal dispatch. A completed signal cannot be undone.
-Remove the opt-in at the next normal replacement to keep it off. There
-is no remote toggle or new permission.
+sets `DEV_ENV_MEMORY_GUARD=1` before boot. Stop interventions in a pod by
+creating `$XDG_RUNTIME_DIR/dev-env-memory-guard.disabled`. Check that
+marker at startup and immediately before each signal. Once observed,
+latch off and cancel pending escalation for the invocation. A signal
+already in progress can complete. Set the launch option off for future
+pods. There is no remote toggle or new permission.
 
 Watcher failures leave the ordinary tool launch, wait, heartbeat and
 kernel policy in place. Keep polling and best-effort reporting out of
 the agent's control path. Recover a watcher panic at its worker boundary,
-close its descriptors and stay off for the boot. Do not restart agentd
+close its descriptors and stay off for the invocation. Do not restart agentd
 on watcher error. Unsupported procfs, seccomp, limits, stale scans,
 scan caps, ambiguous identity and permission errors lead to no signal.
 If canceling while a read is stuck, discard the returned result before
-any further action. Registration timeouts still run the tool.
+any further action.
 When enabled, an eligible tool can fail as a result of a completed
-intervention. That is why enrollment is explicit and the default is off.
+intervention. That is why the default is off until a reviewed rollout.
 
 ## 8. Test in isolation
 
@@ -256,35 +268,39 @@ intervention. That is why enrollment is explicit and the default is off.
   dominant anonymous allocator. Cover a burst too fast for polling and
   missed or stale scans. Check that absent or invalid input produces no signal.
 - Exercise the exact identity path with a reused PID, exit during scan,
-  reparenting, rename, tampered registration and a sibling login helper.
+  reparenting, rename, a mismatched launch receipt and the separate login
+  helper. Include local MCP and nested CLI descendants.
   Test SIGTERM success, time-bounded SIGKILL, reduced pressure, disable
   racing with escalation, denial, stuck exit and one intervention per
-  episode. Assert that protected processes never receive signals.
+  episode. Assert that protected processes never receive signals. Check
+  the local notice routing and redaction with synthetic names.
 - Run one isolated cgroup-v2 fixture in CI with
   `memory.max=256 MiB` and a one-CPU limit. Use a tiny test executable as
-  provider stand-in. Enroll a child that touches a fixed number of pages in
+  provider stand-in. Run a child that touches a fixed number of pages in
   2 MiB batches 200 ms apart, then waits. Cap the child at 128 MiB. Set
   fixed anonymous ballast after measuring the fixture's baseline so the
   pre-child working set is about 96 MiB. Abort if the baseline leaves
   insufficient room to keep the total below 240 MiB through the entire
   bounded ramp, including with the watcher disabled. Keep an independent
-  sibling answering a ping. Prove that
-  only the enrolled child exits, the provider and sibling still reply, the
-  notice and metric appear, and `memory.events` records no OOM kill.
+  sibling answering a ping. Those settings leave about nine growth
+  steps after both the process and pressure gates qualify. Prove that
+  only the allocating child exits, the provider and sibling still reply,
+  the local notice appears, and `memory.events` records no OOM kill.
   A missing isolated cgroup fixture is missing evidence. Do not replace it
   with a run inside a real session.
-- Exercise heartbeat validation, stale pod/boot status, old clients and
-  old agents, duplicate heartbeats and allowlisted names. Use synthetic
-  strings containing secrets as redaction fixtures. Use one capped suite
-  at a time. Test subprocesses omit `KUBERNETES_*` and `KUBECONFIG` and
-  socket fixtures use `internal/testsock`.
+- In the second build, exercise heartbeat validation, stale pod and boot
+  status, old clients and agents, duplicate heartbeats and the metric.
+  Test subprocesses omit `KUBERNETES_*` and `KUBECONFIG`. Use one capped
+  suite at a time and `internal/testsock` for any socket fixture.
 
 ## 9. Rollout and handoff
 
-The signed `ghcr.io/thaynes43/dev-env` agent image contains agentd and the
-in-session CLI. The matching operator image serves the optional status and
-metric. In a later approved rollout, apply the generated CRD copy first,
-then the compatible operator and an agent image pin with the feature off.
+The signed `ghcr.io/thaynes43/dev-env` agent image containing the first
+build carries the watcher and local reporting. Its default is off.
+The second build adds the heartbeat report to a later agent image and
+serves status and metrics in a compatible operator image. During that
+approved rollout, apply the generated CRD copy first, then the operator,
+then the agent image pin.
 Existing pods retain the binaries and setting they started with until their
 own normal suspend and resume. Do not drain or restart them. The watcher
 uses the replacement pod's actual cgroup limit, so the suspended resize
@@ -302,24 +318,37 @@ result. Do not fill a standard session's memory with ballast.
 Record the image digest, container memory limit, mount options, pidfd
 and proc access, and baseline idle scan cost. Check the same agent
 conversation continues and the pod UID, container start and restart count
-are unchanged across the
-stop, and the browser or build tool reports its failure. Check the local
-line, fresh `show` and metric, then verify the disable command takes
-effect. If testing a later normal suspend and resume of the disposable
+are unchanged across the stop, and that the browser or build tool reports
+its failure. Check the local line and the disable marker. Qualify fresh
+`show` and the metric after the second build is installed on the disposable
+session. If testing a later normal suspend and resume of the disposable
 session, verify the new pod, preserved HOME and conversation and actual
 cgroup limit before repeating the proof. Record source, tested, installed
 and accepted separately.
+
+After both builds pass disposable acceptance, run a 14-day, approved
+opt-in trial on newly created disposable sessions covering task and TUI
+launches, the providers proposed for enablement and the 4, 8 and 24 GiB
+sizes. Use representative browser and build work during the trial and use
+the separately bounded fixture for intentional memory pressure. For each
+intervention, review whether the selected process was the growing child,
+the provider and sibling survived, and the reported outcome matched the
+logs. Require no protected-target attempts, unintended stops, unexplained
+container restarts associated with the watcher or missed notices, and
+measure CPU and latency against §2. Use the trial evidence to propose
+enablement for all new sessions in the qualified scope. Tom makes that
+decision. Keep the default off until then, and defer any provider or
+launch mode with missing evidence.
 
 ### Build estimate
 
 | Work | Likely files and tests |
 | --- | --- |
-| Local path, 2–3 engineer days | `internal/agentd/daemon.go`, `runagent.go`, `settings.go`, new Linux watcher, process and registration files with fake-input, wrapper and pidfd tests. `cmd/agentd`, `internal/agentrun` for the local wrapper and disable commands. |
-| Reporting, 1–2 engineer days | `internal/agentd/protocol/status.go`, `internal/apiserver/heartbeat.go`, `view.go`, `apiv1/types.go`, `internal/agentrun/sessions.go`, `api/v1alpha1/agentsession_types.go`, generated schema/deepcopy and existing operator metrics wiring. Add heartbeat, metric and CLI tests. Check the existing Codex stop policy's whole-agent-status comparison and cost with the bounded optional field. |
-| Proof and docs, 1–2 engineer days | Bounded fixture and timing checks, `docs/v2-quickstart.md` and `docs/workflow-guide.md`. Later disposable acceptance and deployment tracking. |
+| First story, 2–3 engineer days | `internal/agentd/runagent.go`, `settings.go`, new Linux watcher and process files, local notices, fake-input and pidfd tests and the bounded fixture. Update `docs/v2-quickstart.md` and `docs/workflow-guide.md`. |
+| Second story, 1–2 engineer days | `internal/agentd/daemon.go`, `protocol/status.go`, `internal/apiserver/heartbeat.go`, `view.go`, `apiv1/types.go`, `internal/agentrun/sessions.go`, `api/v1alpha1/agentsession_types.go`, generated schema/deepcopy and existing operator metrics wiring. Add heartbeat, metric and CLI tests. Check the existing Codex stop policy's whole-agent-status comparison and cost with the bounded optional field. |
 
-Estimate 4–7 engineer days after design review. If exact peer/process
-identity, latency or CPU budgets fail in the fixture, stop before arming
+Estimate 3–5 engineer days after design review, plus the rollout and trial.
+If exact process identity, latency or CPU budgets fail in the fixture, stop before arming
 the feature and return the evidence to the coordinator. This PR delivers
 the proposed source design. Build, tests of the feature, installation and
 acceptance are later work.
@@ -328,6 +357,6 @@ acceptance are later work.
 
 | Owner | Decision |
 | --- | --- |
-| Agents | Confirm that peer pidfds, cgroup reads and anonymous PSS are available under the shipped runtime profile. Measure the bounded scanner, exit latency and the proposed thresholds. Keep the feature off if the safety or timing proof fails. |
-| Meatball | Choose the disposable workload and the first reviewed local browser or build entry point for enrollment. Compare the survival evidence with the story's acceptance. |
-| Tom | Approve any install or expansion beyond the disposable cohort, including any default-on change. Keep `singleProcessOOMKill` at current policy unless Tom separately requests a node-wide proposal. |
+| Agents | Confirm pidfds, cgroup reads and anonymous PSS are available under the shipped runtime profile. Measure the bounded scanner, exit latency and the proposed thresholds. Keep the feature off if the safety or timing proof fails. |
+| Meatball | Choose the disposable workload and trial cohort. Compare the survival evidence with the story's acceptance. |
+| Tom | Approve installation and decide default enablement after the 14-day trial. Keep `singleProcessOOMKill` at current policy unless Tom separately requests a node-wide proposal. |
