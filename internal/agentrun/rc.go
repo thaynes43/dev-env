@@ -294,9 +294,16 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 		return r.finish("unconfirmed", "status_unavailable", "api_accepted", ExitUnconfirmed)
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
-		if req.Resources != nil && unknownResourcesField(string(raw)) {
-			r.errorMessage = olderOperatorResources
-			return r.finish("failed", "invalid_input", "api_accepted", ExitFailed)
+		if req.Resources != nil {
+			var refusal apiv1.ErrorResponse
+			switch {
+			case status == http.StatusConflict && json.Unmarshal(raw, &refusal) == nil && refusal.Error.Reason == apiv1.ReasonResourceSchemaUnsupported:
+				r.errorMessage = apiv1.ResourceSchemaUnsupportedMessage
+				return r.finish("failed", "invalid_input", "api_accepted", ExitFailed)
+			case unknownResourcesField(string(raw)):
+				r.errorMessage = olderOperatorResources
+				return r.finish("failed", "invalid_input", "api_accepted", ExitFailed)
+			}
 		}
 		if req.Title != "" && unknownTitleField(string(raw)) {
 			r.errorMessage = olderOperatorTitle

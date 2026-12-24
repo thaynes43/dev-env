@@ -269,9 +269,10 @@ type Session struct {
 	Profile     string `json:"profile,omitempty"`
 	// Only the opted-in resize view reports the differing live preset or
 	// the latest HOME resize request.
-	PodSize            string              `json:"podSize,omitempty"`
-	HomeResize         *HomeResize         `json:"homeResize,omitempty"`
-	RequestedResources *RequestedResources `json:"requestedResources,omitempty"`
+	PodSize                   string              `json:"podSize,omitempty"`
+	HomeResize                *HomeResize         `json:"homeResize,omitempty"`
+	RequestedResources        *RequestedResources `json:"requestedResources,omitempty"`
+	RequestedResourcesUnknown string              `json:"requestedResourcesUnknown,omitempty"`
 	// Raise is set only when the session carries a raise annotation
 	// (DESIGN-066). An unraised session omits it, so an older reader of
 	// show --json --once and usage export still accepts the view.

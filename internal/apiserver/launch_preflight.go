@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -78,7 +79,7 @@ func (s *Server) launchPreflight(ctx context.Context, _ http.ResponseWriter, r *
 				return 0, nil, err
 			}
 		}
-		result.ResourceCheck, result.RequestedResources = s.preflightResources(q, tmpl, choices)
+		result.ResourceCheck, result.RequestedResources = s.preflightResources(ctx, q, tmpl, choices)
 	}
 
 	if mode == "thread" {
@@ -118,7 +119,7 @@ func preflightResourceChoices(q url.Values) (*v1alpha1.SessionResources, error) 
 	return &r, nil
 }
 
-func (s *Server) preflightResources(q url.Values, t *templates.Templates, choices *v1alpha1.SessionResources) (*apiv1.PreflightFact, *apiv1.RequestedResources) {
+func (s *Server) preflightResources(ctx context.Context, q url.Values, t *templates.Templates, choices *v1alpha1.SessionResources) (*apiv1.PreflightFact, *apiv1.RequestedResources) {
 	fact := preflightFact(apiv1.PreflightUnknown, "The resource templates could not be read.")
 	if t == nil {
 		return &fact, nil
@@ -132,6 +133,28 @@ func (s *Server) preflightResources(q url.Values, t *templates.Templates, choice
 	if err != nil {
 		fact = preflightFact(apiv1.PreflightNotReady, "%s", err)
 		return &fact, nil
+	}
+	if choices != nil {
+		// Probe the installed schema with an inert, strict dry run. A locally
+		// valid choice can still be refused by an older installed CRD.
+		parsed, err := v1alpha1.ParseSessionResources(choices, false)
+		if err != nil {
+			fact = preflightFact(apiv1.PreflightNotReady, "%s", err)
+			return &fact, nil
+		}
+		candidate.Namespace, candidate.GenerateName = s.Policy.SessionNamespace, "resource-preflight-"
+		candidate.Spec.Resources = parsed.Canonical()
+		candidate.Spec.Repo = "resource-preflight"
+		candidate.Spec.Agent = v1alpha1.AgentKind(q.Get("agent"))
+		candidate.Spec.Model = q.Get("model")
+		candidate.Spec.Mode = v1alpha1.ModeLocal
+		if err := s.Client.Create(ctx, candidate, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict)); err != nil {
+			fact = preflightFact(apiv1.PreflightUnknown, "The installed Session schema could not be checked.")
+			if staleResourcesCRD(err) {
+				fact = preflightFact(apiv1.PreflightNotReady, "%s", apiv1.ResourceSchemaUnsupportedMessage)
+			}
+			return &fact, nil
+		}
 	}
 	fact = preflightFact(apiv1.PreflightReady, "The resource request fits the template bounds.")
 	return &fact, requestedResources(resolved)

@@ -248,7 +248,7 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
 	if sess.Spec.Resources != nil {
-		v.RequestedResources = s.sessionRequestedResources(ctx, sess)
+		v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess)
 	}
 	if s.Live == nil || sess.UID == "" {
 		return
@@ -265,24 +265,24 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	}
 }
 
-func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession) *apiv1.RequestedResources {
+func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession) (*apiv1.RequestedResources, string) {
 	tmpl, err := s.codexHostTemplates(ctx)
 	if err != nil {
-		return nil
+		return nil, "The resource templates could not be read."
 	}
 	resolved, err := tmpl.EffectiveResources(sess)
 	if err != nil {
-		return nil
+		return nil, "The recorded resources or preset could not be resolved."
 	}
 	requested := requestedResources(resolved)
 	if s.Live == nil || sess.UID == "" {
 		requested.HomeRequest = ""
-		return requested
+		return requested, ""
 	}
 	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 	if err != nil {
 		requested.HomeRequest = ""
-		return requested
+		return requested, ""
 	}
 	var claim corev1.PersistentVolumeClaim
 	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &claim)
@@ -297,5 +297,5 @@ func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.A
 	default:
 		requested.HomeRequest = size.String()
 	}
-	return requested
+	return requested, ""
 }

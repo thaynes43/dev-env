@@ -176,6 +176,18 @@ func TestResourceCreatePreservesCallerGates(t *testing.T) {
 		}
 	}
 
+	boundedToken := f.sessionPod("budget-parent", "dev", 0)
+	bounded := f.session("budget-parent")
+	bounded.Annotations = map[string]string{TaskBudgetUIDAnnotation: "fixture-budget"}
+	if err := f.c.Update(t.Context(), bounded); err != nil {
+		t.Fatal(err)
+	}
+	refusal := f.do(http.MethodPost, apiv1.SessionsPath, boundedToken, req)
+	wantError(t, refusal, http.StatusForbidden, apiv1.CodeForbidden)
+	if !strings.Contains(refusal.Body.String(), "only for ordinary private session creates") {
+		t.Fatalf("resource-specific budget gate did not refuse: %s", refusal.Body)
+	}
+
 	policy := meatballFixture(t, meatballPolicy())
 	r := meatballRequest()
 	r.Resources = &apiv1.ResourceChoices{Memory: "16Gi"}
@@ -194,10 +206,17 @@ func TestResourceCreateUsesStrictSchemaAdmission(t *testing.T) {
 	req := task()
 	req.Resources = &apiv1.ResourceChoices{CPU: "6"}
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
-	wantError(t, w, http.StatusServiceUnavailable, apiv1.CodeUnavailable)
-	if !strings.Contains(w.Body.String(), "schema does not support resource choices") || f.sessionCount() != 0 {
+	wantError(t, w, http.StatusConflict, apiv1.CodeConflict)
+	if decode[apiv1.ErrorResponse](t, w).Error.Reason != apiv1.ReasonResourceSchemaUnsupported || f.sessionCount() != 0 {
 		t.Fatalf("unexpected schema response: %s", w.Body)
 	}
+	path := apiv1.LaunchPreflightPath + "?mode=local&agent=claude&model=claude-opus-5-5&repo=fixture&cpu=6"
+	got := decode[apiv1.LaunchPreflight](t, f.do(http.MethodGet, path, tokHuman, nil))
+	if got.RequestedResources != nil || got.ResourceCheck == nil || got.ResourceCheck.State != apiv1.PreflightNotReady ||
+		got.ResourceCheck.Reason != apiv1.ResourceSchemaUnsupportedMessage || f.sessionCount() != 0 {
+		t.Fatalf("unexpected preflight schema response: %+v", got)
+	}
+
 }
 
 func TestRestoreUsesNewResourceChoices(t *testing.T) {
@@ -214,6 +233,14 @@ func TestRestoreUsesNewResourceChoices(t *testing.T) {
 	req := task()
 	req.Restore, req.IdempotencyKey = old+"/20261001-1200", "restore-fixture"
 	req.Resources = &apiv1.ResourceChoices{Home: "40Gi"}
+	req.Resources.Home = "41Gi"
+	refused := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
+	wantError(t, refused, http.StatusUnprocessableEntity, apiv1.CodeInvalid)
+	if !strings.Contains(refused.Body.String(), "exceeds the configured ceiling") || f.sessionCount() != 1 || len(sh.held) != 0 {
+		t.Fatalf("restore crossed the ceiling or touched the shelf: %s", refused.Body)
+	}
+	req.Resources.Home = "40Gi"
+
 	w := f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("restore: %d %s", w.Code, w.Body)
