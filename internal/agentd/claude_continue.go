@@ -24,9 +24,8 @@ import (
 // belongs to the transcript entry, even if the CLI or agentd restarts.
 
 const (
-	continueReceiptFile   = "claude-continue.json"
-	continueHoldLogFile   = "claude-continue-hold-log.json" // legacy
-	continueFailurePrefix = "claude-continue-failure-"
+	continueReceiptFile = "claude-continue.json"
+	continueStatePrefix = "claude-continue-"
 	// transcriptTailBytes bounds how much of the transcript's end is read.
 	transcriptTailBytes = 256 << 10
 	// continueFrom names the sender of the automatic message.
@@ -278,6 +277,10 @@ type continueFailure struct {
 	HoldLogged bool   `json:"holdLogged,omitempty"`
 }
 
+func continueFailureName(conversation, entry string) string {
+	return continueStatePrefix + "failure-" + conversation + "." + entry + ".json"
+}
+
 func readContinueState(path string, dst any) error {
 	raw, err := readBounded(path, 4<<10)
 	if err != nil {
@@ -366,7 +369,7 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 		// but can never authorize an attempt.
 		id = fmt.Sprintf("undocumented.%d", turn.At.UnixNano())
 	}
-	path := d.S.statePath(continueFailurePrefix + l.ConversationID + "." + id + ".json")
+	path := d.S.statePath(continueFailureName(l.ConversationID, id))
 	var state continueFailure
 	if err := readContinueState(path, &state); err != nil && !isNotExist(err) {
 		return

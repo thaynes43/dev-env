@@ -155,7 +155,7 @@ func (rg *continueRig) setCLIStatus(status string) {
 
 func (rg *continueRig) failurePath() string {
 	turn := classifyTranscript([]byte(strings.Join(rg.lines, "\n")))
-	return rg.s.statePath(continueFailurePrefix + continueConv + "." + turn.ID + ".json")
+	return rg.s.statePath(continueFailureName(continueConv, turn.ID))
 }
 
 func (rg *continueRig) assertFailureOutcome(want string) {
