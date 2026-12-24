@@ -69,9 +69,9 @@ type Daemon struct {
 	claudeSyncErr error
 	// Log one hold until the wake verdict can be published again.
 	claudeWakePublicationHeld bool
-	// unboundClaudeWake is the last held failure reported while its launch
-	// settings or wake state could not be published.
-	unboundClaudeWake string
+	// Keep the latest failure's reports in memory when the ledger is unwritable.
+	lastClaudeWakeFailure string
+	lastClaudeWakeReports claudeWakeReport
 	// rejectionFaults are the failure classes of the rejection marker already
 	// logged (cleared when the class succeeds); unpersisted is a rejection agentd
 	// saw but could not write, shown in the heartbeat so a failed write does not

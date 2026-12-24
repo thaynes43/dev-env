@@ -686,15 +686,10 @@ nobody signs in per session.
   cutover; after that only the v2 route is left.
 - **ChatGPT login.** Same shape, a device sign-in. It is needed only when the
   keeper reports NeedsLogin. It was renewed on 2026-10-19.
-- **A turn that fails on a bad token.** agentd puts the keeper's token back in
-  the pod within about 5 seconds, and the next turn works (proven from a session
-  on 2026-10-20, Claude and Codex). Resend the failed message yourself. The
-  automatic "continue" is meant for a turn that failed before the keeper
-  published a new token. In 2.37.0 it did not recognise the Claude CLI's real
-  error; 2.38.0 fixes that (#473). Proven from a session on 2.38.0, with a new
-  token generation simulated: the session got the continue message and finished
-  the prompt that had failed. A real keeper refresh setting it off has not been
-  seen yet.
+- **A turn that fails on a bad token.** Agentd restores the keeper's token in
+  the pod. A later turn worked after the token was restored in Claude and Codex
+  on 2026-10-20. If a recovery turn is held or unavailable, check the login
+  status before resending your message.
 
 ### Renew the keeper login from v2
 

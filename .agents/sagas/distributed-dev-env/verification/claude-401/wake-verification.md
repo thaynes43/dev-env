@@ -48,6 +48,7 @@ of a delayed 401 after its request leaves the transcript tail. It waits for that
 evidence when the wake lock blocks the hook's first registration. The tests also
 cover an interrupted transcript write, an unreadable state file, a new conversation
 on an existing volume, cleanup of old settings and the five-second transcript poll.
+A full claim ledger reports a hold and preserves its recorded claims.
 
 Run `make envtest` first. Run the full `internal/agentd` and
 `internal/sessiontitle` packages on the final head.

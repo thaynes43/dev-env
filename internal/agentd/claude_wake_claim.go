@@ -160,9 +160,15 @@ func (d *Daemon) observeClaudeWake() {
 		d.reportUnboundClaudeWake()
 		return
 	}
-	defer func() { _ = lock.Close() }()
-	now := d.now()
 	key := claudeWakeFailureKey(turn)
+	var reportToLog claudeWakeReport
+	defer func() {
+		_ = lock.Close()
+		if reportToLog != 0 {
+			d.logClaudeWakeReport(launch.Conversation, key, reportToLog)
+		}
+	}()
+	now := d.now()
 	failure := claims.Failures[key]
 	if !failure.At.IsZero() && !failure.At.Equal(turn.At) {
 		return
@@ -193,9 +199,10 @@ func (d *Daemon) observeClaudeWake() {
 	failure.At = turn.At
 	failure.Reported |= report
 	claims.Failures[key] = failure
-	if claims.save(d.S.StateDir) == nil && d.Log != nil {
-		d.Log.Info(report.message())
-	}
+	// The durable report bit deduplicates across restarts when it fits in the
+	// ledger. Log the hold even if every slot belongs to a prior claim.
+	_ = claims.save(d.S.StateDir)
+	reportToLog = report
 }
 
 func maxWakeTime(a, b time.Time) time.Time {
@@ -220,9 +227,17 @@ func (d *Daemon) reportUnboundClaudeWake() {
 	if !turn.Revoked || d.now().Sub(maxWakeTime(l.CreatedAt, turn.At)) < claudeWakeHookDelay {
 		return
 	}
-	key := l.ConversationID + "/" + claudeWakeFailureKey(turn)
-	if d.unboundClaudeWake != key && d.Log != nil {
-		d.unboundClaudeWake = key
-		d.Log.Info(wakeHookAbsent.message())
+	d.logClaudeWakeReport(l.ConversationID, claudeWakeFailureKey(turn), wakeHookAbsent)
+}
+
+func (d *Daemon) logClaudeWakeReport(conversation, failure string, report claudeWakeReport) {
+	key := conversation + "/" + failure
+	if d.lastClaudeWakeFailure != key {
+		d.lastClaudeWakeFailure = key
+		d.lastClaudeWakeReports = 0
+	}
+	if d.lastClaudeWakeReports&report == 0 && d.Log != nil {
+		d.lastClaudeWakeReports |= report
+		d.Log.Info(report.message())
 	}
 }

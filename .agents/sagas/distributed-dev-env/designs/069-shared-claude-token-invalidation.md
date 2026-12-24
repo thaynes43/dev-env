@@ -48,8 +48,8 @@ parent CLI's credential, and the two rejections point to the process-wide
 token. The receipt confirms delivery of a prompt to the main thread. It
 provides no evidence that the subagent resumed or that a later request was
 accepted. The legacy classifier skips sidechains, so a sidechain-only 401 can
-disappear after a successful parent turn. [Continue eligibility and send](../../../../internal/agentd/claude_continue.go#L311-L348),
-[sidechain filter](../../../../internal/agentd/claude_continue.go#L164-L181).
+disappear after a successful parent turn. [Continue eligibility and send](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L311-L348),
+[sidechain filter](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L164-L181).
 
 An unexpired access token was rejected, the keeper's refresh credential was
 accepted two minutes and 14 seconds after the upper bound on that rejection,
@@ -64,7 +64,7 @@ projection path: the continue guard excludes only task mode, so a local TUI
 could receive a continue after an unrelated projected generation while still
 using its static token. Gate recovery on the verified effective credential
 source. [Static launch](../../../../internal/agentd/launch.go#L488-L509),
-[continue guard](../../../../internal/agentd/claude_continue.go#L275-L281).
+[continue guard](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L275-L281).
 
 ## 2. Evidence and UTC timeline
 
@@ -281,9 +281,9 @@ undated error can be counted again on a later generation, so the counts
 cannot bound distinct 401 episodes. Both fire at merge-time recovery and
 cannot distinguish H1 from other causes or prove provider acceptance. Use
 aggregate counts only. The deduplicated history in §5.1 measures observed
-rejections. [Classification and timestamp cutoff](../../../../internal/agentd/claude_continue.go#L185-L202),
-[stale-error check](../../../../internal/agentd/claude_continue.go#L319-L321),
-[confirmed and unconfirmed messages](../../../../internal/agentd/claude_continue.go#L344-L358).
+rejections. [Classification and timestamp cutoff](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L185-L202),
+[stale-error check](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L319-L321),
+[confirmed and unconfirmed messages](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L344-L358).
 
 V2 makes the observed refresh invalidation affect independently reloading
 pods. That architecture is new; provider revocation and refresh-token reuse
@@ -474,7 +474,7 @@ not establish provider acceptance. Obtain the lower bound from independent
 accepted-request evidence or leave it at the known startup bracket.
 NetworkPolicy cannot enforce an HTTPS URL-path restriction. Any transport or
 grant-isolation proposal needs its own design and proof.
-[Existing accepted-response check](../../../../internal/agentd/claude_continue.go#L103-L130).
+[Existing accepted-response check](https://github.com/thaynes43/dev-env/blob/e0dfaa21c458680440da03e7fcd8c4a1ada5267b/internal/agentd/claude_continue.go#L103-L130).
 
 ### 5.4 Keeper-only early revocation recovery
 

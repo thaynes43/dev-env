@@ -413,3 +413,29 @@ func TestClaudeWakeTranscriptPollingIsBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeWakeReportsHeldWhenLedgerIsFull(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	_, failed := rg.afterFailure()
+	claims := newClaudeWakeClaims(wakeConversation)
+	for i := 1; i <= claudeWakeMaxFailures; i++ {
+		at := failed.Add(-time.Duration(i) * time.Second)
+		claims.Failures[fmt.Sprintf("previous-failure-%d", i)] = claudeWakeFailure{
+			At: at, Generation: uint64(i), ClaimedAt: at,
+		}
+	}
+	claims.Generation = claudeWakeMaxFailures
+	if err := claims.save(rg.s.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	rg.at(failed.Add(claudeWakeHookDelay))
+	rg.d.observeClaudeWake()
+	rg.d.observeClaudeWake()
+	if got := strings.Count(rg.logs.String(), wakeHookAbsent.message()); got != 1 {
+		t.Errorf("held reports with a full ledger = %d, want 1", got)
+	}
+	stored := rg.claims()
+	if len(stored.Failures) != claudeWakeMaxFailures || stored.Generation != claims.Generation {
+		t.Fatal("an unclaimed failure displaced a recorded claim")
+	}
+}
