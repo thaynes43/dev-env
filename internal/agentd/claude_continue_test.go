@@ -131,17 +131,24 @@ func (rg *continueRig) write() {
 // generation publishes generation g and runs one poll's worth of work.
 func (rg *continueRig) generation(g uint64) {
 	publish(rg.t, rg.live, projAccess(g, 9*time.Hour))
+	rg.stampNewAppliedGeneration(rg.d.syncClaudeAccess)
+	rg.d.continueAfterRenewal(context.Background())
+}
+
+// Keep the applied receipt on the fixture clock once a new generation lands.
+// Production writes use the filesystem clock.
+func (rg *continueRig) stampNewAppliedGeneration(poll func()) {
+	rg.t.Helper()
 	path := rg.s.statePath("claude-access-generation.json")
 	var before, after claudeReceipt
 	_ = readJSONFile(path, &before)
-	rg.d.syncClaudeAccess()
+	poll()
 	if err := readJSONFile(path, &after); err == nil && after.Generation != before.Generation {
 		now := rg.d.now()
 		if err := os.Chtimes(path, now, now); err != nil {
 			rg.t.Fatal(err)
 		}
 	}
-	rg.d.continueAfterRenewal(context.Background())
 }
 
 func (rg *continueRig) poll() {
@@ -269,6 +276,7 @@ func TestClaudeContinueNotSentWhenTheMergeIsHeldBack(t *testing.T) {
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 	rg.generation(2)
 	rg.appendTurn(userTurn(loginNow.Add(2*time.Hour)), revokedTurn(loginNow.Add(2*time.Hour+time.Minute)))
+	rg.d.Now = func() time.Time { return loginNow.Add(3 * time.Hour) }
 	rg.generation(1) // older than the applied generation: refused
 	rg.poll()
 	if rg.continues() != 0 {

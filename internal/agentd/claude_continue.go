@@ -19,9 +19,10 @@ import (
 // The 401-window continue (plan 03, Story110 T09 increment 2). When the
 // keeper's access token is revoked or lapses before agentd merges the next
 // generation, the TUI's last turn ends in an authentication error and the CLI
-// sits idle. Once a NEW generation has been merged, agentd sends that session
-// at most one `continue` through Deliver to retry using the merged credentials.
-// Delivery does not prove the retry authenticated successfully.
+// sits idle. Agentd sends at most one `continue` per applied generation through
+// Deliver, and only for a 401 attributed to an older generation. A rejection
+// of the applied generation stays eligible for its replacement across polls
+// and restarts. Delivery does not prove the retry authenticated successfully.
 //
 // Signal: the last conversational entry of the session's own transcript
 // (projects/*/<conversation id>.jsonl under the Claude config dir). agentd
@@ -36,14 +37,13 @@ import (
 // cutoff. A first healthy evaluation establishes a skipped baseline. A newer
 // generation observed without an eligible error stays waiting with the prior
 // cutoff, across polls and restarts, so a delayed transcript entry is not lost.
-// Waiting has no time limit; the transcript does not identify which token failed,
-// so a later error on the replacement token can also consume its one recovery.
 // Sending is persisted before Deliver; sending and sent are terminal for that
 // generation, including an uncertain send. Only a confirmed failure before the
 // paste is retried. A last user turn or an agent not yet running decides nothing.
 
 const (
 	continueReceiptFile = "claude-continue.json"
+	continueHoldLogFile = "claude-continue-hold-log.json"
 	// transcriptTailBytes bounds how much of the transcript's end is read.
 	transcriptTailBytes = 256 << 10
 	// continueFrom is the sender Deliver names; it is not a session, so no reply hint.
@@ -84,8 +84,8 @@ type lastTurn struct {
 	At       time.Time
 	// RequestAt: for an assistant entry, the timestamp of the nearest earlier
 	// non-sidechain user entry (the prompt or the tool_result that triggered the
-	// request); zero when none is in the tail. The rejection marker attributes a
-	// 401 by it. Only set for an auth error.
+	// request); zero when none is in the tail. Used to attribute a 401 to the
+	// login generation. Only set for an auth error.
 	RequestAt time.Time
 }
 
@@ -279,20 +279,21 @@ func boundedTranscriptTail(f *os.File, size, limit int64) ([]byte, bool) {
 // continueAfterRenewal runs on the poll after the projection sync. It acts
 // once per applied generation, and only when the last sync applied cleanly (a
 // held-back or refused merge never gets here), the session is a Claude
-// remote/local TUI and the transcript's last turn ended in the auth error.
+// remote/local TUI and the last turn's 401 predates the applied login.
 func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode == protocol.ModeTask {
 		return
 	}
+	appliedPath := d.S.statePath("claude-access-generation.json")
 	var applied claudeReceipt
-	if readJSONFile(d.S.statePath("claude-access-generation.json"), &applied) != nil || applied.Generation == 0 {
+	if readJSONFile(appliedPath, &applied) != nil || applied.Generation == 0 {
 		return
 	}
 	receiptPath := d.S.statePath(continueReceiptFile)
 	var prev continueReceipt
 	havePrev := false
 	if err := readJSONFile(receiptPath, &prev); err == nil {
-		if prev.Generation > applied.Generation || (prev.Generation == applied.Generation && prev.Outcome != "waiting") {
+		if prev.Generation > applied.Generation {
 			return
 		}
 		havePrev = true
@@ -320,8 +321,20 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	if turn.User {
 		return
 	}
+	if turn.Revoked {
+		attribution := attributeClaudeRejection(appliedPath, turn, now)
+		if attribution == claudeRejectionCurrent {
+			d.logClaudeContinueHold(applied.Generation)
+		}
+		if attribution != claudeRejectionOlder {
+			return
+		}
+	}
+	if havePrev && prev.Generation == applied.Generation && prev.Outcome != "waiting" && prev.Outcome != "skipped" {
+		return
+	}
 	// An error older than the previous evaluation belongs to a generation that
-	// was already handled. A missing timestamp does not block the one send.
+	// was already handled.
 	stale := havePrev && !turn.At.IsZero() && !turn.At.After(prev.EvaluatedAt)
 	if !turn.Revoked || stale {
 		// A replacement may reach the pod before the client records its old-token
@@ -360,5 +373,18 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	default:
 		// The receipt stays "sending": a send that may have happened is not repeated.
 		d.Log.Warn("Claude continue after renewal was not confirmed and will not be repeated")
+	}
+}
+
+// This file deduplicates the diagnostic across restarts. Holding a 401 leaves
+// the continue receipt and its cutoff intact.
+func (d *Daemon) logClaudeContinueHold(generation uint64) {
+	path := d.S.statePath(continueHoldLogFile)
+	var logged uint64
+	if err := readJSONFile(path, &logged); err != nil && !isNotExist(err) {
+		return
+	}
+	if logged < generation && writeJSONFile(path, generation) == nil {
+		d.Log.Info("Claude login was rejected; waiting for the next login before continuing")
 	}
 }

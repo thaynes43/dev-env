@@ -220,6 +220,7 @@ var agentdLayout = []historyRule{
 	{"claude-access-account.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-access-generation.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-continue.json", protocol.HistoryClassNotHistory, kindAny},
+	{continueHoldLogFile, protocol.HistoryClassNotHistory, kindAny},
 	{"claude-rejected.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-rejected.lock", protocol.HistoryClassNotHistory, kindAny},
 	{claudeAuthHistoryFile, protocol.HistoryClassNotHistory, kindAny},

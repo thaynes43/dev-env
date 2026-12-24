@@ -16,7 +16,9 @@ import (
 // sequence (Daemon.pollClaude) so the order is pinned, not mirrored: a published
 // generation is merged, a 401 turn is seen, and exactly one continue is sent.
 
-func (rg *continueRig) pollProduction() { rg.d.pollClaude(context.Background()) }
+func (rg *continueRig) pollProduction() {
+	rg.stampNewAppliedGeneration(func() { rg.d.pollClaude(context.Background()) })
+}
 
 func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 	const held = "Claude login was rejected; waiting for the next login before continuing"
@@ -35,9 +37,6 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 		a.ExpiresAt = applied289.Add(9 * time.Hour)
 		publish(t, rg.live, a)
 		rg.pollProduction()
-		if err := os.Chtimes(rg.s.statePath("claude-access-generation.json"), at, at); err != nil {
-			t.Fatal(err)
-		}
 	}
 	rg.transcript(userTurn(now), acceptedTurn(now.Add(time.Second)))
 	apply(288, now)

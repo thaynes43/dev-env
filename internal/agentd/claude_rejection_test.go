@@ -813,6 +813,9 @@ func TestRejectionAttributesByTheRequestNotTheFailure(t *testing.T) {
 		if rr.markerExists() || rr.rejected() {
 			t.Errorf("an in-flight old-token failure was recorded against the new generation: %q", rr.text())
 		}
+		if rr.continues() != 1 {
+			t.Errorf("continues after the old-token 401 = %d, want 1", rr.continues())
+		}
 	})
 	t.Run("tool_result before apply, failure after", func(t *testing.T) {
 		rr := setup(t, func(applied time.Time) []string {
