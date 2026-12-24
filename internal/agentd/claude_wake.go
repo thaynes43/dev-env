@@ -41,6 +41,8 @@ type claudeWakeLaunch struct {
 	CLI          agentPid  `json:"cli"`
 	Resume       bool      `json:"resume,omitempty"`
 	FileLogin    bool      `json:"fileLogin,omitempty"`
+	HoldBoot     string    `json:"holdBoot,omitempty"`
+	HoldDisabled bool      `json:"holdDisabled,omitempty"`
 }
 
 type claudeWakeLogin struct {
