@@ -20,7 +20,8 @@ func buildHomeClaim(s *v1alpha1.AgentSession, t *templates.Templates) (*corev1.P
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.Size(s.Spec.Size); err != nil {
+	resolved, err := t.EffectiveResources(s)
+	if err != nil {
 		return nil, err
 	}
 	annotations := sessionAnnotations(s)
@@ -42,10 +43,10 @@ func buildHomeClaim(s *v1alpha1.AgentSession, t *templates.Templates) (*corev1.P
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			StorageClassName: ptr.To(t.StorageClassFor(s.Spec.Size)),
+			StorageClassName: ptr.To(resolved.StorageClass),
 			VolumeMode:       ptr.To(corev1.PersistentVolumeFilesystem),
 			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: t.Home.Size.DeepCopy()},
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resolved.Home},
 			},
 		},
 	}, nil

@@ -1016,16 +1016,16 @@ type AgentSessionStatus struct {
 // +kubebuilder:validation:MinProperties=1
 type SessionResources struct {
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be a positive quantity up to 8"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be a positive quantity up to 8"
 	CPU string `json:"cpu,omitempty"`
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be a positive quantity up to 24Gi"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be a positive quantity up to 24Gi"
 	Memory string `json:"memory,omitempty"`
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be a positive quantity up to 64Gi"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be a positive quantity up to 64Gi"
 	Tmp string `json:"tmp,omitempty"`
 	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('9223372036854775807'))",message="home must be a positive quantity in the storage range"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('[eE][+-]?0*[1-9][0-9]{2,}$') && isQuantity(self) && quantity(self).isGreaterThan(quantity('0')) && !quantity(self).isGreaterThan(quantity('9223372036854775807'))",message="home must be a positive quantity in the storage range"
 	Home string `json:"home,omitempty"`
 }
 

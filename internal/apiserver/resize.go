@@ -16,6 +16,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/homeguard"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -246,6 +247,9 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
+	if sess.Spec.Resources != nil {
+		v.RequestedResources = s.sessionRequestedResources(ctx, sess)
+	}
 	if s.Live == nil || sess.UID == "" {
 		return
 	}
@@ -259,4 +263,39 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 			v.PodSize = string(size)
 		}
 	}
+}
+
+func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession) *apiv1.RequestedResources {
+	tmpl, err := s.codexHostTemplates(ctx)
+	if err != nil {
+		return nil
+	}
+	resolved, err := tmpl.EffectiveResources(sess)
+	if err != nil {
+		return nil
+	}
+	requested := requestedResources(resolved)
+	if s.Live == nil || sess.UID == "" {
+		requested.HomeRequest = ""
+		return requested
+	}
+	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
+	if err != nil {
+		requested.HomeRequest = ""
+		return requested
+	}
+	var claim corev1.PersistentVolumeClaim
+	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &claim)
+	size := claim.Spec.Resources.Requests.Storage()
+	switch {
+	case apierrors.IsNotFound(err) && sess.ResizeHomeUID() == "" && sess.Status.PrivateHistory == nil &&
+		sess.Status.CodexRemoteStop == nil && binding == nil:
+		// The initial request is still the intent for a claim yet to be made.
+	case err != nil || !controller.MatchesSessionHome(sess, &claim) || size.Sign() <= 0 ||
+		(binding != nil && string(claim.UID) != binding.PVCUID):
+		requested.HomeRequest = ""
+	default:
+		requested.HomeRequest = size.String()
+	}
+	return requested
 }

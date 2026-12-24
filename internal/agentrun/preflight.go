@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/version"
@@ -22,6 +23,8 @@ const (
 
 type launchPreflightInput struct {
 	agent, model, effort, project, repo, profile, mode, host, name string
+	size                                                           string
+	resources                                                      *v1alpha1.SessionResources
 	coordinator, allowNoWorkers                                    bool
 }
 
@@ -31,9 +34,10 @@ type launchPreflightCheck struct {
 }
 
 type launchPreflightReport struct {
-	Version string                 `json:"version"`
-	Checks  []launchPreflightCheck `json:"checks"`
-	Note    string                 `json:"note"`
+	Version            string                    `json:"version"`
+	Checks             []launchPreflightCheck    `json:"checks"`
+	Note               string                    `json:"note"`
+	RequestedResources *apiv1.RequestedResources `json:"requestedResources,omitempty"`
 }
 
 func (r launchPreflightReport) exitCode() int {
@@ -52,11 +56,12 @@ func (r launchPreflightReport) exitCode() int {
 
 func (a *app) preflight(ctx context.Context, args []string) error {
 	cmd := newCommand("preflight", outputJSON)
+	choiceFlags := resourceChoiceFlags(cmd.fs)
 	var in launchPreflightInput
 	var interactive, local bool
 	for name, target := range map[string]*string{
 		"model": &in.model, "effort": &in.effort, "project": &in.project, "repo": &in.repo,
-		"profile": &in.profile, "host": &in.host, "name": &in.name,
+		"profile": &in.profile, "host": &in.host, "name": &in.name, "size": &in.size,
 	} {
 		cmd.fs.StringVar(target, name, "", "")
 	}
@@ -83,6 +88,14 @@ func (a *app) preflight(ctx context.Context, args []string) error {
 		return usageError("preflight --profile must be a profile name")
 	}
 	thread := in.coordinator || in.host != "" || in.name != ""
+	in.resources = resourceChoices(choiceFlags)
+	in.size = strings.ToUpper(in.size)
+	if in.size != "" && !slices.Contains([]string{"S", "M", "L"}, in.size) {
+		return usageError("--size is S, M or L")
+	}
+	if thread && (in.resources != nil || in.size != "") {
+		return usageError("resource choices and --size require a new session")
+	}
 	if local && interactive || thread && (local || interactive) {
 		return usageError("choose one of --local, --interactive or a thread on an existing host")
 	}
@@ -112,6 +125,12 @@ func (a *app) preflight(ctx context.Context, args []string) error {
 	} else {
 		for _, check := range report.Checks {
 			if _, err := fmt.Fprintf(a.env.Stdout, "%s: %s — %s\n", check.ID, check.State, check.Reason); err != nil {
+				return err
+			}
+		}
+		if r := report.RequestedResources; r != nil {
+			if _, err := fmt.Fprintf(a.env.Stdout, "Preset %s, CPU request %s, limit %s, memory request %s, limit %s, /tmp %s, HOME %s\n",
+				r.Preset, r.CPURequest, r.CPULimit, r.MemoryRequest, r.MemoryLimit, r.TmpLimit, r.HomeRequest); err != nil {
 				return err
 			}
 		}
@@ -186,8 +205,15 @@ func (a *app) readLaunchPreflight(ctx context.Context, opts connOpts, in launchP
 	if in.coordinator {
 		q.Set("coordinator", "true")
 	}
+	if in.size != "" {
+		q.Set("size", in.size)
+	}
+	setResourceQuery(q, in.resources)
 	status, err := a.call(ctx, c, http.MethodGet, apiv1.LaunchPreflightPath, q, nil, &observed.operator)
 	if status == http.StatusBadRequest {
+		if in.resources != nil || in.size != "" {
+			return observed, usageError("the operator rejected the preflight resource selectors")
+		}
 		return observed, usageError("the operator rejected the launch preflight selectors")
 	}
 	if fatal := preflightReadError(err, token.last); fatal != nil {
@@ -271,6 +297,17 @@ func buildLaunchPreflight(in launchPreflightInput, live launchPreflightReads, so
 	}
 	add("model.installed", preflightInstalled(in, live, source.installedCatalog))
 	add("profile", knownPreflightFact(live.operator.Profile, "The operator's launch profile read is unavailable."))
+	if in.resources != nil || in.size != "" {
+		check := live.operator.ResourceCheck
+		if check == nil || check.State == apiv1.PreflightReady && live.operator.RequestedResources == nil {
+			add("resources", launchFact(apiv1.PreflightUnknown, "The operator did not resolve the requested resources."))
+		} else {
+			add("resources", knownPreflightFact(*check, "The operator's resource verdict is unavailable."))
+			if check.State == apiv1.PreflightReady {
+				report.RequestedResources = live.operator.RequestedResources
+			}
+		}
+	}
 	add("dispatch", preflightDispatch(in, live))
 	add("project", knownPreflightFact(live.operator.Project, "The operator's accepted project catalog read is unavailable."))
 	if in.mode == "thread" {

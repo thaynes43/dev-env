@@ -293,7 +293,7 @@ const olderTitleCRD = "the cluster's AgentSession CRD is older than the operator
 // existed. A bounded parent's worker records the parent's UID.
 func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSession, c *caller) error {
 	unbounded := c.kind != kindPolicy && callerWorkerCap(c) == nil && (sess.Spec.Limits == nil || sess.Spec.Limits.MaxWorkers == nil)
-	if unbounded && sess.Spec.Title == "" {
+	if unbounded && sess.Spec.Title == "" && sess.Spec.Resources == nil {
 		return s.createAdmittedSession(ctx, sess)
 	}
 	if !unbounded && c.kind == kindSession {
@@ -303,6 +303,9 @@ func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSe
 		sess.Annotations[callerParentUID] = string(c.session.UID)
 	}
 	err := s.createAdmittedSession(ctx, sess, client.FieldValidation(metav1.FieldValidationStrict))
+	if sess.Spec.Resources != nil && err != nil && strings.Contains(err.Error(), "unknown field") && strings.Contains(err.Error(), "spec.resources") {
+		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The installed Session schema does not support resource choices.")
+	}
 	if err != nil && sess.Spec.Title != "" && staleTitleCRD(err) {
 		return badRequest("%s", olderTitleCRD)
 	}

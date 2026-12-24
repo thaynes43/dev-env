@@ -54,6 +54,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	}
 	cmd := newCommand(cmdName, outputName, outputJSON)
 	fs := cmd.fs
+	choiceFlags := resourceChoiceFlags(fs)
 	var (
 		prompt, promptFile, repo, project, agent, model, effort, base, size, profile, timeout, key, titleFlag string
 		idleAfter, archiveAfter, dryRun                                                                       string
@@ -99,6 +100,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	if err != nil {
 		return err
 	}
+	choices := resourceChoices(choiceFlags)
 	if freshHost && (agent != protocol.AgentCodex || !interactive || restoring || local) {
 		return usageError("--fresh-host requires a new --agent codex --interactive host")
 	}
@@ -112,6 +114,9 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	})
 	if dryRunGiven && (dryRun != "server" || project == "" || restoring || local || interactive) {
 		return usageError("--dry-run=server requires a new declared-project task")
+	}
+	if dryRunGiven && choices != nil {
+		return usageError("a sealed pilot dry-run uses its fixed resource preset")
 	}
 	if once && (project == "" || key == "" || restoring || local || interactive || dryRunGiven || wait != 0 || cmd.c.output != outputJSON) {
 		return usageError("--once requires a new --project task, explicit --idempotency-key, --wait=0 and -o json; no dry-run or restore")
@@ -310,6 +315,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 		Effort:                          effort,
 		Prompt:                          prompt,
 		Size:                            size,
+		Resources:                       choices,
 		Profile:                         profile,
 		Limits:                          limits,
 		Lifecycle:                       lifecycle,
@@ -329,7 +335,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 				return next
 			}
-			return codexProjectHint(err, req)
+			return codexProjectHint(resourceCreateRefusal(err, choices), req)
 		}
 		var result apiv1.PilotPreflight
 		d := json.NewDecoder(strings.NewReader(string(raw)))
@@ -356,14 +362,16 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 				return next
 			}
-			return codexProjectHint(err, req)
+			return codexProjectHint(resourceCreateRefusal(err, choices), req)
 		}
 		if (status != http.StatusOK && status != http.StatusCreated) || !strictWireJSON(raw, reflect.TypeFor[apiv1.Session]()) {
 			return unconfirmed(http.MethodPost, apiv1.SessionsPath, "invalid one-shot Session receipt")
 		}
 		return a.printJSON(raw)
 	}
-	if interactive && agent == protocol.AgentCodex && !restoring {
+	// A resource-bearing request must reach the create route. Its host
+	// admission can refuse reuse, and a same-key retry can return its original.
+	if interactive && agent == protocol.AgentCodex && !restoring && choices == nil {
 		cont, err := a.codexBeforeCreate(ctx, c, repo, profile, freshHost)
 		if err != nil {
 			return err
@@ -389,7 +397,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 		if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 			return next
 		}
-		return codexProjectHint(err, req)
+		return codexProjectHint(resourceCreateRefusal(err, choices), req)
 	}
 	if cmd.c.output == outputText {
 		if status == http.StatusOK && givenKey {

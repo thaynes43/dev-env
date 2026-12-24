@@ -179,6 +179,9 @@ type Templates struct {
 	// Every class the CRD allows (S, M, L) must be present.
 	Sizes map[v1alpha1.SizeClass]Size `json:"sizes"`
 
+	// ResourceCeilings enables explicit choices at create, per field.
+	ResourceCeilings *v1alpha1.SessionResources `json:"resourceCeilings,omitempty"`
+
 	// Home is the session volume (D-22): one RWO claim per session.
 	Home Home `json:"home"`
 
@@ -424,6 +427,17 @@ func Parse(data map[string]string) (*Templates, error) {
 	if len(strict) > 0 {
 		return nil, fmt.Errorf("%s: %w", Key, errors.Join(strict...))
 	}
+	if t.ResourceCeilings == nil {
+		var raw struct {
+			ResourceCeilings json.RawMessage `json:"resourceCeilings"`
+		}
+		if err := json.Unmarshal(j, &raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", Key, err)
+		}
+		if raw.ResourceCeilings != nil {
+			return nil, fmt.Errorf("%s: resourceCeilings must be an object", Key)
+		}
+	}
 	if err := t.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", Key, err)
 	}
@@ -459,6 +473,7 @@ func (t *Templates) ReviewRevision() (string, error) {
 	c.Lifecycle = nil
 	// A rollout hold decides nothing about a pod either (DESIGN-001 5.2).
 	c.Rollout = nil
+	c.ResourceCeilings = nil
 	// Marshal sorts map keys, so equal content gives equal bytes.
 	b, err := json.Marshal(&c)
 	if err != nil {
@@ -515,6 +530,9 @@ func workspaceClaim(w *Workspace) string {
 func (t *Templates) Validate() error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if _, err := v1alpha1.ParseSessionResources(t.ResourceCeilings, true); err != nil {
+		add("resourceCeilings.%v", err)
+	}
 	if w := t.Workspace; w != nil {
 		if w.Enabled || w.Claim != "" || w.ID != "" {
 			if msgs := validation.IsDNS1123Subdomain(w.Claim); len(msgs) > 0 {
@@ -677,7 +695,7 @@ func (t *Templates) Validate() error {
 
 func validateSize(class string, s Size) []error {
 	var errs []error
-	if q := s.TmpSizeLimit; q != nil && (q.Cmp(resource.MustParse("1Gi")) < 0 || q.Cmp(resource.MustParse("64Gi")) > 0) {
+	if q := s.TmpSizeLimit; q != nil && (q.Cmp(resource.MustParse("1Gi")) < 0 || q.CmpInt64(v1alpha1.MaxSessionTmp) > 0) {
 		errs = append(errs, fmt.Errorf("sizes.%s.tmpSizeLimit: %s is outside 1Gi to 64Gi", class, q.String()))
 	}
 	for _, part := range []struct {

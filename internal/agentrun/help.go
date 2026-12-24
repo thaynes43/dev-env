@@ -138,6 +138,8 @@ var commandHelp = map[string]string{
        [--project <project>] [--repo <repo>] [--profile <profile>] [-o json]
        [--local | --interactive | --host <name> [--coordinator --name <thread>]]
 
+New sessions accept --size S|M|L and --cpu, --memory, --tmp or --home to
+report the resolved requests and limits.
 Check an exact launch using source and read-only operator facts. With no mode
 selector, check a new task. Use --host for an existing Codex host and --profile
 to verify its expected profile. --reserved-host is an alias for --coordinator.
@@ -294,10 +296,14 @@ trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
 The idempotency key is always sent and printed; retain it and the session handle.
 While that session is unfinished, the same key with a different request, such as
-another --size, is refused. Once it has finished, the key can be used again.
+another --size, is refused. Once it has finished, a key without resource
+choices can be used again.
 --size selects the resource preset (default M). L reserves 1 CPU and 6Gi of
 memory for a coordinator running several local workers, browsers or large builds.
 The JSON result includes size when an explicit --size is confirmed.
+--cpu, --memory, --tmp and --home take quantities for a new session, within
+the operator's configured ceilings. A key with choices stays bound while
+the Session exists.
 The new session's level goes to stderr. If it would be unable to start workers
 because of its level, the CLI stops before create unless you give --allow-no-workers.
 --wait 0 creates only, returning exit 7 without polling or sending the handoff.
@@ -697,6 +703,11 @@ Flags:
                              With --project, omit it to use the repository's
                              declared default branch; an explicit ref must match.
   --size S|M|L               the pod's CPU and memory preset (default M)
+  --cpu <quantity>           raise the CPU limit above the preset
+  --memory <quantity>        raise the memory limit above the preset
+  --tmp <quantity>           raise the disk-backed /tmp limit above the preset
+  --home <quantity>          raise the new HOME claim above the template size
+                             Each choice needs its own configured ceiling
   --profile <name>           a profile in dev-env-templates (default: the templates'
                              default). A session's child runs on its parent's; a
                              workbench session's child runs on the one it names, or
@@ -706,8 +717,9 @@ Flags:
   --max-turns <n>            stop the task after this many turns (tasks only)
   --idempotency-key <key>    a repeat of the same request with the same key returns
                              the session the first one created, while it is
-                             unfinished (default: a new key for each run, which
-                             agent-run's own retries reuse)
+                             unfinished. A key with resource choices stays
+                             bound while the Session exists. The default is a
+                             new key for each run, reused for automatic retries
   --idle-suspend-after <d>   suspend the session once its agent has been idle this
                              long (default: the templates', 1h for a task, 72h otherwise)
   --archive-after <d>        archive the volume this long after a suspend (default:
@@ -794,7 +806,8 @@ the layout are listed as unrecognized and never pruned.
 rescue restore starts a new session that fetches one rescue (D-67). It is a create:
 it takes the same flags (-p or --local, --agent, --model, --title, --effort, --base, --size,
 --wait and the rest; agent-run help run lists them). --title sets optional role text on
-the new session, the same way it does on run. Only a complete rescue can be
+the new session, the same way it does on run. --cpu, --memory, --tmp and --home
+choose resources for the new pod and new HOME. Only a complete rescue can be
 restored. The repo is the rescue's only clone, or --repo <name> when it holds several.
 On its first boot the new session's clone fetches the bundle into refs/rescued/. If
 you give no --base and the bundle holds the old session's branch, the worktree
@@ -1036,7 +1049,10 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   For a Claude session, --idempotency-key identifies the launch.
                   While that session is unfinished, the same key with a
                   different request, such as another --size, is refused. Once
-                  it has finished, the key can be used again.
+                  it has finished, a key without resource choices can be reused.
+--cpu, --memory, --tmp, --home
+                  quantities for a new Claude session inside configured ceilings.
+                  A Codex thread uses the resources of its existing host.
 --agent cursor|grok
                   refused: not yet qualified.
 
