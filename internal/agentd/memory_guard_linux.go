@@ -5,6 +5,7 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,7 +76,7 @@ func memoryGuardMarkerAbsent(runtimeDir string, fd int, uid uint32) bool {
 		return false
 	}
 	var marker unix.Stat_t
-	return unix.Fstatat(fd, memoryGuardOffMarker, &marker, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT
+	return errors.Is(unix.Fstatat(fd, memoryGuardOffMarker, &marker, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
 }
 
 func memoryGuardBootMatches(stateDir, boot string) bool {
@@ -96,12 +97,28 @@ func memoryGuardReceipt(stateDir string, pid int) (agentPid, bool) {
 }
 
 func memoryGuardPidfdWait(fd int, duration time.Duration) (bool, error) {
+	return memoryGuardPoll(fd, duration, unix.Ppoll, time.Now)
+}
+
+func memoryGuardPoll(fd int, duration time.Duration, poll func([]unix.PollFd, *unix.Timespec, *unix.Sigset_t) (int, error), now func() time.Time) (bool, error) {
+	deadline := now().Add(duration)
+	timed := duration > 0
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	_, err := unix.Poll(fds, int(duration.Milliseconds()))
-	if err != nil || fds[0].Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
-		return false, errMemoryGuardInput
+	for {
+		budget := unix.NsecToTimespec(duration.Nanoseconds())
+		_, err := poll(fds, &budget, nil)
+		if timed && errors.Is(err, unix.EINTR) {
+			duration = deadline.Sub(now())
+			if duration <= 0 {
+				return false, nil // No exit confirmed. Escalation must re-poll.
+			}
+			continue
+		}
+		if err != nil || fds[0].Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
+			return false, errMemoryGuardInput
+		}
+		return fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0, nil
 	}
-	return fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0, nil
 }
 
 func memoryGuardPidfdAlive(fd int) bool {

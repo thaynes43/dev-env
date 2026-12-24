@@ -194,7 +194,7 @@ func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[in
 		var err error
 		fd, err = p.open(pid)
 		if err != nil {
-			return false
+			return memoryGuardVanished(err)
 		}
 	}
 	retained := false
@@ -207,7 +207,7 @@ func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[in
 	// zombie with no mm does not permanently suppress otherwise usable scans.
 	raw, err := p.read(fd, "stat")
 	if err != nil {
-		return false
+		return !held && memoryGuardVanished(err)
 	}
 	stat, err := parseCodexRemoteProcess(raw)
 	if err != nil || stat.pid != pid {
@@ -218,7 +218,7 @@ func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[in
 	}
 	proc, err := p.sample(fd, stat, now)
 	if err != nil {
-		return false
+		return !held && memoryGuardVanished(err)
 	}
 	if proc.owned && proc.anon >= memoryGuardCeilRatio(limit, 20, 100) {
 		retained = true
@@ -227,6 +227,10 @@ func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[in
 	}
 	next[pid] = proc
 	return true
+}
+
+func memoryGuardVanished(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH)
 }
 
 func (p *memoryGuardProcFS) validate(dir int, want codexRemoteProcess) (codexRemoteProcess, bool) {

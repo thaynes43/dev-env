@@ -343,7 +343,7 @@ func memoryGuardFixtureDir(t testing.TB, path string) int {
 }
 
 func TestMemoryGuardLiveChecks(t *testing.T) {
-	for _, name := range []string{"allowed", "rename", "identity", "lineage", "uid", "cgroup", "exit", "login-helper", "marker", "cancel"} {
+	for _, name := range []string{"allowed", "rename", "identity", "lineage", "uid", "cgroup", "exit", "login-helper", "marker", "cancel", "reused-during-pin", "provider-root"} {
 		t.Run(name, func(t *testing.T) {
 			proc := t.TempDir()
 			const root, victim, nested = 101, 103, 105
@@ -362,6 +362,19 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			}
 			f.g.pss, f.g.name = fs.anonymousPSS, fs.displayName
 			f.killExited = true
+			if name == "reused-during-pin" {
+				f.g.pin = func(int) (int, error) {
+					// The retained directory loses its original process while
+					// pidfd_open is resolving the now-reused numeric PID.
+					if err := os.Remove(filepath.Join(victimPath, "stat")); err != nil {
+						t.Fatal(err)
+					}
+					return 99, nil
+				}
+			}
+			if name == "provider-root" {
+				target = provider
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f.afterTerm = func() {
@@ -392,6 +405,8 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			want := []unix.Signal{unix.SIGTERM}
 			if name == "allowed" || name == "rename" {
 				want = append(want, unix.SIGKILL)
+			} else if name == "reused-during-pin" || name == "provider-root" {
+				want = nil
 			}
 			if !slices.Equal(f.signals, want) {
 				t.Fatalf("signals %v, want %v", f.signals, want)
@@ -513,6 +528,41 @@ func TestMemoryGuardScanCap(t *testing.T) {
 	}
 	if len(next) != memoryGuardLeaders {
 		t.Fatalf("inventory measured %d leaders; want exactly %d", len(next), memoryGuardLeaders)
+	}
+}
+
+func TestMemoryGuardInterruptedPoll(t *testing.T) {
+	now := time.Unix(42, 0)
+	var waits []time.Duration
+	exited, err := memoryGuardPoll(99, 100*time.Millisecond, func(fds []unix.PollFd, timeout *unix.Timespec, _ *unix.Sigset_t) (int, error) {
+		waits = append(waits, time.Duration(timeout.Nano()))
+		if len(waits) == 1 {
+			now = now.Add(30 * time.Millisecond)
+			return -1, unix.EINTR
+		}
+		fds[0].Revents = unix.POLLIN
+		return 1, nil
+	}, func() time.Time { return now })
+	if err != nil || !exited || !slices.Equal(waits, []time.Duration{100 * time.Millisecond, 70 * time.Millisecond}) {
+		t.Fatalf("interrupted wait: exited=%t, err=%v, waits=%v", exited, err, waits)
+	}
+}
+
+func TestMemoryGuardProcessExitDuringScan(t *testing.T) {
+	dir := t.TempDir()
+	path := memoryGuardFakeProc(t, dir, 101, 2, "1000", "/fixture", "42", 1024)
+	p := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, dir), uid: 1000, cgroup: "/fixture"}
+	ref := memoryGuardFixtureDir(t, path)
+	if err := os.Remove(filepath.Join(path, "stat")); err != nil {
+		t.Fatal(err)
+	}
+	next := make(map[int]memoryGuardProcess)
+	if !p.scanProcess(101, 100, nil, next, time.Now) || len(next) != 0 {
+		t.Fatal("a new process that vanished should be skipped")
+	}
+	prev := map[int]memoryGuardProcess{101: memoryGuardTestProc(101, 2, ref, 60, time.Now())}
+	if p.scanProcess(101, 100, prev, next, time.Now) {
+		t.Fatal("a vanished retained process should invalidate the scan")
 	}
 }
 
