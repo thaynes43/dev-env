@@ -135,6 +135,9 @@ const (
 var recordedFooters = [][]cell{
 	parseCells(footer321),
 	parseCells(footer354),
+	// The pinned CLI colours the whole cycle hint, including its leading
+	// space, when the input box holds a multiline paste.
+	parseCells("  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;248m (shift+tab to cycle)"),
 	// A fresh 2.1.354 session offers the agents shortcut.
 	parseCells(footer354 + " · ← for agents"),
 	// The busy 2.1.354 empty box remains usable for cleanup/delivery.
@@ -182,9 +185,13 @@ func ClassifyBox(screen, exact string, cur Cursor) InputKind {
 
 func classifyInput(screen, exact string, cur Cursor, spinnersHold bool) InputKind {
 	lines := parseScreen(screen)
-	row, ok := findInputRow(lines, spinnersHold)
+	multiline := strings.Contains(exact, "\n")
+	row, bottom, ok := findInputBox(lines, spinnersHold, multiline)
 	if !ok || !cur.Known {
 		return InputUnknown
+	}
+	if multiline {
+		return classifyMultilineInput(lines[row:bottom], exact, cur, row)
 	}
 	text, dim, good := inputText(lines[row])
 	if !good {
@@ -250,19 +257,72 @@ func ObservedCursor(screen string) Cursor {
 	return Cursor{X: x, Y: row, Known: true}
 }
 
-// findInputRow reports the input row when the screen is exactly one input box
+// Claude indents wrapped and subsequent prompt lines two cells. Compare
+// every visible line, including blank lines, and the final cursor position.
+// The multiline check is only used for exact, preformatted ASCII text.
+func classifyMultilineInput(lines [][]cell, exact string, cur Cursor, first int) InputKind {
+	width := cur.Width - 2
+	if width < 1 {
+		return InputUnknown
+	}
+	var rows []string
+	for paragraph := range strings.SplitSeq(exact, "\n") {
+		line := ""
+		for word := range strings.SplitSeq(paragraph, " ") {
+			if len(word) > width {
+				return InputUnknown
+			}
+			if line == "" {
+				line = word
+			} else if len(line)+1+len(word) <= width {
+				line += " " + word
+			} else {
+				rows = append(rows, line)
+				line = word
+			}
+		}
+		rows = append(rows, line)
+	}
+	if len(lines) != len(rows) || cur.Y != first+len(rows)-1 || cur.X != 2+len(rows[len(rows)-1]) {
+		return InputUnknown
+	}
+	for i, want := range rows {
+		got := rowText(lines[i])
+		switch {
+		case i == 0:
+			got = strings.TrimPrefix(got, "❯\u00a0")
+		case want != "":
+			var ok bool
+			got, ok = strings.CutPrefix(got, "  ")
+			if !ok {
+				return InputUnknown
+			}
+		}
+		if got != want {
+			return InputUnknown
+		}
+	}
+	return InputExact
+}
+
+func findInputRow(lines [][]cell, spinnersHold bool) (int, bool) {
+	row, _, ok := findInputBox(lines, spinnersHold, false)
+	return row, ok
+}
+
+// findInputBox reports the start and bottom of the screen's one input box
 // and that box is the last element before the status row. For typing, a
 // selection hint, a numbered option or a spinner anywhere on the screen is
 // not that box. For cleanup and delivery, those hints count only on the
 // box's own rows, and a spinner row does not count.
-func findInputRow(lines [][]cell, spinnersHold bool) (int, bool) {
+func findInputBox(lines [][]cell, spinnersHold, multiline bool) (int, int, bool) {
 	// Typing looks at the whole screen: a numbered line or a selection hint
 	// anywhere holds. Cleanup and delivery look at the box only, so a numbered
 	// line left in the conversation does not block an empty input row.
 	if spinnersHold {
 		for _, line := range lines {
 			if disqualifyingRow(line, true) {
-				return 0, false
+				return 0, 0, false
 			}
 		}
 	}
@@ -280,37 +340,34 @@ func findInputRow(lines [][]cell, spinnersHold bool) (int, bool) {
 		footers++
 	}
 	if footers < 1 {
-		return 0, false
+		return 0, 0, false
 	}
 	rest := content[:len(content)-footers]
 	if len(rest) < 3 {
-		return 0, false
+		return 0, 0, false
 	}
-	// Find the three contiguous box rows relative to the footer. In the
-	// 2.1.354 captures the input is on row 47 rather than 46, and the fresh
-	// session's right-aligned "◐ medium · /effort" is above the top rule.
 	bottom := rest[len(rest)-1]
-	input := rest[len(rest)-2]
-	top := rest[len(rest)-3]
-	if bottom != input+1 || input != top+1 {
-		return 0, false
-	}
-	if !dashRule(lines[bottom]) || !isPromptRow(lines[input]) || !topRule(lines[top]) {
-		return 0, false
-	}
-	if !spinnersHold && (selectionRow(lines[top]) || selectionRow(lines[input]) || selectionRow(lines[bottom])) {
-		return 0, false
-	}
-	n := 0
-	for _, line := range lines {
+	input := -1
+	for i, line := range lines {
 		if isPromptRow(line) {
-			n++
+			if input >= 0 {
+				return 0, 0, false
+			}
+			input = i
 		}
 	}
-	if n != 1 {
-		return 0, false
+	if input < 1 || input >= bottom || (!multiline && bottom != input+1) ||
+		!dashRule(lines[bottom]) || !topRule(lines[input-1]) {
+		return 0, 0, false
 	}
-	return input, true
+	if !spinnersHold {
+		for _, line := range lines[input-1 : bottom+1] {
+			if selectionRow(line) {
+				return 0, 0, false
+			}
+		}
+	}
+	return input, bottom, true
 }
 
 func isPromptRow(line []cell) bool {

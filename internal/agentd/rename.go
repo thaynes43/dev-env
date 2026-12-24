@@ -364,20 +364,13 @@ func (a *TitleApplier) guardAndType(parent, ctx context.Context, r Runner, s Set
 	if err != nil || n != 0 {
 		return hold("Held", "attached")
 	}
-	pane, err := readAgentPane(ctx, r, s)
-	if err != nil || !paneForeground(p.Pid, pane) {
-		return hold("Held", "pane")
-	}
-	screen, err := capturePane(ctx, r, s, pane.id)
-	if err != nil {
-		return hold("Held", "screen-unknown")
-	}
-	cur, err := readCursor(ctx, r, s, pane.id)
-	if err != nil {
-		return hold("Held", "screen-unknown")
+	pane, reason := foregroundPane(ctx, r, s, p)
+	if reason != "" {
+		return hold("Held", reason)
 	}
 	typed := "/rename " + target
-	switch sessiontitle.ClassifyInput(screen, "", cur) {
+	input, cur := readClaudeInput(ctx, r, s, pane.id, "")
+	switch input {
 	case sessiontitle.InputEmpty:
 	case sessiontitle.InputOther:
 		return hold("Held", "input")
@@ -428,15 +421,8 @@ func (a *TitleApplier) guardAndType(parent, ctx context.Context, r Runner, s Set
 	if n, err = strictClientCount(ctx, r, s); err != nil || n != 0 {
 		return refund("Held", "attached")
 	}
-	screen, err = capturePane(ctx, r, s, pane.id)
-	if err != nil {
-		return refund("Held", "screen-unknown")
-	}
-	cur, err = readCursor(ctx, r, s, pane.id)
-	if err != nil {
-		return refund("Held", "screen-unknown")
-	}
-	switch sessiontitle.ClassifyInput(screen, "", cur) {
+	input, cur = readClaudeInput(ctx, r, s, pane.id, "")
+	switch input {
 	case sessiontitle.InputEmpty:
 	case sessiontitle.InputOther:
 		return refund("Held", "input")
@@ -1093,9 +1079,29 @@ func clearTyped(ctx context.Context, r Runner, s Settings, p agentPid, pane pane
 	return sessiontitle.ClassifyBox(empty, "", cur) == sessiontitle.InputEmpty
 }
 
+func foregroundPane(ctx context.Context, r Runner, s Settings, p agentPid) (paneSnap, string) {
+	pane, err := readAgentPane(ctx, r, s)
+	if err != nil || !paneForeground(p.Pid, pane) {
+		return paneSnap{}, "pane"
+	}
+	return pane, ""
+}
+
+func readClaudeInput(ctx context.Context, r Runner, s Settings, pane string, exact string) (sessiontitle.InputKind, sessiontitle.Cursor) {
+	screen, err := capturePane(ctx, r, s, pane)
+	if err != nil {
+		return sessiontitle.InputUnknown, sessiontitle.Cursor{}
+	}
+	cur, err := readCursor(ctx, r, s, pane)
+	if err != nil {
+		return sessiontitle.InputUnknown, sessiontitle.Cursor{}
+	}
+	return sessiontitle.ClassifyInput(screen, exact, cur), cur
+}
+
 func secondCheck(ctx context.Context, r Runner, s Settings, p agentPid, pane paneSnap, rec titleRecord, typed string) bool {
-	again, err := readAgentPane(ctx, r, s)
-	if err != nil || again != pane || !paneForeground(p.Pid, again) {
+	again, reason := foregroundPane(ctx, r, s, p)
+	if reason != "" || again != pane {
 		return false
 	}
 	fresh, fail := readTitleRecord(s, p)
@@ -1106,15 +1112,8 @@ func secondCheck(ctx context.Context, r Runner, s Settings, p agentPid, pane pan
 	if err != nil || n != 0 {
 		return false
 	}
-	screen, err := capturePane(ctx, r, s, pane.id)
-	if err != nil {
-		return false
-	}
-	cur, err := readCursor(ctx, r, s, pane.id)
-	if err != nil {
-		return false
-	}
-	return sessiontitle.ClassifyInput(screen, typed, cur) == sessiontitle.InputExact
+	input, _ := readClaudeInput(ctx, r, s, pane.id, typed)
+	return input == sessiontitle.InputExact
 }
 
 // overlayRecordedTitle copies title.json onto a heartbeat when this session

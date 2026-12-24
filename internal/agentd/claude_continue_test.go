@@ -2,17 +2,20 @@ package agentd
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/sessiontitle"
 )
 
 // Story110 T09 increment 2: one continue after a revoked-token turn once a new
@@ -21,9 +24,15 @@ import (
 
 const continueConv = "11111111-aaaa-4bbb-8ccc-222222222222"
 
+// The exact automatic continue after a bracketed paste into Claude Code
+// 2.1.354, using PR 1356's fenced fixture. Cursor: x=60 y=29 width=110 height=32.
+//
+//go:embed testdata/claude-continue-typed.2.1.354.ansi
+var pastedContinueScreen string
+
 func entry(kind string, at time.Time, extra, content string) string {
-	return fmt.Sprintf(`{"type":%q,"timestamp":%q,"isSidechain":false%s,"message":{"role":%q,"content":%s}}`,
-		kind, at.Format(time.RFC3339Nano), extra, kind, content)
+	return fmt.Sprintf(`{"type":%q,"uuid":%q,"timestamp":%q,"isSidechain":false%s,"message":{"role":%q,"content":%s}}`,
+		kind, "entry-"+strconv.FormatInt(at.UnixNano(), 10), at.Format(time.RFC3339Nano), extra, kind, content)
 }
 
 func healthyTurn(at time.Time) string {
@@ -47,6 +56,12 @@ type continueRig struct {
 	d       *Daemon
 	sent    []string
 	lines   []string
+	loaded  string
+	typed   string
+	enters  int
+	paneID  string
+	screen  string
+	cursor  string
 }
 
 // newContinueRig is a pod whose TUI runs (boot record, launch, live process).
@@ -60,23 +75,25 @@ func newContinueRig(t *testing.T, mode string, projected, running bool) *continu
 	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSONFile(s.statePath(bootFile), bootRecord{BootID: "b1"}); err != nil {
+	if err := writeJSONFile(s.statePath(bootFile), bootRecord{BootID: historyBootID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSONFile(s.statePath(launchFile), Launch{BootID: "b1", TUI: true, ConversationID: continueConv}); err != nil {
+	if err := writeJSONFile(s.statePath(launchFile), Launch{
+		BootID: historyBootID, TUI: true, ConversationID: continueConv, Session: remoteSession().Name,
+		Dir: "/work/repo", CreatedAt: loginNow, Unset: unsetForRemote,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	old := deliverSettle
 	deliverSettle = 0
 	t.Cleanup(func() { deliverSettle = old })
-	rg := &continueRig{t: t, s: s, live: live, logs: &strings.Builder{}}
-	rg.r = &fakeRunner{handle: func(c Cmd) (Result, error) {
-		if c.Stdin != nil {
-			b, _ := io.ReadAll(c.Stdin)
-			rg.sent = append(rg.sent, string(b))
-		}
-		return Result{}, nil
-	}}
+	rg := &continueRig{t: t, s: s, live: live, logs: &strings.Builder{}, paneID: "%7"}
+	rg.r = &fakeRunner{handle: rg.run}
+	prevProcIDs := readProcIDs
+	readProcIDs = func(pid int) (procIDs, error) {
+		return procIDs{ppid: 123, pgrp: pid, tpgid: pid}, nil
+	}
+	t.Cleanup(func() { readProcIDs = prevProcIDs })
 	rg.session = remoteSession()
 	rg.session.Mode = mode
 	if mode == protocol.ModeTask {
@@ -89,6 +106,65 @@ func newContinueRig(t *testing.T, mode string, projected, running bool) *continu
 	return rg
 }
 
+func (rg *continueRig) run(c Cmd) (Result, error) {
+	switch c.Args[0] {
+	case "list-panes":
+		return Result{Stdout: fmt.Appendf(nil, "0 0 %s 0 0 0 123 claude\n", rg.paneID)}, nil
+	case "capture-pane":
+		if rg.screen != "" {
+			return Result{Stdout: []byte(rg.screen)}, nil
+		}
+		if rg.typed != "" {
+			return Result{Stdout: []byte(pastedContinueScreen)}, nil
+		}
+		return Result{Stdout: []byte(sessiontitle.IdleEmptyScreen)}, nil
+	case "display-message":
+		if rg.cursor != "" {
+			return Result{Stdout: []byte(rg.cursor)}, nil
+		}
+		if rg.typed != "" {
+			return Result{Stdout: []byte("60 29 110 32")}, nil
+		}
+		return Result{Stdout: []byte("2 46 110 49")}, nil
+	case "load-buffer":
+		b, err := io.ReadAll(c.Stdin)
+		rg.loaded = string(b)
+		return Result{}, err
+	case "paste-buffer":
+		if c.Args[len(c.Args)-1] != rg.paneID {
+			rg.t.Error("paste did not target the inspected pane")
+		}
+		rg.typed = rg.loaded
+		rg.sent = append(rg.sent, rg.loaded)
+	case "send-keys":
+		if len(c.Args) != 4 || c.Args[2] != rg.paneID || c.Args[3] != "Enter" {
+			rg.t.Error("Enter did not target the inspected pane")
+		}
+		rg.enters++
+		rg.typed = ""
+	}
+	return Result{}, nil
+}
+
+func (rg *continueRig) setCLIStatus(status string) {
+	p := liveCLI(rg.s)
+	writeJSON(rg.t, filepath.Join(rg.s.ClaudeConfigDir, "sessions", strconv.Itoa(p.Pid)+".json"),
+		map[string]any{"procStart": p.Start, "status": status, "updatedAt": loginNow.UnixMilli(), "name": "", "nameSource": ""})
+}
+
+func (rg *continueRig) failurePath() string {
+	turn := classifyTranscript([]byte(strings.Join(rg.lines, "\n")))
+	return rg.s.statePath(continueFailurePrefix + continueConv + "." + turn.ID + ".json")
+}
+
+func (rg *continueRig) assertFailureOutcome(want string) {
+	rg.t.Helper()
+	var state continueFailure
+	if err := readJSONFile(rg.failurePath(), &state); err != nil || state.Outcome != want {
+		rg.t.Fatalf("failure receipt = %+v, %v, want %q", state, err, want)
+	}
+}
+
 func (rg *continueRig) startAgent() {
 	cli := exec.Command("sleep", "30")
 	cli.Env = []string{}
@@ -99,6 +175,7 @@ func (rg *continueRig) startAgent() {
 	if err := writeJSONFile(rg.s.statePath(pidFile), agentPid{Pid: cli.Process.Pid, Start: procStartTime(cli.Process.Pid)}); err != nil {
 		rg.t.Fatal(err)
 	}
+	rg.setCLIStatus("idle")
 }
 
 // restart is a fresh agentd process on the same volume.
@@ -131,24 +208,7 @@ func (rg *continueRig) write() {
 // generation publishes generation g and runs one poll's worth of work.
 func (rg *continueRig) generation(g uint64) {
 	publish(rg.t, rg.live, projAccess(g, 9*time.Hour))
-	rg.stampNewAppliedGeneration(rg.d.syncClaudeAccess)
-	rg.d.continueAfterRenewal(context.Background())
-}
-
-// Keep the applied receipt on the fixture clock once a new generation lands.
-// Production writes use the filesystem clock.
-func (rg *continueRig) stampNewAppliedGeneration(poll func()) {
-	rg.t.Helper()
-	path := rg.s.statePath("claude-access-generation.json")
-	var before, after claudeReceipt
-	_ = readJSONFile(path, &before)
-	poll()
-	if err := readJSONFile(path, &after); err == nil && after.Generation != before.Generation {
-		now := rg.d.now()
-		if err := os.Chtimes(path, now, now); err != nil {
-			rg.t.Fatal(err)
-		}
-	}
+	rg.poll()
 }
 
 func (rg *continueRig) poll() {
@@ -209,9 +269,9 @@ func TestClaudeContinueSendsOnceAfterRevokedTurnAndNewGeneration(t *testing.T) {
 	if rg.continues() != 1 {
 		t.Errorf("repeated polls or a restart sent again: %d", rg.continues())
 	}
-	var rc continueReceipt
-	if err := readJSONFile(rg.s.statePath(continueReceiptFile), &rc); err != nil || rc.Generation != 2 || rc.Outcome != "sent" {
-		t.Errorf("receipt %+v %v", rc, err)
+	rg.assertFailureOutcome("sent")
+	if rg.enters != 1 {
+		t.Fatalf("Enter count = %d, want 1", rg.enters)
 	}
 	// A further revoked turn is handled by the NEXT generation, once.
 	rg.appendTurn(userTurn(loginNow.Add(4*time.Hour)), revokedTurn(loginNow.Add(4*time.Hour+time.Minute)))
@@ -237,8 +297,14 @@ func TestClaudeContinueDoesNotRepeatAnUncertainSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	rg.generation(1)
+	now := loginNow.Add(2 * time.Hour)
+	rg.d.Now = func() time.Time { return now }
+	rg.generation(2)
+	rg.resumeAgent()
+	rg.d.Now = func() time.Time { return now.Add(time.Minute) }
+	rg.generation(3)
 	if rg.continues() != 0 {
-		t.Error("repeated a send whose receipt says it may have happened")
+		t.Error("repeated a send whose legacy receipt says it may have happened")
 	}
 }
 
@@ -471,17 +537,21 @@ func TestClaudeContinueHandlesAuthErrorAfterHealthyMergeEvaluation(t *testing.T)
 	rg.assertNoToken()
 }
 
-func TestClaudeContinueUsesThe401TimeWhenRequestTimeIsMissing(t *testing.T) {
+func TestClaudeContinueHoldsWhenRequestStartHasLeftTheTail(t *testing.T) {
 	rg := newContinueRig(t, protocol.ModeRemote, true, true)
-	rg.transcript(acceptedTurn(loginNow.Add(time.Minute)))
+	rg.transcript(userTurn(loginNow), acceptedTurn(loginNow.Add(time.Minute)))
 	rg.generation(1)
 	now := loginNow.Add(2 * time.Hour)
 	rg.d.Now = func() time.Time { return now }
 	rg.generation(2)
 	waiting := rg.continueOutcome()
 	now = now.Add(time.Minute)
-	rg.appendTurn(revokedTurn(now))
+	rg.appendTurn(`{"type":"summary","text":"`+strings.Repeat("x", transcriptTailBytes)+`"}`, revokedTurn(now))
 	rg.pollProduction()
+	rg.pollProduction()
+	if got := strings.Count(rg.logs.String(), continueUnknown); got != 1 {
+		t.Errorf("unknown request start reported %d times, want one", got)
+	}
 	if got := rg.continues(); got != 0 {
 		t.Errorf("continues with an undated request on generation 2 = %d, want 0", got)
 	}
@@ -594,8 +664,260 @@ func TestClaudeContinueRetriesOnlyFailuresBeforeThePaste(t *testing.T) {
 	if late.continues() != 1 {
 		t.Errorf("a failure after the paste was retried: %d sends", late.continues())
 	}
-	var rc continueReceipt
-	if err := readJSONFile(late.s.statePath(continueReceiptFile), &rc); err != nil || rc.Outcome != "sending" {
-		t.Errorf("receipt %+v %v", rc, err)
+	late.assertFailureOutcome("uncertain")
+}
+
+// The Claude Code 2.1.354 Write permission dialog from PR 1356's fenced
+// loopback provider. The CLI was idle in the gate fixture so the screen alone
+// must hold the send. Cursor: x=1 y=26 width=110 height=32.
+//
+//go:embed testdata/claude-continue-permission.2.1.354.ansi
+var continuePermissionScreen string
+
+func TestClaudeContinueWaitsForAnIdleEmptyPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, screen, cursor string
+	}{
+		{"busy with a visually empty box", "busy", sessiontitle.IdleEmptyScreen, "2 46 110 49"},
+		{"question", "idle", sessiontitle.QuestionOpenScreen, "2 46 110 49"},
+		{"pinned permission dialog", "idle", continuePermissionScreen, "1 26 110 32"},
+		{"unsent text", "idle", sessiontitle.TypedRenameScreen, "12 46 110 49"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := newContinueRig(t, protocol.ModeRemote, true, true)
+			rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+			rg.setCLIStatus(tc.status)
+			rg.screen, rg.cursor = tc.screen, tc.cursor
+			rg.generation(1)
+			rg.poll()
+			if rg.loaded != "" || rg.continues() != 0 || rg.enters != 0 {
+				t.Fatal("continue touched the blocked prompt")
+			}
+			if got := strings.Count(rg.logs.String(), continuePromptHeld); got != 1 {
+				t.Fatalf("held diagnostics = %d, want one", got)
+			}
+			rg.screen, rg.cursor = "", ""
+			rg.setCLIStatus("idle")
+			rg.poll()
+			if rg.continues() != 1 || rg.enters != 1 {
+				t.Fatal("continue did not submit when the prompt became empty and idle")
+			}
+		})
+	}
+}
+
+func TestClaudeContinueUsesTheCredentialsWriteAfterAFailedMerge(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
+	rg.generation(1)
+	now := loginNow.Add(2 * time.Hour)
+	rg.d.Now = func() time.Time { return now }
+	publish(t, rg.live, projAccess(2, 9*time.Hour))
+	rg.d.claudeSyncErr = syncClaudeAccess(rg.s, now, rg.d.now, func(string, []byte) error {
+		return os.ErrPermission
+	})
+	if rg.d.claudeSyncErr == nil {
+		t.Fatal("credential write did not fail")
+	}
+	receiptAt := now
+	request := now.Add(time.Second)
+	failed := now.Add(2 * time.Second)
+	rg.appendTurn(userTurn(request), revokedTurn(failed))
+	now = failed
+	rg.d.continueAfterRenewal(context.Background())
+	if rg.continues() != 0 {
+		t.Fatal("sent after the receipt advanced but the write failed")
+	}
+	receipt := rg.s.statePath("claude-access-generation.json")
+	if err := os.Chtimes(receipt, receiptAt, receiptAt); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	rg.pollProduction()
+	if rg.enters != 1 {
+		t.Fatal("refusal between receipt and credential write was not recovered")
+	}
+	rg.assertFailureOutcome("sent")
+}
+
+func TestClaudeContinueWaitsWhenTheWriteTimeWasLost(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
+	rg.generation(1)
+	failed := loginNow.Add(2 * time.Hour)
+	now := failed.Add(time.Minute)
+	rg.d.Now = func() time.Time { return now }
+	publish(t, rg.live, projAccess(2, 9*time.Hour))
+	rg.d.syncClaudeAccess()
+	if err := os.Remove(rg.s.statePath(claudeAuthHistoryFile)); err != nil {
+		t.Fatal(err)
+	}
+	rg.appendTurn(userTurn(failed.Add(-time.Second)), revokedTurn(failed))
+	rg.pollProduction()
+	rg.restart()
+	rg.d.Now = func() time.Time { return now }
+	rg.pollProduction()
+	if rg.continues() != 0 || strings.Count(rg.logs.String(), continueUnknown) != 1 {
+		t.Fatal("lost write time did not hold and report once")
+	}
+	now = now.Add(time.Minute)
+	rg.generation(3)
+	if rg.enters != 1 {
+		t.Fatal("the failure was not eligible after a known write")
+	}
+}
+
+func TestClaudeContinueHoldsForRecordedRejectionOfTheAppliedGeneration(t *testing.T) {
+	for _, chain := range []string{"main", "native subagent", "embedded sidechain"} {
+		t.Run(chain, func(t *testing.T) {
+			rg := newContinueRig(t, protocol.ModeRemote, true, true)
+			rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
+			rg.generation(1)
+			boundary := loginNow.Add(3 * time.Hour)
+			now := boundary
+			rg.d.Now = func() time.Time { return now }
+			rg.generation(2)
+			now = boundary.Add(time.Minute)
+			refused := now.Add(-time.Second)
+			child := filepath.Join(rg.s.ClaudeConfigDir, "projects", "-work-repo", continueConv, "subagents", "agent-fixture.jsonl")
+			switch chain {
+			case "main":
+				rg.appendTurn(userTurn(refused.Add(-time.Second)), history401(refused, false))
+			case "native subagent":
+				writeRaw(t, child, []byte(userTurn(refused.Add(-time.Second))+"\n"+history401(refused, true)+"\n"))
+			default:
+				rg.appendTurn(history401(refused, true))
+			}
+			rg.pollProduction()
+			if hist := readClaudeAppliedHistory(rg.s, 2); hist.RejectionCount != 1 {
+				t.Fatalf("generation 2 rejection count = %d, want one", hist.RejectionCount)
+			}
+			if chain == "native subagent" {
+				if err := os.Remove(child); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The old request's late failure appears after the other rejection
+			// has left the tail. A write to generation 3 releases the hold.
+			rg.transcript(userTurn(boundary.Add(-time.Second)), revokedTurn(boundary.Add(time.Second)))
+			rg.pollProduction()
+			if rg.continues() != 0 {
+				t.Fatal("sent with a recorded rejection of the applied login")
+			}
+			now = now.Add(time.Minute)
+			rg.generation(3)
+			if rg.enters != 1 {
+				t.Fatal("send did not resume on the next generation")
+			}
+		})
+	}
+}
+
+func (rg *continueRig) resumeAgent() {
+	rg.t.Helper()
+	l, ok := currentLaunch(rg.s)
+	if !ok {
+		rg.t.Fatal("missing launch")
+	}
+	l.BootID = "aaaaaaaaaaaa"
+	l.CreatedAt = rg.d.now()
+	l.Resume = true
+	writeJSON(rg.t, rg.s.statePath(bootFile), bootRecord{BootID: l.BootID})
+	writeJSON(rg.t, rg.s.statePath(resumeFile), l)
+	rg.typed = ""
+	rg.startAgent()
+	rg.restart()
+}
+
+func TestClaudeContinueDoesNotRepeatAfterPasteCrashAndResume(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+	run := rg.r.handle
+	const crash = "fixture crash after paste"
+	rg.r.handle = func(c Cmd) (Result, error) {
+		got, err := run(c)
+		if c.Args[0] == "paste-buffer" {
+			panic(crash)
+		}
+		return got, err
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != crash {
+				t.Fatalf("paste crash = %v", got)
+			}
+		}()
+		rg.generation(1)
+	}()
+	rg.assertFailureOutcome("sending")
+	rg.r.handle = run
+	rg.resumeAgent()
+	rg.generation(2)
+	rg.generation(3)
+	rg.poll()
+	if rg.continues() != 1 || rg.enters != 0 || strings.Count(rg.logs.String(), continueUncertain) != 1 {
+		t.Fatal("resume repeated the paste or failed to report it once")
+	}
+	rg.assertFailureOutcome("uncertain")
+}
+
+func TestClaudeContinueSuppressesEnterIfTheCheckedStateChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*continueRig)
+	}{
+		{"pane", func(rg *continueRig) { rg.paneID = "%8" }},
+		{"CLI status", func(rg *continueRig) { rg.setCLIStatus("busy") }},
+		{"prompt", func(rg *continueRig) {
+			rg.screen, rg.cursor = continuePermissionScreen, "1 26 110 32"
+		}},
+		{"text", func(rg *continueRig) {
+			rg.screen = strings.Replace(pastedContinueScreen, "blocker;", "changed;", 1)
+		}},
+		{"new user turn", func(rg *continueRig) {
+			rg.appendTurn(userTurn(loginNow.Add(10 * time.Minute)))
+		}},
+		{"launch", func(rg *continueRig) {
+			l, _ := currentLaunch(rg.s)
+			l.CreatedAt = l.CreatedAt.Add(time.Second)
+			writeJSON(rg.t, rg.s.statePath(launchFile), l)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := newContinueRig(t, protocol.ModeRemote, true, true)
+			rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+			run := rg.r.handle
+			rg.r.handle = func(c Cmd) (Result, error) {
+				got, err := run(c)
+				if c.Args[0] == "paste-buffer" {
+					tc.mutate(rg)
+				}
+				return got, err
+			}
+			rg.generation(1)
+			rg.r.handle = run
+			rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+			rg.poll()
+			if rg.continues() != 1 || rg.enters != 0 || strings.Count(rg.logs.String(), continueUncertain) != 1 {
+				t.Fatal("changed state did not hold Enter and report an uncertain send")
+			}
+			rg.assertFailureOutcome("uncertain")
+		})
+	}
+}
+
+func TestClaudeContinueRequiresAFileFedLaunch(t *testing.T) {
+	for _, mode := range []string{protocol.ModeLocal, protocol.ModeRemote} {
+		t.Run(mode, func(t *testing.T) {
+			rg := newContinueRig(t, mode, true, true)
+			l, _ := currentLaunch(rg.s)
+			l.Unset = unsetForAgent
+			writeJSON(t, rg.s.statePath(launchFile), l)
+			rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+			rg.generation(1)
+			if rg.loaded != "" || rg.enters != 0 {
+				t.Fatal("continue was attempted on a static launch")
+			}
+		})
 	}
 }

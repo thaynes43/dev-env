@@ -17,7 +17,7 @@ import (
 // generation is merged, a 401 turn is seen, and exactly one continue is sent.
 
 func (rg *continueRig) pollProduction() {
-	rg.stampNewAppliedGeneration(func() { rg.d.pollClaude(context.Background()) })
+	rg.d.pollClaude(context.Background())
 }
 
 func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
@@ -33,11 +33,8 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 		}
 		return deliver(c)
 	}
-	// Keep the December 24 intervals and leave room before the real file clock.
-	applied289 := time.Now().UTC().Add(-6 * time.Hour).Truncate(time.Second)
-	if applied289.Before(loginNow) {
-		applied289 = loginNow
-	}
+	// Use the December 24 timeline on a fixture clock.
+	applied289 := time.Date(2026, 12, 24, 14, 37, 42, 0, time.UTC)
 	now := applied289.Add(-time.Minute)
 	rg.d.Now = func() time.Time { return now }
 	apply := func(g uint64, at time.Time) {
@@ -88,7 +85,7 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 	rg.appendTurn(userTurn(failed.Add(-time.Second)), revokedTurn(failed))
 	now = failed.Add(time.Second)
 	rg.pollProduction()
-	assertHeld(289, waiting, 1, 0)
+	assertHeld(289, waiting, 2, 0)
 	apply(290, failed.Add(37*time.Second)) // 19:54:44 applied
 	if rg.continues() != 1 {
 		t.Fatalf("continues after applying 290 = %d, want 1", rg.continues())
@@ -97,7 +94,7 @@ func TestClaudeChainHoldsRejectedGenerationUntilRenewal(t *testing.T) {
 	now = now.Add(time.Minute)
 	rg.appendTurn(userTurn(now.Add(-time.Second)), revokedTurn(now))
 	rg.pollProduction()
-	assertHeld(290, receipt290, 2, 1)
+	assertHeld(290, receipt290, 3, 1)
 	if rg.continues() != 1 {
 		t.Fatalf("continues while rejected 290 was still applied = %d, want 1", rg.continues())
 	}
@@ -192,9 +189,9 @@ func TestClaudeChainPublishToContinueOnce(t *testing.T) {
 	if rg.continues() != 1 {
 		t.Errorf("repeated polls or a restart sent again: %d", rg.continues())
 	}
-	var rc continueReceipt
-	if err := readJSONFile(rg.s.statePath(continueReceiptFile), &rc); err != nil || rc.Generation != 2 || rc.Outcome != "sent" {
-		t.Errorf("receipt %+v %v", rc, err)
+	rg.assertFailureOutcome("sent")
+	if rg.enters != 1 {
+		t.Fatalf("Enter count = %d, want 1", rg.enters)
 	}
 	rg.assertNoToken()
 }

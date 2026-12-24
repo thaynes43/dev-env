@@ -386,7 +386,13 @@ func (d *Daemon) observeClaudeRejection() {
 	// (mirrors the clear rule): a user entry inside the poll window does not lose
 	// the refusal, and a later accepted turn supersedes it.
 	turn := classifyLastAssistant(tail)
-	if !turn.Revoked || attributeClaudeRejection(receipt, turn, now) != claudeRejectionCurrent {
+	// The status marker reports when a refusal was observed. Without a
+	// request timestamp, use the response for that observation only.
+	if turn.RequestAt.IsZero() {
+		turn.RequestAt = turn.At
+	}
+	appliedAt := readClaudeAppliedHistory(d.S, applied.Generation).CredentialWrittenAt
+	if !turn.Revoked || attributeClaudeRejection(appliedAt, turn, now) != claudeRejectionCurrent {
 		return
 	}
 	obs := claudeRejection{Version: 1, Generation: applied.Generation, ObservedAt: turn.At.UTC()}
@@ -411,24 +417,17 @@ const (
 	claudeRejectionCurrent
 )
 
-// Both observers use the applied receipt's mtime as the generation boundary.
-// A request before the boundary can fail after it. When the request time is
-// missing, use the failure time: a failure after the apply could be current.
-// An unavailable boundary leaves the failure eligible for a later generation
-// whose receipt has a usable time.
-func attributeClaudeRejection(receipt string, turn lastTurn, now time.Time) claudeRejectionAttribution {
-	if turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) {
+// A known pre-write request can fail after the write. If its start is
+// missing, only a failure strictly before the write proves it was older.
+func attributeClaudeRejection(writtenAt time.Time, turn lastTurn, now time.Time) claudeRejectionAttribution {
+	if writtenAt.IsZero() || turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) ||
+		turn.RequestAt.After(turn.At) {
 		return claudeRejectionUnknown
 	}
-	fi, err := os.Lstat(receipt)
-	if err != nil || !fi.Mode().IsRegular() || fi.ModTime().IsZero() {
-		return claudeRejectionUnknown
-	}
-	appliedAt := fi.ModTime()
-	if turn.At.Before(appliedAt) || (!turn.RequestAt.IsZero() && turn.RequestAt.Before(appliedAt)) {
+	if turn.At.Before(writtenAt) || (!turn.RequestAt.IsZero() && turn.RequestAt.Before(writtenAt)) {
 		return claudeRejectionOlder
 	}
-	if turn.At.After(appliedAt) && (turn.RequestAt.IsZero() || turn.RequestAt.After(appliedAt)) {
+	if turn.At.After(writtenAt) && turn.RequestAt.After(writtenAt) {
 		return claudeRejectionCurrent
 	}
 	return claudeRejectionUnknown

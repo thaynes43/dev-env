@@ -4,46 +4,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/sessiontitle"
 )
 
-// The 401-window continue (plan 03, Story110 T09 increment 2). When the
-// keeper's access token is revoked or lapses before agentd merges the next
-// generation, the TUI's last turn ends in an authentication error and the CLI
-// sits idle. Agentd sends at most one `continue` per applied generation through
-// Deliver, and only for a 401 attributed to an older generation. A rejection
-// of the applied generation stays eligible for its replacement across polls
-// and restarts. Delivery does not prove the retry authenticated successfully.
-//
-// Signal: the last conversational entry of the session's own transcript
-// (projects/*/<conversation id>.jsonl under the Claude config dir). agentd
-// holds no turn record of its own for a TUI, so the transcript is the only
-// source. The CLI's exact error text is Unknown until the real checkpoint:
-// the match below is for the shape a synthetic fixture uses (an assistant
-// entry flagged isApiErrorMessage, or one without a real model response whose
-// text starts "API Error", naming a revoked or expired OAuth token) and is the
-// one thing to confirm there.
-//
-// Never twice: claude-continue.json records the generation, outcome and evaluation
-// cutoff. A first healthy evaluation establishes a skipped baseline. A newer
-// generation observed without an eligible error stays waiting with the prior
-// cutoff, across polls and restarts, so a delayed transcript entry is not lost.
-// Sending is persisted before Deliver; sending and sent are terminal for that
-// generation, including an uncertain send. Only a confirmed failure before the
-// paste is retried. A last user turn or an agent not yet running decides nothing.
+// Recovery uses the last main-chain failure, the recorded credential write
+// and the CLI's idle prompt. The transcript records a request-start proxy,
+// not the token used. A reservation is durable before the first paste and
+// belongs to the transcript entry, even if the CLI or agentd restarts.
 
 const (
-	continueReceiptFile = "claude-continue.json"
-	continueHoldLogFile = "claude-continue-hold-log.json"
+	continueReceiptFile   = "claude-continue.json"
+	continueHoldLogFile   = "claude-continue-hold-log.json" // legacy
+	continueFailurePrefix = "claude-continue-failure-"
 	// transcriptTailBytes bounds how much of the transcript's end is read.
 	transcriptTailBytes = 256 << 10
 	// continueFrom is the sender Deliver names; it is not a session, so no reply hint.
@@ -67,6 +50,7 @@ type continueReceipt struct {
 
 // lastTurn is the transcript's last conversational entry.
 type lastTurn struct {
+	ID      string
 	Revoked bool
 	// User: the last entry is a user turn, a request that may still be in flight.
 	User bool
@@ -90,6 +74,7 @@ type lastTurn struct {
 }
 
 type transcriptEntry struct {
+	ID          string `json:"uuid"`
 	Type        string `json:"type"`
 	IsSidechain bool   `json:"isSidechain"`
 	IsAPIError  bool   `json:"isApiErrorMessage"`
@@ -181,7 +166,7 @@ func classifyEntries(tail []byte, assistantOnly bool) lastTurn {
 		if assistantOnly && e.Type != "assistant" {
 			continue
 		}
-		t := lastTurn{User: e.Type == "user"}
+		t := lastTurn{ID: e.ID, User: e.Type == "user"}
 		t.At, _ = time.Parse(time.RFC3339Nano, e.Timestamp)
 		if e.Type == "assistant" {
 			text := strings.ToLower(entryText(e.Message))
@@ -201,7 +186,7 @@ func classifyEntries(tail []byte, assistantOnly bool) lastTurn {
 			}
 			t.Accepted = !t.APIError && !t.Revoked && response
 			if t.Revoked {
-				t.RequestAt = requestTime(lines[:i])
+				t.RequestAt = requestTime(lines[:i], false)
 			}
 		}
 		return t
@@ -209,16 +194,16 @@ func classifyEntries(tail []byte, assistantOnly bool) lastTurn {
 	return lastTurn{}
 }
 
-// requestTime is the timestamp of the nearest user entry before the given lines'
-// end, outside a sidechain; zero when there is none or it has no timestamp.
-func requestTime(before [][]byte) time.Time {
+// requestTime returns the nearest preceding user or tool-result timestamp
+// on the same chain. A missing or undated request leaves the start unknown.
+func requestTime(before [][]byte, sidechain bool) time.Time {
 	for i := len(before) - 1; i >= 0; i-- {
 		line := bytes.TrimSpace(before[i])
 		if len(line) == 0 {
 			continue
 		}
 		var e transcriptEntry
-		if json.Unmarshal(line, &e) != nil || e.IsSidechain || e.Type != "user" {
+		if json.Unmarshal(line, &e) != nil || e.IsSidechain != sidechain || e.Type != "user" {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
@@ -276,115 +261,269 @@ func boundedTranscriptTail(f *os.File, size, limit int64) ([]byte, bool) {
 	return raw, true
 }
 
-// continueAfterRenewal runs on the poll after the projection sync. It acts
-// once per applied generation, and only when the last sync applied cleanly (a
-// held-back or refused merge never gets here), the session is a Claude
-// remote/local TUI and the last turn's 401 predates the applied login.
-func (d *Daemon) continueAfterRenewal(ctx context.Context) {
-	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode == protocol.ModeTask {
-		return
+const (
+	continueHeld       = "Claude login was rejected; waiting for the next login before continuing"
+	continuePromptHeld = "Claude continue is waiting for an idle and empty prompt"
+	continueUnknown    = "Claude continue is waiting for the session owner"
+	continueUncertain  = "Claude continue after renewal was not confirmed and will not be repeated"
+)
+
+// continueFailure is private state for one failed entry in one conversation.
+// A hold does not consume the entry's chance to recover on a later poll.
+type continueFailure struct {
+	Outcome    string `json:"outcome,omitempty"`
+	HoldLogged bool   `json:"holdLogged,omitempty"`
+}
+
+func saveContinueFailure(path string, state continueFailure) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
 	}
-	appliedPath := d.S.statePath("claude-access-generation.json")
-	var applied claudeReceipt
-	if readJSONFile(appliedPath, &applied) != nil || applied.Generation == 0 {
-		return
-	}
-	receiptPath := d.S.statePath(continueReceiptFile)
-	var prev continueReceipt
-	havePrev := false
-	if err := readJSONFile(receiptPath, &prev); err == nil {
-		if prev.Generation > applied.Generation {
-			return
-		}
-		havePrev = true
-	} else if !isNotExist(err) {
-		// An unreadable receipt could hide a send already made: do nothing.
-		return
-	}
-	if skipContinueForAccount(d.S, applied.Generation, d.now(), havePrev, prev) {
-		return
-	}
-	// Nothing is decided until the agent runs: Deliver would refuse anyway, and
-	// no receipt for this generation means the next poll looks again.
+	return writeFileDurable(path, raw, 0o600)
+}
+
+func (d *Daemon) continueLaunch() (Launch, agentPid, bool) {
 	l, ok := currentLaunch(d.S)
-	var p agentPid
-	if !ok || !l.TUI || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
+	p := liveCLI(d.S)
+	return l, p, ok && l.TUI && l.Session == d.Session.Name && l.SessionUID == d.Session.SessionUID &&
+		d.Session.Mode == protocol.ModeRemote && (l.Provider == "" || l.Provider == protocol.AgentClaude) &&
+		slices.Contains(l.Unset, "CLAUDE_CODE_OAUTH_TOKEN") && pidAlive(p)
+}
+
+func (d *Daemon) continueAfterRenewal(ctx context.Context) {
+	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode != protocol.ModeRemote {
+		return
+	}
+	unlock, ok := tryDeliverLock(d.S)
+	if !ok {
+		return
+	}
+	defer unlock()
+
+	l, p, ok := d.continueLaunch()
+	if !ok {
+		return
+	}
+	var applied claudeReceipt
+	if readJSONFile(d.S.statePath("claude-access-generation.json"), &applied) != nil || applied.Generation == 0 {
+		return
+	}
+	// Keep reading the old format. Its cutoff may cover a send whose entry
+	// ID was never recorded, including an interrupted paste.
+	var prev continueReceipt
+	err := readJSONFile(d.S.statePath(continueReceiptFile), &prev)
+	havePrev := err == nil
+	if (!havePrev && !isNotExist(err)) || prev.Generation > applied.Generation {
 		return
 	}
 	now := d.now()
-	var turn lastTurn
-	if tail, ok := readTranscriptTail(d.S, l.ConversationID); ok {
-		turn = classifyTranscript(tail)
+	if skipContinueForAccount(d.S, applied.Generation, now, havePrev, prev) {
+		return
 	}
-	// A user turn last may be a request still in flight on the old token, whose
-	// 401 has not been written yet: decide nothing, look again next poll.
+	tail, ok := readTranscriptTail(d.S, l.ConversationID)
+	if !ok {
+		return
+	}
+	turn := classifyTranscript(tail)
 	if turn.User {
 		return
 	}
-	if turn.Revoked {
-		attribution := attributeClaudeRejection(appliedPath, turn, now)
-		if attribution == claudeRejectionCurrent {
-			d.logClaudeContinueHold(applied.Generation)
-		}
-		if attribution != claudeRejectionOlder {
-			return
-		}
-	}
-	if havePrev && prev.Generation == applied.Generation && prev.Outcome != "waiting" && prev.Outcome != "skipped" {
+	if !turn.Revoked {
+		rememberContinueBaseline(d.S, applied.Generation, now, prev)
 		return
 	}
-	// An error older than the previous evaluation belongs to a generation that
-	// was already handled.
-	stale := havePrev && !turn.At.After(prev.EvaluatedAt)
-	if !turn.Revoked || stale {
-		// A replacement may reach the pod before the client records its old-token
-		// failure. Keep that generation eligible until a new error arrives. Its
-		// prior evaluation cutoff stays fixed: the error may have happened before
-		// this observation but not yet reached the transcript. The first observed
-		// generation establishes only a baseline; it does not authorize retrying
-		// a later failure on its own.
-		if havePrev && prev.Generation == applied.Generation {
-			return
-		}
-		outcome := "skipped"
-		cutoff := now
-		if havePrev {
-			outcome = "waiting"
-			cutoff = prev.EvaluatedAt
-		}
-		_ = writeJSONFile(receiptPath, continueReceipt{applied.Generation, outcome, cutoff})
+
+	id := turn.ID
+	validID := conversationIDPattern.MatchString(id)
+	if !validID {
+		// Legacy entries lack an ID. Timestamp can deduplicate a diagnostic
+		// but can never authorize an attempt.
+		id = fmt.Sprintf("undocumented.%d", turn.At.UnixNano())
+	}
+	path := d.S.statePath(continueFailurePrefix + l.ConversationID + "." + id + ".json")
+	var state continueFailure
+	if err := readJSONFile(path, &state); err != nil && !isNotExist(err) {
 		return
 	}
-	if writeJSONFile(receiptPath, continueReceipt{applied.Generation, "sending", now}) != nil {
+	switch state.Outcome {
+	case "sending":
+		// A previous process stopped after reserving the send.
+		d.reportUncertainContinue(path, state)
 		return
-	}
-	err := Deliver(ctx, d.R, d.S, d.Session, continueFrom, continueText)
-	switch {
-	case err == nil:
-		_ = writeJSONFile(receiptPath, continueReceipt{applied.Generation, "sent", now})
-		d.Log.Info("Claude session continued after the login was renewed")
-	case errors.Is(err, ErrNotAddressable), errors.Is(err, errNotSent):
-		// Nothing reached the pane: put the earlier receipt back and look again next poll.
-		if havePrev {
-			_ = writeJSONFile(receiptPath, prev)
-		} else {
-			_ = os.Remove(receiptPath)
-		}
+	case "":
 	default:
-		// The receipt stays "sending": a send that may have happened is not repeated.
-		d.Log.Warn("Claude continue after renewal was not confirmed and will not be repeated")
+		return
+	}
+
+	gen := readClaudeAppliedHistory(d.S, applied.Generation)
+	switch attribution := attributeClaudeRejection(gen.CredentialWrittenAt, turn, now); {
+	case attribution == claudeRejectionUnknown || !validID:
+		d.reportHeldContinue(path, state, continueUnknown)
+		return
+	case attribution == claudeRejectionCurrent || d.continueGenerationRejected(l, gen, applied.Generation):
+		d.reportHeldContinue(path, state, continueHeld)
+		return
+	}
+	if !turn.At.After(continueLegacyCutoff(prev)) {
+		return
+	}
+	d.sendClaudeContinue(ctx, l, p, applied, turn, path, state)
+}
+
+// Old versions could send on a transcript timestamp slightly ahead of their
+// clock. Include that range when honoring their unkeyed send receipts.
+func continueLegacyCutoff(prev continueReceipt) time.Time {
+	if prev.Outcome == "sent" || prev.Outcome == "sending" {
+		return prev.EvaluatedAt.Add(rejectionSkew)
+	}
+	return prev.EvaluatedAt
+}
+
+func rememberContinueBaseline(s Settings, generation uint64, now time.Time, prev continueReceipt) {
+	if prev.Generation == generation {
+		return
+	}
+	outcome := "skipped"
+	if prev.Generation != 0 {
+		outcome = "waiting"
+		now = continueLegacyCutoff(prev)
+	}
+	_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{generation, outcome, now})
+}
+
+func readClaudeAppliedHistory(s Settings, generation uint64) claudeAuthGeneration {
+	h, _, _ := readClaudeAuthHistory(s)
+	for _, g := range h.Generations {
+		if g.AppliedGeneration == generation {
+			return g
+		}
+	}
+	return claudeAuthGeneration{}
+}
+
+func (d *Daemon) continueGenerationRejected(l Launch, gen claudeAuthGeneration, generation uint64) bool {
+	if gen.RejectionCount > 0 || (d.unpersisted != nil && d.unpersisted.Generation == generation) {
+		return true
+	}
+	marker, status, _ := readRejectionFile(d.S, d.now())
+	if status == rejectionValid && marker.Generation == generation {
+		return true
+	}
+	// Also look for errors not yet recorded by the poll's history observer.
+	for _, o := range readClaudeAuthObservations(d.S, l, d.now()) {
+		if o.Rejected && rejectionMayFollowWrite(o, gen.CredentialWrittenAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) reportHeldContinue(path string, state continueFailure, line string) {
+	if !state.HoldLogged {
+		state.HoldLogged = true
+		if saveContinueFailure(path, state) == nil {
+			d.Log.Info(line)
+		}
 	}
 }
 
-// This file deduplicates the diagnostic across restarts. Holding a 401 leaves
-// the continue receipt and its cutoff intact.
-func (d *Daemon) logClaudeContinueHold(generation uint64) {
-	path := d.S.statePath(continueHoldLogFile)
-	var logged uint64
-	if err := readJSONFile(path, &logged); err != nil && !isNotExist(err) {
+func (d *Daemon) reportUncertainContinue(path string, state continueFailure) {
+	state.Outcome = "uncertain"
+	if saveContinueFailure(path, state) == nil {
+		d.Log.Warn(continueUncertain)
+	}
+}
+
+func (d *Daemon) continueStillEligible(l Launch, p agentPid, applied claudeReceipt, turn lastTurn) bool {
+	fresh, current, ok := d.continueLaunch()
+	if !ok || current != p || fresh.BootID != l.BootID || !fresh.CreatedAt.Equal(l.CreatedAt) ||
+		fresh.ConversationID != l.ConversationID || fresh.Dir != l.Dir {
+		return false
+	}
+	var receipt claudeReceipt
+	if readJSONFile(d.S.statePath("claude-access-generation.json"), &receipt) != nil || receipt != applied {
+		return false
+	}
+	verdict, _ := accountVerdictFor(d.S, applied.Generation)
+	if verdict != accountOK {
+		return false
+	}
+	tail, ok := readTranscriptTail(d.S, l.ConversationID)
+	if !ok || classifyTranscript(tail) != turn {
+		return false
+	}
+	gen := readClaudeAppliedHistory(d.S, applied.Generation)
+	return attributeClaudeRejection(gen.CredentialWrittenAt, turn, d.now()) == claudeRejectionOlder &&
+		!d.continueGenerationRejected(fresh, gen, applied.Generation)
+}
+
+func (d *Daemon) sendClaudeContinue(ctx context.Context, l Launch, p agentPid, applied claudeReceipt, turn lastTurn, path string, state continueFailure) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r, s := d.R, d.S
+	rec, failure := readTitleRecord(s, p)
+	if failure != "" || rec.status != "idle" {
+		d.reportHeldContinue(path, state, continuePromptHeld)
 		return
 	}
-	if logged < generation && writeJSONFile(path, generation) == nil {
-		d.Log.Info("Claude login was rejected; waiting for the next login before continuing")
+	pane, reason := foregroundPane(ctx, r, s, p)
+	if reason != "" || !d.continuePromptMatches(ctx, p, pane, rec, "") {
+		d.reportHeldContinue(path, state, continuePromptHeld)
+		return
 	}
+
+	msg := messageText(continueFrom, continueText)
+	buffer := "agentd-msg-" + newBootID()
+	if _, err := r.Run(ctx, Cmd{Name: s.TmuxBin, Args: []string{"load-buffer", "-b", buffer, "-"}, Stdin: strings.NewReader(msg)}); err != nil {
+		return
+	}
+	defer func() { _, _ = renameRun(ctx, r, Cmd{Name: s.TmuxBin, Args: []string{"delete-buffer", "-b", buffer}}) }()
+	if !d.continueStillEligible(l, p, applied, turn) || !d.continuePromptMatches(ctx, p, pane, rec, "") {
+		return
+	}
+	reserved := state
+	reserved.Outcome = "sending"
+	if saveContinueFailure(path, reserved) != nil {
+		return
+	}
+	if !d.continueStillEligible(l, p, applied, turn) || !d.continuePromptMatches(ctx, p, pane, rec, "") {
+		_ = saveContinueFailure(path, state)
+		return
+	}
+	if _, err := r.Run(ctx, Cmd{Name: s.TmuxBin, Args: []string{"paste-buffer", "-b", buffer, "-d", "-p", "-r", "-t", pane.id}}); err != nil {
+		d.reportUncertainContinue(path, reserved)
+		return
+	}
+	time.Sleep(deliverSettle)
+	if !d.continueStillEligible(l, p, applied, turn) || !d.continuePromptMatches(ctx, p, pane, rec, msg) {
+		d.reportUncertainContinue(path, reserved)
+		return
+	}
+	if _, err := r.Run(ctx, Cmd{Name: s.TmuxBin, Args: []string{"send-keys", "-t", pane.id, "Enter"}}); err != nil {
+		d.reportUncertainContinue(path, reserved)
+		return
+	}
+	reserved.Outcome = "sent"
+	if saveContinueFailure(path, reserved) != nil {
+		d.reportUncertainContinue(path, reserved)
+		return
+	}
+	d.Log.Info("Claude session continued after the login was renewed")
+}
+
+func (d *Daemon) continuePromptMatches(ctx context.Context, p agentPid, pane paneSnap, rec titleRecord, text string) bool {
+	again, reason := foregroundPane(ctx, d.R, d.S, p)
+	if reason != "" || again != pane {
+		return false
+	}
+	input, _ := readClaudeInput(ctx, d.R, d.S, pane.id, text)
+	fresh, fail := readTitleRecord(d.S, p)
+	if fail != "" || fresh.status != "idle" || fresh.updated != rec.updated {
+		return false
+	}
+	if text == "" {
+		return input == sessiontitle.InputEmpty
+	}
+	return input == sessiontitle.InputExact
 }

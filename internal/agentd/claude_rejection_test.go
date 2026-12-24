@@ -315,7 +315,7 @@ func TestRejectionNeverAgesIntoReady(t *testing.T) {
 			t.Errorf("at %s the marker was rewritten: %+v", age, m)
 		}
 		// Heartbeat message too.
-		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 			t.Fatal(err)
 		}
 		if st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, rr.clk); !strings.HasPrefix(st.Agent.Error, "login-rejected:") {
@@ -484,7 +484,7 @@ func TestRejectionUnbelievableMarkerIsCannotTellAndNeverDeleted(t *testing.T) {
 			if _, err := os.Lstat(rr.markerPath()); err != nil {
 				t.Errorf("the writer deleted an unbelievable marker: %v", err)
 			}
-			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 				t.Fatal(err)
 			}
 			st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, rr.clk)
@@ -599,7 +599,7 @@ func TestRejectionObservationNeverTouchesTheContinueReceipt(t *testing.T) {
 
 func TestRejectionShownInHeartbeatTextWithoutChangingTheStateWord(t *testing.T) {
 	rr := revokedCase(t)
-	if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+	if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 		t.Fatal(err)
 	}
 	st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, rr.clk)
@@ -878,7 +878,7 @@ func TestRejectionWriteFailureIsLoggedOnceAndStillReachesTheHeartbeat(t *testing
 	rr.transcript(revokedTurn(rr.clk))
 	var beats []protocol.Status
 	rr.d.Send = func(_ context.Context, st protocol.Status) error { beats = append(beats, st); return nil }
-	if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+	if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 		t.Fatal(err)
 	}
 	// Create the lock while writable, then make the state directory read-only.
@@ -1015,7 +1015,7 @@ func TestRejectionRunningSessionHeartbeatAtEveryBoundary(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			rr := revokedCase(t)
-			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 				t.Fatal(err)
 			}
 			if row.lapse != nil {
@@ -1035,7 +1035,7 @@ func TestRejectionRunningSessionHeartbeatAtEveryBoundary(t *testing.T) {
 	t.Run("no marker: an expired running session stays blank", func(t *testing.T) {
 		rr := revokedCase(t)
 		_ = os.Remove(rr.markerPath())
-		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 			t.Fatal(err)
 		}
 		st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, expiry.Add(time.Second))
@@ -1050,7 +1050,7 @@ func TestRejectionRunningSessionHeartbeatAtEveryBoundary(t *testing.T) {
 		rr.d.unpersisted = &m
 		var beats []protocol.Status
 		rr.d.Send = func(_ context.Context, st protocol.Status) error { beats = append(beats, st); return nil }
-		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 			t.Fatal(err)
 		}
 		rr.clk = expiry.Add(time.Second)
@@ -1141,9 +1141,7 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 			t.Error("pinned: the nearest user entry is after the apply, so it is recorded")
 		}
 	})
-	t.Run("a credentials write that failed and later succeeds: failures meanwhile are charged to the new generation", func(t *testing.T) {
-		// The receipt is written before the credentials. Between the two the CLI
-		// still holds the old token; its 401 is dated after the receipt.
+	t.Run("a request and failure after the credentials write are charged to the applied generation", func(t *testing.T) {
 		rr, applied := apply(t)
 		rr.transcript(userTurn(applied.Add(5*time.Second)), revokedTurn(applied.Add(10*time.Second)))
 		rr.poll()
@@ -1153,7 +1151,7 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 	})
 	t.Run("a backward clock step loses the observation", func(t *testing.T) {
 		rr, applied := apply(t)
-		// The refused turn is stamped before the receipt's mtime (the clock stepped back).
+		// The refused turn is stamped before the credentials write (the clock stepped back).
 		rr.transcript(revokedTurn(applied.Add(-time.Second)))
 		rr.poll()
 		if rr.markerExists() {
@@ -1255,7 +1253,7 @@ func TestRejectionLockFailureStillReachesTheHeartbeat(t *testing.T) {
 		rr.transcript(revokedTurn(rr.clk))
 		beats := &[]protocol.Status{}
 		rr.d.Send = func(_ context.Context, st protocol.Status) error { *beats = append(*beats, st); return nil }
-		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(rr.s.statePath(rejectionLock)); err != nil {
@@ -1372,7 +1370,7 @@ func TestRejectionInMemoryOverlayIsBoundToTheAppliedGeneration(t *testing.T) {
 			rr.stampReceipt()
 			var beats []protocol.Status
 			rr.d.Send = func(_ context.Context, st protocol.Status) error { beats = append(beats, st); return nil }
-			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: "b1", Boot: protocol.BootReady}); err != nil {
+			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 				t.Fatal(err)
 			}
 			rr.d.beat(context.Background())
