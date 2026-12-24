@@ -50,8 +50,8 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := controller.CheckResizeWindow(&sess); err != nil {
-		return 0, nil, resizeConflict(err.Error())
+	if refusal := controller.ResizeWindowRefusal(&sess); refusal != "" {
+		return 0, nil, resizeConflict(refusal)
 	}
 	if c.kind != kindCoordinator {
 		var current corev1.Pod
@@ -79,7 +79,7 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	}
 	claim, err := controller.ReadResizeHome(ctx, s.Live, &sess)
 	if errors.Is(err, controller.ErrResizeHomeUnavailable) {
-		return 0, nil, resizeConflict(err.Error())
+		return 0, nil, resizeConflict(controller.ResizeHomeUnavailable)
 	}
 	if err != nil {
 		return 0, nil, fromKubeError(err, "session HOME")

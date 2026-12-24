@@ -19,32 +19,34 @@ import (
 
 const SuspendBeforeResizing = "Suspend the session before resizing it."
 
-// CheckResizeWindow checks the stored half of the suspension proof. Both callers
+// ResizeWindowRefusal checks the stored half of the suspension proof. Both callers
 // also check the pod name against the live API before writing.
-func CheckResizeWindow(s *v1alpha1.AgentSession) error {
+func ResizeWindowRefusal(s *v1alpha1.AgentSession) string {
 	if s.UID == "" || !s.DeletionTimestamp.IsZero() || s.Status.ArchivedAt != nil {
-		return errors.New("Resize requires a retained session that is neither being reaped nor archived.")
+		return "Resize requires a retained session that is neither being reaped nor archived."
 	}
 	if s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || s.Status.Phase != v1alpha1.PhaseSuspended || s.Status.PodName != "" {
-		return errors.New(SuspendBeforeResizing)
+		return SuspendBeforeResizing
 	}
 	if s.Spec.Caller != "" || s.Spec.Workspace != nil || s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) || budgetBound(s) {
-		return errors.New("This session has a fixed launch or preservation contract and cannot be resized.")
+		return "This session has a fixed launch or preservation contract and cannot be resized."
 	}
 	if codexStopPending(s) {
-		return errors.New("Wait for the current stop operation to finish before resizing the session.")
+		return "Wait for the current stop operation to finish before resizing the session."
 	}
 	if h := s.Status.PrivateHistory; h != nil && (h.StopRequest != nil || h.Expiry != nil) {
-		return errors.New("A private HOME stop or expiry is already recorded for this session.")
+		return "A private HOME stop or expiry is already recorded for this session."
 	}
 	if rescue := s.Status.Rescue; rescue != nil && !rescue.Superseded && rescue.Result == v1alpha1.RescueFailed &&
 		rescue.Generation == s.Generation && rescue.NotificationKey != "" {
-		return errors.New("Resolve the current rescue incident before resizing the session.")
+		return "Resolve the current rescue incident before resizing the session."
 	}
-	return nil
+	return ""
 }
 
-var ErrResizeHomeUnavailable = errors.New("Resize requires the session's original bound HOME claim.")
+const ResizeHomeUnavailable = "Resize requires the session's original bound HOME claim."
+
+var ErrResizeHomeUnavailable = errors.New("cannot verify the resized session's original bound HOME claim")
 
 // CheckResizeOriginalHome uses the same volume binding checks as resume, but
 // accepts a suspended Session already read live and fenced by the caller.
@@ -144,8 +146,8 @@ func (r *Reconciler) reconcileHomeResize(ctx context.Context, cached *v1alpha1.A
 }
 
 func (r *Reconciler) applyHomeResize(ctx context.Context, s *v1alpha1.AgentSession) (v1alpha1.SessionHomeResizeState, string, error) {
-	if err := CheckResizeWindow(s); err != nil {
-		return v1alpha1.HomeResizeRefused, err.Error(), nil
+	if refusal := ResizeWindowRefusal(s); refusal != "" {
+		return v1alpha1.HomeResizeRefused, refusal, nil
 	}
 	var pod corev1.Pod
 	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &pod)
@@ -157,7 +159,7 @@ func (r *Reconciler) applyHomeResize(ctx context.Context, s *v1alpha1.AgentSessi
 	}
 	claim, err := ReadResizeHome(ctx, r.APIReader, s)
 	if errors.Is(err, ErrResizeHomeUnavailable) {
-		return v1alpha1.HomeResizeRefused, err.Error(), nil
+		return v1alpha1.HomeResizeRefused, ResizeHomeUnavailable, nil
 	}
 	if err != nil {
 		return "", "", err
