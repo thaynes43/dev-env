@@ -56,6 +56,12 @@ func TestResourceCreateRetryAndRequestedView(t *testing.T) {
 	if err := l.k8s.Get(ctx, key, &stored); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		// Other API tests share this envtest control plane and namespace.
+		if err := l.k8s.Delete(ctx, &stored, client.Preconditions{UID: &stored.UID}); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("clean up resource test Session: %v", err)
+		}
+	})
 	if stored.Spec.Resources == nil || *stored.Spec.Resources != (v1alpha1.SessionResources{CPU: "6", Memory: "16Gi", Tmp: "16Gi", Home: "40Gi"}) {
 		t.Fatalf("stored intent: %+v", stored.Spec.Resources)
 	}
@@ -104,6 +110,11 @@ func TestResourceCreateRetryAndRequestedView(t *testing.T) {
 	if err := l.k8s.Create(ctx, claim); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := l.k8s.Delete(ctx, claim, client.Preconditions{UID: &claim.UID}); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("clean up resource test claim: %v", err)
+		}
+	})
 	checkResourceLegacyCLI(t, l, human, created.Name)
 	got = unmarshal[apiv1.Session](t, l.want(http.MethodGet, optIn, human, nil, http.StatusOK))
 	if got.RequestedResources == nil || got.RequestedResources.HomeRequest != "48Gi" {
