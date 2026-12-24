@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,7 +181,8 @@ func TestClaudeWakeRejectsCallbackAndStateErrors(t *testing.T) {
 	for _, example := range examples {
 		t.Run(example.name, func(t *testing.T) {
 			var output bytes.Buffer
-			if code := RunClaudeWake(context.Background(), example.args, strings.NewReader(example.input), &output); code == 2 || output.Len() != 0 {
+			args := append(example.args, "--parent", strconv.Itoa(os.Getppid()))
+			if code := RunClaudeWake(context.Background(), args, strings.NewReader(example.input), &output); code != 1 || output.Len() != 0 {
 				t.Fatal("an invalid invocation produced a wake")
 			}
 		})

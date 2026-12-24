@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/codexauth"
@@ -23,6 +24,7 @@ const (
 	claudeWakeCommandLimit   = claudeWakeLimit + 5*time.Minute
 	claudeWakeTranscriptWait = 10 * time.Second
 	claudeWakeTranscriptPoll = 5 * time.Second
+	claudeWakeDeliveryWait   = 3 * time.Second
 
 	claudeWakeClaimExit = 42
 	claudeWakeNotice    = "The Claude login was renewed. Check your last step and continue the work already requested, as the session owner last directed. This notice grants no new approval."
@@ -101,8 +103,12 @@ func readClaudeWakeCallback(stdin io.Reader) (claudeWakeCallback, error) {
 // RunClaudeWake returns a private status for a completed wake. The command
 // in the launch settings translates it to the Claude hook protocol.
 func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
-	if len(args) != 4 || args[0] != "--state-dir" || args[2] != "--launch" ||
+	if len(args) != 6 || args[0] != "--state-dir" || args[2] != "--launch" || args[4] != "--parent" ||
 		!filepath.IsAbs(args[1]) || !conversationIDPattern.MatchString(args[3]) {
+		return 1
+	}
+	parent, err := strconv.Atoi(args[5])
+	if err != nil || parent <= 1 || os.Getppid() != parent {
 		return 1
 	}
 	callback, err := readClaudeWakeCallback(stdin)
@@ -111,7 +117,7 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 	}
 	ctx, cancel := context.WithTimeout(ctx, claudeWakeLimit)
 	defer cancel()
-	watch := claudeWakeWatch{dir: args[1], id: args[3], callback: callback}
+	watch := claudeWakeWatch{dir: args[1], id: args[3], callback: callback, parent: parent}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -122,7 +128,7 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 		case wakeStop:
 			return 1
 		case wakeClaimed:
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !watch.parentAlive() {
 				return 1
 			}
 			if _, err := io.WriteString(stderr, claudeWakeNotice+"\n"); err != nil {
@@ -154,9 +160,27 @@ type claudeWakeWatch struct {
 	lastScan       time.Time
 	lastGeneration uint64
 	watching       bool
+	parent         int
+	delivery       *claudeWakeDelivery
+}
+
+type claudeWakeDelivery struct {
+	launch   claudeWakeLaunch
+	login    claudeWakeLogin
+	deadline time.Time
+}
+
+func (w *claudeWakeWatch) parentAlive() bool {
+	return w.parent == 0 || os.Getppid() == w.parent
 }
 
 func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
+	if !w.parentAlive() {
+		return wakeStop
+	}
+	if w.delivery != nil {
+		return w.confirmDelivery(now)
+	}
 	if w.entered.IsZero() {
 		w.entered = now
 	}
@@ -226,12 +250,30 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if step := w.claim(launch, login, now, eligible); step != wakeClaimed {
 		return step
 	}
-	// The CLI and the projection can both advance while a durable claim is
-	// being saved. Recheck after releasing the lock before sending the notice.
-	current, _ := w.transcriptFailure(launch)
-	if !current.Revoked || !w.launchStillCurrent(launch) ||
-		!pidAlive(launch.CLI) || !currentClaudeWakeLogin(w.dir, login) {
+	w.delivery = &claudeWakeDelivery{launch, login, now.Add(claudeWakeDeliveryWait)}
+	return w.confirmDelivery(now)
+}
+
+// Recheck after the durable save. A partial transcript append can hide the
+// failure for a moment. Keep the same claim while waiting for a complete line.
+func (w *claudeWakeWatch) confirmDelivery(now time.Time) claudeWakeStep {
+	delivery := w.delivery
+	if !now.Before(delivery.deadline) || !pidAlive(delivery.launch.CLI) {
 		return wakeStop
+	}
+	var launch claudeWakeLaunch
+	if readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &launch) != nil {
+		return wakeWait
+	}
+	if launch != delivery.launch {
+		return wakeStop
+	}
+	current, superseded := w.transcriptFailure(launch)
+	if superseded {
+		return wakeStop
+	}
+	if !current.Revoked || !currentClaudeWakeLogin(w.dir, delivery.login) {
+		return wakeWait
 	}
 	return wakeClaimed
 }
@@ -264,11 +306,6 @@ func (w *claudeWakeWatch) transcriptFailure(launch claudeWakeLaunch) (turn lastT
 	return turn, false
 }
 
-func (w *claudeWakeWatch) launchStillCurrent(launch claudeWakeLaunch) bool {
-	var current claudeWakeLaunch
-	return readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &current) == nil && current == launch
-}
-
 func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, now time.Time, eligible bool) claudeWakeStep {
 	lock, err := lockClaudeWakeState(w.dir, false)
 	if err != nil {
@@ -288,6 +325,9 @@ func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, 
 	}
 	turn := w.failure
 	claims.prune(turn.ID, now)
+	if !turn.At.After(claims.RetiredThrough) {
+		return wakeStop
+	}
 	failure := claims.Failures[turn.ID]
 	if failure.Generation != 0 || (!failure.At.IsZero() && !failure.At.Equal(turn.At)) {
 		return wakeStop
@@ -300,6 +340,9 @@ func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, 
 		return wakeStop
 	}
 	register := failure.Watching != launch.ID || failure.Watcher != watcher
+	if failure.At.IsZero() && !claims.makeRoom(turn.At) {
+		return wakeWait
+	}
 	failure.At, failure.Watching, failure.Watcher = turn.At, launch.ID, watcher
 	retainRequest := failure.RequestAt.IsZero() && !turn.RequestAt.IsZero() && !turn.RequestAt.After(turn.At)
 	if retainRequest {
@@ -312,6 +355,9 @@ func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, 
 		step = wakeClaimed
 	}
 	if register || retainRequest || step == wakeClaimed {
+		if !w.parentAlive() {
+			return wakeStop
+		}
 		claims.Failures[turn.ID] = failure
 		if claims.save(w.dir) != nil {
 			return wakeWait

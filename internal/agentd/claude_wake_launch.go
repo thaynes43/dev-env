@@ -52,7 +52,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	// A Go panic exits with status 2, which Claude interprets as a wake.
 	// Only a completed claim can produce the private status we translate.
 	invoke := shellQuote(self) + " claude-wake-hook --state-dir " + shellQuote(stateDir) +
-		" --launch " + shellQuote(id)
+		" --launch " + shellQuote(id) + " --parent \"$$\""
 	command := claudeWakeCommand{
 		Type: "command",
 		Command: "status=0; " + invoke + " || status=$?; case \"$status\" in " +
