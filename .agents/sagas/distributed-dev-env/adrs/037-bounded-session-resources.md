@@ -15,7 +15,8 @@ Keep `spec.resources` immutable after create. Add a separate grow-only
 `spec.resourceResize` bound to the retained HOME claim on a suspended Session.
 Keep ADR-036's `spec.sizeResize` and `spec.homeResize` records. Bind the claim
 on the first accepted resize or HOME growth. Require a configured HOME
-maximum before using the existing pending-write procedure. Resolve each
+maximum before using the existing pending-write procedure, so do not install
+ADR-036's HOME growth without that check. Resolve each
 compute field from the greatest of the selected preset, creation override
 and resize override. Extend `?resize=v1` for reporting and keep default wire
 shapes. Store memory and HOME readings under `status.agent`.
