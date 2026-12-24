@@ -403,9 +403,10 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			}
 			f.g.intervene(ctx, f.p, target, at.Add(memoryGuardScanTime))
 			want := []unix.Signal{unix.SIGTERM}
-			if name == "allowed" || name == "rename" {
+			switch name {
+			case "allowed", "rename":
 				want = append(want, unix.SIGKILL)
-			} else if name == "reused-during-pin" || name == "provider-root" {
+			case "reused-during-pin", "provider-root":
 				want = nil
 			}
 			if !slices.Equal(f.signals, want) {
