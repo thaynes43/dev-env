@@ -8,15 +8,16 @@ import (
 )
 
 const (
-	memoryGuardInterval    = 200 * time.Millisecond
-	memoryGuardPairAge     = 250 * time.Millisecond
-	memoryGuardScanTime    = 50 * time.Millisecond
-	memoryGuardConfirmTime = 100 * time.Millisecond
-	memoryGuardTermWait    = 100 * time.Millisecond
-	memoryGuardKillWait    = 150 * time.Millisecond
-	memoryGuardQuiet       = 5 * time.Second
-	memoryGuardLeaders     = 256
-	memoryGuardMiB         = 1 << 20
+	memoryGuardInterval        = 200 * time.Millisecond
+	memoryGuardPairAge         = 250 * time.Millisecond
+	memoryGuardScanTime        = 50 * time.Millisecond
+	memoryGuardConfirmTime     = 100 * time.Millisecond
+	memoryGuardConfirmOverruns = 2
+	memoryGuardTermWait        = 100 * time.Millisecond
+	memoryGuardKillWait        = 150 * time.Millisecond
+	memoryGuardQuiet           = 5 * time.Second
+	memoryGuardLeaders         = 256
+	memoryGuardMiB             = 1 << 20
 )
 
 type memoryGuardPressure struct {
@@ -69,7 +70,7 @@ func memoryGuardDescends(procs map[int]memoryGuardProcess, root, pid int) bool {
 
 // chooseMemoryGuardProcess is the cheap, pure selection step. Only this
 // finalist gets live lineage, exact-pidfd and proportional-memory checks.
-func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int, slow map[int]string) (memoryGuardProcess, bool) {
+func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int, slow map[int]memoryGuardSlowConfirmation) (memoryGuardProcess, bool) {
 	elapsed := cur.at.Sub(prev.at)
 	if !cur.atLeastAction() || cur.limit != prev.limit || elapsed <= 0 || elapsed > memoryGuardPairAge || cur.working <= prev.working {
 		return memoryGuardProcess{}, false
@@ -81,7 +82,9 @@ func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int, slow map[i
 	tied := false
 	for pid, proc := range cur.processes {
 		old, ok := prev.processes[pid]
-		if !ok || proc.protected || slow[pid] == proc.start || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
+		overruns := slow[pid]
+		if !ok || proc.protected || (overruns.start == proc.start && overruns.count >= memoryGuardConfirmOverruns) ||
+			old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
 			proc.anon < minSize || proc.anon <= old.anon || !memoryGuardDescends(cur.processes, root, pid) {
 			continue
 		}
@@ -110,12 +113,17 @@ func memoryGuardConfirmsAnon(p memoryGuardPressure, rss, pss uint64) bool {
 	return pss >= memoryGuardCeilRatio(p.limit, 40, 100) && pss >= memoryGuardCeilRatio(rss, 80, 100)
 }
 
+type memoryGuardSlowConfirmation struct {
+	start string
+	count int
+}
+
 // An unusable sample or a missed tick cannot prove continuous quiet.
 type memoryGuardEpisode struct {
 	spent       bool
 	quiet, last time.Time
 	limit       uint64
-	slow        map[int]string // Matching PID and start ticks exceeded confirmation time.
+	slow        map[int]memoryGuardSlowConfirmation
 }
 
 func (e *memoryGuardEpisode) observe(p memoryGuardPressure, now time.Time) {
