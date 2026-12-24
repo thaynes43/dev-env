@@ -4,6 +4,11 @@
   build, merge or installation is authorized by this document.
 - **Date:** 2026-11-18. Design revision 1 incorporates the independent review
   of PR #1225 and Tom's ruling on OP927.
+- **Revision 2, 2026-12-24 (OP1487):** section 5.5 traces the recurring cut-offs to
+  the routine keeper refresh and designs a truthful continue, a record of
+  interrupted subagents and visible state. Faster delivery is a direction that needs
+  its own design. Revised after each of the independent review rounds on PR #1354.
+  It replaces slice 5's plan. No rollout is authorized by this revision.
 - **Tracking:** [OP927](https://work.haynesnetwork.com/work_packages/927), epic
   #91, distributed dev-env saga. Implementation and installed acceptance need
   separate stories after the migration coordinator's review in another model family.
@@ -118,7 +123,7 @@ accepted request, the owners' action list and provider-side audit are pending.
 
 | Hypothesis | Classification | Evidence and limit |
 | --- | --- | --- |
-| H1: routine keeper refresh invalidates the old access token while consumers reload | **OBSERVED ONCE** (S-1), yet to be re-verified. **RULED OUT** for this 401 on the projection path. | Generation 128 arrived after the failure and generations 126 and earlier were expired at startup. Use §5.1 to check rejection timing against the next routine refresh windows. |
+| H1: routine keeper refresh invalidates the old access token while consumers reload | **RULED OUT** for this November 18 401 on the projection path. For the recurring cut-offs at routine refreshes, see section 5.5 (2026-12-24). | Generation 128 arrived after the failure and generations 126 and earlier were expired at startup. Use §5.1 to check rejection timing against the next routine refresh windows. |
 | H2: a holder logged out or otherwise revoked the shared access token | **UNKNOWN** for a separate revocation action. **RULED OUT** for the traced 2.1.321 first-party logout with only the projected access credential. | Explicit logout can revoke stored refresh credentials. The projected bearer is outside those inputs. The keeper's successful refresh weakens whole-grant logout. Access opportunity and the incident action are separate evidence. |
 | H3: another holder refreshed the keeper's refresh token | **UNKNOWN**, weakened for this event | Projection excludes refresh material. The keeper recovered with the same grant, whereas rotation with reuse detection would have spent its refresh credential. The transport accepts a response without a replacement `refresh_token`, so non-rotating provider behavior leaves H3 open. Record each refresh's actual rotation result. |
 | H4: a separate login/setup-token on the same account revoked earlier tokens | **UNKNOWN** | The v1 Remote Control path can use a separate file-backed Max login. The static-token configuration gives no evidence of a new ceremony in the bracket. Neither the client code nor local login state establishes account-wide activity or cross-grant behavior. |
@@ -596,6 +601,258 @@ Meet all eight prerequisites before setting `--enable-claude-early-recovery`.
 8. **Open.** Obtain separate authorization for any live revocation or refresh
    test and for the account it uses.
 
+### 5.5 Survive the routine refresh (revision 2, OP1487)
+
+#### Cause, and how far the evidence goes
+
+Sessions are rejected again and again just after a scheduled keeper refresh, and they
+recover once their own pod has the new generation.
+
+| Evidence, 2026-12-24 UTC | Session A | Session B |
+| --- | --- | --- |
+| Keeper refresh logged | 19:53:04.1 | 14:33:00.9 |
+| Last accepted answer before the first 401 | 19:52:59.0 | 14:33:04 |
+| First 401 | 19:53:07.6 | 14:33:08 |
+| New generation written in the pod | 19:54:44.1 | 14:34:18 |
+| Rejected requests in the gap | 17, 7 of them from subagents. How many distinct subagents is unknown | 1 |
+
+- S-1 tested it directly on October 6: the old token was refused on the first check,
+  22 s after a refresh.
+- Refreshes are 5 h 20 m 03 s apart, about 4.5 a day. In logs from December 17 to 24
+  all 13 continue lines fall 8 to 110 s after one: 8 incidents in 6 sessions.
+- No retained history holds a rejection outside such a window. Each history keeps only
+  three generations.
+- The keeper publishes about 20 ms after it logs the refresh. Over three refreshes the
+  running pods had written the new generation 4 to 100 s later. That span holds the
+  kubelet's Secret volume sync and agentd's own poll and merge. The two have not been
+  measured apart.
+- The CLI gives up within about 2 s of a 401. On 2.1.354 (OP1488, loopback fake
+  provider) it tries twice about 0.6 s apart while the file is unchanged, and reads the
+  file again before the second try. When the new token lands in time it is used on the
+  second or a third try. The edge is a band: swaps up to about 1.7 s after the first 401
+  usually survived and later ones usually failed. The exact cutoff is unknown. No tested
+  setting extends it. A native subagent whose retries end inside the gap ends as failed.
+  Its transcript stays on disk.
+- A lost connection is treated differently: 11 tries over about 171 s. In the OP1488
+  follow-up, connections were reset or refused for 30, 100 and 140 s while the file
+  changed. The main turn, a foreground subagent and three background subagents all
+  finished, 30 of 30, and no tool call ran twice. At 140 s one needed its last try.
+
+Limits. The provider's rule is not visible to us. The CLI does not say which token a
+request carried, times are response times from the transcript, and clock skew is
+unknown. Continue lines exist only where a continue was sent, so they undercount. An
+idle session shows nothing. Each natural refresh from December 25 is measured for every
+running session, beside a window of the same length two hours later as a control. The
+tables keep idle sessions apart from sessions whose observations are missing.
+
+Two other events look similar and are not this one. The November 18 cut-off in section
+1 came before its refresh; section 5.4 covers it. A container out-of-memory restart
+changes the launch id and the restart count; this changes neither.
+
+The gap cannot be zero while one refresh ends the shared token. Parts A, C and D stop
+agentd making it worse and make what is left recoverable and visible. They are ready to
+build. Part B would shorten the gap. It is a direction only and is not approved here.
+
+#### Part A. A continue only after a newer login (OP1489)
+
+agentd types one continue into the terminal after a renewal today. This part replaces
+the typing with a Claude Code hook that wakes the session from inside. Two reviews showed
+that no screen check makes typing safe: a person can attach, type and detach between two
+checks, and a phone message uses no terminal at all.
+
+- **The wake.** agentd starts the session's Claude with one command hook, on
+  `StopFailure` with the matcher `authentication_failed`, with `asyncRewake`. The hook
+  waits for the newer login and exits with code 2. The CLI then starts a turn that carries
+  the hook's text. The same command on `SessionStart` with the matcher `resume` covers a
+  session that restarts while it waits.
+- **Given at launch, not saved.** agentd passes the hook in a file of its own with
+  `--settings`. The settings on the session's volume are not touched, so there is nothing
+  to merge, to clean up or to leave behind for an older image, and another `claude` in the
+  pod does not get the hook. On the pinned CLI a hook in the user settings still ran
+  beside it. If the file cannot be written, agentd starts the session without the hook
+  and reports it.
+- **Only for its own conversation.** The hook ends at once, with no claim, for a native
+  subagent (the callback carries `agent_id`) and for a conversation other than the one
+  agentd launched, so a fork or a compaction does not take over an earlier failure. Before
+  it claims, its launch must still be the current one and that CLI must be alive: in the
+  fixture a hook outlived the CLI that started it.
+- **Nothing is typed.** On the pinned CLI, in a loopback fixture, an idle session began
+  the turn about 0.02 s after the hook ended. Unsent text stayed in the box. An open
+  question and an open permission dialog stayed open and unanswered, and the text arrived
+  after they closed. A running turn finished first.
+- **It gives no approval.** The CLI presents the text as an automated notice that is not
+  user input. The text says that the login was renewed, asks Claude to check its last
+  step and go on with work already asked for, as the owner last directed. It is fixed.
+- **Only for an older generation.** The failed request must have begun before the applied
+  generation's credentials were written. The nearest earlier user or tool-result entry in
+  the transcript stands in for the start. It is a proxy: the CLI records no time for the
+  request itself and no token. A rejection of the applied generation, on the
+  main chain or a subagent, sends nothing and leaves the session eligible for the next
+  one. This fixes the false "continued after the login was renewed" at 19:53:17, which
+  was typed onto the dead token.
+- **The boundary is the recorded credentials write**, not the generation receipt's file
+  time, which comes first and can precede a failed write.
+- **Unknown stays unknown.** If the write time was lost, or the request's start is not in
+  the bounded tail and the failure came after the write, agentd sends nothing and reports
+  the session as waiting for its owner. There is no grace period: the pinned CLI reads
+  the file again after a 401 (OP1488).
+- The proxy can still be wrong in two ways. The entry may precede the write while the
+  first request follows it, or the first try may use the old token and the second the new
+  one. If the new token is also dead, one wake is then sent and rejected. The limit below
+  stops a second.
+- **Never across a changed account.** Section 5.2's refusal stays as it is, also when a
+  later generation follows the refused one.
+- **Only while the failure is still the last word.** Just before it exits, the hook reads
+  the bounded tail again. If a newer turn has begun, the owner has moved on and it ends
+  without a wake. A turn that starts in that instant gets one extra notice after it.
+- **Once per failure and once per generation, also across a resume.** The hook saves an
+  atomic claim before it exits with code 2. It names the conversation, the failed
+  transcript entry and the applied generation. A failure gets one wake, and a conversation
+  gets one wake for each applied generation, so a wake that ends in another 401 waits for
+  the next one. Missing or inconsistent state holds. If no turn follows a claim, the case
+  is reported as uncertain and not repeated.
+- **Bounded.** A wait ends 24 h after the failure, also across a restart, and early when a
+  newer failure replaces it. The hook reads two local state files once a second and never
+  the credentials file. At the limit the case is reported as held.
+- **The CLI's own limit.** A command hook ends after 600 s unless it names a `timeout`, so
+  the launch file sets one of 24 h and 5 minutes. The hook's own limit comes first. agentd
+  also looks for an unclaimed failure of the current launch with no live hook, whatever
+  ended the hook, and reports it as held. The report does not depend on the hook.
+- **No fallback to typing.** If hooks are disabled, agentd reports that and sends nothing.
+  `agent-run msg` still types as before and is not part of this change.
+- **It rests on behaviour the documentation contradicts.** The hooks page says that an
+  `asyncRewake` hook wakes an idle session, and also that `StopFailure` ignores a hook's
+  output and exit code. 2.1.354 wakes the session. The fixture therefore runs again for
+  each new CLI version, before that version goes into the image.
+- **Where a report goes.** Each held or uncertain case writes one fixed agentd log line
+  for a failure, which reaches Loki with the pod's log. That is the whole report in
+  rollout step 1. Part D adds it to session status.
+
+The advice to resume a failed subagent by its ID also belongs in the shared agent rules,
+where it covers a session whose subagents failed and whose own turn did not. OP1488 shows
+it works: three subagents that failed together were resumed by ID with their history, and
+no tool call ran twice.
+
+Not yet shown: a wake with Remote Control registered, and what a real model does with the
+notice. The fixture's model is a script. Both are installed evidence.
+
+#### Part B. Faster delivery: a direction, not approved here (OP1490)
+
+Kubernetes documents that updating a pod annotation can trigger an immediate refresh of
+mounted keys ([task page](https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/#mounted-configmaps-are-updated-automatically)).
+The operator already has `patch` on pods in the session namespace. It would be the only
+part that helps a session already running, whose agentd cannot change without a restart.
+
+Two reviews found that no safe trigger exists today. Session reports can be late or wrong.
+The keeper's status command takes the lock that a refresh and a login ceremony need. The
+keeper's metrics port admits only Prometheus. So part B gets its own design, reviewed and
+approved apart from this one, which must settle at least:
+
+1. A credential-free signal from the keeper with the due time, the publication time and
+   its cause, read without the refresh lock. Its access or network change is named and
+   approved by Tom.
+2. Absolute deadlines for polling and patching, an attempt budget that survives a restart
+   and a leader change, single-flight reads, and misses counted
+   against publication evidence.
+3. What happens when a suspend is accepted between the check and the patch, with tests
+   that rescue and deletion still converge.
+4. A refusal that stays latched until a person reviews it, one fleet-wide rate and burst
+   limit, and queued work dropped when leadership is lost.
+5. The DESIGN-025 guard, its present assertions unchanged, with the exact escaped key and
+   the missing-map case pinned, negative cases for the new writer, tests of the pod UID
+   and resourceVersion in the patch, and admission proven under the operator's identity.
+6. A positive list of sessions bound to their UIDs, empty by default, with a deny list
+   that wins and a live eligibility check before each write.
+7. A trial on one disposable session that measures mount visibility and merge apart,
+   with no change to agentd's polling at the same time.
+
+That design must also weigh a second route, a hypothesis that OP1488's results support.
+The CLI keeps trying a lost connection for about 171 s but a 401 for less than 2 s. If the
+pod refused new provider connections from just before the due refresh until the new
+generation is written, the turn might not fail and nothing would need recovery. In the
+fixture, connections were refused for 100 s and the provider rejected the old login
+afterwards. The main turn and three background subagents each got one 401 and were
+accepted on the new login 33 to 35 s later. The route needs no keeper, network policy or
+access change. It does put a local relay in the path of every request, it needs the due
+time inside the pod, and it helps only sessions started on a new image.
+
+Open points. A connection that is already open can still carry a request with the old
+login. The longest delivery seen is 100 s. At 140 s one subagent used its last try, and
+that run accepted both logins. Remote Control and reused connections are untested.
+
+Rejected: an operator that reads the Secret, a keeper that may patch pods, and a token sent
+through the operator's API. Each widens who can touch the login or the pods.
+
+#### Part C. A record of interrupted subagents (OP1491)
+
+Claude Code documents that a subagent stopped by an API error can be resumed with
+`SendMessage` to its agent ID. That
+[starts a new run under the same ID](https://code.claude.com/docs/en/sub-agents#resume-subagents)
+with the full history. It is recovery, not uninterrupted execution. OP1488 showed it for
+a 401 on the pinned CLI, with three simulated subagents.
+
+- On a rejection agentd records each native subagent of the current conversation whose
+  transcript ends in an authentication error, and each agent result in the parent's
+  bounded transcript tail that reports one and names no agent ID: agent ID, launch, applied generation, times
+  and state. The file is private, versioned, bounded in entries and bytes, and survives
+  an agentd restart. It holds no prompt or answer text.
+- Each record has one kind. `before-start`: no accepted answer came before the rejection,
+  so there is little or nothing to recover. `interrupted`: at least one did. `no-id`: the
+  parent's transcript shows an agent result with no ID to resume, as the built-in Explore
+  and Plan agents can give; its state is always `unknown`, because it has no transcript to
+  read. If the bounded read cannot tell, the kind is `unknown`.
+- Rejected requests and distinct subagents are counted apart. One subagent can have
+  several rejected requests, so a request count never stands for a number of subagents.
+- When the transcript's metadata gives a working directory inside this pod, the record
+  also keeps that path and the commit checked out there when agentd looked. This is a
+  place to look, not proof of what the subagent committed: subagents can share a worktree.
+- It keeps the existing scan bounds (4,096 names, the 32 newest files, bounded tails).
+  When a bound is reached the record says its coverage is incomplete. It gives no exact
+  count of what it did not read.
+- States say what was seen. `answered` means a response was recorded in that subagent's
+  transcript after the newer generation was written. It does not mean resumed,
+  uninterrupted or finished. `stopped` means none was seen. Missing, truncated or unreadable evidence is
+  `unknown`.
+- An incident stays open when the next generation arrives. A subagent that failed under
+  one generation is still listed as `stopped` under the next, until it answers, the
+  launch changes or 24 h pass. When it answers, its record changes to `answered` and is
+  kept for 24 h or until the launch changes, so both states can be counted.
+- It is passive. agentd types nothing for a subagent, starts no agent and replays no
+  tool. Claude Code itself tells the parent that a subagent failed.
+
+#### Part D. Visible and truthful state (OP1492)
+
+Session status gains counts of subagents by state (stopped, answered, unknown) and, beside
+them, by kind (before-start, interrupted, no-id, unknown), over the records
+part C keeps for the current launch, whether coverage was complete, how long a rejection
+has stood without a newer login, and whether a continue was held or is uncertain. Rejected requests have their own count.
+Each value carries the time it was observed and expires on that age, not on the
+heartbeat's, because a fresh heartbeat can repeat an old snapshot. A routine gap reads
+"login changing over", not "login required".
+
+The counts and a long rejection (3 minutes) start as dashboard panels and unrouted
+warnings. Nothing here pages. The keeper's existing page for a login that truly needs a
+person stays exactly as it is, also when a scheduled refresh is what failed.
+
+#### Acceptance
+
+| Part | Source evidence | Installed evidence |
+| --- | --- | --- |
+| A | First, on the pinned CLI in the fixture: a 401, a real restart with the same conversation and one wake after the new login. Then one turn in an idle session; unsent text, a question and a permission dialog left alone; a running turn finishes first; no key is ever sent; a user's own hook still runs and the user settings file does not change. Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a dead new token, a changed account, a newer user turn, one failure across two refreshes, two failures close together, two hooks racing on a resume, a hook left by a dead CLI, a subagent's callback, a second `claude` in the pod, compaction and a fork, a crash after the claim, an agentd restart with the CLI alive, the time limit across a restart, a wait of more than 600 s on the pinned CLI, a hook the CLI ended, disabled hooks, and a launch file that cannot be written | A natural refresh with a 401 shows one wake, after the write, with Remote Control registered, and the session goes on with its work. A session resumed on the previous image starts without the hook |
+| C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds, with `no-id` taken from a parent result that has no subagent transcript; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
+| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; a `no-id` record counted by kind with state unknown; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
+
+Rollout order, each step with its own approval from Tom:
+
+1. The agent image with part A, for new sessions only (the hold set to the new digest),
+   tried on one disposable session over at least three natural refreshes.
+2. Parts C and D in a later image, after the schema copy part D needs.
+3. Part B only after its own design is approved.
+
+A running session keeps its agentd until it is next resumed. No step restarts, suspends
+or messages a running session, and each step compares pod UIDs and container start times
+before and after.
+
 ## 6. Implementation plan and acceptance
 
 Take the slices in the order below. Each needs its own bounded implementation
@@ -612,6 +869,7 @@ suite at a time on two CPUs under `nice -n 19`.
 | 3. Keeper provenance | Add the separate journal Secret key and counters in §5.1. Keep projection documents compatible and record rotation and refresh-expiry presence. | Fake-clock worker cases for adoption, refresh, publication and incomplete observations. Golden bytes preserve `access.json` and `login.json`. An older agentd consumes the projection with the keeper metadata present. The new key strict-decodes only bounded times, booleans and integers. | Source and fixture checks. |
 | 4. CLI 2.1.321 qualification | Qualify on a scratch home with access-only credentials using the S-1 method. Check the file reload and 401 wait, FD rotation and Remote Control eligibility, child descriptor inheritance, an in-process subagent's next request after parent reload, and the source seen by a separate Bash-launched CLI. Check whether local profiles combine a static CLI token with a live projection. | A verification record identifies the pinned version, observations and delivery path qualified for slice 5. Include a pre-refresh control for any revocation test. | **Required before the scratch-home CLI check.** Apply the account and lifecycle gates below. |
 | 5. H1 handoff | After slice 4, use the qualified wait and file delivery, or a separately reviewed FD delivery design. Shorten publication-to-write delay. | Fake-clock tests cover the old request still in flight after merge, CLI write-back of old `claudeAiOauth` during an `mcpOAuth` update, preserving CLI-owned data, account-change refusal, the local static-source guard and at most one continue. Use §5.1 to compare routine-refresh windows after installation. | Installed acceptance is gated below. |
+| 5 (revision 2) | Section 5.5 replaces slice 5: A in OP1489, C in OP1491, D in OP1492. B (OP1490) waits for its own design. OP1488 does the file-reload and 401 parts of slice 4 on a loopback fake provider with synthetic tokens. The rest of slice 4 stays open: descriptor rotation and inheritance, Remote Control, a separately launched CLI and static-token profiles. | The acceptance table in section 5.5. | Each rollout step in section 5.5. |
 | 6. Early recovery | Source implementation in [OP938](https://work.haynesnetwork.com/work_packages/938) under Q-927-01. The keeper's probe and recovery are off by default. The private journal's `early-recovery.json` v1 key holds attempt history and undelivered page records. The keeper exposes fixed-class Prometheus metrics. | Fake provider verifies that own-token 401 causes one dispatch. Cover stale probes, scheduled races and verified rotation, non-401 errors, CAS and restart, proved-unsent rollback, family-wide revocation, ambiguous send, publish-only recovery, write and probe bounds, the rolling cap, metrics, adoption repair and one sanitized page. A structural test shows no consumer input reaches the refresh decision. Existing intent, unsent-marker and fence tests pass. | Q-927-01 settles the design choice. Tom ruled on the cap in Q-938-01. Live enablement requires the [enablement prerequisites](#enablement-prerequisites). Live enablement and installed acceptance have separate authorization. |
 | 7. Attributed prevention | Use the established cause from slices 0–3 to select the control in §5.3. Qualify any access or transport change before delivery. | Show the attributed action cannot cut off another authorized consumer with the guard in place. Show ordinary inference, bridge lifecycle and keeper rotation still work. Leave this slice pending when attribution or authorized proof is missing. | Explicit approval for any live test that exercises a login, logout, revoke or comparable lifecycle action. |
 
