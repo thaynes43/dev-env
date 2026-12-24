@@ -215,6 +215,11 @@ func (r *Reconciler) observeHomeResize(ctx context.Context, s *v1alpha1.AgentSes
 	var claim corev1.PersistentVolumeClaim
 	key := client.ObjectKey{Namespace: s.Namespace, Name: HomeClaimName(s.Name)}
 	if err := r.APIReader.Get(ctx, key, &claim); err != nil {
+		if apierrors.IsNotFound(err) {
+			// A definitive absence ends the request. A later claim at the
+			// same name would have a different UID.
+			return nil, v1alpha1.HomeResizeRefused, ResizeHomeUnavailable
+		}
 		return nil, v1alpha1.HomeResizePending, homeResizeClaimUnread
 	}
 	if string(claim.UID) != s.Spec.HomeResize.ClaimUID || !MatchesSessionHome(s, &claim) {

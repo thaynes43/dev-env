@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -231,11 +232,12 @@ func TestHomeResizeTimeoutUsesFreshClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, request string
 		state                 v1alpha1.SessionHomeResizeState
-		unreadable            bool
+		unreadable, absent    bool
 	}{
-		{"old at deadline", homeResizeTimedOut, "20Gi", v1alpha1.HomeResizeRefused, false},
-		{"committed at deadline with ceiling removed", "", "40Gi", v1alpha1.HomeResizeRequested, false},
-		{"claim read unavailable", homeResizeClaimUnread, "20Gi", v1alpha1.HomeResizePending, true},
+		{"old at deadline", homeResizeTimedOut, "20Gi", v1alpha1.HomeResizeRefused, false, false},
+		{"committed at deadline with ceiling removed", "", "40Gi", v1alpha1.HomeResizeRequested, false, false},
+		{"claim read unavailable", homeResizeClaimUnread, "20Gi", v1alpha1.HomeResizePending, true, false},
+		{"claim absent", ResizeHomeUnavailable, "20Gi", v1alpha1.HomeResizeRefused, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, claim := pendingHomeResize()
@@ -244,7 +246,11 @@ func TestHomeResizeTimeoutUsesFreshClaim(t *testing.T) {
 			claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tc.request)
 			cm := homeResizeTemplates(t, "")
 			denyRead := tc.unreadable
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim, cm).WithInterceptorFuncs(interceptor.Funcs{
+			objects := []client.Object{s, cm}
+			if !tc.absent {
+				objects = append(objects, claim)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if _, ok := obj.(*corev1.PersistentVolumeClaim); ok && denyRead {
 						return errors.New("synthetic private backend details")
@@ -264,6 +270,17 @@ func TestHomeResizeTimeoutUsesFreshClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			denyRead = false
+			if tc.absent {
+				var saved v1alpha1.AgentSession
+				if err := c.Get(t.Context(), req.NamespacedName, &saved); err != nil ||
+					saved.Spec.HomeResize.State != tc.state || saved.Spec.HomeResize.Reason != tc.reason || saved.ResizeHomeUID() != "" {
+					t.Fatalf("missing claim blocked the request: %+v, %v", saved.Spec.HomeResize, err)
+				}
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(claim), claim); !apierrors.IsNotFound(err) {
+					t.Fatalf("missing claim unexpectedly appeared: %v", err)
+				}
+				return
+			}
 			checkHomeResize(t, c, s, claim, tc.state, tc.reason, tc.request)
 			if tc.unreadable {
 				if _, err := r.Reconcile(t.Context(), req); err != nil {
