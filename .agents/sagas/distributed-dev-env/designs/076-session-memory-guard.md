@@ -125,9 +125,9 @@ Open a pidfd for the finalist while that proc reference still resolves to
 the same live process. Recheck the candidate's identity, UID, cgroup and
 unbroken lineage to the pinned provider CLI immediately before
 each signal. Use the retained pidfd for all signals and exit polling. A
-reused PID cannot retarget the old proc directory or pidfd. A rename cannot
-change eligibility. Scope is the launch role, including a tool's own
-`exec` within that role. Missing or inconsistent identity, protected
+reused PID cannot retarget the old proc directory or pidfd. Eligibility
+follows current descent below the pinned CLI. A rename or an `exec` by
+the same descendant preserves that relationship. Missing or inconsistent identity, protected
 ancestry or unavailable pidfds cause a skip. Reuse the exact-process
 pattern from [Codex remote stop](../../../../internal/agentd/codex_remote_processes.go)
 without its full-tree stop. [Linux proc directory lifetime](https://docs.kernel.org/filesystems/proc.html) · [PID-fd signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
@@ -244,13 +244,21 @@ gauge. The report grants no lifecycle authority.
 
 ## 7. Fail open and switch off
 
-Default off in the agent image. A later approved disposable launch
-sets `DEV_ENV_MEMORY_GUARD=1` before boot. Stop interventions in a pod by
-creating `$XDG_RUNTIME_DIR/dev-env-memory-guard.disabled`. Check that
-marker at startup and immediately before each signal. Once observed,
-latch off and cancel pending escalation for the invocation. A signal
-already in progress can complete. Set the launch option off for future
-pods. There is no remote toggle or new permission.
+Default off in the agent image. A later approved disposable launch sets
+`DEV_ENV_MEMORY_GUARD=1` before boot. Arm only with a real, mode-0700
+`XDG_RUNTIME_DIR` owned by the session UID on container-local tmpfs.
+An unset variable or failed directory check leaves the watcher off.
+Ordinary session pods use `/dev/shm/run-1000`, prepared by
+[renderRuntimeDir](../../../../internal/agentd/render.go).
+
+Stop interventions by creating
+`$XDG_RUNTIME_DIR/dev-env-memory-guard.disabled`. Check the marker relative
+to the verified directory at startup and immediately before each signal.
+A present marker or untrustworthy read disables the watcher. Once
+observed, latch off and cancel pending escalation for the invocation.
+A signal already in progress can complete. The marker is lost when the
+container restarts or the pod is replaced. Set the launch option off
+for future pods. There is no remote toggle or new permission.
 
 Watcher failures leave the ordinary tool launch, wait, heartbeat and
 kernel policy in place. Keep polling and best-effort reporting out of
@@ -272,7 +280,8 @@ intervention. That is why the default is off until a reviewed rollout.
   missed or stale scans. Check that absent or invalid input produces no signal.
 - Exercise the exact identity path with a reused PID, exit during scan,
   reparenting, rename, a mismatched launch receipt and the separate login
-  helper. Include local MCP and nested CLI descendants.
+  helper. Include local MCP and nested CLI descendants. Check that an
+  unset, inaccessible or invalid runtime directory leaves the guard off.
   Test SIGTERM success, time-bounded SIGKILL, reduced pressure, disable
   racing with escalation, denial, stuck exit and one intervention per
   episode. Assert that protected processes never receive signals. Check
