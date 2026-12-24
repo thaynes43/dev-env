@@ -309,7 +309,7 @@ func (r memoryGuardArmReaders) armAndRun(ctx context.Context, l Launch, stateDir
 			return p.ownCgroup(self) && p.ownCgroup(initDir) && cgroup.usableLimit(limit)
 		},
 		scan: p.scan,
-		lineage: func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
+		lineage: func(ctx context.Context, target memoryGuardProcess, deadline time.Time) memoryGuardLineage {
 			return p.lineage(ctx, root, l.Provider, target, deadline, time.Now)
 		},
 		pss:  p.anonymousPSS,
@@ -339,7 +339,7 @@ type memoryGuard struct {
 	pressure func() memoryGuardPressure
 	scope    func(uint64) bool
 	scan     func(context.Context, time.Time, uint64, map[int]memoryGuardProcess, map[int]memoryGuardProcess, func() time.Time) bool
-	lineage  func(context.Context, memoryGuardProcess, time.Time) bool
+	lineage  func(context.Context, memoryGuardProcess, time.Time) memoryGuardLineage
 	pss      func(int) (uint64, error)
 	name     func(int) string
 	pin      func(int) (int, error)
@@ -382,7 +382,7 @@ func (g *memoryGuard) run(ctx context.Context) {
 				return
 			}
 			if !g.alive() {
-				g.status("[agentd] Memory guard disarmed: root\n")
+				g.disarmRoot()
 				return
 			}
 			cur := g.tick(ctx, prev, next)
@@ -418,8 +418,8 @@ func (g *memoryGuard) tick(ctx context.Context, prev memoryGuardReading, next ma
 	}
 	// A complete scan lists all live identities. Forget departed processes
 	// so the episode cannot accumulate exclusions as PIDs come and go.
-	for pid, start := range g.episode.slow {
-		if proc, ok := next[pid]; !ok || proc.start != start {
+	for pid, overrun := range g.episode.slow {
+		if proc, ok := next[pid]; !ok || proc.start != overrun.start {
 			delete(g.episode.slow, pid)
 		}
 	}
@@ -427,6 +427,19 @@ func (g *memoryGuard) tick(ctx context.Context, prev memoryGuardReading, next ma
 		g.intervene(ctx, p, target, deadline)
 	}
 	return cur
+}
+
+func (g *memoryGuard) disarmRoot() {
+	g.off = true
+	g.status("[agentd] Memory guard disarmed: root\n")
+}
+
+func (g *memoryGuard) checkLineage(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
+	proof := g.lineage(ctx, target, deadline)
+	if proof == memoryGuardLineageRootInvalid {
+		g.disarmRoot()
+	}
+	return proof == memoryGuardLineageProven
 }
 
 func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuardProcess, fd int, limit uint64, deadline time.Time) bool {
@@ -443,7 +456,7 @@ func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuar
 	if dead, err := g.wait(fd, 0); err != nil || dead {
 		return false
 	}
-	if !g.lineage(ctx, target, deadline) {
+	if !g.checkLineage(ctx, target, deadline) {
 		return false
 	}
 	if !g.enabled() {
@@ -455,7 +468,7 @@ func (g *memoryGuard) interventionAllowed(ctx context.Context, target memoryGuar
 }
 
 func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, target memoryGuardProcess, deadline time.Time) {
-	if ctx.Err() != nil || !g.now().Before(deadline) || !g.lineage(ctx, target, deadline) {
+	if ctx.Err() != nil || !g.now().Before(deadline) || !g.checkLineage(ctx, target, deadline) {
 		return
 	}
 	// The smaps walk scales with resident memory. Give it and the final
@@ -471,10 +484,17 @@ func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, targ
 	}
 	if !g.now().Before(deadline) {
 		if g.episode.slow == nil {
-			g.episode.slow = make(map[int]string)
+			g.episode.slow = make(map[int]memoryGuardSlowConfirmation)
 		}
-		g.episode.slow[target.pid] = target.start
-		g.status("[agentd] Memory guard skipped: confirmation-timeout\n")
+		overruns := g.episode.slow[target.pid]
+		if overruns.start != target.start {
+			overruns = memoryGuardSlowConfirmation{start: target.start}
+		}
+		overruns.count++
+		g.episode.slow[target.pid] = overruns
+		if overruns.count == memoryGuardConfirmOverruns {
+			g.status("[agentd] Memory guard skipped: confirmation-timeout\n")
+		}
 		return
 	}
 	if err != nil || !memoryGuardConfirmsAnon(p, target.anon, pss) {
@@ -498,6 +518,10 @@ func (g *memoryGuard) intervene(ctx context.Context, p memoryGuardPressure, targ
 		if g.interventionAllowed(ctx, target, fd, p.limit, deadline) && g.send(fd, unix.SIGKILL) == nil {
 			stopped, err = g.wait(fd, memoryGuardKillWait)
 		}
+	}
+	// Catch an exit at the edge of the wait. This poll only affects the notice.
+	if err != nil || !stopped {
+		stopped, err = g.wait(fd, 0)
 	}
 	outcome := "stop unconfirmed for"
 	if stopped && err == nil {

@@ -613,8 +613,8 @@ intervention can begin.
 
 The session log says whether the guard armed, with a short reason if it
 could not. It also records a later disarm or a skipped size confirmation.
-A size confirmation that runs out of time is skipped for that process
-until the next episode. A stop records a fixed outcome, an allowlisted
+A process whose size confirmation runs out of time twice in one episode is
+skipped until the next episode. A stop records a fixed outcome, an allowlisted
 tool name or `unknown`, and the tool's proportional anonymous resident size.
 A task can also show a stop in its diagnostic pane.
 

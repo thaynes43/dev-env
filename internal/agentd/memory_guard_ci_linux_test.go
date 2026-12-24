@@ -362,7 +362,7 @@ func memoryGuardCIScan(t *testing.T, leaders int) {
 			target = memoryGuardTestProc(pid, 2, memoryGuardFixtureDir(t, path), limit*49/100, time.Time{})
 		}
 	}
-	g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
+	g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) memoryGuardLineage {
 		return p.lineage(ctx, provider, "claude", target, deadline, g.now)
 	}
 	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.max"), strconv.FormatUint(limit, 10)+"\n")

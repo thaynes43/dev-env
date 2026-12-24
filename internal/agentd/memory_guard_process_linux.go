@@ -323,17 +323,25 @@ func (p *memoryGuardProcFS) rootFailure(root memoryGuardProcess, provider string
 	return p.providerExecutableFailure(root.ref, provider)
 }
 
+type memoryGuardLineage uint8
+
+const (
+	memoryGuardLineageUnproven memoryGuardLineage = iota
+	memoryGuardLineageProven
+	memoryGuardLineageRootInvalid
+)
+
 // Each link is read through a retained directory. After reaching the pinned
 // root, recheck the same links root-to-leaf so a disappearing intermediate
 // or a changed parent invalidates the walk.
-func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess, provider string, finalist memoryGuardProcess, deadline time.Time, now func() time.Time) bool {
+func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess, provider string, finalist memoryGuardProcess, deadline time.Time, now func() time.Time) memoryGuardLineage {
 	if finalist.pid == root.pid || finalist.ref < 0 {
-		return false
+		return memoryGuardLineageUnproven
 	}
 	var links [memoryGuardLeaders]memoryGuardProcess
 	target, ok := p.validate(finalist.ref, finalist.codexRemoteProcess)
 	if !ok {
-		return false
+		return memoryGuardLineageUnproven
 	}
 	links[0] = memoryGuardProcess{codexRemoteProcess: target, ref: finalist.ref}
 	count := 1
@@ -345,35 +353,41 @@ func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess
 	parent := target.parent
 	for parent != root.pid {
 		if parent <= 1 || count >= len(links) || ctx.Err() != nil || !now().Before(deadline) {
-			return false
+			return memoryGuardLineageUnproven
 		}
 		fd, err := p.open(parent)
 		if err != nil {
-			return false
+			return memoryGuardLineageUnproven
 		}
 		cur, err := p.identity(fd, parent)
 		links[count] = memoryGuardProcess{codexRemoteProcess: cur, ref: fd}
 		count++
 		if err != nil || !p.ownCgroup(fd) || cur.parent == parent {
-			return false
+			return memoryGuardLineageUnproven
 		}
 		parent = cur.parent
 	}
-	if p.rootFailure(root, provider) != "" || !now().Before(deadline) {
-		return false
+	if p.rootFailure(root, provider) != "" {
+		return memoryGuardLineageRootInvalid
+	}
+	if !now().Before(deadline) {
+		return memoryGuardLineageUnproven
 	}
 	for i := count - 1; i >= 0; i-- {
 		link := links[i]
 		cur, err := p.identity(link.ref, link.pid)
 		if err != nil || !sameCodexRemoteProcess(cur, link.codexRemoteProcess) || cur.parent != link.parent ||
 			ctx.Err() != nil || !now().Before(deadline) {
-			return false
+			return memoryGuardLineageUnproven
 		}
 	}
 	// The leaf may have exec'd since selection or during the TERM wait.
 	// The basename fence vetoes the chosen finalist without promoting a
 	// different process that would not have been selected before.
-	return !p.protectedExecutable(finalist.ref) && !memoryGuardProtectedExecutableName(finalist.ref)
+	if p.protectedExecutable(finalist.ref) || memoryGuardProtectedExecutableName(finalist.ref) {
+		return memoryGuardLineageUnproven
+	}
+	return memoryGuardLineageProven
 }
 
 func (p *memoryGuardProcFS) anonymousPSS(dir int) (uint64, error) {

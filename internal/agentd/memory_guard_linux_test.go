@@ -190,11 +190,13 @@ func newMemoryGuardFake(p memoryGuardPressure, at time.Time) *memoryGuardFake {
 		sameBoot: func() bool { return true },
 		pressure: func() memoryGuardPressure { return f.p },
 		scope:    func(uint64) bool { return true },
-		lineage:  func(context.Context, memoryGuardProcess, time.Time) bool { return true },
-		pss:      func(int) (uint64, error) { return f.p.limit / 2, nil },
-		name:     func(int) string { return "node" },
-		pin:      func(int) (int, error) { return 99, nil },
-		close:    func(int) {},
+		lineage: func(context.Context, memoryGuardProcess, time.Time) memoryGuardLineage {
+			return memoryGuardLineageProven
+		},
+		pss:   func(int) (uint64, error) { return f.p.limit / 2, nil },
+		name:  func(int) string { return "node" },
+		pin:   func(int) (int, error) { return 99, nil },
+		close: func(int) {},
 		wait: func(fd int, d time.Duration) (bool, error) {
 			if fd != 99 {
 				panic("wrong fake pidfd")
@@ -235,6 +237,25 @@ func TestMemoryGuardStop(t *testing.T) {
 	}{
 		{"term", func(f *memoryGuardFake) { f.termExited = true }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stopped"},
 		{"kill", func(f *memoryGuardFake) { f.killExited = true }, []unix.Signal{unix.SIGTERM, unix.SIGKILL}, []time.Duration{100 * time.Millisecond, 150 * time.Millisecond}, "stopped"},
+		{"exit-after-kill-wait", func(f *memoryGuardFake) {
+			wait := f.g.wait
+			f.g.wait = func(fd int, d time.Duration) (bool, error) {
+				if d == 0 && slices.Equal(f.waits, []time.Duration{memoryGuardTermWait, memoryGuardKillWait}) {
+					return true, nil
+				}
+				return wait(fd, d)
+			}
+		}, []unix.Signal{unix.SIGTERM, unix.SIGKILL}, []time.Duration{100 * time.Millisecond, 150 * time.Millisecond}, "stopped"},
+		{"exit-after-term-wait-without-escalation", func(f *memoryGuardFake) {
+			f.afterTerm = func() { f.p.working = f.p.limit * 79 / 100 }
+			wait := f.g.wait
+			f.g.wait = func(fd int, d time.Duration) (bool, error) {
+				if d == 0 && slices.Equal(f.waits, []time.Duration{memoryGuardTermWait}) {
+					return true, nil
+				}
+				return wait(fd, d)
+			}
+		}, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stopped"},
 		{"stuck", func(f *memoryGuardFake) {}, []unix.Signal{unix.SIGTERM, unix.SIGKILL}, []time.Duration{100 * time.Millisecond, 150 * time.Millisecond}, "stop unconfirmed for"},
 		{"less-pressure", func(f *memoryGuardFake) { f.afterTerm = func() { f.p.working = f.p.limit * 79 / 100 } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
 		{"limit-change-before-kill", func(f *memoryGuardFake) { f.afterTerm = func() { f.p.limit-- } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
@@ -253,9 +274,9 @@ func TestMemoryGuardStop(t *testing.T) {
 			f.g.pss = func(int) (uint64, error) { return f.p.limit / 3, nil }
 		}, nil, nil, ""},
 		{"scan-overrun", func(f *memoryGuardFake) {
-			f.g.lineage = func(context.Context, memoryGuardProcess, time.Time) bool {
+			f.g.lineage = func(context.Context, memoryGuardProcess, time.Time) memoryGuardLineage {
 				f.at = f.at.Add(memoryGuardScanTime)
-				return true
+				return memoryGuardLineageProven
 			}
 		}, nil, nil, ""},
 		{"slow-pss-within-confirmation-budget", func(f *memoryGuardFake) {
@@ -299,8 +320,6 @@ func TestMemoryGuardStop(t *testing.T) {
 					t.Fatal("observed marker did not latch the invocation off")
 				}
 				status = []string{"[agentd] Memory guard disarmed: runtime\n"}
-			case "pss-overrun":
-				status = []string{"[agentd] Memory guard skipped: confirmation-timeout\n"}
 			}
 			if !slices.Equal(f.statuses, status) {
 				t.Fatalf("status %q, want %q", f.statuses, status)
@@ -355,7 +374,7 @@ func TestMemoryGuardOnePerEpisode(t *testing.T) {
 
 func TestMemoryGuardSlowConfirmation(t *testing.T) {
 	const slowLine = "[agentd] Memory guard skipped: confirmation-timeout\n"
-	for _, nextAction := range []string{"alternative", "reused-pid", "new-episode"} {
+	for _, nextAction := range []string{"retry", "independent", "alternative", "reused-pid", "departed", "new-episode"} {
 		t.Run(nextAction, func(t *testing.T) {
 			const limit = 1000
 			at := time.Unix(42, 0)
@@ -368,7 +387,7 @@ func TestMemoryGuardSlowConfirmation(t *testing.T) {
 			var confirmations []int
 			f.g.pss = func(ref int) (uint64, error) {
 				confirmations = append(confirmations, ref)
-				if len(confirmations) == 1 {
+				if len(confirmations) == 1 || len(confirmations) == 2 && nextAction != "retry" {
 					f.at = f.at.Add(memoryGuardConfirmTime)
 				}
 				return 500, nil
@@ -395,26 +414,62 @@ func TestMemoryGuardSlowConfirmation(t *testing.T) {
 			tick(800)
 			grow(3, 10)
 			tick(810)
-			if !slices.Equal(confirmations, []int{33}) || !slices.Equal(f.statuses, []string{slowLine}) || len(f.signals) != 0 {
+			if !slices.Equal(confirmations, []int{33}) || len(f.statuses) != 0 || len(f.signals) != 0 {
 				t.Fatalf("confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
 			}
 
+			if nextAction == "retry" {
+				grow(3, 10)
+				tick(820)
+				if !slices.Equal(confirmations, []int{33, 33}) || len(f.statuses) != 0 ||
+					!slices.Equal(f.signals, []unix.Signal{unix.SIGTERM}) {
+					t.Fatalf("first overrun prevented a retry: confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+				}
+				return
+			}
+			if nextAction == "independent" {
+				grow(4, 10)
+				tick(820)
+				if !slices.Equal(confirmations, []int{33, 44}) || len(f.statuses) != 0 || len(f.signals) != 0 {
+					t.Fatalf("first overrun counted against another process: confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+				}
+				grow(4, 10)
+				tick(830)
+				if !slices.Equal(confirmations, []int{33, 44, 44}) || len(f.statuses) != 0 ||
+					!slices.Equal(f.signals, []unix.Signal{unix.SIGTERM}) {
+					t.Fatalf("other process did not get its retry: confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+				}
+				return
+			}
+
+			grow(3, 10)
+			tick(820)
+			if !slices.Equal(confirmations, []int{33, 33}) || !slices.Equal(f.statuses, []string{slowLine}) || len(f.signals) != 0 {
+				t.Fatalf("second overrun: confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
+			}
 			wantRef := 33
 			switch nextAction {
 			case "alternative":
 				grow(3, 10)
 				grow(4, 10)
-				tick(820)
+				tick(830)
 				wantRef = 44
 			case "reused-pid":
 				p := processes[3]
 				p.start = "43"
 				p.ref = 34
 				processes[3] = p
-				tick(810)
-				grow(3, 10)
 				tick(820)
+				grow(3, 10)
+				tick(830)
 				wantRef = 34
+			case "departed":
+				delete(processes, 3)
+				tick(820)
+				if _, found := f.g.episode.slow[3]; found {
+					t.Fatal("complete scan retained a departed process's exclusion")
+				}
+				return
 			case "new-episode":
 				for i := 0; i <= int(memoryGuardQuiet/memoryGuardInterval); i++ {
 					tick(500)
@@ -423,7 +478,7 @@ func TestMemoryGuardSlowConfirmation(t *testing.T) {
 				grow(3, 10)
 				tick(800)
 			}
-			if !slices.Equal(confirmations, []int{33, wantRef}) || !slices.Equal(f.statuses, []string{slowLine}) ||
+			if !slices.Equal(confirmations, []int{33, 33, wantRef}) || !slices.Equal(f.statuses, []string{slowLine}) ||
 				!slices.Equal(f.signals, []unix.Signal{unix.SIGTERM}) {
 				t.Fatalf("confirmations %v, statuses %q, signals %v", confirmations, f.statuses, f.signals)
 			}
@@ -634,7 +689,7 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 	for _, name := range []string{
 		"allowed", "rename", "identity", "lineage", "lineage-changes-during-walk", "uid", "cgroup", "intermediate-cgroup",
 		"exit", "login-helper", "marker", "cancel", "reused-during-pin", "provider-root", "root-identity", "root-parent", "root-exec",
-		"nested-claude", "nested-codex", "exec-after-term",
+		"nested-claude", "nested-codex", "exec-after-term", "unreadable-exe-after-term",
 	} {
 		t.Run(name, func(t *testing.T) {
 			proc := t.TempDir()
@@ -653,7 +708,7 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			at := time.Unix(42, 0)
 			f := newMemoryGuardFake(memoryGuardPressure{8 * memoryGuardTestGiB, 7 * memoryGuardTestGiB}, at)
 			checkingKill := false
-			f.g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
+			f.g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) memoryGuardLineage {
 				calls := 0
 				return fs.lineage(ctx, provider, "claude", target, deadline, func() time.Time {
 					calls++
@@ -711,6 +766,9 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 					memoryGuardFixtureExe(t, rootPath, filepath.Join(victimPath, "node"))
 				case "exec-after-term":
 					memoryGuardFixtureExe(t, victimPath, claude)
+				case "unreadable-exe-after-term":
+					// The link name passes the basename fence, but its target cannot be statted.
+					memoryGuardFixtureExe(t, victimPath, "missing")
 				case "exit":
 					if err := os.Remove(filepath.Join(victimPath, "stat")); err != nil {
 						t.Fatal(err)
@@ -733,6 +791,18 @@ func TestMemoryGuardLiveChecks(t *testing.T) {
 			}
 			if !slices.Equal(f.signals, want) {
 				t.Fatalf("signals %v, want %v", f.signals, want)
+			}
+			switch name {
+			case "root-identity", "root-parent", "root-exec":
+				if !f.g.off || !slices.Equal(f.statuses, []string{"[agentd] Memory guard disarmed: root\n"}) {
+					t.Fatalf("invalid root: guard off = %t, status %q", f.g.off, f.statuses)
+				}
+			case "marker":
+				// The runtime marker has its own disarm reason.
+			default:
+				if f.g.off || len(f.statuses) != 0 {
+					t.Fatalf("guard off = %t, status %q", f.g.off, f.statuses)
+				}
 			}
 		})
 	}
@@ -1042,7 +1112,8 @@ func TestMemoryGuardNestedCLI(t *testing.T) {
 				t.Fatal("fixture matched an image inode")
 			}
 			now := time.Unix(42, 0)
-			if allowed := p.lineage(t.Context(), root, "claude", want, now.Add(time.Second), func() time.Time { return now }); allowed == tc.protected {
+			proof := p.lineage(t.Context(), root, "claude", want, now.Add(time.Second), func() time.Time { return now })
+			if allowed := proof == memoryGuardLineageProven; allowed == tc.protected {
 				t.Fatalf("lineage eligible = %t, want %t", allowed, !tc.protected)
 			}
 		})
