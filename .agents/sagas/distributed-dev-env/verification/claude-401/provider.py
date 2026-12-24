@@ -26,9 +26,10 @@ def tool(name, ident, **arguments):
 class Provider(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, script):
+    def __init__(self, script, *, keep_streams=False):
         super().__init__(("127.0.0.1", 0), Handler)
         self.script = script
+        self.keep_streams = keep_streams
         self.start = time.monotonic()
         self.cut = None
         self.swapped = None
@@ -119,10 +120,14 @@ class Handler(BaseHTTPRequestHandler):
         ])
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Connection", "close")
+        frames = [f"event: {item['type']}\ndata: {json.dumps(item)}\n\n".encode()
+                  for item in events]
+        if self.server.keep_streams:
+            self.send_header("Content-Length", str(sum(map(len, frames))))
+        else:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
-        self.close_connection = True
-        for event in events:
-            payload = json.dumps(event)
-            self.wfile.write(f"event: {event['type']}\ndata: {payload}\n\n".encode())
+        for frame in frames:
+            self.wfile.write(frame)
         self.wfile.flush()
