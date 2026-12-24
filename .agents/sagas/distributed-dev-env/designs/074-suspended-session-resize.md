@@ -15,8 +15,8 @@ advance directly to L. A request for a session with a pod receives “Suspend
 the session before resizing it.” A suspended intent by itself is insufficient:
 the operator must already report Suspended, there must be no pod at the
 session name on a live read, and the owned HOME claim must exist. A reap,
-archive, summoned session, fixed canary or sealed pilot, or a shared-workspace
-session with its own preservation contract is outside this route. Owner,
+archive, summoned session, fixed canary or sealed pilot, shared-workspace
+session, or task-budget worker is outside this route. Owner,
 identity, conversation, HOME, archive timers and lifecycle fields carry over.
 
 The route uses the same authentication, caller gates and Session mutation
@@ -40,7 +40,8 @@ boundary against deployed authorization.
 ## Compute and audit
 
 Keep the creation value in `spec.size`. Write the previous preset, selected
-preset, authenticated caller and UTC time together in `status.sizeResize`.
+preset, HOME claim UID, authenticated caller and UTC time together in
+`status.sizeResize`.
 Log successful changes with the Session UID and both presets. Keeping the
 override out of spec preserves the generation used to fence rescue, Codex
 stop and retained-HOME evidence. The CRD permits the first record or an
@@ -49,8 +50,9 @@ and have no archive record. Each advance starts from the previous selected
 preset or the creation preset. The record cannot be cleared. The controller
 uses the override only for regular pod compute. A rescue hold still uses S.
 The HOME claim keeps its name, UID, storage class and request across compute
-resize. The controller uses the original template-based provisioning path
-for initial creation only.
+resize. Both resize records bind the same claim UID. Resume and pod
+construction check that claim before starting a resized session. Loss,
+replacement or termination of that claim prevents the start.
 
 ## HOME
 
