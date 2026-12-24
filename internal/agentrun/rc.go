@@ -51,13 +51,18 @@ func rcAgentStarted(a *apiv1.AgentStatus) bool {
 	return false
 }
 
+type rcLaunchResult struct {
+	apiv1.RCLaunchResult
+	Size string `json:"size,omitempty"`
+}
+
 type rcRun struct {
 	a        *app
 	started  time.Time
 	accepted time.Duration
 	reused   bool
 	wait     time.Duration
-	result   apiv1.RCLaunchResult
+	result   rcLaunchResult
 	// title is role text for this create, already trimmed and checked.
 	title string
 	// errorMessage replaces the fixed code text for a title refusal. It is a
@@ -65,12 +70,12 @@ type rcRun struct {
 	errorMessage string
 	// sink, when set, receives the finished result instead of stdout:
 	// agent-run thread start translates it (DESIGN-057).
-	sink func(apiv1.RCLaunchResult)
+	sink func(rcLaunchResult)
 }
 
 func newRCRun(a *app) *rcRun {
 	r := &rcRun{a: a, started: a.env.Now()}
-	r.result = apiv1.RCLaunchResult{Version: apiv1.RCLaunchVersion, Outcome: "accepted", PollIntervalMs: 2000, Phases: make(map[string]apiv1.RCLaunchPhase)}
+	r.result.RCLaunchResult = apiv1.RCLaunchResult{Version: apiv1.RCLaunchVersion, Outcome: "accepted", PollIntervalMs: 2000, Phases: make(map[string]apiv1.RCLaunchPhase)}
 	for _, phase := range []string{"api_accepted", "project_inventory_ok", "pod_scheduled", "pod_ready", "agent_started", "provider_auth_ok", "rc_ready", "link_available", "pairing_required", "handoff", "cli_recorded"} {
 		r.unobserved(phase, "client", "not_observed")
 	}
@@ -178,6 +183,7 @@ func (a *app) rc(ctx context.Context, args []string) error {
 func (r *rcRun) start(ctx context.Context, args []string) error {
 	cmd := newCommand("rc", outputJSON)
 	var project, repo, agent, model, effort, handoff, key, titleFlag string
+	var sizeFlag *string
 	allowNoWorkers := cmd.fs.Bool(allowNoWorkersFlag, false, "")
 	cmd.fs.StringVar(&project, "project", "", "")
 	cmd.fs.StringVar(&repo, "repo", "", "")
@@ -185,6 +191,10 @@ func (r *rcRun) start(ctx context.Context, args []string) error {
 	cmd.fs.StringVar(&model, "model", "", "")
 	cmd.fs.StringVar(&titleFlag, "title", "", "")
 	cmd.fs.StringVar(&effort, "effort", "", "")
+	cmd.fs.Func("size", "", func(value string) error {
+		sizeFlag = &value
+		return nil
+	})
 	cmd.fs.StringVar(&handoff, "handoff", "", "")
 	cmd.fs.StringVar(&key, "idempotency-key", "", "")
 	cmd.fs.DurationVar(&r.wait, "wait", 5*time.Minute, "")
@@ -211,12 +221,22 @@ func (r *rcRun) start(ctx context.Context, args []string) error {
 	if len(pos) != 0 || cmd.c.output != outputJSON {
 		return r.finish("failed", "invalid_input", "", ExitUsage)
 	}
-	return r.startClaude(ctx, cmd.c.conn, project, repo, agent, model, effort, handoff, key, *allowNoWorkers)
+	return r.startClaude(ctx, cmd.c.conn, project, repo, agent, model, effort, handoff, key, sizeFlag, *allowNoWorkers)
 }
 
 // startClaude is rc start after its flags: validation, the create, the follow
 // and the one handoff. agent-run thread start's Claude adapter calls it too.
-func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, agent, model, effort, handoff, key string, allowNoWorkers bool) error {
+func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, agent, model, effort, handoff, key string, sizeFlag *string, allowNoWorkers bool) error {
+	var size string
+	if sizeFlag != nil {
+		size = strings.ToUpper(*sizeFlag)
+		switch size {
+		case "S", "M", "L":
+		default:
+			r.errorMessage = "--size must be S, M or L."
+			return r.finish("failed", "invalid_input", "", ExitUsage)
+		}
+	}
 	if !projectName.MatchString(project) || (repo != "" && !apiv1.ValidRepoName(repo)) || agent != "claude" || apiv1.CheckClaudeModel(model) != apiv1.ClaudeModelOK || len(model) > 128 || (effort != "" && !apiv1.ClaudeEffortAccepted(model, effort)) || handoff == "" || (key != "" && !rcKeyPattern.MatchString(key)) {
 		return r.finish("failed", "invalid_input", "", ExitUsage)
 	}
@@ -254,7 +274,7 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 		r.a.errf("%s", warning)
 		return r.finish("blocked", "lead_cannot_dispatch", "api_accepted", ExitFailed)
 	}
-	req := apiv1.CreateSessionRequest{Project: project, Repo: repo, Agent: agent, Mode: "remote", Model: model, Title: r.title, Effort: effort, IdempotencyKey: key}
+	req := apiv1.CreateSessionRequest{Project: project, Repo: repo, Agent: agent, Mode: "remote", Model: model, Title: r.title, Effort: effort, Size: size, IdempotencyKey: key}
 	payload, _ := json.Marshal(req)
 	status, raw, err := r.a.send(ctx, c, http.MethodPost, c.url+apiv1.SessionsPath, payload)
 	if err != nil {
@@ -290,10 +310,11 @@ func (r *rcRun) startClaude(ctx context.Context, conn connOpts, project, repo, a
 	if decodeErr == nil && projectName.MatchString(view.Name) {
 		r.result.SessionName = view.Name
 	}
-	if decodeErr != nil || !rcValidView(view) || view.Mode != "remote" || view.Agent != agent || view.Model != model || (effort != "" && view.Effort != effort) || view.IdempotencyKey != key || (repo != "" && view.Repo != repo) {
+	if decodeErr != nil || !rcValidView(view) || view.Mode != "remote" || view.Agent != agent || view.Model != model || (effort != "" && view.Effort != effort) || (size != "" && view.Size != size) || view.IdempotencyKey != key || (repo != "" && view.Repo != repo) {
 		return r.finish("unconfirmed", "status_unavailable", "project_inventory_ok", ExitUnconfirmed)
 	}
 	r.result.SessionName, r.result.Repo, r.result.Base = view.Name, view.Repo, view.Base
+	r.result.Size = size
 	r.a.errf("Session level %d.", level)
 	r.phase("project_inventory_ok", "ok", "create_response", "accepted_repo_and_base_echoed")
 	return r.follow(ctx, c, view, text)
