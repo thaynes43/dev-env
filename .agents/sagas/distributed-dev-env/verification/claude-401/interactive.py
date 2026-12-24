@@ -47,7 +47,8 @@ def hook(config, log):
 
     signal.signal(signal.SIGTERM, terminated)
     mark("started")
-    while True:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         credentials = json.loads((config / ".credentials.json").read_text())
         if credentials["claudeAiOauth"]["accessToken"] == "synthetic-token-b":
             mark("exit-2")
@@ -55,6 +56,8 @@ def hook(config, log):
             print(STDERR, file=sys.stderr, flush=True)
             raise SystemExit(2)
         time.sleep(0.05)
+    mark("guard-expired")
+    raise SystemExit(1)
 
 
 def fenced_pane(spec_path):
@@ -70,7 +73,7 @@ def fenced_pane(spec_path):
 
         signal.signal(signal.SIGHUP, terminate)
         signal.signal(signal.SIGTERM, terminate)
-        process.wait()
+        return process.wait()
     finally:
         if fence.listener is not None:
             fence.close()
@@ -88,7 +91,9 @@ def wait_for(probe, timeout=9):
 class Pane:
     def __init__(self, root, spec, env):
         self.env = {**env, "TERM": "xterm-256color"}
-        self.tmux = ["tmux", "-S", str(root / "tmux.sock"), "-f", "/dev/null"]
+        config = root / "tmux.conf"
+        config.write_text("set -g remain-on-exit on\n")
+        self.tmux = ["tmux", "-S", str(root / "tmux.sock"), "-f", str(config)]
         self.call("new-session", "-d", "-x", "120", "-y", "40", "-s", "fixture",
                   sys.executable, "-B", str(SCRIPT), "pane", str(spec))
 
@@ -129,8 +134,9 @@ def answer(server, request, token):
                 remembered.append(text)
     tool_result = bool(messages and any(
         block.get("type") == "tool_result" for block in content(messages[-1])))
-    status = 401 if current == "fixture:auth-cut" and token == "a" else 200
     with server.lock:
+        rejecting = current == "fixture:auth-cut" and token == "a" and server.swapped is None
+        status = 401 if rejecting else 200
         server.rows.append({"at": server.elapsed(), "prompt": current, "token": token,
                             "status": status, "reminder": remembered,
                             "tool_result": tool_result})
@@ -187,10 +193,12 @@ def run(cli, event, state, captures):
         home, config, work = seed(root)
         env = environment(home, config, server.server_port, dead_port)
         env.update(TERM="xterm-256color", DISABLE_AUTOUPDATER="1")
-        user = home / ".claude.json"
-        seed_data = json.loads(user.read_text())
-        seed_data["projects"] = {str(work): {"hasTrustDialogAccepted": True}}
-        user.write_text(json.dumps(seed_data))
+        seed_file = home / ".claude.json"
+        seed_data = json.loads(seed_file.read_text())
+        seed_file.unlink()
+        seed_data["projects"] = {str(work): {"hasTrustDialogAccepted": True,
+                                             "hasCompletedProjectOnboarding": True}}
+        (config / ".claude.json").write_text(json.dumps(seed_data))
         log = root / "hook.jsonl"
         debug = root / "cli.debug"
         command = shlex.join([sys.executable, "-B", str(SCRIPT), "hook", str(config), str(log)])
@@ -232,8 +240,9 @@ def run(cli, event, state, captures):
         if state == "timeout":
             # Wait past the configured deadline before replacing the file.
             time.sleep(hook_timeout + 1)
-        at_swap = server.elapsed()
-        write_token(config, "b")
+        with server.lock:
+            write_token(config, "b")
+            at_swap = server.swapped = server.elapsed()
 
         def wake_rows():
             with server.lock:
@@ -246,8 +255,10 @@ def run(cli, event, state, captures):
         if state in ("permission", "question"):
             result["dialog_open_at_hook_exit"] = modal_open(state, pane.screen())
         result["while_waiting"] = wait_for(wake_rows, timeout=2) or []
+        screen = pane.screen()
+        result["screen_markers"] = [marker for marker in (STDERR, STDOUT) if marker in screen]
         if state in ("permission", "question"):
-            result["dialog_still_open"] = modal_open(state, pane.screen())
+            result["dialog_still_open"] = modal_open(state, screen)
             if result["dialog_still_open"]:
                 # Dismiss the synthetic dialog. The fixture grants no permission.
                 result["dismissal"] = server.elapsed()
@@ -299,7 +310,7 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["pane"]:
-        fenced_pane(Path(sys.argv[2]))
+        raise SystemExit(fenced_pane(Path(sys.argv[2])))
     elif sys.argv[1:2] == ["hook"]:
         hook(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
