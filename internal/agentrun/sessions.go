@@ -246,11 +246,22 @@ func (a *app) printSession(s apiv1.Session) {
 		row("requested memory", "%s request, %s limit", r.MemoryRequest, r.MemoryLimit)
 		row("requested /tmp", "%s", r.TmpLimit)
 		row("requested HOME", "%s", firstOf(r.HomeRequest, "Unknown"))
+	} else if s.RequestedResourcesUnknown != "" {
+		row("requested resources", "Unknown. %s", s.RequestedResourcesUnknown)
 	}
 	if h := s.HomeResize; h != nil {
 		row("HOME resize", "%s (%s)", h.Storage, h.State)
 		if h.Reason != "" {
 			row("HOME resize reason", "%s", h.Reason)
+		}
+	}
+	if home := s.HomeClaim; home != nil && home.UnavailableReason != "" {
+		row("HOME claim", "%s", home.UnavailableReason)
+	} else if home != nil {
+		row("HOME claim request", "%s", firstOf(home.Request, "Unknown"))
+		row("HOME claim capacity", "%s", firstOf(home.Capacity, "Unknown"))
+		if len(home.ResizeErrors) > 0 {
+			row("HOME expansion errors", "%s", strings.Join(home.ResizeErrors, ", "))
 		}
 	}
 	if s.Profile != "" {

@@ -4378,3 +4378,99 @@ func TestSessionResourceChoicesRefuseFixedRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestResourceResizeSchema(t *testing.T) {
+	c := ctx(t)
+	record := &v1alpha1.SessionResourceResize{
+		HomeUID: "claim-a", Caller: "client/test", At: metav1.Now(),
+		Overrides: v1alpha1.SessionComputeResources{CPU: "8", Memory: "24Gi", Tmp: "64Gi"},
+		Previous:  v1alpha1.SessionComputeResources{CPU: "4", Memory: "8Gi", Tmp: "8Gi"},
+	}
+	s := remoteSession()
+	s.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Create(c, s), "resource resize records require an existing session")
+	s.Spec.ResourceResize = nil
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := s.DeepCopy()
+	bad.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Update(c, bad), "resources may only increase on a suspended session")
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase, s.Status.PodName = v1alpha1.PhaseSuspended, s.Name
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Update(c, bad), "resources may only increase on a suspended session")
+	s.Status.PodName = ""
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, message string
+		edit          func(*v1alpha1.SessionResourceResize)
+	}{
+		{"CPU cap", "up to 8 CPU", func(r *v1alpha1.SessionResourceResize) { r.Overrides.CPU = "8001m" }},
+		{"memory cap", "up to 24Gi", func(r *v1alpha1.SessionResourceResize) { r.Overrides.Memory = "25Gi" }},
+		{"tmp cap", "up to 64Gi", func(r *v1alpha1.SessionResourceResize) { r.Overrides.Tmp = "65Gi" }},
+		{"equal", "recorded tmp must be an increase", func(r *v1alpha1.SessionResourceResize) { r.Previous.Tmp = "64Gi" }},
+		{"missing before", "must record every increase", func(r *v1alpha1.SessionResourceResize) { r.Previous.CPU = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := s.DeepCopy()
+			bad.Spec.ResourceResize = record.DeepCopy()
+			tc.edit(bad.Spec.ResourceResize)
+			wantInvalid(t, k8s.Update(c, bad), tc.message)
+		})
+	}
+
+	s.Spec.SizeResize = &v1alpha1.SessionSizeResize{
+		Previous: "M", Size: "L", HomeUID: "claim-a", Caller: "client/test", At: metav1.Now(),
+	}
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = record.DeepCopy()
+	bad.Spec.ResourceResize.HomeUID = "other"
+	wantInvalid(t, k8s.Update(c, bad), "resource and size resize records must refer to the same HOME")
+
+	first := record.DeepCopy()
+	first.Overrides = v1alpha1.SessionComputeResources{Tmp: "32Gi"}
+	first.Previous = v1alpha1.SessionComputeResources{Tmp: "8Gi"}
+	s.Spec.ResourceResize = first
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = nil
+	wantInvalid(t, k8s.Update(c, bad), "a resource resize cannot be cleared")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Overrides = v1alpha1.SessionComputeResources{Tmp: "16Gi"}
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Overrides = v1alpha1.SessionComputeResources{Memory: "24Gi"}
+	bad.Spec.ResourceResize.Previous = v1alpha1.SessionComputeResources{Memory: "8Gi"}
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Caller = "another-client"
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+
+	next := first.DeepCopy()
+	next.Overrides.Tmp, next.Previous.Tmp = "64Gi", "32Gi"
+	s.Spec.ResourceResize = next
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("unchanged overrides prevented resume: %v", err)
+	}
+}

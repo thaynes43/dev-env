@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -32,11 +33,17 @@ func TestResizeCallerAuthority(t *testing.T) {
 		{"coordinator foreign", tokCoordinator, "unrelated", apiv1.ResizeSessionRequest{Size: "M"}, http.StatusForbidden},
 		{"coordinator large", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Size: "L"}, http.StatusForbidden},
 		{"coordinator HOME", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Home: "40Gi"}, http.StatusForbidden},
+		{"coordinator exact", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Resources: &apiv1.ComputeResourceChoices{CPU: "3"}}, http.StatusForbidden},
 		{"unknown identity", tokStranger, "unrelated", apiv1.ResizeSessionRequest{Size: "M"}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := coordinatorFixture(t)
 			f.sessionPod("parent", "dev", 0)
+			parent := f.session("parent")
+			parent.CreationTimestamp = metav1.NewTime(f.now.Add(-time.Minute))
+			if err := f.c.Update(t.Context(), parent); err != nil {
+				t.Fatal(err)
+			}
 			workbenchToken := f.sessionPod("workbench", "workbench", 0)
 			f.srv.Policy.WorkbenchServiceAccount = templates.WorkbenchServiceAccount
 			id := f.auth[workbenchToken]
@@ -51,7 +58,7 @@ func TestResizeCallerAuthority(t *testing.T) {
 			if err := f.c.Update(ctx, &pod); err != nil {
 				t.Fatal(err)
 			}
-			f.srv.HomeResizeMaximum = ptr.To(resource.MustParse("40Gi"))
+			f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Home: "40Gi"}
 			path := resizeFixture(t, f, tc.parent)
 			if tc.want == http.StatusOK {
 				target := f.session("resize-target")
@@ -96,7 +103,7 @@ func TestResizeHomeMaximum(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			if tc.maximum != "" {
-				f.srv.HomeResizeMaximum = ptr.To(resource.MustParse(tc.maximum))
+				f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Home: tc.maximum}
 			}
 			path := resizeFixture(t, f, humanSA)
 			w := f.do(http.MethodPost, path, tokHuman, apiv1.ResizeSessionRequest{Home: "40Gi"})
@@ -113,10 +120,36 @@ func TestResizeHomeMaximum(t *testing.T) {
 	}
 }
 
+func TestShowRequestedResourcesUnknownReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, cpu, want string
+		templates       bool
+	}{
+		{"unreadable templates", "3", "The resource templates could not be read.", false},
+		{"invalid record", "bogus", "The recorded resources or preset could not be resolved.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			resizeFixture(t, f, "")
+			s := f.session("resize-target")
+			s.Spec.Resources = &v1alpha1.SessionResources{CPU: tc.cpu}
+			if err := f.c.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			f.tmplOK = tc.templates
+			w := f.do(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", tokHuman, nil)
+			got := decode[apiv1.Session](t, w)
+			if w.Code != http.StatusOK || got.RequestedResources != nil || got.RequestedResourcesUnknown != tc.want {
+				t.Fatalf("requested resources status %d, values %+v, reason %q", w.Code, got.RequestedResources, got.RequestedResourcesUnknown)
+			}
+		})
+	}
+}
+
 func resizeFixture(t *testing.T, f *fixture, parent string) string {
 	t.Helper()
 	s := &v1alpha1.AgentSession{
-		ObjectMeta: metav1.ObjectMeta{Name: "resize-target", Namespace: sessionNS, UID: "resize-session"},
+		ObjectMeta: metav1.ObjectMeta{Name: "resize-target", Namespace: sessionNS, UID: "resize-session", CreationTimestamp: metav1.NewTime(f.now)},
 		Spec: v1alpha1.AgentSessionSpec{
 			Agent: v1alpha1.AgentClaude, Mode: v1alpha1.ModeTask, Size: v1alpha1.SizeS,
 			OperatingMode: v1alpha1.OperatingModeSuspended, Parent: parent,

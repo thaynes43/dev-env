@@ -41,6 +41,10 @@ At the Session root, refuse `spec.resourceResize` on create. An addition or chan
 
 Bind the retained claim UID at the first accepted resize or HOME growth. Check any existing original-HOME proof and enforce the recorded UID on regular and hold pod mounts. Reuse the existing create and lifecycle authorization for ordinary private-HOME Sessions. Summoned, finite canary/pilot and shared-workspace routes stay outside this feature. The portal uses its existing read authorization. The coordinator caller kind can still create only S or M and must omit `resources`. Allowing choices for that caller requires its own decision.
 
+A Refused HOME record releases its own UID binding for resume and mounts when an owned replacement claim exists. If the claim is missing, the rebuild waits for recovery and `show` names the missing claim. The installed schema still preserves the recorded UID. After manual recovery onto another claim, a later HOME or preset increase that would change or contradict that UID is refused and names the recorded claim. Any separate size, compute or preservation binding still applies.
+
+Direct-parent resize authority requires the child to have been created at or after the current parent Session. A restored or recreated parent cannot resize children that predate it.
+
 | Lifecycle event | Resource decision |
 |---|---|
 | Normal resume, approved image move, or replacement after eviction | Resolve the same Session intent for its next pod. Use ordinary resume, preservation and Pod admission checks. Reuse the owned HOME and conversation. A missing or replaced HOME holds the rebuild for recovery only when `spec.sizeResize`, `spec.homeResize` or `spec.resourceResize` records a claim UID, or an existing preservation proof already requires that claim. A Session with only `spec.resources` keeps the existing missing-claim path, so a fresh create never waits for a claim it has not made. |

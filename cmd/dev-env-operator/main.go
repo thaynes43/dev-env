@@ -1293,6 +1293,7 @@ func run(args []string) error {
 			CoordinationArchiveReads:   o.coordinationArchiveReads,
 			CoordinationArchive:        &shelf.CoordinationArchive{Shelf: rescueShelf},
 			Templates:                  apiserver.TemplatesFrom(mgr.GetClient(), templatesKey),
+			ResizeTemplates:            apiserver.TemplatesFrom(mgr.GetAPIReader(), templatesKey),
 			Log:                        ctrl.Log.WithName("api"),
 			GrantApprovalURL:           o.grantApprovalURL,
 			GrantAttestation:           o.grantAttestation,

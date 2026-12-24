@@ -15,15 +15,19 @@ func resourceChoiceFlags(fs *flag.FlagSet) *apiv1.ResourceChoices {
 		"cpu": &choices.CPU, "memory": &choices.Memory,
 		"tmp": &choices.Tmp, "home": &choices.Home,
 	} {
-		fs.Func(name, "", func(value string) error {
-			if value == "" || *target != "" {
-				return fmt.Errorf("--%s takes one nonempty quantity", name)
-			}
-			*target = value
-			return nil
-		})
+		nonemptyFlag(fs, name, "quantity", target)
 	}
 	return choices
+}
+
+func nonemptyFlag(fs *flag.FlagSet, name, kind string, target *string) {
+	fs.Func(name, "", func(value string) error {
+		if value == "" || *target != "" {
+			return fmt.Errorf("--%s takes one nonempty %s", name, kind)
+		}
+		*target = value
+		return nil
+	})
 }
 
 func resourceChoices(choices *apiv1.ResourceChoices) *apiv1.ResourceChoices {

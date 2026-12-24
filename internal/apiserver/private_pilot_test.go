@@ -385,7 +385,7 @@ func TestPrivatePilotPreflightRealSchemaAdmission(t *testing.T) {
 	validations := openAPI["x-kubernetes-validations"].([]any)
 	openAPI["x-kubernetes-validations"] = slices.DeleteFunc(validations, func(entry any) bool {
 		rule := entry.(map[string]any)["rule"].(string)
-		return strings.Contains(rule, ".sizeResize") || strings.Contains(rule, ".homeResize")
+		return strings.Contains(rule, ".sizeResize") || strings.Contains(rule, ".homeResize") || strings.Contains(rule, ".resourceResize")
 	})
 	t.Logf("captured installed/released spec schema SHA256=%x", sha256.Sum256(oldJSON))
 	if err := realClient.Update(ctx, old); err != nil {

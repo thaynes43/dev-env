@@ -303,13 +303,17 @@ func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSe
 		sess.Annotations[callerParentUID] = string(c.session.UID)
 	}
 	err := s.createAdmittedSession(ctx, sess, client.FieldValidation(metav1.FieldValidationStrict))
-	if sess.Spec.Resources != nil && err != nil && strings.Contains(err.Error(), "unknown field") && strings.Contains(err.Error(), "spec.resources") {
-		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "The installed Session schema does not support resource choices.")
+	if sess.Spec.Resources != nil && staleResourcesCRD(err) {
+		return conflictReason(apiv1.ReasonResourceSchemaUnsupported, "%s", apiv1.ResourceSchemaUnsupportedMessage)
 	}
 	if err != nil && sess.Spec.Title != "" && staleTitleCRD(err) {
 		return badRequest("%s", olderTitleCRD)
 	}
 	return err
+}
+
+func staleResourcesCRD(err error) bool {
+	return apierrors.IsBadRequest(err) && strings.Contains(err.Error(), `unknown field "spec.resources"`)
 }
 
 // staleTitleCRD is an API-server refusal that the stored schema has no spec.title.

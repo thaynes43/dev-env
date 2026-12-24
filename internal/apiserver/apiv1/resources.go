@@ -1,5 +1,11 @@
 package apiv1
 
+// A strict Kubernetes schema refusal proves the requested create did not run.
+const (
+	ReasonResourceSchemaUnsupported  = "resource_schema_unsupported"
+	ResourceSchemaUnsupportedMessage = "The installed Session schema does not support resource choices."
+)
+
 // ResourceChoices is the create wire payload. The operator normalizes it
 // before persisting the Kubernetes resource record.
 type ResourceChoices struct {

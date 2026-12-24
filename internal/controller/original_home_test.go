@@ -168,6 +168,30 @@ func TestOriginalHomeStickyBindingWithStaleCache(t *testing.T) {
 	}
 }
 
+func TestOriginalHomeRejectsStaleResizeGeneration(t *testing.T) {
+	for _, state := range []v1alpha1.SessionHomeResizeState{v1alpha1.HomeResizeRequested, v1alpha1.HomeResizeRefused} {
+		t.Run(string(state), func(t *testing.T) {
+			s := taskSession()
+			s.Generation = 1
+			stale := s.DeepCopy()
+			s.Generation++
+			s.Spec.HomeResize = &v1alpha1.SessionHomeResize{ClaimUID: "recorded-home", State: state}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).Build()
+			r := &Reconciler{Client: c, APIReader: c}
+			obs := &observation{pod: owned[*corev1.Pod]{missing: true}, claim: owned[*corev1.PersistentVolumeClaim]{missing: true}}
+			if err := r.ensure(t.Context(), stale, exampleTemplates(t), obs); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(obs.removalBlocked, homeguard.ErrUnsafe) {
+				t.Fatalf("stale generation did not hold the start: %v", obs.removalBlocked)
+			}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: s.Namespace, Name: HomeClaimName(s.Name)}, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("stale generation provisioned HOME: %v", err)
+			}
+		})
+	}
+}
+
 // A real API server proves the part fake clients cannot: DELETE with the
 // existing finalizer cannot free the PVC name, and a Bound claim cannot be
 // rebound by changing volumeName. envtest has no kubelet or CSI driver.
