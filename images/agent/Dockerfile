@@ -168,7 +168,7 @@ ARG CNPG_PLUGIN_VERSION=1.30.1
 # opt-out, subject to a separate policy decision. The usage collector still
 # requires exact-version qualification (docs/operator-allowance-collector.md).
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.354
+ARG CLAUDE_CODE_VERSION=2.1.358
 # Codex is the managed STANDALONE, not the npm package — only the standalone can run
 # `codex remote-control`. v1 installed it at boot onto the PVC (dev-init.sh); here the
 # image installs it, under /opt/dev-env/codex (never under CODEX_HOME, which is the
