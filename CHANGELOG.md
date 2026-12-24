@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.119.0](https://github.com/thaynes43/dev-env/compare/v2.118.0...v2.119.0) (2026-12-24)
+
+
+### Features
+
+* **agentd:** add an opt-in session memory guard ([#1351](https://github.com/thaynes43/dev-env/issues/1351)) ([7f31bd7](https://github.com/thaynes43/dev-env/commit/7f31bd7fd40d1bbfa2e1df1964f3e86fba48de74))
+* **sessions:** allow bounded resource choices at create ([#1350](https://github.com/thaynes43/dev-env/issues/1350)) ([2d334fd](https://github.com/thaynes43/dev-env/commit/2d334fd08a1c4453ca2c536f1a82581644006798))
+* **sessions:** bound suspended resource and HOME resizes ([#1360](https://github.com/thaynes43/dev-env/issues/1360)) ([e0dfaa2](https://github.com/thaynes43/dev-env/commit/e0dfaa21c458680440da03e7fcd8c4a1ada5267b))
+
+
+### Bug Fixes
+
+* **agentd:** retry memory guard confirmation after one timeout ([#1353](https://github.com/thaynes43/dev-env/issues/1353)) ([a9072b1](https://github.com/thaynes43/dev-env/commit/a9072b11964e1158e99ce3e306c8f5b391213070))
+
 ## [2.118.0](https://github.com/thaynes43/dev-env/compare/v2.117.0...v2.118.0) (2026-12-24)
 
 
