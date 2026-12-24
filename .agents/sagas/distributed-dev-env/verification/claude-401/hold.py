@@ -68,6 +68,12 @@ class Hold(Transport):
         settings.write_text(json.dumps(hooks))
         return settings
 
+    def evidence(self, root, server):
+        return {}
+
+    def arguments(self, cli):
+        return cli_args(cli, MAIN)
+
     def run(self, cli):
         with scratch() as directory, fixture(self.script) as (server, dead_port):
             root = Path(directory)
@@ -76,7 +82,7 @@ class Hold(Transport):
             port = server.server_port
             env = environment(home, self.config, port, dead_port)
             fence = Fence(port)
-            argv = cli_args(cli, MAIN)
+            argv = self.arguments(cli)
             argv[1:1] = ["--settings", str(settings)]
             self.watch = CredentialWatch(self.config)
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -112,6 +118,7 @@ class Hold(Transport):
                 "refusals": sum(row["status"] == 401 for row in server.rows),
                 "fixture_error": "OAuth token revoked" in (out + err),
                 "participants": participants,
+                **self.evidence(root, server),
             }
 
     def check(self, result):
