@@ -46,7 +46,7 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		}
 		return 0, nil, fromKubeError(err, "session "+key.Name)
 	}
-	pod, err := s.authorizeLifecycleMutation(ctx, &sess, c)
+	pod, err := s.authorizeResize(ctx, &sess, c, req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -89,6 +89,23 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return s.requestHomeResize(ctx, &sess, claim, req.Home, c)
 	}
 	return s.requestSizeResize(ctx, &sess, string(claim.UID), v1alpha1.SizeClass(req.Size), c)
+}
+
+// authorizeResize uses the same live Session snapshot as the resize write.
+func (s *Server) authorizeResize(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, req apiv1.ResizeSessionRequest) (*corev1.Pod, error) {
+	switch {
+	case c.kind == kindCoordinator:
+		if req.Home != "" || (req.Size != string(v1alpha1.SizeS) && req.Size != string(v1alpha1.SizeM)) {
+			return nil, coordinatorDenied()
+		}
+		return s.authorizeLifecycleMutation(ctx, sess, c)
+	case c.kind == kindHuman, c.kind == kindClient, s.isWorkbenchSession(c):
+		return nil, nil
+	case c.kind == kindSession && sess.UID != "" && sess.Spec.Parent == c.parent:
+		return nil, nil
+	default:
+		return nil, forbidden("Resize access is limited to direct children of the caller.")
+	}
 }
 
 func (s *Server) requestSizeResize(ctx context.Context, sess *v1alpha1.AgentSession, homeUID string, size v1alpha1.SizeClass, c *caller) (int, any, error) {
@@ -148,6 +165,9 @@ func (s *Server) requestHomeResize(ctx context.Context, sess *v1alpha1.AgentSess
 	size, err := resource.ParseQuantity(storage)
 	if err != nil || size.Sign() <= 0 || size.CmpInt64(math.MaxInt64) > 0 || size.CmpInt64(size.Value()) != 0 {
 		return 0, nil, badRequest(invalidSize)
+	}
+	if refusal := controller.HomeResizeLimitRefusal(size, s.HomeResizeMaximum); refusal != "" {
+		return 0, nil, resizeConflict(refusal)
 	}
 	if sess.HomeResizePending() {
 		h := sess.Spec.HomeResize

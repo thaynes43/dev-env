@@ -113,6 +113,17 @@ func HomeResizeAdmissionRefusal(err error) string {
 	return ""
 }
 
+// HomeResizeLimitRefusal applies the same storage limit in the API and reconciler.
+func HomeResizeLimitRefusal(size resource.Quantity, maximum *resource.Quantity) string {
+	if maximum == nil {
+		return "HOME growth is not enabled."
+	}
+	if size.Cmp(*maximum) > 0 {
+		return "The requested HOME size exceeds the configured maximum."
+	}
+	return ""
+}
+
 func (r *Reconciler) reconcileHomeResize(ctx context.Context, cached *v1alpha1.AgentSession) (ctrl.Result, error) {
 	var s v1alpha1.AgentSession
 	key := client.ObjectKeyFromObject(cached)
@@ -172,12 +183,18 @@ func (r *Reconciler) applyHomeResize(ctx context.Context, s *v1alpha1.AgentSessi
 	// For configured original-HOME sessions, check the complete binding before
 	// patching as well as when resize is admitted and on the normal resume path.
 	if err := CheckResizeOriginalHome(ctx, r.APIReader, s, r.OriginalHome); err != nil {
-		return v1alpha1.HomeResizeRefused, "The original HOME binding cannot be verified.", nil
+		if errors.Is(err, homeguard.ErrUnsafe) {
+			return v1alpha1.HomeResizeRefused, "The original HOME binding cannot be verified.", nil
+		}
+		return "", "", err
 	}
 	size, sizeErr := resource.ParseQuantity(record.Storage)
 	previous, prevErr := resource.ParseQuantity(record.Previous)
 	if sizeErr != nil || prevErr != nil || previous.Sign() <= 0 || size.Cmp(previous) <= 0 {
 		return v1alpha1.HomeResizeRefused, "The recorded HOME resize is not a valid increase.", nil
+	}
+	if refusal := HomeResizeLimitRefusal(size, r.HomeResizeMaximum); refusal != "" {
+		return v1alpha1.HomeResizeRefused, refusal, nil
 	}
 	current := claim.Spec.Resources.Requests.Storage()
 	if current.Cmp(size) >= 0 {

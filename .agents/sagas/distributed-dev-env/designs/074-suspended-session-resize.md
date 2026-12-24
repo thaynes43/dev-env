@@ -21,15 +21,19 @@ identity, conversation, HOME, archive timers and lifecycle fields carry over.
 The API also refuses an active Codex stop, private HOME stop or expiry, or a
 current failed rescue with a notification record bound to its generation.
 
-The route uses the same authentication, caller gates and Session mutation
-authorization as suspend and resume. Read the target Session directly once per
-resize, check coordinator parent and executor ownership from that snapshot and
-its live pod, and compare-and-swap on the Session resource version. A conflict
-asks for a fresh request. Keep the resume-side host, task-budget, original-HOME
-and named/bounded admission restrictions. Changing compute cannot reserve a
-launch slot. Resume makes its normal independent decision before building a
-pod. Kubernetes scheduling still decides whether nodes have room for the
-larger preset, with the normal Pending reason if scheduling cannot place it.
+Human callers, trusted clients and workbench sessions may resize any session
+that meets the route's lifecycle requirements. Ordinary sessions may resize
+only their direct children. Coordinators may resize only their direct task
+children, with S and M as the allowed presets and HOME changes refused.
+Other callers receive a forbidden response. Read the target Session directly
+once per resize. Check its parent from that snapshot, check for a live pod
+and verify its ownership for coordinators, and compare-and-swap on the Session
+resource version. A conflict asks for a fresh request. Keep the resume-side
+host, task-budget, original-HOME and named/bounded admission restrictions.
+Changing compute cannot reserve a launch slot. Resume makes its normal
+independent decision before building a pod. Kubernetes scheduling still
+decides whether nodes have room for the larger preset, with the normal Pending
+reason if scheduling cannot place it.
 
 There are no new caller classes, grants, Roles or admission policies. The CRD
 cannot distinguish existing trusted Kubernetes resource writers by identity.
@@ -83,10 +87,11 @@ claim. A request that was overtaken by a larger request never lowers storage.
 Kubernetes may expand the backing volume asynchronously and may require the
 next regular mount to expand the filesystem.
 
-Templates specify the initial HOME quantity and profile settings contain no
-HOME maximum. Carry the upper-bound decision to the coordinator in the PR
-before installation. Existing Kubernetes storage quotas and policy still
-apply. This design adds no numeric policy limit.
+The API and reconciler require a configured HOME maximum and each refuses
+a request above it. HOME growth ships off by default. OP1479 enables it by
+connecting `resourceCeilings.home`. Existing Kubernetes storage quotas and
+policy still apply. A transient read failure leaves the request Pending for
+retry.
 
 ## Client and review
 
@@ -100,16 +105,20 @@ Session or usage export response gains a key.
 Before install, reviewers check these items in order.
 
 1. Confirm the exact CEL rules fit the cost budget and verify main resource
-   writer permissions, pod absence and the shared owner gate. Check that
+   writer permissions, pod absence and the resize caller gate. Check that
    resize records cannot be supplied at creation or through status.
 2. Confirm PVC patch admission rejects non-expandable storage classes and
-   check the HOME maximum decision and relevant namespace quotas.
+   verify the default-off HOME setting and relevant namespace quotas.
 3. Apply the generated CRD through the deployment repository before the new
    operator image. Publish the agent image to distribute the new client.
    An old client still reads the existing views. An old operator ignores the
    size override on any pod it next builds, so a rollback needs resolved
    HOME requests and an explicit check of which sessions require their raised
-   preset before resuming them. Keep the new schema so it preserves records.
+   preset before resuming them. The old operator can neither resume a session
+   with a Pending HOME request nor resolve that request. Keep the new schema
+   so it preserves records. With that schema, whole-object writes by an old
+   operator, including raise and Codex remote control, are refused on a resized
+   Session because the writes omit its resize records.
 4. Compare the running-session baseline across rollout. In a separate approved
    acceptance, suspend and resize one test session, compare Session and HOME
    UIDs, resume it, and confirm the preset and same conversation.

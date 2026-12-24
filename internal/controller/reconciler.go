@@ -45,6 +45,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
@@ -134,6 +135,8 @@ type Reconciler struct {
 	codexStopAckActor string
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
+	// HomeResizeMaximum caps requested HOME storage. Nil disables HOME growth.
+	HomeResizeMaximum *resource.Quantity
 	// Client reads from the manager's cache and writes to the API server.
 	Client client.Client
 	// Templates is the dev-env-templates ConfigMap.

@@ -11,6 +11,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -24,7 +25,8 @@ import (
 )
 
 func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
-	l := startLive(t)
+	maximum := resource.MustParse("40Gi")
+	l := startLiveWith(t, func(s *Server) { s.HomeResizeMaximum = &maximum })
 	ctx := context.Background()
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
 	stranger := l.token("upgrade-agent/alert-responder", []string{apiv1.TokenAudience}, nil)
@@ -101,12 +103,21 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 
 	r := &controller.Reconciler{
 		Client: l.k8s, APIReader: l.k8s, SessionNamespace: sessionNS,
-		Templates: client.ObjectKey{Namespace: "dev-env-system", Name: templates.DefaultName},
+		Templates:         client.ObjectKey{Namespace: "dev-env-system", Name: templates.DefaultName},
+		HomeResizeMaximum: &maximum,
 	}
 	t.Run("grow HOME and reject shrink", func(t *testing.T) {
 		result := unmarshal[apiv1.ResizeSessionResult](t, l.want(http.MethodPost, resizePath, human, grow, http.StatusAccepted))
 		if result.Home == nil || result.Home.State != "Pending" || result.Home.Storage != "40Gi" {
 			t.Fatalf("HOME request receipt: %+v", result.Home)
+		}
+		var saved v1alpha1.AgentSession
+		if err := l.k8s.Get(ctx, key, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !saved.HomeResizePending() || saved.Spec.HomeResize.ClaimUID != saved.Spec.SizeResize.HomeUID ||
+			saved.Spec.HomeResize.ClaimUID != string(home.UID) {
+			t.Fatalf("resize records do not both name the retained HOME: size=%+v HOME=%+v", saved.Spec.SizeResize, saved.Spec.HomeResize)
 		}
 		readResizeClaim(t, l, home, "20Gi")
 		l.want(http.MethodPost, resizePath, human, grow, http.StatusAccepted)
@@ -169,7 +180,8 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 }
 
 func TestEnvtestHomeResizeRefusesStorageClassWithoutExpansion(t *testing.T) {
-	l := startLive(t)
+	maximum := resource.MustParse("40Gi")
+	l := startLiveWith(t, func(s *Server) { s.HomeResizeMaximum = &maximum })
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
 	class := createResizeClass(t, l, "resize-fixed", false)
 	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
@@ -184,6 +196,60 @@ func TestEnvtestHomeResizeRefusesStorageClassWithoutExpansion(t *testing.T) {
 		t.Fatalf("admission refusal left a HOME request: %+v", got.HomeResize)
 	}
 	checkLegacyResizeView(t, l, human, apiv1.SessionPath(s.Name), "S")
+}
+
+func TestEnvtestResizedSessionCannotStartWithoutOriginalHome(t *testing.T) {
+	l := startLive(t)
+	ctx := context.Background()
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-start-missing-home", true)
+	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+	key := client.ObjectKeyFromObject(s)
+	l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, apiv1.ResizeSessionRequest{Size: "M"}, http.StatusOK)
+
+	// Envtest has no controller to clear the synthetic claim's protection finalizer.
+	home.Finalizers = nil
+	if err := l.k8s.Update(ctx, home); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.k8s.Delete(ctx, home); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(home), &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected a missing HOME, got %v", err)
+	}
+	e := unmarshal[apiv1.ErrorResponse](t, l.want(http.MethodPost, apiv1.SessionResumePath(s.Name), human, nil, http.StatusConflict))
+	if e.Error.Message != "The original HOME claim cannot be verified for resume." {
+		t.Fatalf("unexpected resume refusal: %+v", e)
+	}
+
+	// The controller must also fence an already-recorded start if HOME disappears.
+	if err := l.k8s.Get(ctx, key, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := l.k8s.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r := &controller.Reconciler{
+		Client: l.k8s, APIReader: l.k8s, SessionNamespace: sessionNS,
+		Templates: client.ObjectKey{Namespace: "dev-env-system", Name: templates.DefaultName},
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.k8s.Get(ctx, key, s); err != nil {
+		t.Fatal(err)
+	}
+	if ready := meta.FindStatusCondition(s.Status.Conditions, controller.ConditionPodReady); ready == nil || ready.Reason != "OriginalHomeUnavailable" {
+		t.Fatalf("expected OriginalHomeUnavailable, got %+v", ready)
+	}
+	if err := l.k8s.Get(ctx, key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("executor appeared without original HOME: %v", err)
+	}
+	if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(home), &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("replacement HOME appeared: %v", err)
+	}
 }
 
 func createResizeClass(t *testing.T, l *live, name string, expand bool) string {

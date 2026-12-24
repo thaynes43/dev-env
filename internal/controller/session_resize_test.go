@@ -1,0 +1,207 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/taskbudget"
+)
+
+func TestResizeRefusesFixedSessionTypes(t *testing.T) {
+	const fixed = "This session has a fixed launch or preservation contract and cannot be resized."
+	const removed = "Resize requires a retained session that is neither being reaped nor archived."
+	for _, tc := range []struct {
+		name   string
+		change func(*v1alpha1.AgentSession)
+		want   string
+	}{
+		{"summoned", func(s *v1alpha1.AgentSession) { s.Spec.Caller = "caller-policy" }, fixed},
+		{"workspace", func(s *v1alpha1.AgentSession) { s.Spec.Workspace = &v1alpha1.WorkspaceSpec{} }, fixed},
+		{"canary", func(s *v1alpha1.AgentSession) { s.Spec.ProjectCanary = &v1alpha1.ProjectCanaryBinding{} }, fixed},
+		{"pilot", func(s *v1alpha1.AgentSession) { s.Spec.PrivatePilot = &v1alpha1.PrivatePilotBinding{} }, fixed},
+		{"task budget", func(s *v1alpha1.AgentSession) { s.Annotations = map[string]string{taskbudget.UIDAnnotation: "budget"} }, fixed},
+		{"Codex stop", func(s *v1alpha1.AgentSession) {
+			s.Spec.Agent, s.Spec.Mode = v1alpha1.AgentCodex, v1alpha1.ModeRemote
+			s.Status.CodexRemoteStop = &v1alpha1.CodexRemoteStopStatus{Phase: v1alpha1.CodexRemoteStopPending}
+		}, "Wait for the current stop operation to finish before resizing the session."},
+		{"private stop", func(s *v1alpha1.AgentSession) {
+			s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{StopRequest: &v1alpha1.PrivateExecutorStopRequestStatus{}}
+		}, "A private HOME stop or expiry is already recorded for this session."},
+		{"failed rescue", func(s *v1alpha1.AgentSession) {
+			s.Status.Rescue = &v1alpha1.RescueStatus{Result: v1alpha1.RescueFailed, Generation: s.Generation, NotificationKey: "incident"}
+		}, "Resolve the current rescue incident before resizing the session."},
+		{"reap", func(s *v1alpha1.AgentSession) { s.DeletionTimestamp = ptr.To(metav1.Now()) }, removed},
+		{"archive", func(s *v1alpha1.AgentSession) { s.Status.ArchivedAt = ptr.To(metav1.Now()) }, removed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := pendingHomeResize()
+			tc.change(s)
+			if got := ResizeWindowRefusal(s); got != tc.want {
+				t.Fatalf("refusal %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReconcileHomeResizeChecksLivePrerequisites(t *testing.T) {
+	for _, tc := range []struct {
+		name, request, maximum, reason string
+		mutate                         func(*v1alpha1.AgentSession)
+		livePod                        bool
+	}{
+		{name: "operating mode", request: "20Gi", maximum: "40Gi", reason: SuspendBeforeResizing, mutate: func(s *v1alpha1.AgentSession) { s.Spec.OperatingMode = v1alpha1.OperatingModeRunning }},
+		{name: "observed phase", request: "20Gi", maximum: "40Gi", reason: SuspendBeforeResizing, mutate: func(s *v1alpha1.AgentSession) { s.Status.Phase = v1alpha1.PhaseRunning }},
+		{name: "recorded pod", request: "20Gi", maximum: "40Gi", reason: SuspendBeforeResizing, mutate: func(s *v1alpha1.AgentSession) { s.Status.PodName = s.Name }},
+		{name: "live pod", request: "20Gi", maximum: "40Gi", reason: SuspendBeforeResizing, livePod: true},
+		{name: "pending claim mismatch", request: "20Gi", maximum: "40Gi", reason: "The original HOME claim changed before expansion.", mutate: func(s *v1alpha1.AgentSession) {
+			// Bypass schema validation to exercise the independent pending UID check.
+			s.Spec.SizeResize = &v1alpha1.SessionSizeResize{HomeUID: s.Spec.HomeResize.ClaimUID}
+			s.Spec.HomeResize.ClaimUID = "different-pending-claim"
+		}},
+		{name: "changed storage", request: "30Gi", maximum: "40Gi", reason: "The HOME storage request changed before expansion."},
+		{name: "overtaken by a larger request", request: "50Gi", maximum: "40Gi"},
+		{name: "maximum unset", request: "20Gi", reason: "HOME growth is not enabled."},
+		{name: "maximum lower than pending", request: "20Gi", maximum: "39Gi", reason: "The requested HOME size exceeds the configured maximum."},
+		{name: "target equals maximum", request: "20Gi", maximum: "40Gi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, claim := pendingHomeResize()
+			if tc.mutate != nil {
+				tc.mutate(s)
+			}
+			claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tc.request)
+			objects := []client.Object{s, claim}
+			if tc.livePod {
+				objects = append(objects, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}})
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			r := &Reconciler{Client: c, APIReader: c}
+			if tc.maximum != "" {
+				r.HomeResizeMaximum = ptr.To(resource.MustParse(tc.maximum))
+			}
+			ctx := context.Background()
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantStorage := v1alpha1.HomeResizeRefused, tc.request
+			if tc.reason == "" {
+				wantState = v1alpha1.HomeResizeRequested
+				if tc.request == "20Gi" {
+					wantStorage = "40Gi"
+				}
+			}
+			checkHomeResize(t, c, s, claim, wantState, tc.reason, wantStorage)
+		})
+	}
+}
+
+func TestReconcileHomeResizeRetriesOriginalHomeRead(t *testing.T) {
+	s, claim, volume, _ := originalFixture()
+	setPendingHomeResize(s, claim)
+	transient := errors.New("temporary volume read failure")
+	readErr := transient
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim, volume).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.PersistentVolume); ok && readErr != nil {
+				return readErr
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	r := Reconciler{Client: c, APIReader: c, HomeResizeMaximum: ptr.To(resource.MustParse("40Gi"))}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}
+	if _, err := r.Reconcile(context.Background(), req); !errors.Is(err, transient) {
+		t.Fatalf("reconcile error %v, want %v", err, transient)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizePending, "", "20Gi")
+	readErr = nil
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizeRequested, "", "40Gi")
+}
+
+func TestReconcileHomeResizeRecoversUnrecordedPatch(t *testing.T) {
+	s, claim := pendingHomeResize()
+	writeErr := errors.New("temporary failure recording the result")
+	recordErr := writeErr
+	pvcPatches := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, claim).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			switch obj.(type) {
+			case *corev1.PersistentVolumeClaim:
+				pvcPatches++
+			case *v1alpha1.AgentSession:
+				if recordErr != nil {
+					return recordErr
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := Reconciler{Client: c, APIReader: c, HomeResizeMaximum: ptr.To(resource.MustParse("40Gi"))}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}
+	if _, err := r.Reconcile(context.Background(), req); !errors.Is(err, writeErr) {
+		t.Fatalf("reconcile error %v, want %v", err, writeErr)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizePending, "", "40Gi")
+	recordErr = nil
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	checkHomeResize(t, c, s, claim, v1alpha1.HomeResizeRequested, "", "40Gi")
+	if pvcPatches != 1 {
+		t.Fatalf("patched the claim %d times, want 1", pvcPatches)
+	}
+}
+
+func pendingHomeResize() (*v1alpha1.AgentSession, *corev1.PersistentVolumeClaim) {
+	s := taskSession()
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: HomeClaimName(s.Name), Namespace: s.Namespace, UID: "retained-home",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s, v1alpha1.GroupVersion.WithKind("AgentSession"))}},
+		Spec:   corev1.PersistentVolumeClaimSpec{VolumeName: "retained-pv"},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	setPendingHomeResize(s, claim)
+	return s, claim
+}
+
+func setPendingHomeResize(s *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim) {
+	s.Spec.OperatingMode, s.Status.Phase = v1alpha1.OperatingModeSuspended, v1alpha1.PhaseSuspended
+	s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
+		ClaimUID: string(claim.UID), Previous: "20Gi", Storage: "40Gi", State: v1alpha1.HomeResizePending,
+	}
+	claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}
+}
+
+func checkHomeResize(t *testing.T, c client.Reader, s *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, state v1alpha1.SessionHomeResizeState, reason, storage string) {
+	t.Helper()
+	ctx := context.Background()
+	var saved v1alpha1.AgentSession
+	var current corev1.PersistentVolumeClaim
+	if err := c.Get(ctx, client.ObjectKeyFromObject(s), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(claim), &current); err != nil {
+		t.Fatal(err)
+	}
+	record := saved.Spec.HomeResize
+	if record == nil || record.State != state || record.Reason != reason {
+		t.Errorf("HOME record %+v, want state %s and reason %q", record, state, reason)
+	}
+	if got := current.Spec.Resources.Requests.Storage().String(); got != storage {
+		t.Errorf("HOME requested storage %s, want %s", got, storage)
+	}
+}

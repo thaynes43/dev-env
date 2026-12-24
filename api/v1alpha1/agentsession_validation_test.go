@@ -4271,6 +4271,16 @@ func TestHomeResizeFencesResume(t *testing.T) {
 	if err := k8s.Status().Update(c, s); err != nil {
 		t.Fatal(err)
 	}
+	size := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sizeResize":{"previous":"M","size":"L","homeUID":"claim-a","caller":"client/test","at":"2026-12-24T14:00:00Z"}}}`))
+	if err := k8s.Patch(c, s, size); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.HomeResize = record.DeepCopy()
+	s.Spec.HomeResize.State = v1alpha1.HomeResizeRequested
+	wantInvalid(t, k8s.Update(c, s), "a HOME resize starts Pending")
+	s.Spec.HomeResize = record.DeepCopy()
+	s.Spec.HomeResize.ClaimUID = "claim-b"
+	wantInvalid(t, k8s.Update(c, s), "size and HOME resize records must refer to the same HOME")
 	s.Spec.HomeResize = record
 	if err := k8s.Update(c, s); err != nil {
 		t.Fatal(err)
