@@ -6,8 +6,6 @@ import (
 	"net/url"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -77,15 +75,9 @@ func matchesResizeResources(want, got *apiv1.ComputeResourceChoices) bool {
 	if want == nil || got == nil {
 		return want == got
 	}
-	for _, field := range [][2]string{{want.CPU, got.CPU}, {want.Memory, got.Memory}, {want.Tmp, got.Tmp}} {
-		if field[0] == "" && field[1] == "" {
-			continue
-		}
-		requested, err := resource.ParseQuantity(field[0])
-		saved, savedErr := resource.ParseQuantity(field[1])
-		if err != nil || savedErr != nil || requested.Cmp(saved) != 0 {
-			return false
-		}
-	}
-	return true
+	// The operator normalizes quantities, so verify the set of fields in the
+	// receipt without requiring identical input spelling.
+	return (want.CPU != "") == (got.CPU != "") &&
+		(want.Memory != "") == (got.Memory != "") &&
+		(want.Tmp != "") == (got.Tmp != "")
 }

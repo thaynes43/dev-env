@@ -85,3 +85,16 @@ func TestShowResizeDetailsOptIn(t *testing.T) {
 		t.Fatalf("strict show received resize details: %s", h.stdout.String())
 	}
 }
+
+func TestExactResizeReceiptMustCoverAllFields(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		writeTestJSON(w, http.StatusOK, apiv1.ResizeSessionResult{
+			Name: name, SessionUID: "existing-uid", Size: "M", Resources: &apiv1.ComputeResourceChoices{Memory: "16Gi"},
+		})
+	}
+	h.mustRun(ExitUnconfirmed, "resize", name, "--cpu", "6", "--memory", "16Gi")
+	if len(h.api.requests()) != 1 {
+		t.Fatal("incomplete resize receipt triggered another write")
+	}
+}
