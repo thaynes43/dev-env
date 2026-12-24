@@ -43,6 +43,7 @@ var authErrorMarkers = []string{"oauth token has been revoked", "oauth token has
 const authErrorCode = "authentication_failed"
 
 type continueReceipt struct {
+	Version     int       `json:"version,omitempty"`
 	Generation  uint64    `json:"generation"`
 	Outcome     string    `json:"outcome"` // waiting, sending, sent or skipped
 	EvaluatedAt time.Time `json:"evaluatedAt"`
@@ -275,6 +276,14 @@ type continueFailure struct {
 	HoldLogged bool   `json:"holdLogged,omitempty"`
 }
 
+func readContinueState(path string, dst any) error {
+	raw, err := readBounded(path, 4<<10)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
 func saveContinueFailure(path string, state continueFailure) error {
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -312,9 +321,9 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	// Keep reading the old format. Its cutoff may cover a send whose entry
 	// ID was never recorded, including an interrupted paste.
 	var prev continueReceipt
-	err := readJSONFile(d.S.statePath(continueReceiptFile), &prev)
+	err := readContinueState(d.S.statePath(continueReceiptFile), &prev)
 	havePrev := err == nil
-	if (!havePrev && !isNotExist(err)) || prev.Generation > applied.Generation {
+	if (!havePrev && !isNotExist(err)) || prev.Version > 1 || prev.Generation > applied.Generation {
 		return
 	}
 	now := d.now()
@@ -343,7 +352,7 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 	}
 	path := d.S.statePath(continueFailurePrefix + l.ConversationID + "." + id + ".json")
 	var state continueFailure
-	if err := readJSONFile(path, &state); err != nil && !isNotExist(err) {
+	if err := readContinueState(path, &state); err != nil && !isNotExist(err) {
 		return
 	}
 	switch state.Outcome {
@@ -374,7 +383,7 @@ func (d *Daemon) continueAfterRenewal(ctx context.Context) {
 // Old versions could send on a transcript timestamp slightly ahead of their
 // clock. Include that range when honoring their unkeyed send receipts.
 func continueLegacyCutoff(prev continueReceipt) time.Time {
-	if prev.Outcome == "sent" || prev.Outcome == "sending" {
+	if prev.Version == 0 && (prev.Outcome == "sent" || prev.Outcome == "sending" || prev.Outcome == "waiting") {
 		return prev.EvaluatedAt.Add(rejectionSkew)
 	}
 	return prev.EvaluatedAt
@@ -389,7 +398,7 @@ func rememberContinueBaseline(s Settings, generation uint64, now time.Time, prev
 		outcome = "waiting"
 		now = continueLegacyCutoff(prev)
 	}
-	_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{generation, outcome, now})
+	_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{Version: 1, Generation: generation, Outcome: outcome, EvaluatedAt: now})
 }
 
 func readClaudeAppliedHistory(s Settings, generation uint64) claudeAuthGeneration {
@@ -411,7 +420,7 @@ func (d *Daemon) continueGenerationRejected(l Launch, gen claudeAuthGeneration, 
 		return true
 	}
 	// Also look for errors not yet recorded by the poll's history observer.
-	for _, o := range readClaudeAuthObservations(d.S, l, d.now()) {
+	for _, o := range readClaudeAuthObservations(d.S, l, d.now().Add(rejectionSkew)) {
 		if o.Rejected && rejectionMayFollowWrite(o, gen.CredentialWrittenAt) {
 			return true
 		}
@@ -518,8 +527,7 @@ func (d *Daemon) continuePromptMatches(ctx context.Context, p agentPid, pane pan
 		return false
 	}
 	input, _ := readClaudeInput(ctx, d.R, d.S, pane.id, text)
-	fresh, fail := readTitleRecord(d.S, p)
-	if fail != "" || fresh.status != "idle" || fresh.updated != rec.updated {
+	if !sameQuietTitleRecord(d.S, p, rec) {
 		return false
 	}
 	if text == "" {

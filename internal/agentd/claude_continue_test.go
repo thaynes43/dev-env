@@ -921,3 +921,44 @@ func TestClaudeContinueRequiresAFileFedLaunch(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeContinueKeepsCompletedFailureReservedAcrossRefreshes(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	rg.transcript(userTurn(loginNow), revokedTurn(loginNow.Add(time.Minute)))
+	now := loginNow.Add(time.Hour)
+	rg.d.Now = func() time.Time { return now }
+	rg.generation(1)
+	rg.assertFailureOutcome("sent")
+	rg.resumeAgent()
+	rg.d.Now = func() time.Time { return now }
+	now = now.Add(time.Minute)
+	rg.generation(2)
+	now = now.Add(time.Minute)
+	rg.generation(3)
+	if rg.continues() != 1 || rg.enters != 1 {
+		t.Fatal("a completed failure was sent again after two refreshes and a resume")
+	}
+	// A different entry at the same timestamp is a different failure.
+	newFailure := strings.Replace(revokedTurn(loginNow.Add(time.Minute)), "entry-", "different-", 1)
+	rg.transcript(userTurn(loginNow), newFailure)
+	rg.poll()
+	if rg.continues() != 2 || rg.enters != 2 {
+		t.Fatal("the distinct transcript entry could not reserve its own attempt")
+	}
+}
+
+func TestClaudeContinueHonorsALegacyWaitingReceiptAfterAnUncertainSend(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	failed := loginNow.Add(time.Hour + time.Second)
+	rg.transcript(userTurn(failed.Add(-time.Second)), revokedTurn(failed))
+	writeJSON(t, rg.s.statePath(continueReceiptFile), continueReceipt{
+		Generation: 1, Outcome: "waiting", EvaluatedAt: loginNow.Add(time.Hour),
+	})
+	// The old daemon carried the cutoff into "waiting" after a send. It
+	// could have sent a 401 stamped slightly ahead of its clock.
+	rg.d.Now = func() time.Time { return failed.Add(time.Minute) }
+	rg.generation(2)
+	if rg.continues() != 0 {
+		t.Fatal("legacy waiting receipt allowed a possibly repeated send")
+	}
+}

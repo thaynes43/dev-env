@@ -487,6 +487,7 @@ func TestRejectionUnbelievableMarkerIsCannotTellAndNeverDeleted(t *testing.T) {
 			if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 				t.Fatal(err)
 			}
+			rr.setCLIStatus("busy")
 			st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, rr.clk)
 			if st.Agent.State != protocol.AgentBusy || !strings.HasPrefix(st.Agent.Error, "login-unverified:") {
 				t.Errorf("heartbeat: state %q message %q", st.Agent.State, st.Agent.Error)
@@ -602,6 +603,7 @@ func TestRejectionShownInHeartbeatTextWithoutChangingTheStateWord(t *testing.T) 
 	if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {
 		t.Fatal(err)
 	}
+	rr.setCLIStatus("busy")
 	st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, rr.clk)
 	if st.Agent.State != protocol.AgentBusy {
 		t.Fatalf("agent state = %q; the wire state word must not change", st.Agent.State)
@@ -882,6 +884,7 @@ func TestRejectionWriteFailureIsLoggedOnceAndStillReachesTheHeartbeat(t *testing
 		t.Fatal(err)
 	}
 	// Create the lock while writable, then make the state directory read-only.
+	rr.setCLIStatus("busy")
 	rr.d.observeClaudeRejection()
 	_ = os.Remove(rr.markerPath())
 	if err := os.Chmod(rr.s.StateDir, 0o500); err != nil {
@@ -1023,6 +1026,7 @@ func TestRejectionRunningSessionHeartbeatAtEveryBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			rr.setCLIStatus("busy")
 			st := CollectStatus(context.Background(), rr.r, rr.s, rr.session, row.at)
 			if st.Agent.State != protocol.AgentBusy {
 				t.Fatalf("state word changed: %q", st.Agent.State)
@@ -1251,6 +1255,7 @@ func TestRejectionLockFailureStillReachesTheHeartbeat(t *testing.T) {
 		rr.publishGeneration(1) // the poll creates the lock file
 		rr.advance(10 * time.Minute)
 		rr.transcript(revokedTurn(rr.clk))
+		rr.setCLIStatus("busy")
 		beats := &[]protocol.Status{}
 		rr.d.Send = func(_ context.Context, st protocol.Status) error { *beats = append(*beats, st); return nil }
 		if err := writeJSONFile(rr.s.statePath(bootFile), bootRecord{BootID: historyBootID, Boot: protocol.BootReady}); err != nil {

@@ -1099,13 +1099,17 @@ func readClaudeInput(ctx context.Context, r Runner, s Settings, pane string, exa
 	return sessiontitle.ClassifyInput(screen, exact, cur), cur
 }
 
+func sameQuietTitleRecord(s Settings, p agentPid, rec titleRecord) bool {
+	fresh, fail := readTitleRecord(s, p)
+	return fail == "" && fresh.updated == rec.updated && fresh.status == rec.status && quietStatus(fresh.status)
+}
+
 func secondCheck(ctx context.Context, r Runner, s Settings, p agentPid, pane paneSnap, rec titleRecord, typed string) bool {
 	again, reason := foregroundPane(ctx, r, s, p)
 	if reason != "" || again != pane {
 		return false
 	}
-	fresh, fail := readTitleRecord(s, p)
-	if fail != "" || fresh.updated != rec.updated || fresh.status != rec.status || !quietStatus(fresh.status) {
+	if !sameQuietTitleRecord(s, p, rec) {
 		return false
 	}
 	n, err := strictClientCount(ctx, r, s)
