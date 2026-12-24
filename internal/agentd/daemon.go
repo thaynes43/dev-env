@@ -711,14 +711,13 @@ func (d *Daemon) projectsClaude() bool {
 
 // pollClaude runs the per-poll steps that follow the Codex sync and the decision
 // dispatch, in a fixed order: merge a published Claude generation, observe a
-// provider rejection, poll the remote logins, then continue after a renewal. The
-// continue must run after the merge of the same poll.
+// provider rejection, poll the remote logins, then record auth and hook evidence.
+// The hook claims against the serialized result of the projection write.
 func (d *Daemon) pollClaude(ctx context.Context) {
 	d.syncClaudeAccess()
 	d.observeClaudeRejection()
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
-	d.continueAfterRenewal(ctx)
 	d.observeClaudeAuthHistory()
 	d.observeClaudeWake()
 }

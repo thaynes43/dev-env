@@ -2,9 +2,7 @@ package agentd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,44 +10,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
-// The 401-window continue (plan 03, Story110 T09 increment 2). When the
-// keeper's access token is revoked or lapses before agentd merges the next
-// generation, the TUI's last turn ends in an authentication error and the CLI
-// sits idle. Once a NEW generation has been merged, agentd sends that session
-// at most one `continue` through Deliver to retry using the merged credentials.
-// Delivery does not prove the retry authenticated successfully.
-//
-// Signal: the last conversational entry of the session's own transcript
-// (projects/*/<conversation id>.jsonl under the Claude config dir). agentd
-// holds no turn record of its own for a TUI, so the transcript is the only
-// source. The CLI's exact error text is Unknown until the real checkpoint:
-// the match below is for the shape a synthetic fixture uses (an assistant
-// entry flagged isApiErrorMessage, or one without a real model response whose
-// text starts "API Error", naming a revoked or expired OAuth token) and is the
-// one thing to confirm there.
-//
-// Never twice: claude-continue.json records the generation, outcome and evaluation
-// cutoff. A first healthy evaluation establishes a skipped baseline. A newer
-// generation observed without an eligible error stays waiting with the prior
-// cutoff, across polls and restarts, so a delayed transcript entry is not lost.
-// Waiting has no time limit; the transcript does not identify which token failed,
-// so a later error on the replacement token can also consume its one recovery.
-// Sending is persisted before Deliver; sending and sent are terminal for that
-// generation, including an uncertain send. Only a confirmed failure before the
-// paste is retried. A last user turn or an agent not yet running decides nothing.
-
-const (
-	continueReceiptFile = "claude-continue.json"
-	// transcriptTailBytes bounds how much of the transcript's end is read.
-	transcriptTailBytes = 256 << 10
-	// continueFrom is the sender Deliver names; it is not a session, so no reply hint.
-	continueFrom = "agentd/claude-login"
-	continueText = "agentd applied a keeper-provided Claude login generation and observed an authentication error in this session. Please retry the work once with the available login. If authentication still fails, report the blocker; do not change credentials or start another login."
-)
+// transcriptTailBytes bounds the transcript tail used for live auth evidence.
+const transcriptTailBytes = 256 << 10
 
 var conversationIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
@@ -58,12 +22,6 @@ var authErrorMarkers = []string{"oauth token has been revoked", "oauth token has
 
 // authErrorCode is the transcript entry's top-level error code for a 401.
 const authErrorCode = "authentication_failed"
-
-type continueReceipt struct {
-	Generation  uint64    `json:"generation"`
-	Outcome     string    `json:"outcome"` // waiting, sending, sent or skipped
-	EvaluatedAt time.Time `json:"evaluatedAt"`
-}
 
 // lastTurn is the transcript's last conversational entry.
 type lastTurn struct {
@@ -277,91 +235,4 @@ func boundedTranscriptTail(f *os.File, size, limit int64) ([]byte, bool) {
 		raw = raw[i+1:]
 	}
 	return raw, true
-}
-
-// continueAfterRenewal runs on the poll after the projection sync. It acts
-// once per applied generation, and only when the last sync applied cleanly (a
-// held-back or refused merge never gets here), the session is a Claude
-// remote/local TUI and the transcript's last turn ended in the auth error.
-func (d *Daemon) continueAfterRenewal(ctx context.Context) {
-	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode == protocol.ModeTask {
-		return
-	}
-	var applied claudeReceipt
-	if readJSONFile(d.S.statePath("claude-access-generation.json"), &applied) != nil || applied.Generation == 0 {
-		return
-	}
-	receiptPath := d.S.statePath(continueReceiptFile)
-	var prev continueReceipt
-	havePrev := false
-	if err := readJSONFile(receiptPath, &prev); err == nil {
-		if prev.Generation > applied.Generation || (prev.Generation == applied.Generation && prev.Outcome != "waiting") {
-			return
-		}
-		havePrev = true
-	} else if !isNotExist(err) {
-		// An unreadable receipt could hide a send already made: do nothing.
-		return
-	}
-	if skipContinueForAccount(d.S, applied.Generation, d.now(), havePrev, prev) {
-		return
-	}
-	// Nothing is decided until the agent runs: Deliver would refuse anyway, and
-	// no receipt for this generation means the next poll looks again.
-	l, ok := currentLaunch(d.S)
-	var p agentPid
-	if !ok || !l.TUI || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
-		return
-	}
-	now := d.now()
-	var turn lastTurn
-	if tail, ok := readTranscriptTail(d.S, l.ConversationID); ok {
-		turn = classifyTranscript(tail)
-	}
-	// A user turn last may be a request still in flight on the old token, whose
-	// 401 has not been written yet: decide nothing, look again next poll.
-	if turn.User {
-		return
-	}
-	// An error older than the previous evaluation belongs to a generation that
-	// was already handled. A missing timestamp does not block the one send.
-	stale := havePrev && !turn.At.IsZero() && !turn.At.After(prev.EvaluatedAt)
-	if !turn.Revoked || stale {
-		// A replacement may reach the pod before the client records its old-token
-		// failure. Keep that generation eligible until a new error arrives. Its
-		// prior evaluation cutoff stays fixed: the error may have happened before
-		// this observation but not yet reached the transcript. The first observed
-		// generation establishes only a baseline; it does not authorize retrying
-		// a later failure on its own.
-		if havePrev && prev.Generation == applied.Generation {
-			return
-		}
-		outcome := "skipped"
-		cutoff := now
-		if havePrev {
-			outcome = "waiting"
-			cutoff = prev.EvaluatedAt
-		}
-		_ = writeJSONFile(receiptPath, continueReceipt{applied.Generation, outcome, cutoff})
-		return
-	}
-	if writeJSONFile(receiptPath, continueReceipt{applied.Generation, "sending", now}) != nil {
-		return
-	}
-	err := Deliver(ctx, d.R, d.S, d.Session, continueFrom, continueText)
-	switch {
-	case err == nil:
-		_ = writeJSONFile(receiptPath, continueReceipt{applied.Generation, "sent", now})
-		d.Log.Info("Claude session continued after the login was renewed")
-	case errors.Is(err, ErrNotAddressable), errors.Is(err, errNotSent):
-		// Nothing reached the pane: put the earlier receipt back and look again next poll.
-		if havePrev {
-			_ = writeJSONFile(receiptPath, prev)
-		} else {
-			_ = os.Remove(receiptPath)
-		}
-	default:
-		// The receipt stays "sending": a send that may have happened is not repeated.
-		d.Log.Warn("Claude continue after renewal was not confirmed and will not be repeated")
-	}
 }

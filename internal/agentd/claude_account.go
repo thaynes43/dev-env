@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
-	"time"
 
 	"github.com/thaynes43/dev-env/internal/claudeauth"
 	"github.com/thaynes43/dev-env/internal/codexauth"
@@ -21,17 +20,15 @@ import (
 // identifiers. Rules, applied when a generation is merged:
 //   - no file: seed it from this generation; an unknown earlier account is not a change
 //     (but a file that is gone, or behind the receipt, when a NEW generation arrives marks that generation);
-//   - same fingerprint at a later generation: the change mark clears;
+//   - same fingerprint at a later generation: the change stops blocking, but its boundary stays;
 //   - a different fingerprint at a later generation, or an unreadable file: the
 //     generation is marked changed. A flip back (A, B, A) is another change, never
 //     a silent clear: only a later generation that matches the recorded account clears.
-// A changed generation sends no automatic continue.
+// A changed generation holds the wake.
 
 const (
 	accountFile     = "claude-access-account.json"
 	accountMaxBytes = 4 << 10
-	// continueOutcomeAccountChanged is the continue receipt outcome for a changed account.
-	continueOutcomeAccountChanged = "account-changed"
 )
 
 // recordAccountWrite is a test seam for the one write this file makes.
@@ -89,7 +86,7 @@ func recordClaudeAccount(s Settings, a claudeauth.Access) error {
 	switch {
 	case state == accountAbsent:
 		// A record that is gone when a NEW generation arrives hides whether the account
-		// changed: seed it, but mark that generation so its continue is skipped. With no
+		// changed: seed it, but mark that generation so its wake is held. With no
 		// receipt, or the receipt's own generation, this is a first run and nothing is flagged.
 		var old claudeReceipt
 		if readJSONFile(s.statePath("claude-access-generation.json"), &old) == nil && old.Generation != 0 && old.Generation < a.Generation {
@@ -102,6 +99,7 @@ func recordClaudeAccount(s Settings, a claudeauth.Access) error {
 	case cur.Fingerprint != fp:
 		next.Changed, next.Basis = a.Generation, "changed"
 	default:
+		next.Changed, next.Basis = cur.Changed, cur.Basis
 		// The same fingerprint as a record that is BEHIND the receipt proves nothing about the
 		// generation in between: a failed write can hide an account hop (A, B, A). Mark the
 		// incoming generation, as for a missing record. The record is behind when the receipt is
@@ -156,29 +154,13 @@ func accountStatusNote(s Settings) string {
 	g := strconv.FormatUint(cur.Changed, 10)
 	switch {
 	case verdict == accountUnconfirmed:
-		return "; account unconfirmed: the account record is not current for generation " + strconv.FormatUint(receipt.Generation, 10) + ", so no automatic continue is sent"
+		return "; account unconfirmed: the account record is not current for generation " + strconv.FormatUint(receipt.Generation, 10) + ", so the automatic wake is held"
 	case verdict == accountChanged && cur.Basis == "missing":
-		return "; account unconfirmed since generation " + g + ": the account record was missing or behind when it arrived, so no automatic continue is sent for it"
+		return "; account unconfirmed since generation " + g + ": the account record was missing or behind when it arrived, so the automatic wake is held for it"
 	case verdict == accountChanged && cur.Basis == "unreadable":
-		return "; account unconfirmed since generation " + g + ": the earlier account record could not be read, so no automatic continue is sent for it"
+		return "; account unconfirmed since generation " + g + ": the earlier account record could not be read, so the automatic wake is held for it"
 	case verdict == accountChanged:
-		return "; account changed at generation " + g + ": the keeper projected a different account, so no automatic continue is sent for it"
+		return "; account changed at generation " + g + ": the keeper projected a different account, so the automatic wake is held for it"
 	}
 	return ""
-}
-
-// skipContinueForAccount reports whether the automatic continue must not run. A
-// changed generation also gets its continue receipt, so the old account's error is
-// not retried by a later generation. An unconfirmed one writes nothing: the next
-// poll looks again, after the record has been rewritten.
-func skipContinueForAccount(s Settings, generation uint64, now time.Time, havePrev bool, prev continueReceipt) bool {
-	switch verdict, _ := accountVerdictFor(s, generation); verdict {
-	case accountOK:
-		return false
-	case accountChanged:
-		if !havePrev || prev.Generation < generation || prev.Outcome == "waiting" {
-			_ = writeJSONFile(s.statePath(continueReceiptFile), continueReceipt{Generation: generation, Outcome: continueOutcomeAccountChanged, EvaluatedAt: now})
-		}
-	}
-	return true
 }

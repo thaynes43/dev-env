@@ -16,7 +16,7 @@ import (
 // A provider can revoke the keeper's login while the applied access token has
 // not expired. Until the keeper's next generation is visible, the pod would
 // read "logged in". The one pod-side signal is the session transcript ending in
-// a 401 turn, which the continue logic already classifies. This file records
+// a 401 turn, which the transcript classifier already recognizes. This file records
 // that observation, and only that, as ~/.agentd/claude-rejected.json:
 //
 //	{"version":1,"generation":N,"observedAt":"<RFC3339 UTC>"}
@@ -26,9 +26,7 @@ import (
 // token, no hash, no error text and no transcript text. agentd's poll is its
 // only writer, under a non-blocking file lock; a poll that cannot take the lock
 // writes nothing and keeps the rejection in memory for the heartbeat (lost on
-// an agentd restart). It never sends, never touches the
-// continue receipt and never changes a state word: the text rides in the
-// existing status message.
+// an agentd restart). This evidence appears in the existing status message.
 //
 // DESIGN CHOICES (not proved prevention):
 //
@@ -304,8 +302,8 @@ func (d *Daemon) overlayRejection(st *protocol.Status) {
 	st.Agent.Error = projectionStatusWith(d.S, now, v)
 }
 
-// observeClaudeRejection runs on the poll after the projection sync and before
-// the continue. It records a 401 turn that happened after the current
+// observeClaudeRejection runs on the poll after the projection sync.
+// It records a 401 turn that happened after the current
 // generation was applied, and removes a marker that a newer generation or an
 // explicit proof of acceptance has resolved. It sends nothing and writes
 // nothing but the marker and its lock. When the lock cannot be had (busy is

@@ -14,6 +14,10 @@ import (
 
 const claudeWakeSettingsPrefix = "claude-wake-settings-"
 
+func claudeWakeSettingsName(id string) string {
+	return claudeWakeSettingsPrefix + id + ".json"
+}
+
 type claudeWakeCommand struct {
 	Type        string `json:"type"`
 	Command     string `json:"command"`
@@ -60,7 +64,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	if err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	path := filepath.Join(stateDir, claudeWakeSettingsPrefix+id+".json")
+	path := filepath.Join(stateDir, claudeWakeSettingsName(id))
 	if err := writeFileAtomic(path, settings, 0o600); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}

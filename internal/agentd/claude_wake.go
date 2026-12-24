@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -37,14 +36,16 @@ type claudeWakeLaunch struct {
 }
 
 type claudeWakeLogin struct {
-	Version       int       `json:"version"`
-	Generation    uint64    `json:"generation"`
-	WrittenAt     time.Time `json:"writtenAt"`
-	ConfirmedAt   time.Time `json:"confirmedAt"`
-	AccountChange uint64    `json:"accountChange,omitempty"`
-	AccountSince  time.Time `json:"accountSince,omitzero"`
-	Ready         bool      `json:"ready"`
-	Rejected      bool      `json:"rejected"`
+	Version          int       `json:"version"`
+	Generation       uint64    `json:"generation"`
+	WrittenAt        time.Time `json:"writtenAt"`
+	ConfirmedAt      time.Time `json:"confirmedAt"`
+	AccountChange    uint64    `json:"accountChange,omitempty"`
+	AccountSince     time.Time `json:"accountSince,omitzero"`
+	Ready            bool      `json:"ready"`
+	Rejected         bool      `json:"rejected"`
+	LegacyGeneration uint64    `json:"legacyGeneration,omitempty"`
+	LegacyThrough    time.Time `json:"legacyThrough,omitzero"`
 }
 
 type claudeWakeCallback struct {

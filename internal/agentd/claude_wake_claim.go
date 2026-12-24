@@ -85,12 +85,12 @@ func readClaudeWakeClaims(dir, conversation string) (claudeWakeClaims, error) {
 	return claims, nil
 }
 
-func (c claudeWakeClaims) save(dir string) error {
+func (c claudeWakeClaims) save(stateDir string) error {
 	raw, err := json.Marshal(c)
 	if err != nil || len(raw) > claudeWakeStateSize || len(c.Failures) > claudeWakeMaxFailures {
 		return errors.New("Claude wake claims exceed the bound")
 	}
-	return writeFileDurable(filepath.Join(dir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
+	return writeFileDurable(filepath.Join(stateDir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
 }
 
 func (c claudeWakeClaims) prune(current string, now time.Time) {

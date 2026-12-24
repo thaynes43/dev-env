@@ -488,7 +488,11 @@ func TestHistoryArchiveScanCatchesRemovals(t *testing.T) {
 
 // knownNameFuncs are calls whose result is a state file's name, by a sample
 // the classification must cover.
-var knownNameFuncs = map[string]string{"apiv1.ContextName": "published-context.0123.4567"}
+var knownNameFuncs = map[string]string{
+	"apiv1.ContextName":      "published-context.0123.4567",
+	"claudeWakeClaimsName":   claudeWakeClaimsName(wakeConversation),
+	"claudeWakeSettingsName": claudeWakeSettingsName("fixture-launch"),
+}
 
 // stateScan finds every name agentd writes at the top of its state directory.
 type stateScan struct {
@@ -566,6 +570,11 @@ func (sc *stateScan) resolve(e ast.Expr, fn *ast.FuncDecl, depth int) ([]string,
 		}
 		return out, true
 	case *ast.CallExpr:
+		if name, ok := e.Fun.(*ast.Ident); ok {
+			if v, ok := knownNameFuncs[name.Name]; ok {
+				return []string{v}, true
+			}
+		}
 		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 			if x, ok := sel.X.(*ast.Ident); ok {
 				if v, ok := knownNameFuncs[x.Name+"."+sel.Sel.Name]; ok {
