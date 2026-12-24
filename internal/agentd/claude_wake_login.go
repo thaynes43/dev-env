@@ -89,7 +89,9 @@ func (d *Daemon) applyClaudeAccessWithWriter(writeCredentials func(string, []byt
 	previous, _ := readClaudeWakeLogin(file)
 	if err := file.Truncate(0); err != nil {
 		// An unusable wake file is fenced off while projection still proceeds.
-		_ = os.Remove(file.Name())
+		if removeErr := os.Remove(file.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return ErrClaudeAccess
+		}
 		return syncProjection()
 	}
 	syncErr := syncProjection()
@@ -158,12 +160,10 @@ func (s claudeWakeLogin) report(turn lastTurn, now time.Time) claudeWakeReport {
 		return wakeOwner
 	case s.LegacyGeneration >= s.Generation || (!s.LegacyThrough.IsZero() && !turn.RequestAt.After(s.LegacyThrough)):
 		return wakeOwner
-	case s.Ready && s.WrittenAt.IsZero():
+	case s.Ready && attributeClaudeRejection(s.WrittenAt, turn, now) == claudeRejectionUnknown:
 		return wakeOwner
 	case s.Rejected || attributeClaudeRejection(s.WrittenAt, turn, now) == claudeRejectionCurrent:
 		return wakeNextLogin
-	case s.Ready && attributeClaudeRejection(s.WrittenAt, turn, now) == claudeRejectionUnknown:
-		return wakeOwner
 	default:
 		return 0
 	}

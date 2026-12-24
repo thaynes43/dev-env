@@ -3,19 +3,27 @@
 
 import argparse
 import contextlib
+from datetime import datetime, timezone
+import fcntl
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
 import sys
+import threading
 import time
 import uuid
 
-from interactive import MODEL, Pane, answer, at_prompt, get_events, wait_for
+from interactive import MODEL, Pane, answer, at_prompt, get_events, modal_open, wait_for
+from provider import DONE, block_text
 from run import content
 from runner import environment, fixture, preflight, scratch, seed, write_token
 
 NOTICE = "fixture:rewake-from-stderr"
+AGENTD_NOTICE = "The Claude login was renewed. Check your last step"
+DRAFT = "fixture owner draft"
+SLOW = "fixture:slow-wake-check"
 SCRIPT = Path(__file__).resolve()
 
 
@@ -37,15 +45,57 @@ def hook(ready, events, label):
     return 1
 
 
-def gate(cli):
-    requests = []
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def process_identity(pid):
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return {"pid": pid, "start": "" if fields[0] == "Z" else fields[19]}
+
+
+def replace_private_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(value, stream)
+    temporary.replace(path)
+
+
+def publish_applied_write(root, generation):
+    # Mirror only the wake verdict for this synthetic write. The real hook
+    # runs as a separate process and sees the same lock inode on every poll.
+    path = root / "claude-wake-login.json"
+    path.touch(mode=0o600, exist_ok=True)
+    with path.open("r+") as state:
+        fcntl.flock(state, fcntl.LOCK_EX)
+        applied = stamp()
+        state.truncate(0)
+        json.dump({"version": 1, "generation": generation, "writtenAt": applied,
+                   "confirmedAt": applied, "ready": True, "rejected": False}, state)
+
+
+def run_case(cli, case, agentd=None):
+    requests, wake_metadata = [], []
+    running, release = threading.Event(), threading.Event()
+    notice = AGENTD_NOTICE if agentd else NOTICE
 
     def observe(server, request, token):
         text = [block.get("text", "") for message in request.get("messages", [])
                 for block in content(message) if block.get("type") == "text"]
-        status, blocks = answer(server, request, token)
-        if request.get("tools"):
-            requests.append((token, status, any(NOTICE in item for item in text)))
+        wake = any(notice in item for item in text)
+        main = bool(request.get("tools"))
+        if main and not wake and SLOW in text and not release.is_set():
+            running.set()
+            release.wait(8)
+            status, blocks = 200, [block_text(DONE)]
+        else:
+            status, blocks = answer(server, request, token)
+        if main:
+            requests.append((token, status, wake))
+            if wake:
+                wake_metadata.append(any("[SYSTEM NOTIFICATION - NOT USER INPUT]" in item for item in text))
+            assert DRAFT not in text, "the unsent draft reached the provider"
         return status, blocks
 
     with scratch() as directory, fixture(observe) as (server, dead_port):
@@ -61,72 +111,195 @@ def gate(cli):
             location.write_text(json.dumps(settings))
 
         events, ready = root / "hooks.jsonl", root / "login-ready"
+        session = str(uuid.uuid4())
+        claims = root / f"claude-wake-claims-{session}.json"
+        runtime_launch = root / "claude-wake-launch.json"
 
         def command(label):
-            return {"type": "command", "command": shlex.join([
-                sys.executable, "-B", str(SCRIPT), "hook", str(ready), str(events), label,
-            ])}
+            return shlex.join([sys.executable, "-B", str(SCRIPT), "hook",
+                               str(ready), str(events), label])
 
         user_settings = config / "settings.json"
-        original = json.dumps({"hooks": {"StopFailure": [
-            {"matcher": "authentication_failed", "hooks": [command("user")]},
-        ]}})
+        original = json.dumps({
+            "disableAllHooks": case == "disabled",
+            "permissions": {"ask": ["Bash"]},
+            "hooks": {"StopFailure": [{"matcher": "authentication_failed",
+                                       "hooks": [{"type": "command", "command": command("user")}]}]},
+        })
         user_settings.write_text(original)
-        launch_settings = root / "launch-settings.json"
-        wake = {**command("launch"), "asyncRewake": True, "timeout": 30}
-        launch_settings.write_text(json.dumps({"hooks": {
-            "StopFailure": [{"matcher": "authentication_failed", "hooks": [wake]}],
-            "SessionStart": [{"matcher": "resume", "hooks": [wake]}],
-        }}))
-        argv = [cli, "--model", MODEL, "--permission-mode", "default",
-                "--settings", str(launch_settings), "--strict-mcp-config",
-                "--mcp-config", '{"mcpServers":{}}']
+        if agentd:
+            publish_applied_write(root, 1)
+            replace_private_json(claims, {"version": 1, "conversation": session, "failures": {}})
 
         @contextlib.contextmanager
-        def start(extra):
-            spec = root / "pane.json"
-            spec.write_text(json.dumps({"port": server.server_port, "env": env,
-                                        "work": str(work), "argv": [*argv, *extra]}))
-            pane = Pane(root, spec, env)
+        def start(extra, *, resumed=False, unrelated=False):
+            pane_root = root / ("unrelated" if unrelated else ("resume" if resumed else "first"))
+            pane_root.mkdir()
+            launch_id = str(uuid.uuid4())
+            argv = [cli, "--model", MODEL, "--permission-mode", "default",
+                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+            pid_path = pane_root / "cli.pid"
+            launch = None
+            if not unrelated:
+                launch_settings = pane_root / "launch-settings.json"
+                wake_command = command("launch")
+                if agentd:
+                    wake_command = "exec " + shlex.join([agentd, "claude-wake-hook", "--state-dir",
+                                                        str(root), "--launch", launch_id])
+                    launch = {"version": 1, "id": launch_id, "conversation": session,
+                              "configDir": str(config), "dir": str(work), "startedAt": stamp(),
+                              "runner": process_identity(os.getpid()), "cli": {"pid": 0, "start": ""},
+                              "resume": resumed, "fileLogin": True}
+                    replace_private_json(runtime_launch, launch)
+                timeout = 3 if case == "cli-ended" else (86700 if agentd else 30)
+                wake = {"type": "command", "command": wake_command, "asyncRewake": True,
+                        "timeout": timeout}
+                launch_settings.write_text(json.dumps({"hooks": {
+                    "StopFailure": [{"matcher": "authentication_failed", "hooks": [wake]}],
+                    "SessionStart": [{"matcher": "resume", "hooks": [wake]}],
+                }}))
+                argv.extend(["--settings", str(launch_settings)])
+            spec = pane_root / "pane.json"
+            spec.write_text(json.dumps({"port": server.server_port, "env": env, "work": str(work),
+                                        "argv": [*argv, *extra], "pid_file": str(pid_path)}))
+            pane = Pane(pane_root, spec, env)
             try:
-                yield pane
+                if launch:
+                    assert wait_for(pid_path.exists), "fixture CLI did not start"
+                    launch["cli"] = process_identity(int(pid_path.read_text()))
+                    with (root / "claude-wake-login.json").open("r+") as state:
+                        fcntl.flock(state, fcntl.LOCK_EX)
+                        replace_private_json(runtime_launch, launch)
+                yield pane, launch_id
             finally:
                 pane.close()
 
-        def seen(label, event, session):
-            return any(row["label"] == label and row["event"] == event and row["session"] == session
+        def seen(label, event, conversation):
+            return any(row["label"] == label and row["event"] == event and row["session"] == conversation
                        for row in get_events(events))
 
-        session = str(uuid.uuid4())
-        with start(["--session-id", session, "fixture:auth-cut"]) as first:
-            assert wait_for(lambda: seen("launch", "StopFailure", session), 15), "no launch StopFailure callback"
-            assert wait_for(lambda: seen("user", "StopFailure", session)), "no user StopFailure callback"
-            assert ("a", 401, False) in requests, "no rejected main request"
-            assert wait_for(lambda: at_prompt(first.screen())), "failure did not return to the composer"
+        def watching(launch_id, event):
+            if not agentd:
+                return seen("launch", event, session)
+            if not claims.exists():
+                return False
+            return any(row.get("watching") == launch_id
+                       for row in json.loads(claims.read_text())["failures"].values())
+
+        def rejected(pane, launch_id):
+            assert wait_for(lambda: ("a", 401, False) in requests and at_prompt(pane.screen()), 15), "no main 401"
+            if case != "disabled":
+                assert wait_for(lambda: seen("user", "StopFailure", session)), "no user StopFailure callback"
+                assert wait_for(lambda: watching(launch_id, "StopFailure")), "no launch StopFailure callback"
             assert len(list((config / "projects").glob(f"*/{session}.jsonl"))) == 1, "missing failed transcript"
 
-        with start(["--resume", session]):
-            assert wait_for(lambda: seen("launch", "SessionStart", session), 15), "no same-ID resume callback"
-            assert any(row["source"] == "resume" for row in get_events(events)), "CLI did not report a resume"
-            assert all(not wake for _, _, wake in requests), "wake preceded the new login"
+        def renew():
+            assert not any(row[2] for row in requests), "wake preceded the new login"
             write_token(config, "b")
-            ready.touch()
+            if agentd:
+                publish_applied_write(root, 2)
+            else:
+                ready.touch()
+
+        def expect_one_wake():
             assert wait_for(lambda: ("b", 200, True) in requests), "no accepted wake after the new login"
-            time.sleep(1)
+            time.sleep(0.8)
             assert [row for row in requests if row[2]] == [("b", 200, True)], "expected exactly one wake"
-            assert user_settings.read_text() == original, "user settings changed"
-        print("main 401, real same-ID restart, one accepted wake on the new login, user hook and settings preserved")
+            assert wake_metadata == [True], "the CLI did not mark the wake as a system notification"
+
+        first_args = ["--session-id", session, "fixture:auth-cut"]
+        if case == "resume":
+            with start(first_args) as (pane, launch_id):
+                rejected(pane, launch_id)
+            with start(["--resume", session], resumed=True) as (_, launch_id):
+                assert wait_for(lambda: watching(launch_id, "SessionStart"), 15), "no same-ID resume callback"
+                renew()
+                expect_one_wake()
+        else:
+            with start(first_args) as (pane, launch_id), contextlib.ExitStack() as stack:
+                rejected(pane, launch_id)
+                if case == "second-cli":
+                    other_id = str(uuid.uuid4())
+                    other, _ = stack.enter_context(start(["--session-id", other_id, "fixture:auth-cut"], unrelated=True))
+                    assert wait_for(lambda: seen("user", "StopFailure", other_id) and at_prompt(other.screen())), "second CLI did not reach its composer"
+                # These operations simulate the owner in the private fixture.
+                # The wake itself runs while the fixture sends no pane input.
+                if case == "draft":
+                    pane.keys("-l", "--", DRAFT)
+                    assert wait_for(lambda: DRAFT in pane.screen()), "fixture draft is missing"
+                elif case in ("question", "permission"):
+                    pane.prompt("fixture:" + case)
+                    assert wait_for(lambda: modal_open(case, pane.screen())), "fixture dialog did not open"
+                elif case == "busy":
+                    pane.prompt(SLOW)
+                    assert running.wait(5), "fixture turn did not start"
+                if case == "long":
+                    started = time.monotonic()
+                    deadline = started + 601
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        time.sleep(min(remaining, 30))
+                    print(f"held the wake for {time.monotonic() - started:.1f} seconds", flush=True)
+                if case == "cli-ended":
+                    watcher = next(row["watcher"] for row in json.loads(claims.read_text())["failures"].values())
+                    def cli_ended_hook():
+                        try:
+                            return process_identity(watcher["pid"]) != watcher
+                        except FileNotFoundError:
+                            return True
+                    assert wait_for(cli_ended_hook, 10), "the CLI did not end its timed-out hook"
+                renew()
+                if case == "disabled":
+                    time.sleep(1.5)
+                    assert not events.exists(), "disabled user hook ran"
+                    assert not agentd or not json.loads(claims.read_text())["failures"], "disabled agentd hook ran"
+                    assert not any(row[2] for row in requests), "disabled hooks woke the CLI"
+                elif case == "cli-ended":
+                    time.sleep(1.5)
+                    assert not any(row[2] for row in requests), "a timed-out hook woke the CLI"
+                else:
+                    if case in ("question", "permission"):
+                        time.sleep(1)
+                        assert modal_open(case, pane.screen()), "the wake closed the dialog"
+                        assert not any(row[2] for row in requests), "the wake started through an open dialog"
+                        pane.keys("Escape")  # The fixture owner dismisses the dialog.
+                    elif case == "busy":
+                        time.sleep(1)
+                        assert not any(row[2] for row in requests), "the wake interrupted the active turn"
+                        release.set()
+                    expect_one_wake()
+                    if case == "draft":
+                        assert DRAFT in pane.screen(), "the wake changed the draft"
+                    elif case == "permission":
+                        assert not (work / "permission-marker").exists(), "the wake authorized a tool"
+        assert user_settings.read_text() == original, "user settings changed"
+        print(f"{case}: passed ({'agentd command' if agentd else 'CLI hook fixture'})", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--claude", default=shutil.which("claude"))
+    parser.add_argument("--agentd", type=Path, help="test this agentd binary against synthetic wake state")
+    parser.add_argument("--acceptance", action="store_true", help="also run composer and isolation cases")
+    parser.add_argument("--long-wait", action="store_true", help="hold the agentd hook past 600 seconds")
     args = parser.parse_args()
     if not args.claude:
         parser.error("the pinned Claude Code CLI must be installed")
     cli = str(Path(args.claude).resolve())
+    agentd = str(args.agentd.resolve(strict=True)) if args.agentd else None
     preflight(cli)
-    gate(cli)
+    if args.long_wait:
+        if not agentd:
+            parser.error("--long-wait needs --agentd")
+        run_case(cli, "long", agentd)
+        return
+    run_case(cli, "resume", agentd)
+    if args.acceptance:
+        for case in ("idle", "disabled", "second-cli"):
+            run_case(cli, case, agentd)
+        if agentd:
+            run_case(cli, "cli-ended", agentd)
+        for case in ("draft", "question", "permission", "busy"):
+            run_case(cli, case)
 
 
 if __name__ == "__main__":

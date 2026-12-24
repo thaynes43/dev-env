@@ -444,3 +444,17 @@ func TestCodexStopVersionJSONIsOptIn(t *testing.T) {
 		t.Fatalf("version JSON accepted extra argument: code=%d answer=%q", code, out)
 	}
 }
+
+func TestClaudeWakeUsageIsNonWaking(t *testing.T) {
+	for _, args := range [][]string{
+		{"claude-wake-hook"},
+		{"claude-wake-hook", "--help"},
+		{"claude-wake-hook", "--state-dir", t.TempDir(), "--unexpected", "fixture"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), args, strings.NewReader("{}"), &stdout, &stderr, os.Getenv, nil)
+		if code == exitUsage || code == exitOK || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("malformed hook command returned %d or emitted hook text", code)
+		}
+	}
+}

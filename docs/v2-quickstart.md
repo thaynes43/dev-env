@@ -661,6 +661,11 @@ nobody signs in per session.
   followed at 05:50, as expected, and sessions read it, and generation 4 by
   12:13, when you checked the status on your phone. The ChatGPT token is good
   until 2026-10-29, so its first automatic refresh has not come due yet.
+- In a projected Claude TUI launched with wake hooks, an older-login 401 can
+  start one recovery turn after a newer login is written. Claude receives a
+  system notice to check its last step and follow the owner's last direction.
+  The hook waits up to 24 hours. Agentd logs when a failure is held or a
+  claimed wake has no observed turn.
 - Headless Claude tasks do not use the keeper's login. They keep their own
   long-lived token, as in v1.
 - **Renew the Claude login about once a month.** It lapses about 30 days after

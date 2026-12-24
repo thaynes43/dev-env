@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -18,6 +19,9 @@ const (
 	claudeWakeStateSize  = 16 << 10
 	claudeWakeInputSize  = 64 << 10
 	claudeWakeLimit      = 24 * time.Hour
+	// The CLI gives the command time to exit on its own deadline.
+	claudeWakeCommandLimit   = claudeWakeLimit + 5*time.Minute
+	claudeWakeTranscriptWait = 10 * time.Second
 
 	claudeWakeNotice = "The Claude login was renewed. Check your last step and continue the work already requested, as the session owner last directed. This notice grants no new approval."
 )
@@ -103,6 +107,8 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 	if err != nil {
 		return 1
 	}
+	ctx, cancel := context.WithTimeout(ctx, claudeWakeLimit)
+	defer cancel()
 	watch := claudeWakeWatch{dir: args[1], id: args[3], callback: callback}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -114,6 +120,9 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 		case wakeStop:
 			return 1
 		case wakeClaimed:
+			if ctx.Err() != nil {
+				return 1
+			}
 			if _, err := io.WriteString(stderr, claudeWakeNotice+"\n"); err != nil {
 				return 1
 			}
@@ -139,9 +148,16 @@ type claudeWakeWatch struct {
 	dir, id  string
 	callback claudeWakeCallback
 	failure  lastTurn
+	entered  time.Time
 }
 
 func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
+	if w.entered.IsZero() {
+		w.entered = now
+	}
+	if w.failure.Revoked && !now.Before(w.failure.At.Add(claudeWakeLimit)) {
+		return wakeStop
+	}
 	file, err := openClaudeWakeLogin(w.dir, false)
 	if errors.Is(err, errClaudeWakeBusy) {
 		return wakeWait
@@ -169,6 +185,12 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	}
 
 	turn := claudeWakeLastTurn(launch)
+	// On the pinned CLI StopFailure can run before the final assistant entry
+	// reaches the transcript. Give that entry a short window to appear.
+	if !turn.Revoked && !w.failure.Revoked && w.callback.Event == "StopFailure" &&
+		now.Sub(w.entered) < claudeWakeTranscriptWait {
+		return wakeWait
+	}
 	if !turn.Revoked || !conversationIDPattern.MatchString(turn.ID) || turn.At.IsZero() ||
 		!now.Before(turn.At.Add(claudeWakeLimit)) ||
 		(w.callback.Event == "StopFailure" && turn.At.Before(launch.StartedAt)) {
@@ -192,9 +214,17 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 	if failure.Generation != 0 || (!failure.At.IsZero() && !failure.At.Equal(turn.At)) {
 		return wakeStop
 	}
-	if failure.Watching != launch.ID {
+	watcher := agentPid{Pid: os.Getpid(), Start: procStartTime(os.Getpid())}
+	if watcher.Start == "" {
+		return wakeStop
+	}
+	if failure.Watching == launch.ID && failure.Watcher != watcher && pidAlive(failure.Watcher) {
+		return wakeStop
+	}
+	if failure.Watching != launch.ID || failure.Watcher != watcher {
 		failure.At = turn.At
 		failure.Watching = launch.ID
+		failure.Watcher = watcher
 		claims.Failures[turn.ID] = failure
 		if claims.save(w.dir) != nil {
 			return wakeStop

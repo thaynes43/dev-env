@@ -188,7 +188,7 @@ func TestRejectionClearsWhenNextGenerationVisibleAndFenceHolds(t *testing.T) {
 	if !rr.readyOrLoggedIn() {
 		t.Errorf("status after the next generation = %q", rr.text())
 	}
-	// The existing fence: exactly one continue, however many polls follow.
+	// The existing fence: exactly one wake, however many polls follow.
 	for range 3 {
 		rr.advance(5 * time.Second)
 		rr.poll()
@@ -1140,9 +1140,8 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 			t.Error("pinned: the nearest user entry is after the apply, so it is recorded")
 		}
 	})
-	t.Run("a credentials write that failed and later succeeds: failures meanwhile are charged to the new generation", func(t *testing.T) {
-		// The receipt is written before the credentials. Between the two the CLI
-		// still holds the old token; its 401 is dated after the receipt.
+	t.Run("the request-start proxy is later than the recorded credentials write", func(t *testing.T) {
+		// The proxy attributes this turn by time. It carries no token identity.
 		rr, applied := apply(t)
 		rr.transcript(userTurn(applied.Add(5*time.Second)), revokedTurn(applied.Add(10*time.Second)))
 		rr.poll()
@@ -1152,7 +1151,7 @@ func TestRejectionPinnedAttributionLimits(t *testing.T) {
 	})
 	t.Run("a backward clock step loses the observation", func(t *testing.T) {
 		rr, applied := apply(t)
-		// The refused turn is stamped before the receipt's mtime (the clock stepped back).
+		// The refused turn is stamped before the credentials write (the clock stepped back).
 		rr.transcript(revokedTurn(applied.Add(-time.Second)))
 		rr.poll()
 		if rr.markerExists() {

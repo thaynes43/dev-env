@@ -3,7 +3,6 @@ package agentd
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -37,7 +36,7 @@ func (r claudeWakeReport) message() string {
 	case wakeUncertain:
 		return "Claude wake was claimed but no later turn was observed"
 	case wakeHookAbsent:
-		return "Claude wake callback did not start; hooks may be disabled"
+		return "Claude wake is held without a live hook"
 	default:
 		return ""
 	}
@@ -46,6 +45,7 @@ func (r claudeWakeReport) message() string {
 type claudeWakeFailure struct {
 	At         time.Time        `json:"at"`
 	Watching   string           `json:"watching,omitempty"`
+	Watcher    agentPid         `json:"watcher,omitzero"`
 	Generation uint64           `json:"generation,omitempty"`
 	ClaimedAt  time.Time        `json:"claimedAt,omitzero"`
 	Reported   claudeWakeReport `json:"reported,omitempty"`
@@ -67,9 +67,6 @@ func claudeWakeClaimsName(conversation string) string {
 func readClaudeWakeClaims(dir, conversation string) (claudeWakeClaims, error) {
 	var claims claudeWakeClaims
 	err := readClaudeWakeJSON(dir, claudeWakeClaimsName(conversation), &claims)
-	if errors.Is(err, os.ErrNotExist) {
-		return claudeWakeClaims{Version: 1, Conversation: conversation, Failures: make(map[string]claudeWakeFailure)}, nil
-	}
 	if err != nil {
 		return claudeWakeClaims{}, err
 	}
@@ -83,6 +80,10 @@ func readClaudeWakeClaims(dir, conversation string) (claudeWakeClaims, error) {
 		}
 	}
 	return claims, nil
+}
+
+func newClaudeWakeClaims(conversation string) claudeWakeClaims {
+	return claudeWakeClaims{Version: 1, Conversation: conversation, Failures: make(map[string]claudeWakeFailure)}
 }
 
 func (c claudeWakeClaims) save(stateDir string) error {
@@ -118,10 +119,7 @@ func (d *Daemon) observeClaudeWake() {
 		return
 	}
 	defer func() { _ = file.Close() }()
-	login, err := readClaudeWakeLogin(file)
-	if err != nil {
-		return
-	}
+	login, loginErr := readClaudeWakeLogin(file)
 	var launch claudeWakeLaunch
 	if readClaudeWakeJSON(d.S.StateDir, claudeWakeLaunchFile, &launch) != nil || launch.Version != 1 ||
 		!launch.FileLogin || launch.ConfigDir != d.S.ClaudeConfigDir || !filepath.IsAbs(launch.Dir) ||
@@ -139,14 +137,19 @@ func (d *Daemon) observeClaudeWake() {
 	now := d.now()
 	key := claudeWakeFailureKey(turn)
 	failure := claims.Failures[key]
-	report := login.report(turn, now)
+	var report claudeWakeReport
+	if loginErr == nil {
+		report = login.report(turn, now)
+	} else if !turn.At.IsZero() && !now.Before(turn.At.Add(claudeWakeLimit)) {
+		report = wakeExpired
+	}
 	switch {
 	case failure.Generation != 0:
 		report = 0
 		if !pidAlive(launch.CLI) || now.Sub(failure.ClaimedAt) >= claudeWakeReportDelay {
 			report = wakeUncertain
 		}
-	case report != wakeExpired && failure.Watching != launch.ID && pidAlive(launch.CLI) &&
+	case report != wakeExpired && (failure.Watching != launch.ID || !pidAlive(failure.Watcher)) && pidAlive(launch.CLI) &&
 		now.Sub(maxWakeTime(launch.StartedAt, turn.At)) >= claudeWakeHookDelay:
 		report = wakeHookAbsent
 	}

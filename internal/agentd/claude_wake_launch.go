@@ -53,7 +53,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 		Command: "exec " + shellQuote(self) + " claude-wake-hook --state-dir " + shellQuote(stateDir) +
 			" --launch " + shellQuote(id),
 		AsyncRewake: true,
-		Timeout:     int(claudeWakeLimit / time.Second),
+		Timeout:     int(claudeWakeCommandLimit / time.Second),
 	}
 	settings, err := json.Marshal(struct {
 		Hooks map[string][]claudeWakeMatcher `json:"hooks"`
@@ -68,7 +68,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	if err := writeFileAtomic(path, settings, 0o600); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	if err := saveClaudeWakeLaunch(stateDir, launch, false); err != nil {
+	if err := saveClaudeWakeLaunch(stateDir, launch, &l); err != nil {
 		_ = os.Remove(path)
 		return claudeWakeLaunch{}, "", err
 	}
@@ -88,7 +88,7 @@ func claudeWakeUsesFileLogin(l Launch) bool {
 
 // The launch handoff and login commit use the claim lock. A late runner
 // cannot republish a CLI identity after a different launch has taken over.
-func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, confirm bool) error {
+func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *Launch) error {
 	deadline := time.Now().Add(time.Second)
 	for {
 		file, err := openClaudeWakeLogin(stateDir, true)
@@ -100,12 +100,36 @@ func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, confirm bool
 			return err
 		}
 		defer func() { _ = file.Close() }()
-		if confirm {
+		if starting == nil {
 			var previous claudeWakeLaunch
 			if readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous) != nil || previous.ID != launch.ID {
 				return errors.New("Claude wake launch was replaced")
 			}
+		} else if err := initializeClaudeWakeClaims(stateDir, *starting); err != nil {
+			return err
 		}
 		return writeJSONFile(filepath.Join(stateDir, claudeWakeLaunchFile), launch)
 	}
+}
+
+// Only the launch can initialize a ledger. A legacy first launch or a
+// headless task converted to explicit RC can predate any wake state.
+func initializeClaudeWakeClaims(stateDir string, l Launch) error {
+	_, err := readClaudeWakeClaims(stateDir, l.ConversationID)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var previous claudeWakeLaunch
+	if err := readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("Claude wake claim history is missing")
+	}
+	if l.Resume {
+		var original Launch
+		data, err := regularPrivateBytes(filepath.Join(stateDir, launchFile), 512<<10)
+		if err != nil || json.Unmarshal(data, &original) != nil ||
+			original.ConversationID != l.ConversationID || original.ClaudeWakeConfigDir != "" {
+			return errors.New("Claude wake claim history is missing on resume")
+		}
+	}
+	return newClaudeWakeClaims(l.ConversationID).save(stateDir)
 }
