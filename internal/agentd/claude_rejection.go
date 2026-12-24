@@ -313,7 +313,7 @@ func (d *Daemon) overlayRejection(st *protocol.Status) {
 // writes and removes nothing, and keeps a new rejection in memory for the
 // heartbeat, so a lock that cannot be created does not read as logged in.
 func (d *Daemon) observeClaudeRejection() {
-	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode == protocol.ModeTask {
+	if !d.projectsClaude() || d.claudeSyncErr != nil {
 		return
 	}
 	unlock, busy, err := lockRejection(d.S)
@@ -359,7 +359,8 @@ func (d *Daemon) observeClaudeRejection() {
 	// replace it, which only turns "cannot tell" into a stated rejection.
 	l, ok := currentLaunch(d.S)
 	var p agentPid
-	if !ok || !l.TUI || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
+	if !ok || !l.TUI || (d.Session.Mode == protocol.ModeTask && l.ExplicitClaudeRC == nil) ||
+		readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
 		return
 	}
 	tail, ok := readTranscriptTail(d.S, l.ConversationID)
@@ -386,16 +387,18 @@ func (d *Daemon) observeClaudeRejection() {
 	// (mirrors the clear rule): a user entry inside the poll window does not lose
 	// the refusal, and a later accepted turn supersedes it.
 	turn := classifyLastAssistant(tail)
-	if !turn.Revoked || turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) {
-		return
+	generation := readClaudeAppliedHistory(d.S, applied.Generation)
+	appliedAt := generation.CredentialWrittenAt
+	if appliedAt.IsZero() {
+		// A known request after confirmation is about this login even if
+		// the exact write time was lost. That observation cannot authorize a wake.
+		appliedAt = generation.ConfirmedAt
+	} else if turn.RequestAt.IsZero() {
+		// The live rejection marker can retain an observation made after
+		// a known write. The wake still requires separate attribution.
+		turn.RequestAt = turn.At
 	}
-	// Attributable to this generation only if the request began after it was
-	// applied (the receipt is rewritten only when a new generation or fingerprint
-	// lands). The request is the nearest earlier user entry; when the tail holds
-	// none, the failure's own time is used, so an in-flight old-token request
-	// that fails just after the apply can then be charged to the new generation.
-	fi, err := os.Lstat(receipt)
-	if err != nil || !turn.At.After(fi.ModTime()) || (!turn.RequestAt.IsZero() && !turn.RequestAt.After(fi.ModTime())) {
+	if !turn.Revoked || attributeClaudeRejection(appliedAt, turn, now) != claudeRejectionCurrent {
 		return
 	}
 	obs := claudeRejection{Version: 1, Generation: applied.Generation, ObservedAt: turn.At.UTC()}
@@ -410,4 +413,28 @@ func (d *Daemon) observeClaudeRejection() {
 	}
 	d.rejectionFault("write", "", false)
 	d.unpersisted = nil
+}
+
+type claudeRejectionAttribution uint8
+
+const (
+	claudeRejectionUnknown claudeRejectionAttribution = iota
+	claudeRejectionOlder
+	claudeRejectionCurrent
+)
+
+// A known pre-write request can fail after the write. If its start is
+// missing, only a failure strictly before the write proves it was older.
+func attributeClaudeRejection(writtenAt time.Time, turn lastTurn, now time.Time) claudeRejectionAttribution {
+	if writtenAt.IsZero() || turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) ||
+		turn.RequestAt.After(turn.At) {
+		return claudeRejectionUnknown
+	}
+	if turn.At.Before(writtenAt) || (!turn.RequestAt.IsZero() && turn.RequestAt.Before(writtenAt)) {
+		return claudeRejectionOlder
+	}
+	if turn.At.After(writtenAt) && turn.RequestAt.After(writtenAt) {
+		return claudeRejectionCurrent
+	}
+	return claudeRejectionUnknown
 }

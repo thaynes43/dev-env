@@ -240,6 +240,16 @@ func recordClaudeApplied(s Settings, generation uint64, confirmedAt, writtenAt t
 	})
 }
 
+func readClaudeAppliedHistory(s Settings, generation uint64) claudeAuthGeneration {
+	h, _, _ := readClaudeAuthHistory(s)
+	for _, g := range h.Generations {
+		if g.AppliedGeneration == generation {
+			return g
+		}
+	}
+	return claudeAuthGeneration{}
+}
+
 func claudeHistoryLaunch(s Settings, mode string, l Launch) claudeAuthLaunch {
 	source := claudeSourceUnknown
 	switch {
@@ -278,7 +288,14 @@ func (d *Daemon) observeClaudeAuthHistory() {
 		for _, o := range observations {
 			if o.Rejected {
 				if g := h.generationAt(o.Stamp); g != nil {
-					g.reject(o, launch)
+					// A response can follow a write even though its request
+					// began on the older generation. Keep it off the new one.
+					if !o.RequestAt.IsZero() && o.RequestAt.Before(g.CredentialWrittenAt) {
+						g = h.generationAt(claudeAuthTime{At: o.RequestAt})
+					}
+					if g != nil {
+						g.reject(o, launch)
+					}
 				}
 			}
 		}

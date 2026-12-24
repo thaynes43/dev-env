@@ -64,7 +64,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, self string, now time.Time) (cl
 	if err := writeFileAtomic(path, settings, 0o600); err != nil {
 		return claudeWakeLaunch{}, "", err
 	}
-	if err := writeJSONFile(filepath.Join(stateDir, claudeWakeLaunchFile), launch); err != nil {
+	if err := saveClaudeWakeLaunch(stateDir, launch, false); err != nil {
 		_ = os.Remove(path)
 		return claudeWakeLaunch{}, "", err
 	}
@@ -80,4 +80,28 @@ func claudeWakeUsesFileLogin(l Launch) bool {
 		}
 	}
 	return true
+}
+
+// The launch handoff and login commit use the claim lock. A late runner
+// cannot republish a CLI identity after a different launch has taken over.
+func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, confirm bool) error {
+	deadline := time.Now().Add(time.Second)
+	for {
+		file, err := openClaudeWakeLogin(stateDir, true)
+		if errors.Is(err, errClaudeWakeBusy) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		if confirm {
+			var previous claudeWakeLaunch
+			if readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &previous) != nil || previous.ID != launch.ID {
+				return errors.New("Claude wake launch was replaced")
+			}
+		}
+		return writeJSONFile(filepath.Join(stateDir, claudeWakeLaunchFile), launch)
+	}
 }

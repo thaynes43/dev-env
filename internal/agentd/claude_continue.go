@@ -67,6 +67,7 @@ type continueReceipt struct {
 
 // lastTurn is the transcript's last conversational entry.
 type lastTurn struct {
+	ID      string
 	Revoked bool
 	// User: the last entry is a user turn, a request that may still be in flight.
 	User bool
@@ -90,6 +91,7 @@ type lastTurn struct {
 }
 
 type transcriptEntry struct {
+	ID          string `json:"uuid"`
 	Type        string `json:"type"`
 	IsSidechain bool   `json:"isSidechain"`
 	IsAPIError  bool   `json:"isApiErrorMessage"`
@@ -181,8 +183,9 @@ func classifyEntries(tail []byte, assistantOnly bool) lastTurn {
 		if assistantOnly && e.Type != "assistant" {
 			continue
 		}
-		t := lastTurn{User: e.Type == "user"}
+		t := lastTurn{ID: e.ID, User: e.Type == "user"}
 		t.At, _ = time.Parse(time.RFC3339Nano, e.Timestamp)
+		t.At = t.At.UTC()
 		if e.Type == "assistant" {
 			text := strings.ToLower(entryText(e.Message))
 			// The "API Error" text prefix marks an error only on an entry without a
@@ -222,7 +225,7 @@ func requestTime(before [][]byte) time.Time {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
-		return at
+		return at.UTC()
 	}
 	return time.Time{}
 }

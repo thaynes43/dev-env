@@ -34,6 +34,7 @@ func (t claudeAuthTime) end() time.Time {
 }
 
 type claudeAuthObservation struct {
+	RequestAt time.Time
 	Stamp     claudeAuthTime
 	Sidechain bool
 	Rejected  bool
@@ -103,9 +104,15 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 			}
 			seen[at] = true
 			merged := byTimestamp[at]
+			if merged.Count == 0 {
+				byTimestamp[at] = o
+				continue
+			}
 			if o.Stamp.PrecisionNanos > merged.Stamp.PrecisionNanos {
-				o.Count = merged.Count
-				merged = o
+				merged.Stamp = o.Stamp
+			}
+			if !merged.RequestAt.IsZero() && (o.RequestAt.IsZero() || o.RequestAt.After(merged.RequestAt)) {
+				merged.RequestAt = o.RequestAt
 			}
 			merged.Count++
 			byTimestamp[at] = merged
@@ -136,12 +143,19 @@ func readClaudeAuthTail(dir *os.File, name string, limit int64) []byte {
 }
 
 func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []byte, launchAt, now time.Time, nativeChild bool) []claudeAuthObservation {
+	var requestAt time.Time
 	for line := range bytes.SplitSeq(tail, []byte("\n")) {
 		var e transcriptEntry
-		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" {
+		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
+		if e.Type == "user" && (nativeChild || !e.IsSidechain) {
+			requestAt = at
+		}
+		if e.Type != "assistant" {
+			continue
+		}
 		if err != nil || at.Before(launchAt) {
 			continue
 		}
@@ -158,7 +172,11 @@ func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []b
 		if !rejected && (sidechain || e.IsAPIError || len(e.APIErrorStatus) != 0 || len(e.Error) != 0 || !acceptedResponse(e.Message)) {
 			continue
 		}
-		observations = append(observations, claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1})
+		o := claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1}
+		if rejected && (nativeChild || !sidechain) && !requestAt.After(at) {
+			o.RequestAt = requestAt
+		}
+		observations = append(observations, o)
 	}
 	return observations
 }
@@ -174,4 +192,12 @@ func claudeTimestampPrecision(timestamp string) int64 {
 		}
 	}
 	return precision
+}
+
+// A response entirely before a write, or a known request before the write,
+// is evidence about an older login. For the history and the rejection veto,
+// retain a later response even if its request start was outside the tail.
+func rejectionMayFollowWrite(o claudeAuthObservation, writtenAt time.Time) bool {
+	return !writtenAt.IsZero() && o.Stamp.end().After(writtenAt) &&
+		(o.RequestAt.IsZero() || !o.RequestAt.Before(writtenAt))
 }

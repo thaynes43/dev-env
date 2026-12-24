@@ -1,0 +1,170 @@
+package agentd
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+const (
+	claudeWakeClaimsPrefix = "claude-wake-claims-"
+	claudeWakeMaxFailures  = 32
+	claudeWakeReportDelay  = time.Minute
+	claudeWakeHookDelay    = 15 * time.Second
+)
+
+type claudeWakeReport uint8
+
+const (
+	wakeNextLogin claudeWakeReport = 1 << iota
+	wakeOwner
+	wakeExpired
+	wakeUncertain
+	wakeHookAbsent
+)
+
+func (r claudeWakeReport) message() string {
+	switch r {
+	case wakeNextLogin:
+		return "Claude login was rejected; the wake is waiting for a newer login"
+	case wakeOwner:
+		return "Claude wake is held for the session owner"
+	case wakeExpired:
+		return "Claude wake is held after its 24-hour limit"
+	case wakeUncertain:
+		return "Claude wake was claimed but no later turn was observed"
+	case wakeHookAbsent:
+		return "Claude wake callback did not start; hooks may be disabled"
+	default:
+		return ""
+	}
+}
+
+type claudeWakeFailure struct {
+	At         time.Time        `json:"at"`
+	Watching   string           `json:"watching,omitempty"`
+	Generation uint64           `json:"generation,omitempty"`
+	ClaimedAt  time.Time        `json:"claimedAt,omitzero"`
+	Reported   claudeWakeReport `json:"reported,omitempty"`
+}
+
+type claudeWakeClaims struct {
+	Version      int                          `json:"version"`
+	Conversation string                       `json:"conversation"`
+	Generation   uint64                       `json:"generation,omitempty"`
+	Failures     map[string]claudeWakeFailure `json:"failures"`
+}
+
+func claudeWakeClaimsName(conversation string) string {
+	return claudeWakeClaimsPrefix + conversation + ".json"
+}
+
+// All changes to the claims run under the login lock. The conversation's
+// highest claimed generation survives pruning of expired failure IDs.
+func readClaudeWakeClaims(dir, conversation string) (claudeWakeClaims, error) {
+	var claims claudeWakeClaims
+	err := readClaudeWakeJSON(dir, claudeWakeClaimsName(conversation), &claims)
+	if errors.Is(err, os.ErrNotExist) {
+		return claudeWakeClaims{Version: 1, Conversation: conversation, Failures: make(map[string]claudeWakeFailure)}, nil
+	}
+	if err != nil {
+		return claudeWakeClaims{}, err
+	}
+	if claims.Version != 1 || claims.Conversation != conversation || claims.Failures == nil ||
+		len(claims.Failures) > claudeWakeMaxFailures {
+		return claudeWakeClaims{}, errors.New("invalid Claude wake claims")
+	}
+	for _, failure := range claims.Failures {
+		if failure.Generation > claims.Generation || (failure.Generation == 0) != failure.ClaimedAt.IsZero() {
+			return claudeWakeClaims{}, errors.New("inconsistent Claude wake claim")
+		}
+	}
+	return claims, nil
+}
+
+func (c claudeWakeClaims) save(dir string) error {
+	raw, err := json.Marshal(c)
+	if err != nil || len(raw) > claudeWakeStateSize || len(c.Failures) > claudeWakeMaxFailures {
+		return errors.New("Claude wake claims exceed the bound")
+	}
+	return writeFileDurable(filepath.Join(dir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
+}
+
+func (c claudeWakeClaims) prune(current string, now time.Time) {
+	for id, failure := range c.Failures {
+		if id != current && (failure.At.IsZero() || !now.Before(failure.At.Add(claudeWakeLimit))) {
+			delete(c.Failures, id)
+		}
+	}
+}
+
+func claudeWakeFailureKey(turn lastTurn) string {
+	if conversationIDPattern.MatchString(turn.ID) {
+		return turn.ID
+	}
+	// A timestamp can identify a report. Only a transcript UUID can be claimed.
+	return "undated-entry." + strconv.FormatInt(turn.At.UnixNano(), 10)
+}
+
+func (d *Daemon) observeClaudeWake() {
+	if !d.projectsClaude() {
+		return
+	}
+	file, err := openClaudeWakeLogin(d.S.StateDir, false)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	login, err := readClaudeWakeLogin(file)
+	if err != nil {
+		return
+	}
+	var launch claudeWakeLaunch
+	if readClaudeWakeJSON(d.S.StateDir, claudeWakeLaunchFile, &launch) != nil || launch.Version != 1 ||
+		!launch.FileLogin || launch.ConfigDir != d.S.ClaudeConfigDir || !filepath.IsAbs(launch.Dir) ||
+		!conversationIDPattern.MatchString(launch.Conversation) {
+		return
+	}
+	turn := claudeWakeLastTurn(launch)
+	if !turn.Revoked {
+		return
+	}
+	claims, err := readClaudeWakeClaims(d.S.StateDir, launch.Conversation)
+	if err != nil {
+		return
+	}
+	now := d.now()
+	key := claudeWakeFailureKey(turn)
+	failure := claims.Failures[key]
+	report := login.report(turn, now)
+	switch {
+	case failure.Generation != 0:
+		report = 0
+		if !pidAlive(launch.CLI) || now.Sub(failure.ClaimedAt) >= claudeWakeReportDelay {
+			report = wakeUncertain
+		}
+	case report != wakeExpired && failure.Watching != launch.ID && pidAlive(launch.CLI) &&
+		now.Sub(maxWakeTime(launch.StartedAt, turn.At)) >= claudeWakeHookDelay:
+		report = wakeHookAbsent
+	}
+	if report == 0 || failure.Reported&report != 0 {
+		return
+	}
+	claims.prune(key, now)
+	failure.At = turn.At
+	failure.Reported |= report
+	claims.Failures[key] = failure
+	if claims.save(d.S.StateDir) == nil && d.Log != nil {
+		d.Log.Info(report.message())
+	}
+}
+
+func maxWakeTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

@@ -1,10 +1,12 @@
 package agentd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -35,9 +37,14 @@ type claudeWakeLaunch struct {
 }
 
 type claudeWakeLogin struct {
-	Version    int       `json:"version"`
-	Generation uint64    `json:"generation"`
-	WrittenAt  time.Time `json:"writtenAt"`
+	Version       int       `json:"version"`
+	Generation    uint64    `json:"generation"`
+	WrittenAt     time.Time `json:"writtenAt"`
+	ConfirmedAt   time.Time `json:"confirmedAt"`
+	AccountChange uint64    `json:"accountChange,omitempty"`
+	AccountSince  time.Time `json:"accountSince,omitzero"`
+	Ready         bool      `json:"ready"`
+	Rejected      bool      `json:"rejected"`
 }
 
 type claudeWakeCallback struct {
@@ -95,12 +102,167 @@ func RunClaudeWake(ctx context.Context, args []string, stdin io.Reader, stderr i
 	if err != nil {
 		return 1
 	}
-	var launch claudeWakeLaunch
-	var login claudeWakeLogin
-	if readClaudeWakeJSON(args[1], claudeWakeLaunchFile, &launch) != nil || !launch.matches(args[3], callback) ||
-		readClaudeWakeJSON(args[1], claudeWakeLoginFile, &login) != nil || login.Version != 1 ||
-		login.Generation == 0 {
-		return 1
+	watch := claudeWakeWatch{dir: args[1], id: args[3], callback: callback}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if ctx.Err() != nil {
+			return 1
+		}
+		switch watch.check(time.Now().UTC()) {
+		case wakeStop:
+			return 1
+		case wakeClaimed:
+			if _, err := io.WriteString(stderr, claudeWakeNotice+"\n"); err != nil {
+				return 1
+			}
+			return 2
+		}
+		select {
+		case <-ctx.Done():
+			return 1
+		case <-tick.C:
+		}
 	}
-	return 0
+}
+
+type claudeWakeStep uint8
+
+const (
+	wakeStop claudeWakeStep = iota
+	wakeWait
+	wakeClaimed
+)
+
+type claudeWakeWatch struct {
+	dir, id  string
+	callback claudeWakeCallback
+	failure  lastTurn
+}
+
+func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
+	file, err := openClaudeWakeLogin(w.dir, false)
+	if errors.Is(err, errClaudeWakeBusy) {
+		return wakeWait
+	}
+	if err != nil {
+		return wakeStop
+	}
+	defer func() { _ = file.Close() }()
+	login, err := readClaudeWakeLogin(file)
+	if err != nil {
+		return wakeStop
+	}
+	var launch claudeWakeLaunch
+	if readClaudeWakeJSON(w.dir, claudeWakeLaunchFile, &launch) != nil ||
+		!launch.matches(w.id, w.callback) || !launch.FileLogin || !pidAlive(launch.Runner) {
+		return wakeStop
+	}
+	// A resume callback can arrive just after Start and before run-agent has
+	// recorded the CLI PID. That handoff must resolve before any claim.
+	if launch.CLI.Pid == 0 && now.Sub(launch.StartedAt) < claudeWakeHookDelay {
+		return wakeWait
+	}
+	if !pidAlive(launch.CLI) {
+		return wakeStop
+	}
+
+	turn := claudeWakeLastTurn(launch)
+	if !turn.Revoked || !conversationIDPattern.MatchString(turn.ID) || turn.At.IsZero() ||
+		!now.Before(turn.At.Add(claudeWakeLimit)) ||
+		(w.callback.Event == "StopFailure" && turn.At.Before(launch.StartedAt)) {
+		return wakeStop
+	}
+	if w.failure.Revoked && w.failure != turn {
+		return wakeStop
+	}
+	firstCheck := !w.failure.Revoked
+	w.failure = turn
+	eligible := login.permits(turn, now)
+	if !firstCheck && !eligible {
+		return wakeWait
+	}
+	claims, err := readClaudeWakeClaims(w.dir, launch.Conversation)
+	if err != nil {
+		return wakeStop
+	}
+	claims.prune(turn.ID, now)
+	failure := claims.Failures[turn.ID]
+	if failure.Generation != 0 || (!failure.At.IsZero() && !failure.At.Equal(turn.At)) {
+		return wakeStop
+	}
+	if failure.Watching != launch.ID {
+		failure.At = turn.At
+		failure.Watching = launch.ID
+		claims.Failures[turn.ID] = failure
+		if claims.save(w.dir) != nil {
+			return wakeStop
+		}
+	}
+	if !eligible || claims.Generation >= login.Generation ||
+		claudeWakeTranscriptRejected(launch, login.WrittenAt, now) {
+		return wakeWait
+	}
+
+	// Recheck the exact failure after scanning for newer-generation refusals.
+	// The login lock serializes this claim with a new launch and a new write.
+	if !pidAlive(launch.CLI) || claudeWakeLastTurn(launch) != turn {
+		return wakeStop
+	}
+	failure.Generation, failure.ClaimedAt = login.Generation, now
+	claims.Generation = login.Generation
+	claims.Failures[turn.ID] = failure
+	if claims.save(w.dir) != nil || !pidAlive(launch.CLI) || claudeWakeLastTurn(launch) != turn {
+		return wakeStop
+	}
+	return wakeClaimed
+}
+
+func claudeWakeTranscriptRejected(launch claudeWakeLaunch, writtenAt, now time.Time) bool {
+	settings := Settings{ClaudeConfigDir: launch.ConfigDir}
+	l := Launch{Dir: launch.Dir, ConversationID: launch.Conversation}
+	for _, observation := range readClaudeAuthObservations(settings, l, now.Add(rejectionSkew)) {
+		if observation.Rejected && rejectionMayFollowWrite(observation, writtenAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func claudeWakeLastTurn(launch claudeWakeLaunch) lastTurn {
+	path := launch.transcriptPath()
+	dir, err := portalOpenDirectory(filepath.Dir(path))
+	if err != nil {
+		return lastTurn{}
+	}
+	defer func() { _ = dir.Close() }()
+	tail := readClaudeAuthTail(dir, filepath.Base(path), transcriptTailBytes)
+	if !bytes.HasSuffix(tail, []byte{'\n'}) {
+		return lastTurn{}
+	}
+	// A compaction is a new boundary even if Claude kept the same session ID.
+	// An entry copied across it cannot take over the preceding failure.
+	var compactedAt time.Time
+	for line := range bytes.SplitSeq(tail, []byte{'\n'}) {
+		if !bytes.Contains(line, []byte(`"compact_boundary"`)) {
+			continue
+		}
+		var boundary struct {
+			Type      string `json:"type"`
+			Subtype   string `json:"subtype"`
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(line, &boundary) == nil && boundary.Type == "system" && boundary.Subtype == "compact_boundary" {
+			parsed, err := time.Parse(time.RFC3339Nano, boundary.Timestamp)
+			if err != nil {
+				return lastTurn{}
+			}
+			compactedAt = parsed
+		}
+	}
+	turn := classifyTranscript(tail)
+	if !compactedAt.IsZero() && (!turn.At.After(compactedAt) || !turn.RequestAt.After(compactedAt)) {
+		return lastTurn{}
+	}
+	return turn
 }
