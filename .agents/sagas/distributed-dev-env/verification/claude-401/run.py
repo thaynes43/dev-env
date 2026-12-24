@@ -137,6 +137,12 @@ class Scenario:
                      message=f"{RESUME}-{worker}", summary="Resume fixture worker")
                 for worker, ident in ids.items()]
 
+    def _status(self, server, token):
+        if self.fault == "reset" and server.cut is not None and server.swapped is None:
+            return "reset"
+        expected = "b" if server.cut is not None else "a"
+        return 200 if token == expected else 401
+
     def script(self, server, request, token):
         messages = request.get("messages", [])
         blocks = [block for message in messages for block in content(message)]
@@ -166,11 +172,7 @@ class Scenario:
             if self.target == "main" and worker == "main" and marker and server.cut is None:
                 self._maybe_cut(server, worker)
             at = server.elapsed()
-            expected = "b" if server.cut is not None else "a"
-            if self.fault == "reset" and server.cut is not None and server.swapped is None:
-                status = "reset"
-            else:
-                status = 200 if token == expected else 401
+            status = self._status(server, token)
             request_row = {"at": at, "token": token, "thread": worker, "messages": len(messages),
                            "status": status, "file_accesses": self.watch.accesses()}
             if marker:
