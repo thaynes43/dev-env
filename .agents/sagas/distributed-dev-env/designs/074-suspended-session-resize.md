@@ -18,6 +18,8 @@ session name on a live read, and the owned HOME claim must exist. A reap,
 archive, summoned session, fixed canary or sealed pilot, shared-workspace
 session, or task-budget worker is outside this route. Owner,
 identity, conversation, HOME, archive timers and lifecycle fields carry over.
+The API also refuses an active Codex stop, private HOME stop or expiry, or a
+current failed rescue with a notification record bound to its generation.
 
 The route uses the same authentication, caller gates and Session mutation
 authorization as suspend and resume. Read the target Session directly once per
@@ -30,21 +32,25 @@ pod. Kubernetes scheduling still decides whether nodes have room for the
 larger preset, with the normal Pending reason if scheduling cannot place it.
 
 There are no new caller classes, grants, Roles or admission policies. The CRD
-cannot distinguish a bare status writer from the operator. The existing
-subresource boundary is essential: users of the session API and bare clients
-without the existing trusted `agentsessions/status` permission cannot supply
-the resize record. A main resource patch ignores status, and the original
-`spec.size` field rule `self == oldSelf` remains. Before install, verify this
-boundary against deployed authorization.
+cannot distinguish existing trusted Kubernetes resource writers by identity.
+The existing Session writer boundary is essential: using the session API
+gives no Kubernetes permission to mutate the Session. A status subresource
+patch ignores spec, and the original `spec.size` rule `self == oldSelf`
+remains. Before install, verify the writer boundary against deployed
+authorization.
 
 ## Compute and audit
 
 Keep the creation value in `spec.size`. Write the previous preset, selected
 preset, HOME claim UID, authenticated caller and UTC time together in
-`status.sizeResize`.
-Log successful changes with the Session UID and both presets. Keeping the
-override out of spec preserves the generation used to fence rescue, Codex
-stop and retained-HOME evidence. The CRD permits the first record or an
+`spec.sizeResize`. Log successful changes with the Session UID and both
+presets. The first proposal used status to preserve generation. The proposed
+Codex acknowledgement policy compares every status field and its controller
+test enforces that coverage. The spec fields avoid a security-policy change.
+Kubernetes advances generation after a spec write. Entry requires no live
+pod or active generation-bound preservation operation. Existing rescue
+records still identify the pod and generation where each rescue ran.
+The CRD permits the first record or an
 advance only when both versions of the Session are Suspended, report no pod
 and have no archive record. Each advance starts from the previous selected
 preset or the creation preset. The record cannot be cleared. The controller
@@ -65,7 +71,7 @@ quota. Rely on that enabled admission to require a class with
 read. Surface the refusal reason. [Kubernetes PVC expansion](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)
 
 On a successful preflight, record the claim UID, previous and desired
-request, caller, time and Pending state in Session status with an optimistic
+request, caller, time and Pending state in `spec.homeResize` with an optimistic
 lock. Pending keeps the Session in suspended intent. The session reconciler
 processes the pending request before its normal pod, hold, archive or HOME
 work. It confirms the current intent, pod absence and claim identity live,
@@ -94,7 +100,8 @@ Session or usage export response gains a key.
 Before install, reviewers check these items in order.
 
 1. Confirm the exact CEL rules fit the cost budget and verify main resource
-   and status subresource permissions, pod absence and the shared owner gate.
+   writer permissions, pod absence and the shared owner gate. Check that
+   resize records cannot be supplied at creation or through status.
 2. Confirm PVC patch admission rejects non-expandable storage classes and
    check the HOME maximum decision and relevant namespace quotas.
 3. Apply the generated CRD through the deployment repository before the new
