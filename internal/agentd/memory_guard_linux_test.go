@@ -708,6 +708,9 @@ func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
 func TestMemoryGuardRuntimePath(t *testing.T) {
 	uid := uint32(os.Geteuid())
 	plain := t.TempDir()
+	if err := os.Chmod(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	plainFD := memoryGuardFixtureDir(t, plain)
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(plainFD, &fs); err != nil {

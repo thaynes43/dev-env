@@ -50,9 +50,12 @@ func memoryGuardCIOOM(t testing.TB, fd int) uint64 {
 }
 
 func memoryGuardCIInit() bool {
+	if os.Getpid() != 1 {
+		return false
+	}
 	init, err := os.Stat("/proc/1/exe")
 	self, selfErr := os.Stat("/proc/self/exe")
-	return os.Getpid() == 1 && err == nil && selfErr == nil && os.SameFile(init, self)
+	return err == nil && selfErr == nil && os.SameFile(init, self)
 }
 
 func TestMemoryGuardCIFixture(t *testing.T) {

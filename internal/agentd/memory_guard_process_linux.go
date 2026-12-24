@@ -12,8 +12,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"golang.org/x/sys/unix"
+
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
 var errMemoryGuardInput = errors.New("memory guard input is unproven")
@@ -72,7 +73,7 @@ func memoryGuardExecutable(at int, path string) (memoryGuardFileID, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return memoryGuardFileID{}, errMemoryGuardInput
 	}
-	return memoryGuardFileID{uint64(st.Dev), uint64(st.Ino)}, nil
+	return memoryGuardFileID{dev: uint64(st.Dev), ino: st.Ino}, nil //nolint:unconvert // Dev is uint32 on Linux MIPS.
 }
 
 func memoryGuardImageExecutables(claudePath, codexPath string) (memoryGuardExecutables, error) {
