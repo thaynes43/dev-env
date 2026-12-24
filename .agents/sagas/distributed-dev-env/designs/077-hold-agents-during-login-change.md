@@ -1,6 +1,6 @@
 # DESIGN-077 | Hold agents between steps while the Claude login changes
 
-**Status** Proposed, 2026-12-24. [OP1490](https://work.haynesnetwork.com/work_packages/1490), under OP1487. This is the separate design that part B of [DESIGN-069 section 5.5](069-shared-claude-token-invalidation.md) asks for. It authorizes no install.
+**Status** Proposed, 2026-12-24, approved for the source build by an independent review in its third round. [OP1490](https://work.haynesnetwork.com/work_packages/1490), under OP1487. This is the separate design that part B of [DESIGN-069 section 5.5](069-shared-claude-token-invalidation.md) asks for. It authorizes no install.
 
 ## 1. Problem
 
@@ -39,24 +39,27 @@ delivery stay as they are.
   issued then expires at 03:53:04, 8 h later to the second.
 - **The 8 h is an assumption.** The projection carries no issue time, so agentd cannot
   prove it, and it does not try to. If the life is longer, the refresh comes earlier than
-  predicted. Requests can then fail as they do today, and a hold opens only if the new
-  login is still on its way. If the life is shorter, a hold opens too early and can be
+  predicted. Requests can then fail as they do today, and a hold that opens after the
+  refresh covers only what is left of the gap. If the life is shorter, a hold opens too early and can be
   wasted. Either can recur with each login, also after a change of the keeper's rule. The
   next rules bound the cost. The log shows it.
 - **Opens** 15 s before the due time. **Closes** when agentd has itself written a newer
   generation's credentials with success, or 180 s after the due time. The generation
   receipt comes before that write and the auth history can miss it, so neither closes a
-  hold. The longest delivery seen is 100 s. A start of agentd after the window opens
-  nothing.
+  hold. The longest delivery seen is 100 s. agentd opens nothing when it starts after the
+  window, or while it does not know which generation is in use. At its start it removes a
+  leftover hold file, and that generation's claim stays used.
 - **At most one hold for each generation, in the whole session.** agentd keeps the highest
   generation that has had its hold in a small file on the session's volume. It saves that
   claim durably before it opens the hold. A failed save means no hold. A crash after the
   save costs that generation its hold.
-- **A lost claim never grants a hold.** The session's first launch writes the file with no
-  claim, so a new session's first generation can be held. At any other time, a missing,
-  malformed or unreadable file is replaced by a claim on the generation now in use. That
-  generation gets no hold and the next one does. The same rule covers a session first
-  resumed on an image with this feature.
+- **A lost claim never grants a hold.** A new session's first generation can be held,
+  because agentd saves an empty claim file once, before it saves the session's first launch
+  record (`launch.json`). That record is on the same volume, stays for the session's life
+  and is what makes a later start a resume today. When it exists, a missing, malformed or
+  unreadable claim file is a loss, also during the first launch. agentd replaces it with a
+  claim on the generation now in use. That generation gets no hold and the next one does.
+  The same rule covers a session first resumed on an image with this feature.
 - **At the limit agents go on.** Often the refresh has not happened and the old login
   still works, but agentd cannot know that. If delivery is late, requests fail as they do
   today and part A wakes the main session. A keeper retry adds a minute, so a retry with
@@ -102,21 +105,22 @@ delivery stay as they are.
 - **Sessions already running.** The hook is given at launch, so a session gets it when it
   is next resumed on an image that has it. Codex sessions are not affected.
 
-The cost is a pause of up to 3 minutes and 15 s for each login, 4 or 5 times a day, and
-only for an agent that reaches a step boundary inside the hold. The usual pause is the pod's delivery time
-plus up to 45 s.
+The cost is a pause of up to 3 minutes and 15 s for each login, and only for an agent that
+reaches a step boundary inside the hold. At the cadence seen on December 24 that is 4 or 5
+times a day. The usual pause is the pod's delivery time plus up to 45 s.
 
 ## 6. Acceptance
 
 | Stage | Evidence |
 | --- | --- |
 | Source, pinned CLI in the fixture | The `PostToolBatch` cases of section 2 from the repository's harness, checked for each worker, with a control that fails without the hook. Parallel tool calls. A user's own `PostToolBatch` hook. A hook the CLI ends at its timeout and a hook that crashes: the tool result still reaches the model. An owner's interrupt during a hold: the turn stays cancelled, unsent text stays, and the tool has run once. A result, not a build, for `UserPromptSubmit` and `SubagentStart` |
-| Source, Go tests with a fake clock | The due time; the first generation of a new session; a longer and a shorter login life; a refresh before, inside and after the window; a missed refresh; a keeper retry; a late delivery and then a normal hold for the next login; a failed credentials write, which must not close the hold; a wall clock step in both directions with agentd stopped; a new hold file between two looks of a waiting hook; a stale, malformed or foreign hold file; a claim that is missing, corrupt or cannot be saved; a crash between the claim and the hold; a resume in a new pod during a hold; no path from a failed helper to exit code 2; no hold for a task or for Codex |
+| Source, Go tests with a fake clock | The due time; the first generation of a new session; a longer and a shorter login life; a refresh before, inside and after the window; a missed refresh; a keeper retry; a late delivery and then a normal hold for the next login; a failed credentials write, which must not close the hold; a wall clock step in both directions with agentd stopped; a new hold file between two looks of a waiting hook; a stale, malformed or foreign hold file; a claim that is missing or corrupt during the first launch, after a restart of agentd and on a resume in a new pod; a claim that cannot be saved; an unknown generation; a crash between the claim and the hold, and between the credentials write and the end of the hold; a resume in a new pod during a hold; no path from a failed helper to exit code 2; no hold for a task or for Codex |
 | Installed | One disposable session with three small subagents crosses three natural refreshes with Remote Control registered. No refused request after a tool batch while the hold covers the change, the length of each hold, and no tool side effect twice. Other refused requests are counted apart. A measured shell cost for an ordinary step |
 
 The measure is refused requests per refresh: before the hold, during it and after it, and
-after a tool batch or not. A refusal before the hold means that the change came earlier
-than predicted. A new login that arrives in time does not rule that out. agentd logs one
+after a tool batch or not. A refusal before the hold can mean an early change, a late arm
+or another cause, and it stays unknown unless the log settles it. A new login that arrives
+in time does not show when the old one ended. agentd logs one
 line for each generation: held and released, reached the limit, armed late, or no hold and
 why. The baseline is December 24,
 19:53: 17 in one session, 7 of them from subagents.
