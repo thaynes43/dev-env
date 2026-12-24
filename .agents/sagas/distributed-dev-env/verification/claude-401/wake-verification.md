@@ -43,8 +43,9 @@ validation, and continued launch after a settings write failure.
 The credential write succeeds on the first poll while another process holds
 the wake lock. The command from the launch settings returns status 2 after a
 durable claim. A panic, a missing binary, a killed helper and an unknown argument
-all produce a different status. The tests also cover an interrupted transcript
-write, a request that leaves the tail, an unreadable state file, a new conversation
+all produce a different status. Full daemon polling preserves the request time
+of a delayed 401 after its request leaves the transcript tail. The tests also
+cover an interrupted transcript write, an unreadable state file, a new conversation
 on an existing volume, cleanup of old settings and the five-second transcript poll.
 
 Run `make envtest` first. Run the full `internal/agentd` and

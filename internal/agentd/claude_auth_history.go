@@ -280,6 +280,13 @@ func (d *Daemon) observeClaudeAuthHistory() {
 	var observations []claudeAuthObservation
 	if l.TUI && launch.Source == claudeSourceProjection {
 		observations = readClaudeAuthObservations(d.S, l, d.now())
+		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
+		for i := range observations {
+			o := &observations[i]
+			if o.entryID != "" && o.RequestAt.IsZero() {
+				o.RequestAt = claims.requestAt(o.entryID, o.Stamp.At)
+			}
+		}
 	}
 	updateClaudeAuthHistory(d.S, func(h *claudeAuthHistory) {
 		h.Launch = &launch

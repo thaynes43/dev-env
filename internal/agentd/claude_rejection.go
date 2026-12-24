@@ -385,6 +385,10 @@ func (d *Daemon) observeClaudeRejection() {
 	// (mirrors the clear rule): a user entry inside the poll window does not lose
 	// the refusal, and a later accepted turn supersedes it.
 	turn := classifyLastAssistant(tail)
+	if turn.Revoked && turn.ID != "" && turn.RequestAt.IsZero() {
+		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
+		turn.RequestAt = claims.requestAt(turn.ID, turn.At)
+	}
 	generation := readClaudeAppliedHistory(d.S, applied.Generation)
 	appliedAt := generation.CredentialWrittenAt
 	if appliedAt.IsZero() {

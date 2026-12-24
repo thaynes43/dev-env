@@ -44,6 +44,7 @@ func (r claudeWakeReport) message() string {
 
 type claudeWakeFailure struct {
 	At         time.Time        `json:"at"`
+	RequestAt  time.Time        `json:"requestAt,omitzero"`
 	Watching   string           `json:"watching,omitempty"`
 	Watcher    agentPid         `json:"watcher,omitzero"`
 	Generation uint64           `json:"generation,omitempty"`
@@ -75,11 +76,21 @@ func readClaudeWakeClaims(dir, conversation string) (claudeWakeClaims, error) {
 		return claudeWakeClaims{}, errors.New("invalid Claude wake claims")
 	}
 	for _, failure := range claims.Failures {
-		if failure.Generation > claims.Generation || (failure.Generation == 0) != failure.ClaimedAt.IsZero() {
+		if failure.Generation > claims.Generation || (failure.Generation == 0) != failure.ClaimedAt.IsZero() ||
+			failure.RequestAt.After(failure.At) {
 			return claudeWakeClaims{}, errors.New("inconsistent Claude wake claim")
 		}
 	}
 	return claims, nil
+}
+
+// Match the exact failure before using an earlier watcher's request time.
+func (c claudeWakeClaims) requestAt(id string, failedAt time.Time) time.Time {
+	failure := c.Failures[id]
+	if failure.At.Equal(failedAt) {
+		return failure.RequestAt
+	}
+	return time.Time{}
 }
 
 func newClaudeWakeClaims(conversation string) claudeWakeClaims {
@@ -153,6 +164,12 @@ func (d *Daemon) observeClaudeWake() {
 	now := d.now()
 	key := claudeWakeFailureKey(turn)
 	failure := claims.Failures[key]
+	if !failure.At.IsZero() && !failure.At.Equal(turn.At) {
+		return
+	}
+	if turn.RequestAt.IsZero() {
+		turn.RequestAt = claims.requestAt(turn.ID, turn.At)
+	}
 	var report claudeWakeReport
 	if loginErr == nil {
 		report = login.report(turn, now)

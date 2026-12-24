@@ -66,7 +66,7 @@ func TestClaudeWakeProjectionIgnoresStuckHook(t *testing.T) {
 	}
 	rg.at(failed.Add(10 * time.Second))
 	rg.d.syncClaudeAccess()
-	if got := strings.Count(rg.logs.String(), "Claude wake is held: login verdict could not be published"); got != 1 {
+	if got := strings.Count(rg.logs.String(), "Claude wake is held because the login verdict could not be published"); got != 1 {
 		t.Errorf("wake publication held reports = %d, want 1", got)
 	}
 	if step := watch.check(rg.d.now()); step == wakeClaimed || rg.claims().Generation != 0 {
@@ -245,7 +245,15 @@ func TestClaudeWakeKeepsRequestTimeOutsideBoundedTail(t *testing.T) {
 	publish(t, rg.live, projAccess(2, 9*time.Hour))
 	rg.at(request.Add(500 * time.Millisecond))
 	rg.d.syncClaudeAccess()
-	if step := watch.check(failed.Add(10 * time.Second)); step != wakeClaimed {
+	rg.at(failed.Add(10 * time.Second))
+	rg.d.pollClaude(context.Background())
+	rg.at(failed.Add(15 * time.Second))
+	rg.d.pollClaude(context.Background())
+	if marker := lookupRejection(rg.s, rg.d.now()); marker.kind != rejectionNone ||
+		readClaudeAppliedHistory(rg.s, 2).RejectionCount != 0 {
+		t.Error("the daemon charged the delayed failure to the replacement generation")
+	}
+	if step := watch.check(rg.d.now()); step != wakeClaimed {
 		t.Fatalf("the hook did not claim with the retained request time: %d", step)
 	}
 }

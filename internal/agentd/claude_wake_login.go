@@ -76,11 +76,12 @@ func (d *Daemon) applyClaudeAccessWithWriter(writeCredentials func(string, []byt
 	syncErr := syncClaudeAccess(d.S, d.now(), d.now, writeCredentials)
 	held := d.publishClaudeWakeLogin(syncErr == nil) != nil
 	if held {
+		// The projection receipt can still match a stale verdict for this generation.
 		if noSymlinkComponents(d.S.StateDir) == nil {
 			_ = os.Remove(d.S.statePath(claudeWakeLoginFile))
 		}
 		if !d.claudeWakePublicationHeld && d.Log != nil {
-			d.Log.Warn("Claude wake is held: login verdict could not be published")
+			d.Log.Warn("Claude wake is held because the login verdict could not be published")
 		}
 	}
 	d.claudeWakePublicationHeld = held

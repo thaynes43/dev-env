@@ -203,6 +203,10 @@ func (w *claudeWakeWatch) check(now time.Time) claudeWakeStep {
 		(w.callback.Event == "StopFailure" && turn.At.Before(launch.StartedAt)) {
 		return wakeStop
 	}
+	if !w.failure.Revoked && turn.RequestAt.IsZero() {
+		claims, _ := readClaudeWakeClaims(w.dir, launch.Conversation)
+		turn.RequestAt = claims.requestAt(turn.ID, turn.At)
+	}
 	w.failure = turn
 
 	eligible := login.permits(turn, now) && !claudeWakeTranscriptRejected(launch, turn, login.WrittenAt, now)
@@ -297,13 +301,17 @@ func (w *claudeWakeWatch) claim(launch claudeWakeLaunch, login claudeWakeLogin, 
 	}
 	register := failure.Watching != launch.ID || failure.Watcher != watcher
 	failure.At, failure.Watching, failure.Watcher = turn.At, launch.ID, watcher
+	retainRequest := failure.RequestAt.IsZero() && !turn.RequestAt.IsZero() && !turn.RequestAt.After(turn.At)
+	if retainRequest {
+		failure.RequestAt = turn.RequestAt
+	}
 	step := wakeWait
 	if eligible && claims.Generation < login.Generation && currentClaudeWakeLogin(w.dir, login) {
 		failure.Generation, failure.ClaimedAt = login.Generation, now
 		claims.Generation = login.Generation
 		step = wakeClaimed
 	}
-	if register || step == wakeClaimed {
+	if register || retainRequest || step == wakeClaimed {
 		claims.Failures[turn.ID] = failure
 		if claims.save(w.dir) != nil {
 			return wakeWait
