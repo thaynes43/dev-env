@@ -39,9 +39,10 @@ func (p memoryGuardPressure) at(percent uint64) bool {
 
 type memoryGuardProcess struct {
 	codexRemoteProcess
-	anon  uint64
-	ref   int // Anchored proc directory; numeric PID alone never pairs samples.
-	owned bool
+	anon      uint64
+	sampledAt time.Time
+	ref       int // Anchored proc directory; numeric PID alone never pairs samples.
+	owned     bool
 }
 
 type memoryGuardReading struct {
@@ -72,21 +73,23 @@ func chooseMemoryGuardProcess(prev, cur memoryGuardReading, root int) (memoryGua
 		return memoryGuardProcess{}, false
 	}
 	minSize := memoryGuardCeilRatio(cur.limit, 40, 100)
-	minGrowth := max(
-		memoryGuardCeilRatio(cur.limit, uint64(elapsed), uint64(400*memoryGuardInterval)),
-		memoryGuardCeilRatio(cur.working-prev.working, 1, 2),
-	)
+	halfWorkingGrowth := memoryGuardCeilRatio(cur.working-prev.working, 1, 2)
 	var best memoryGuardProcess
 	var bestGrowth uint64
 	tied := false
 	for pid, proc := range cur.processes {
 		old, ok := prev.processes[pid]
-		if !ok || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
+		if !ok || old.ref < 0 || old.ref != proc.ref || !sameCodexRemoteProcess(old.codexRemoteProcess, proc.codexRemoteProcess) ||
 			proc.anon < minSize || proc.anon <= old.anon || !memoryGuardDescends(cur.processes, root, pid) {
 			continue
 		}
+		processElapsed := proc.sampledAt.Sub(old.sampledAt)
+		if processElapsed <= 0 || processElapsed > memoryGuardPairAge {
+			continue
+		}
+		rateFloor := memoryGuardCeilRatio(cur.limit, uint64(processElapsed), uint64(400*memoryGuardInterval))
 		growth := proc.anon - old.anon
-		if growth < minGrowth {
+		if growth < max(halfWorkingGrowth, rateFloor) {
 			continue
 		}
 		switch {

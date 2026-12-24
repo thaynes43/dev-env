@@ -198,6 +198,44 @@ jobs:
           /bin/echo --version
           nice -n 19 go test -p 2 -count=1 -v ./images/agent/tools/... ./internal/allowancecollector/...
 
+  memory-guard:
+    name: Memory guard (isolated cgroup v2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run the bounded allocator and measure the scanner
+        env:
+          CGO_ENABLED: "0"
+          GOMAXPROCS: "2"
+        run: |
+          set -eu
+          if [ "$(stat -f -c '%T' /sys/fs/cgroup)" != cgroup2fs ] ||
+             ! sudo systemd-run --quiet --wait --collect --property=MemoryMax=256M --property=CPUQuota=100% \
+               --property=MemorySwapMax=0 /usr/bin/unshare --ipc --pid --fork --mount-proc /bin/true; then
+            echo '::warning::Missing bounded memory guard evidence. This runner cannot provide an isolated cgroup v2 fixture.'
+            exit 0
+          fi
+          fixture="$(mktemp -d "${RUNNER_TEMP}/memory-guard.XXXXXX")"
+          trap 'rm -rf "$fixture"' EXIT
+          nice -n 19 cc -static -O2 -Wall -Wextra -Werror -o "$fixture/stand-in" scripts/trials/memory-guard-fixture.c
+          nice -n 19 go test -p 2 -c -o "$fixture/agentd.test" ./internal/agentd
+          sudo systemd-run --quiet --wait --pipe --collect --unit=dev-env-memory-guard-fixture \
+            --property=MemoryMax=256M --property=CPUQuota=100% --property=MemorySwapMax=0 \
+            --property=RuntimeMaxSec=110s --property=TasksMax=32 \
+            --property=TemporaryFileSystem=/run/dev-env-memory-guard-fixture:rw,size=4M,mode=1777 \
+            /usr/bin/unshare --ipc --pid --fork --mount-proc --setuid "$(id -u)" --setgid "$(id -g)" \
+            /usr/bin/env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true GOMAXPROCS=1 \
+            MEMORY_GUARD_CI_STANDIN="$fixture/stand-in" \
+            "$fixture/agentd.test" -test.run '^TestMemoryGuardCIFixture$' -test.v -test.timeout 100s
+
   # Its own job, so this suite's runtime stays out of the Go Test job's timeout budget.
   cursor-interactive:
     name: Cursor interactive session helper tests
@@ -613,6 +651,7 @@ jobs:
       - portal-postgres
       - lint
       - test
+      - memory-guard
       - cursor-interactive
       - build
       - check-generated

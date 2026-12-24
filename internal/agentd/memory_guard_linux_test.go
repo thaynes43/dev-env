@@ -1,0 +1,495 @@
+//go:build linux
+
+package agentd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const memoryGuardTestGiB = 1 << 30
+
+func memoryGuardTestProc(pid, parent, ref int, anon uint64, at time.Time) memoryGuardProcess {
+	return memoryGuardProcess{
+		codexRemoteProcess: codexRemoteProcess{pid: pid, parent: parent, start: "42", state: "S"},
+		anon:               anon,
+		sampledAt:          at,
+		ref:                ref,
+		owned:              true,
+	}
+}
+
+func memoryGuardTestPair(limit uint64) (memoryGuardReading, memoryGuardReading) {
+	now := time.Unix(42, 0)
+	prev := memoryGuardReading{at: now, memoryGuardPressure: memoryGuardPressure{limit, limit * 79 / 100}}
+	cur := memoryGuardReading{at: now.Add(memoryGuardInterval), memoryGuardPressure: memoryGuardPressure{limit, memoryGuardCeilRatio(limit, 80, 100)}}
+	prev.processes = map[int]memoryGuardProcess{3: memoryGuardTestProc(3, 2, 33, limit*39/100, prev.at)}
+	cur.processes = map[int]memoryGuardProcess{3: memoryGuardTestProc(3, 2, 33, memoryGuardCeilRatio(limit, 40, 100), cur.at)}
+	return prev, cur
+}
+
+func TestMemoryGuardChoice(t *testing.T) {
+	for _, size := range []uint64{4, 8, 24} {
+		t.Run(fmt.Sprintf("%dGiB", size), func(t *testing.T) {
+			prev, cur := memoryGuardTestPair(size * memoryGuardTestGiB)
+			p, ok := chooseMemoryGuardProcess(prev, cur, 2)
+			if !ok || p.pid != 3 || !memoryGuardConfirmsAnon(cur.memoryGuardPressure, p.anon, p.anon) {
+				t.Fatal("dominant allocator at threshold did not qualify")
+			}
+			cur.working--
+			if _, ok := chooseMemoryGuardProcess(prev, cur, 2); ok {
+				t.Fatal("allocator qualified below the pressure threshold")
+			}
+		})
+	}
+	tests := []struct {
+		name string
+		edit func(*memoryGuardReading, *memoryGuardReading)
+		want int
+	}{
+		{"incident-shaped", func(a, b *memoryGuardReading) {
+			a.working = b.working - 168*memoryGuardMiB
+			p := b.processes[3]
+			p.anon = b.limit / 2
+			b.processes[3] = p
+			p.anon -= 90 * memoryGuardMiB
+			p.sampledAt = a.at
+			a.processes[3] = p
+		}, 3},
+		{"limit-change", func(a, b *memoryGuardReading) { a.limit-- }, 0},
+		{"stale-pair", func(a, b *memoryGuardReading) { a.at = b.at.Add(-251 * time.Millisecond) }, 0},
+		{"stale-process-pair", func(a, b *memoryGuardReading) {
+			p := a.processes[3]
+			p.sampledAt = b.at.Add(-251 * time.Millisecond)
+			a.processes[3] = p
+		}, 0},
+		{"missed-burst-from-below-sampling-floor", func(a, b *memoryGuardReading) {
+			a.processes = nil
+			b.working = b.limit
+		}, 0},
+		{"steady-builder", func(a, b *memoryGuardReading) {
+			p := a.processes[3]
+			p.anon = b.processes[3].anon
+			a.processes[3] = p
+		}, 0},
+		{"slow-growth-with-actual-elapsed", func(a, b *memoryGuardReading) {
+			a.working = b.working - 2
+			p := a.processes[3]
+			p.sampledAt = b.at.Add(-248 * time.Millisecond)
+			p.anon = b.processes[3].anon - b.limit/400
+			a.processes[3] = p
+		}, 0},
+		{"too-small-a-share-of-growth", func(a, b *memoryGuardReading) {
+			a.working = b.working - b.limit/20
+		}, 0},
+		{"distributed-renderers", func(a, b *memoryGuardReading) {
+			delete(b.processes, 3)
+			for pid := 4; pid < 9; pid++ {
+				a.processes[pid] = memoryGuardTestProc(pid, 2, pid, b.limit/9, a.at)
+				b.processes[pid] = memoryGuardTestProc(pid, 2, pid, b.limit/8, b.at)
+			}
+		}, 0},
+		{"reused-pid", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.ref++
+			b.processes[3] = p
+		}, 0},
+		{"reparented-outside-provider", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.parent = 1
+			b.processes[3] = p
+		}, 0},
+		{"mcp-below-nested-cli", func(a, b *memoryGuardReading) {
+			p := b.processes[3]
+			p.parent = 4
+			b.processes[3] = p
+			b.processes[4] = memoryGuardTestProc(4, 2, -1, 0, b.at)
+		}, 3},
+		{"exact-tie", func(a, b *memoryGuardReading) {
+			for _, r := range []*memoryGuardReading{a, b} {
+				r.processes[4] = memoryGuardTestProc(4, 2, 44, r.processes[3].anon, r.at)
+			}
+		}, 0},
+		{"larger-anon-wins", func(a, b *memoryGuardReading) {
+			a.processes[4] = memoryGuardTestProc(4, 2, 44, b.limit*49/100, a.at)
+			b.processes[4] = memoryGuardTestProc(4, 2, 44, b.limit/2, b.at)
+		}, 4},
+		{"higher-growth-breaks-tie", func(a, b *memoryGuardReading) {
+			a.processes[4] = memoryGuardTestProc(4, 2, 44, a.processes[3].anon-1, a.at)
+			b.processes[4] = memoryGuardTestProc(4, 2, 44, b.processes[3].anon, b.at)
+		}, 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, cur := memoryGuardTestPair(24 * memoryGuardTestGiB)
+			tc.edit(&prev, &cur)
+			p, ok := chooseMemoryGuardProcess(prev, cur, 2)
+			if ok != (tc.want != 0) || ok && p.pid != tc.want {
+				t.Fatalf("choice = %d, %t; want %d", p.pid, ok, tc.want)
+			}
+		})
+	}
+	p := memoryGuardPressure{limit: 1000}
+	if memoryGuardConfirmsAnon(p, 600, 479) || memoryGuardConfirmsAnon(p, 400, 399) {
+		t.Fatal("shared pages passed the proportional memory gates")
+	}
+}
+
+type memoryGuardFake struct {
+	g           memoryGuard
+	at          time.Time
+	p           memoryGuardPressure
+	signals     []unix.Signal
+	waits       []time.Duration
+	notices     []string
+	termExited  bool
+	killExited  bool
+	afterTerm   func()
+	signalError error
+}
+
+func newMemoryGuardFake(p memoryGuardPressure, at time.Time) *memoryGuardFake {
+	f := &memoryGuardFake{p: p, at: at}
+	f.g = memoryGuard{
+		root: 2, now: func() time.Time { return f.at },
+		alive: func() bool { return true }, enabled: func() bool { return true },
+		sameBoot: func() bool { return true },
+		pressure: func() memoryGuardPressure { return f.p },
+		scope:    func(uint64) bool { return true },
+		lineage:  func(context.Context, memoryGuardProcess, time.Time) bool { return true },
+		pss:      func(int) (uint64, error) { return f.p.limit / 2, nil },
+		name:     func(int) string { return "node" },
+		pin:      func(int) (int, error) { return 99, nil },
+		close:    func(int) {},
+		wait: func(fd int, d time.Duration) (bool, error) {
+			if fd != 99 {
+				panic("wrong fake pidfd")
+			}
+			if d == 0 {
+				return false, nil
+			}
+			f.waits = append(f.waits, d)
+			f.at = f.at.Add(d)
+			if d == memoryGuardTermWait {
+				if f.afterTerm != nil {
+					f.afterTerm()
+				}
+				return f.termExited, nil
+			}
+			return f.killExited, nil
+		},
+		send: func(fd int, sig unix.Signal) error {
+			if fd != 99 {
+				panic("wrong fake pidfd")
+			}
+			f.signals = append(f.signals, sig)
+			return f.signalError
+		},
+		notify: func(line string) { f.notices = append(f.notices, line) },
+	}
+	return f
+}
+
+func TestMemoryGuardStop(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*memoryGuardFake)
+		sent []unix.Signal
+		wait []time.Duration
+		verb string
+	}{
+		{"term", func(f *memoryGuardFake) { f.termExited = true }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stopped"},
+		{"kill", func(f *memoryGuardFake) { f.killExited = true }, []unix.Signal{unix.SIGTERM, unix.SIGKILL}, []time.Duration{100 * time.Millisecond, 150 * time.Millisecond}, "stopped"},
+		{"stuck", func(f *memoryGuardFake) {}, []unix.Signal{unix.SIGTERM, unix.SIGKILL}, []time.Duration{100 * time.Millisecond, 150 * time.Millisecond}, "stop unconfirmed for"},
+		{"less-pressure", func(f *memoryGuardFake) { f.afterTerm = func() { f.p.working = f.p.limit * 79 / 100 } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
+		{"limit-change-before-kill", func(f *memoryGuardFake) { f.afterTerm = func() { f.p.limit-- } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
+		{"marker-before-kill", func(f *memoryGuardFake) { f.afterTerm = func() { f.g.enabled = func() bool { return false } } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
+		{"new-boot", func(f *memoryGuardFake) { f.afterTerm = func() { f.g.sameBoot = func() bool { return false } } }, []unix.Signal{unix.SIGTERM}, []time.Duration{100 * time.Millisecond}, "stop unconfirmed for"},
+		{"outside-cgroup", func(f *memoryGuardFake) { f.g.scope = func(uint64) bool { return false } }, nil, nil, ""},
+		{"denied", func(f *memoryGuardFake) { f.signalError = unix.EPERM }, []unix.Signal{unix.SIGTERM}, nil, ""},
+		{"vanished-before-send", func(f *memoryGuardFake) { f.signalError = unix.ESRCH }, []unix.Signal{unix.SIGTERM}, nil, ""},
+		{"pidfd-unavailable", func(f *memoryGuardFake) { f.g.pin = func(int) (int, error) { return -1, unix.ENOSYS } }, nil, nil, ""},
+		{"unreadable-pss", func(f *memoryGuardFake) { f.g.pss = func(int) (uint64, error) { return 0, os.ErrPermission } }, nil, nil, ""},
+		{"scan-overrun", func(f *memoryGuardFake) {
+			f.g.pss = func(int) (uint64, error) {
+				f.at = f.at.Add(memoryGuardScanTime)
+				return f.p.limit / 2, nil
+			}
+		}, nil, nil, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cur := memoryGuardTestPair(8 * memoryGuardTestGiB)
+			f := newMemoryGuardFake(cur.memoryGuardPressure, cur.at)
+			tc.edit(f)
+			f.g.intervene(t.Context(), cur.memoryGuardPressure, cur.processes[3], cur.at.Add(memoryGuardScanTime))
+			if !slices.Equal(f.signals, tc.sent) || !slices.Equal(f.waits, tc.wait) {
+				t.Fatalf("signals %v, waits %v; want %v, %v", f.signals, f.waits, tc.sent, tc.wait)
+			}
+			if tc.verb == "" && len(f.notices) != 0 || tc.verb != "" &&
+				!slices.Equal(f.notices, []string{"[agentd] Memory guard " + tc.verb + " node (4096 MiB anonymous resident)\n"}) {
+				t.Fatalf("notice %q", f.notices)
+			}
+			if tc.name == "marker-before-kill" && !f.g.off {
+				t.Fatal("observed marker did not latch the invocation off")
+			}
+		})
+	}
+}
+
+func TestMemoryGuardOnePerEpisode(t *testing.T) {
+	prev, cur := memoryGuardTestPair(8 * memoryGuardTestGiB)
+	f := newMemoryGuardFake(cur.memoryGuardPressure, cur.at)
+	f.termExited = true
+	f.g.scan = func(_ context.Context, _ time.Time, _ uint64, _, next map[int]memoryGuardProcess, now func() time.Time) bool {
+		p := cur.processes[3]
+		p.sampledAt = now()
+		next[3] = p
+		return true
+	}
+	tick := func() {
+		f.g.tick(t.Context(), prev, make(map[int]memoryGuardProcess))
+	}
+	tick()
+	// Present another fully qualifying pair in the same episode.
+	prev.at = f.at
+	p := prev.processes[3]
+	p.sampledAt = prev.at
+	prev.processes[3] = p
+	f.at = prev.at.Add(memoryGuardInterval)
+	tick()
+	if len(f.signals) != 1 {
+		t.Fatalf("more than one intervention in one episode: %v", f.signals)
+	}
+	f.p.working = f.p.limit / 2
+	for i := 0; i < 20; i++ {
+		f.at = f.at.Add(memoryGuardInterval)
+		tick()
+	}
+	f.at = f.at.Add(time.Second) // Unknown interval breaks continuous quiet.
+	for i := 0; i < 25; i++ {
+		f.at = f.at.Add(memoryGuardInterval)
+		tick()
+	}
+	if !f.g.episode.spent {
+		t.Fatal("rearmed with a gap in the quiet interval")
+	}
+	f.at = f.at.Add(memoryGuardInterval)
+	tick()
+	if f.g.episode.spent {
+		t.Fatal("did not rearm after five continuous quiet seconds")
+	}
+}
+
+func TestMemoryGuardDefaultOff(t *testing.T) {
+	for _, setting := range []string{"", "0", "true", " 1"} {
+		stop := startMemoryGuardWorker(setting, func() func(context.Context) {
+			t.Fatal("the off path attempted guard setup")
+			return nil
+		})
+		stop()
+	}
+}
+
+func memoryGuardWriteFixture(t testing.TB, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func memoryGuardFakeStat(pid, parent int, name, start string) string {
+	return fmt.Sprintf("%d (%s) S %d%s %s\n", pid, name, parent, strings.Repeat(" 0", 17), start)
+}
+
+func memoryGuardFakeProc(t testing.TB, root string, pid, parent int, uid, group, start string, kb uint64) string {
+	t.Helper()
+	dir := filepath.Join(root, strconv.Itoa(pid))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	memoryGuardWriteFixture(t, filepath.Join(dir, "stat"), memoryGuardFakeStat(pid, parent, "candidate", start))
+	memoryGuardWriteFixture(t, filepath.Join(dir, "status"), fmt.Sprintf("Uid:\t%s\t%s\t%s\t%s\nRssAnon:\t%d kB\n", uid, uid, uid, uid, kb))
+	memoryGuardWriteFixture(t, filepath.Join(dir, "cgroup"), "0::"+group+"\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "node\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "smaps_rollup"), fmt.Sprintf("Pss_Anon:\t%d kB\n", kb))
+	return dir
+}
+
+func memoryGuardFixtureDir(t testing.TB, path string) int {
+	t.Helper()
+	fd, err := memoryGuardOpenAbsoluteDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	return fd
+}
+
+func TestMemoryGuardLiveChecks(t *testing.T) {
+	for _, name := range []string{"allowed", "rename", "identity", "lineage", "uid", "cgroup", "exit", "login-helper", "marker", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			proc := t.TempDir()
+			const root, victim, nested = 101, 103, 105
+			const uid, group, start = "1000", "/fixture", "42"
+			rootPath := memoryGuardFakeProc(t, proc, root, os.Getpid(), uid, group, start, 1024)
+			victimPath := memoryGuardFakeProc(t, proc, victim, nested, uid, group, start, 5*memoryGuardTestGiB/1024)
+			memoryGuardFakeProc(t, proc, nested, root, uid, group, start, 1024)
+			memoryGuardFakeProc(t, proc, 107, 1, uid, group, start, 1024) // Separate platform helper.
+			fs := &memoryGuardProcFS{root: memoryGuardFixtureDir(t, proc), uid: 1000, cgroup: group}
+			provider := memoryGuardTestProc(root, os.Getpid(), memoryGuardFixtureDir(t, rootPath), 0, time.Time{})
+			target := memoryGuardTestProc(victim, nested, memoryGuardFixtureDir(t, victimPath), 4*memoryGuardTestGiB, time.Time{})
+			at := time.Unix(42, 0)
+			f := newMemoryGuardFake(memoryGuardPressure{8 * memoryGuardTestGiB, 7 * memoryGuardTestGiB}, at)
+			f.g.lineage = func(ctx context.Context, target memoryGuardProcess, deadline time.Time) bool {
+				return fs.lineage(ctx, provider, target, deadline, f.g.now)
+			}
+			f.g.pss, f.g.name = fs.anonymousPSS, fs.displayName
+			f.killExited = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.afterTerm = func() {
+				switch name {
+				case "rename":
+					memoryGuardWriteFixture(t, filepath.Join(victimPath, "stat"), memoryGuardFakeStat(victim, nested, "new ) \nname", start))
+				case "identity":
+					memoryGuardWriteFixture(t, filepath.Join(victimPath, "stat"), memoryGuardFakeStat(victim, nested, "replacement", "43"))
+				case "lineage":
+					memoryGuardWriteFixture(t, filepath.Join(proc, "105", "stat"), memoryGuardFakeStat(nested, 1, "intermediate", start))
+				case "uid":
+					memoryGuardWriteFixture(t, filepath.Join(victimPath, "status"), "Uid:\t1001\t1001\t1001\t1001\nRssAnon:\t5242880 kB\n")
+				case "cgroup":
+					memoryGuardWriteFixture(t, filepath.Join(victimPath, "cgroup"), "0::/elsewhere\n")
+				case "exit":
+					if err := os.Remove(filepath.Join(victimPath, "stat")); err != nil {
+						t.Fatal(err)
+					}
+				case "login-helper":
+					memoryGuardWriteFixture(t, filepath.Join(victimPath, "stat"), memoryGuardFakeStat(victim, 107, "tool", start))
+				case "marker":
+					f.g.enabled = func() bool { return false }
+				case "cancel":
+					cancel()
+				}
+			}
+			f.g.intervene(ctx, f.p, target, at.Add(memoryGuardScanTime))
+			want := []unix.Signal{unix.SIGTERM}
+			if name == "allowed" || name == "rename" {
+				want = append(want, unix.SIGKILL)
+			}
+			if !slices.Equal(f.signals, want) {
+				t.Fatalf("signals %v, want %v", f.signals, want)
+			}
+		})
+	}
+}
+
+func TestMemoryGuardCgroup(t *testing.T) {
+	mounts := []byte("17 10 0:30 /pod /sys/fs/cgroup ro - cgroup2 cgroup ro\n")
+	member, mount, path, err := resolveMemoryGuardCgroup([]byte("0::/pod/container\n"), mounts)
+	if err != nil || member != "/pod/container" || mount.root != "/pod" || path != "/sys/fs/cgroup/container" {
+		t.Fatalf("cgroup resolution: %q, %+v, %q, %v", member, mount, path, err)
+	}
+	for _, bad := range []string{"0::/\n", "0::/pod/../foreign\n", "1:memory:/pod/container\n", "0::/pod\n0::/pod/container\n"} {
+		if _, _, _, err := resolveMemoryGuardCgroup([]byte(bad), mounts); err == nil {
+			t.Fatalf("accepted unsupported membership %q", bad)
+		}
+	}
+	dir := t.TempDir()
+	cgroup := &memoryGuardCgroup{dir: memoryGuardFixtureDir(t, dir)}
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.max"), "1000\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.current"), "900\n")
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.stat"), "file 600\ninactive_file 500\n")
+	if p := cgroup.pressure(); p.limit != 1000 || p.working != 400 {
+		t.Fatalf("file-cache-adjusted pressure %+v", p)
+	}
+	memoryGuardWriteFixture(t, filepath.Join(dir, "memory.stat"), "inactive_file 901\n")
+	if p := cgroup.pressure(); p.limit != 1000 || p.working != 0 {
+		t.Fatalf("underflow in working set %+v", p)
+	}
+	for _, invalid := range []string{"max", "0", "-4", "invalid"} {
+		memoryGuardWriteFixture(t, filepath.Join(dir, "memory.max"), invalid+"\n")
+		if cgroup.pressure().limit != 0 {
+			t.Fatalf("invalid limit passed: %q", invalid)
+		}
+	}
+}
+
+func TestMemoryGuardReceiptAndRuntime(t *testing.T) {
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, pidFile)
+	memoryGuardWriteFixture(t, pidPath, `{"pid":101,"start":"42"}`)
+	got, ok := memoryGuardReceipt(dir, 101)
+	if !ok || got.Start != "42" {
+		t.Fatal("matching receipt refused")
+	}
+	if _, ok := memoryGuardReceipt(dir, 102); ok {
+		t.Fatal("mismatched receipt accepted")
+	}
+	if memoryGuardRuntimeOK(memoryGuardFixtureDir(t, dir), uint32(os.Geteuid())) {
+		t.Fatal("non-tmpfs runtime directory accepted")
+	}
+	if _, err := memoryGuardOpenAbsoluteDir(""); !errors.Is(err, errMemoryGuardInput) {
+		t.Fatal("empty runtime directory accepted")
+	}
+	link := filepath.Join(dir, "runtime")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memoryGuardOpenAbsoluteDir(link); err == nil {
+		t.Fatal("runtime symlink accepted")
+	}
+}
+
+func TestMemoryGuardNotice(t *testing.T) {
+	dir := t.TempDir()
+	proc := &memoryGuardProcFS{}
+	fd := memoryGuardFixtureDir(t, dir)
+	memoryGuardWriteFixture(t, filepath.Join(dir, "comm"), "node\nprivate\n")
+	if got := proc.displayName(fd); got != "unknown" {
+		t.Fatalf("unreviewed display name %q", got)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	const line = "[agentd] Memory guard stopped node (128 MiB anonymous resident)\n"
+	for _, tui := range []bool{false, true} {
+		path := filepath.Join(dir, fmt.Sprintf("log-%t", tui))
+		notice, finish := memoryGuardNoticeWorker(path, w, tui)
+		notice(line)
+		finish()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			raw, err := os.ReadFile(path)
+			if err == nil && string(raw) == line {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("session log did not receive the fixed notice")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if err := unix.SetNonblock(int(r.Fd()), true); err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, len(line)*2)
+	n, err := unix.Read(int(r.Fd()), raw)
+	if err != nil || string(raw[:max(0, n)]) != line {
+		t.Fatalf("task pane should get one line and TUI none; got %q, %v", raw[:max(0, n)], err)
+	}
+}

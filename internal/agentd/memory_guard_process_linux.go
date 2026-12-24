@@ -1,0 +1,321 @@
+//go:build linux
+
+package agentd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+var errMemoryGuardInput = errors.New("memory guard input is unproven")
+
+const memoryGuardProcRead = 16 << 10
+
+func memoryGuardOpenDir(at int, name string) (int, error) {
+	return unix.Openat(at, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+}
+
+// read uses caller-owned scratch. Reading to EOF (within the bound) avoids
+// treating a truncated procfs field or partial cgroup read as a valid sample.
+func memoryGuardRead(at int, name string, scratch []byte) ([]byte, error) {
+	fd, err := unix.Openat(at, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(fd)
+	used := 0
+	for used < len(scratch) {
+		n, err := unix.Read(fd, scratch[used:])
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return scratch[:used], nil
+		}
+		used += n
+	}
+	return nil, errMemoryGuardInput
+}
+
+type memoryGuardProcFS struct {
+	root    int
+	cgroup  string
+	uid     uint64
+	scratch [memoryGuardProcRead]byte
+}
+
+func (p *memoryGuardProcFS) open(pid int) (int, error) {
+	return memoryGuardOpenDir(p.root, strconv.Itoa(pid))
+}
+
+func (p *memoryGuardProcFS) read(dir int, name string) ([]byte, error) {
+	return memoryGuardRead(dir, name, p.scratch[:])
+}
+
+func (p *memoryGuardProcFS) identity(dir, pid int) (codexRemoteProcess, error) {
+	raw, err := p.read(dir, "stat")
+	if err != nil {
+		return codexRemoteProcess{}, err
+	}
+	proc, err := parseCodexRemoteProcess(raw)
+	if err != nil || proc.pid != pid || remoteProcessGone(proc) {
+		return codexRemoteProcess{}, errMemoryGuardInput
+	}
+	return proc, nil
+}
+
+func memoryGuardKiB(line []byte) (uint64, error) {
+	value, unit, ok := bytes.Cut(bytes.TrimSpace(line), []byte{' '})
+	n, err := strconv.ParseUint(string(value), 10, 54)
+	if !ok || err != nil || string(bytes.TrimSpace(unit)) != "kB" {
+		return 0, errMemoryGuardInput
+	}
+	return n << 10, nil
+}
+
+func memoryGuardStatus(raw []byte, uid uint64) (uint64, bool, error) {
+	anon, haveAnon, haveUID, sameUID := uint64(0), false, false, false
+	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+		switch {
+		case bytes.HasPrefix(line, []byte("Uid:")):
+			if haveUID {
+				return 0, false, errMemoryGuardInput
+			}
+			haveUID, sameUID = true, true
+			count := 0
+			for field := range bytes.FieldsSeq(line[len("Uid:"):]) {
+				n, err := strconv.ParseUint(string(field), 10, 32)
+				if err != nil {
+					return 0, false, errMemoryGuardInput
+				}
+				sameUID = sameUID && n == uid
+				count++
+			}
+			if count != 4 {
+				return 0, false, errMemoryGuardInput
+			}
+		case bytes.HasPrefix(line, []byte("RssAnon:")):
+			var err error
+			anon, err = memoryGuardKiB(line[len("RssAnon:"):])
+			if haveAnon || err != nil {
+				return 0, false, errMemoryGuardInput
+			}
+			haveAnon = true
+		}
+	}
+	if !haveUID || !haveAnon && sameUID {
+		return 0, false, errMemoryGuardInput
+	}
+	return anon, sameUID, nil
+}
+
+func (p *memoryGuardProcFS) ownCgroup(dir int) bool {
+	raw, err := p.read(dir, "cgroup")
+	return err == nil && string(raw) == "0::"+p.cgroup+"\n"
+}
+
+func (p *memoryGuardProcFS) sample(dir int, stat codexRemoteProcess, now func() time.Time) (memoryGuardProcess, error) {
+	raw, err := p.read(dir, "status")
+	if err != nil {
+		return memoryGuardProcess{}, err
+	}
+	at := now()
+	anon, uid, err := memoryGuardStatus(raw, p.uid)
+	if err != nil {
+		return memoryGuardProcess{}, err
+	}
+	group, err := p.read(dir, "cgroup")
+	if err != nil {
+		return memoryGuardProcess{}, err
+	}
+	return memoryGuardProcess{
+		codexRemoteProcess: stat,
+		anon:               anon,
+		sampledAt:          at,
+		ref:                dir,
+		owned:              uid && string(group) == "0::"+p.cgroup+"\n",
+	}, nil
+}
+
+// scan reuses retained descriptors from prev in next. A
+// process measured twice is read twice through the same proc directory. A
+// vanished retained identity invalidates the scan, even with a reused PID.
+func (p *memoryGuardProcFS) scan(ctx context.Context, deadline time.Time, limit uint64, prev, next map[int]memoryGuardProcess, now func() time.Time) bool {
+	fd, err := memoryGuardOpenDir(p.root, ".")
+	if err != nil {
+		return false
+	}
+	dir := os.NewFile(uintptr(fd), "memory guard proc inventory")
+	defer dir.Close()
+	leaders := 0
+	for names := 0; names < memoryGuardLeaders+256; {
+		if ctx.Err() != nil || !now().Before(deadline) {
+			return false
+		}
+		batch, err := dir.Readdirnames(32)
+		for _, name := range batch {
+			names++
+			pid, err := strconv.Atoi(name)
+			if err != nil || pid < 1 {
+				continue
+			}
+			leaders++
+			if leaders > memoryGuardLeaders || !now().Before(deadline) {
+				return false
+			}
+			if !p.scanProcess(pid, limit, prev, next, now) {
+				return false
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+func (p *memoryGuardProcFS) scanProcess(pid int, limit uint64, prev, next map[int]memoryGuardProcess, now func() time.Time) bool {
+	old, held := prev[pid]
+	held = held && old.ref >= 0
+	fd := old.ref
+	if !held {
+		var err error
+		fd, err = p.open(pid)
+		if err != nil {
+			return false
+		}
+	}
+	retained := false
+	defer func() {
+		if !held && !retained {
+			_ = unix.Close(fd)
+		}
+	}()
+	// A zombie is ineligible. Read its identity separately so an ordinary
+	// zombie with no mm does not permanently suppress otherwise usable scans.
+	raw, err := p.read(fd, "stat")
+	if err != nil {
+		return false
+	}
+	stat, err := parseCodexRemoteProcess(raw)
+	if err != nil || stat.pid != pid {
+		return false
+	}
+	if remoteProcessGone(stat) {
+		return true
+	}
+	proc, err := p.sample(fd, stat, now)
+	if err != nil {
+		return false
+	}
+	if proc.owned && proc.anon >= memoryGuardCeilRatio(limit, 20, 100) {
+		retained = true
+	} else {
+		proc.ref = -1
+	}
+	next[pid] = proc
+	return true
+}
+
+func (p *memoryGuardProcFS) validate(dir int, want codexRemoteProcess) (codexRemoteProcess, bool) {
+	cur, err := p.identity(dir, want.pid)
+	if err != nil || !sameCodexRemoteProcess(want, cur) {
+		return cur, false
+	}
+	proc, err := p.sample(dir, cur, time.Now)
+	return cur, err == nil && proc.owned
+}
+
+// Each link is read through a retained directory. After reaching the pinned
+// root, recheck the same links root-to-leaf so a disappearing intermediate
+// or a changed parent invalidates the walk.
+func (p *memoryGuardProcFS) lineage(ctx context.Context, root memoryGuardProcess, finalist memoryGuardProcess, deadline time.Time, now func() time.Time) bool {
+	if finalist.pid == root.pid || finalist.ref < 0 {
+		return false
+	}
+	var links [memoryGuardLeaders]memoryGuardProcess
+	target, ok := p.validate(finalist.ref, finalist.codexRemoteProcess)
+	if !ok {
+		return false
+	}
+	links[0] = memoryGuardProcess{codexRemoteProcess: target, ref: finalist.ref}
+	count := 1
+	defer func() {
+		for _, link := range links[1:count] {
+			_ = unix.Close(link.ref)
+		}
+	}()
+	parent := target.parent
+	for parent != root.pid {
+		if parent <= 1 || count >= len(links) || ctx.Err() != nil || !now().Before(deadline) {
+			return false
+		}
+		fd, err := p.open(parent)
+		if err != nil {
+			return false
+		}
+		cur, err := p.identity(fd, parent)
+		links[count] = memoryGuardProcess{codexRemoteProcess: cur, ref: fd}
+		count++
+		if err != nil || !p.ownCgroup(fd) || cur.parent == parent {
+			return false
+		}
+		parent = cur.parent
+	}
+	cur, ok := p.validate(root.ref, root.codexRemoteProcess)
+	if !ok || cur.parent != os.Getpid() {
+		return false
+	}
+	for i := count - 1; i >= 0; i-- {
+		link := links[i]
+		cur, err := p.identity(link.ref, link.pid)
+		if err != nil || !sameCodexRemoteProcess(cur, link.codexRemoteProcess) || cur.parent != link.parent ||
+			ctx.Err() != nil || !now().Before(deadline) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *memoryGuardProcFS) anonymousPSS(dir int) (uint64, error) {
+	raw, err := p.read(dir, "smaps_rollup")
+	if err != nil {
+		return 0, err
+	}
+	var value uint64
+	found := false
+	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+		if rest, ok := bytes.CutPrefix(line, []byte("Pss_Anon:")); ok {
+			if found {
+				return 0, errMemoryGuardInput
+			}
+			value, err = memoryGuardKiB(rest)
+			found = true
+		}
+	}
+	if !found {
+		return 0, errMemoryGuardInput
+	}
+	return value, err
+}
+
+func (p *memoryGuardProcFS) displayName(dir int) string {
+	raw, err := p.read(dir, "comm")
+	if err == nil {
+		switch name := string(bytes.TrimSuffix(raw, []byte{'\n'})); name {
+		case "node", "bun", "deno", "python", "python3", "chrome", "chromium", "go", "java":
+			return name
+		}
+	}
+	return "unknown"
+}
