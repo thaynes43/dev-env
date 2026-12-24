@@ -7,8 +7,9 @@
 
 S, M and L remain the starting presets. Permit independent raises for CPU,
 memory, `/tmp` and HOME under explicit template ceilings. That supports a
-memory-heavy coordinator on the same CPU profile. Reserve the explicit
-memory amount in the scheduler request. D-21 leaves placement to Kubernetes.
+memory-heavy coordinator on the same CPU profile. Request at least one quarter of an
+explicit memory limit, following the existing presets' burst profile. D-21 leaves
+placement to Kubernetes.
 
 Keep creation choices immutable. Extend ADR-036's operator-owned resize
 record for suspended compute changes and grow the retained HOME claim
