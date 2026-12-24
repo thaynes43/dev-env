@@ -217,8 +217,9 @@ Send SIGTERM to the exact pidfd. If it is still alive after 100 ms, check the
 same boot, enable state, identity and lineage and a fresh working set at or
 above 80% of the same limit. Send SIGKILL through the same pidfd only if all
 checks still pass. Poll the pidfd for up to another 150 ms to confirm
-exit before reporting a stop. Check pressure again during the next regular
-tick. If the proof fails,
+exit before reporting a stop. If exit is still unconfirmed, poll once more
+without waiting before writing the notice. Check pressure again during the
+next regular tick. If the proof fails,
 the target is stuck, or the pressure persists, record that outcome and
 leave all other processes alone. A disappearing PID before a successful
 signal is a skip. Keep the watcher off `run-agent`'s CLI wait and I/O
@@ -259,8 +260,9 @@ Decouple notification writes from sampling, signaling and provider I/O
 with a small, nonblocking handoff. When explicitly enabled, the session log
 gets one arming outcome, including a fixed reason if arming fails. It also
 records a later disarm when the live root check fails or the runtime check
-disables the watcher. A confirmation timeout logs a fixed skip line. These
-status lines go only to the session log and contain no process or error
+disables the watcher. A second confirmation timeout for the same PID and
+start time in one episode logs a fixed skip line. These status lines go
+only to the session log and contain no process or error
 details. With the feature off, the watcher writes nothing.
 
 The second build passes the latest bounded result from `run-agent` to
