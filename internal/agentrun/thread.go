@@ -37,6 +37,7 @@ const threadAPIGrace = 2 * time.Minute
 
 type threadArgs struct {
 	agent, host, project, repo, model, effort, handoff, name, key string
+	sizeFlag                                                      *string
 	coordinator                                                   bool
 	allowNoWorkers                                                bool
 	wait                                                          time.Duration
@@ -68,6 +69,10 @@ func (a *app) threadEmit(r apiv1.ThreadLaunchResult, exit int) error {
 	if err != nil {
 		return fail(ExitFailed, "thread result unavailable")
 	}
+	return a.threadWrite(b, exit)
+}
+
+func (a *app) threadWrite(b []byte, exit int) error {
 	if _, err := a.env.Stdout.Write(b); err != nil {
 		return fail(ExitFailed, "thread output unavailable")
 	}
@@ -85,6 +90,10 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 	cmd.fs.StringVar(&t.repo, "repo", "", "")
 	cmd.fs.StringVar(&t.model, "model", "", "")
 	cmd.fs.StringVar(&t.effort, "effort", "", "")
+	cmd.fs.Func("size", "", func(value string) error {
+		t.sizeFlag = &value
+		return nil
+	})
 	cmd.fs.StringVar(&t.handoff, "handoff", "", "")
 	cmd.fs.StringVar(&t.name, "name", "", "")
 	cmd.fs.StringVar(&t.key, "idempotency-key", "", "")
@@ -103,6 +112,15 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 			_, _ = io.WriteString(a.env.Stderr, "agent-run: thread start --agent is one of "+strings.Join(threadlaunch.Names(), ", ")+"\n")
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+	}
+	if t.sizeFlag != nil && p.Route != threadlaunch.RouteSession {
+		if p.Name != "codex" {
+			return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+		}
+		rec := threadlaunch.NewRecorder(p.Name, a.env.Now)
+		result := rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
+		result.Error.Message = "The Codex host already has its size."
+		return a.threadEmit(result, ExitUsage)
 	}
 	if t.coordinator {
 		if p.Name != "codex" || t.host == "" || t.name == "" {
@@ -455,18 +473,30 @@ func (a *app) threadInSession(ctx context.Context, cmd *command, t threadArgs) e
 	}
 	r := newRCRun(a)
 	r.wait = t.wait
-	var rc *apiv1.RCLaunchResult
-	r.sink = func(res apiv1.RCLaunchResult) { rc = &res }
-	_ = r.startClaude(ctx, cmd.c.conn, t.project, t.repo, "claude", t.model, t.effort, t.handoff, t.key, t.allowNoWorkers)
+	var rc *rcLaunchResult
+	r.sink = func(res rcLaunchResult) { rc = &res }
+	_ = r.startClaude(ctx, cmd.c.conn, t.project, t.repo, "claude", t.model, t.effort, t.handoff, t.key, t.sizeFlag, t.allowNoWorkers)
 	if rc == nil {
 		return a.threadRefuse("claude", apiv1.ThreadUnconfirmed, "session_launch_failed", apiv1.ThreadLaunchExit(apiv1.ThreadUnconfirmed))
 	}
-	res := claudeThreadResult(*rc)
+	res := claudeThreadResult(rc.RCLaunchResult)
 	exit := apiv1.ThreadLaunchExit(res.Outcome)
 	if res.Error != nil && res.Error.Code == "invalid_input" {
 		exit = ExitUsage
 	}
-	return a.threadEmit(res, exit)
+	if rc.Size == "" {
+		return a.threadEmit(res, exit)
+	}
+	// The optional size belongs to the CLI result for this Claude launch.
+	// Host receipts keep their existing strict decoder.
+	b, err := json.Marshal(struct {
+		apiv1.ThreadLaunchResult
+		Size string `json:"size"`
+	}{res, rc.Size})
+	if err != nil || len(b)+1 > apiv1.ThreadLaunchMaxBytes {
+		return fail(ExitFailed, "thread result unavailable")
+	}
+	return a.threadWrite(append(b, '\n'), exit)
 }
 
 // claudeThreadResult maps rc start's phases onto the thread phases. A

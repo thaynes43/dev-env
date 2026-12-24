@@ -77,6 +77,12 @@ To start another session, ask the standby or any coordinator, or run:
 agent-run --repo haynes-ops --interactive --model claude-opus-5-5
 ```
 
+To start a Claude coordinator with a handoff file, use `agent-run rc start` or
+`agent-run thread start --agent claude`. Both take `--size S|M|L` and default to
+M. Choose L for a coordinator that runs several local workers, browsers or large
+builds. L reserves 1 CPU and 6Gi of memory. The launch JSON reports `size` when
+the operator confirms the explicit selection.
+
 - A session started from a workbench session is a workbench session too. From
   the v1 pod, add `--profile workbench` for one; without it you get the default
   profile.

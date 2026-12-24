@@ -273,7 +273,7 @@ wait for completion. JSON is one Session document.
 Print the embedded coordinator instructions without connecting. Supply all three
 flags to render a concrete item and budget; otherwise placeholders are shown.
 `,
-	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e]
+	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e] [--size S|M|L]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] -o json
        agent-run rc status <session> -o json
        agent-run rc fresh --session NAME --request FILE -o json
@@ -293,6 +293,11 @@ its bounded startup phases. --title sets optional role text at create. agent-run
 trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
 The idempotency key is always sent and printed; retain it and the session handle.
+While that session is unfinished, the same key with a different request, such as
+another --size, is refused. Once it has finished, the key can be used again.
+--size selects the resource preset (default M). L reserves 1 CPU and 6Gi of
+memory for a coordinator running several local workers, browsers or large builds.
+The JSON result includes size when an explicit --size is confirmed.
 The new session's level goes to stderr. If it would be unable to start workers
 because of its level, the CLI stops before create unless you give --allow-no-workers.
 --wait 0 creates only, returning exit 7 without polling or sending the handoff.
@@ -943,7 +948,7 @@ This select command, even with --fresh-host, never creates a host.
        agent-run thread start --agent codex --coordinator --host <reserved-host>
                          --model <full id> --effort <e>
                          --name <fresh-unique-name> --handoff FILE
-       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
+       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e] [--size S|M|L]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
 
@@ -1024,6 +1029,14 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   times out at --wait with that phase named. The session level is
                   printed on stderr. Use --allow-no-workers to proceed when the
                   new session's level would keep it from starting workers.
+--size S|M|L      Claude session resource preset (default M). L reserves 1 CPU and
+                  6Gi of memory for a coordinator running several local workers,
+                  browsers or large builds. The JSON result includes size when
+                  an explicit --size is confirmed. A Codex host already has its size.
+                  For a Claude session, --idempotency-key identifies the launch.
+                  While that session is unfinished, the same key with a
+                  different request, such as another --size, is refused. Once
+                  it has finished, the key can be used again.
 --agent cursor|grok
                   refused: not yet qualified.
 
