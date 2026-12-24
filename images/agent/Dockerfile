@@ -207,7 +207,7 @@ ARG CLAUDE_CODE_VERSION=2.1.354
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.177.3
 # renovate: datasource=npm depName=tsx
-ARG TSX_VERSION=4.23.15
+ARG TSX_VERSION=4.23.16
 # ── pnpm ── prose ABOVE the annotation on purpose (see the warning above).
 # This global pnpm is only the FALLBACK. Since pnpm 11, a repo whose package.json
 # pins `packageManager: pnpm@<x>` gets that exact version downloaded and run
