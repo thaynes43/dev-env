@@ -29,7 +29,7 @@ const (
 	continueFailurePrefix = "claude-continue-failure-"
 	// transcriptTailBytes bounds how much of the transcript's end is read.
 	transcriptTailBytes = 256 << 10
-	// continueFrom is the sender Deliver names; it is not a session, so no reply hint.
+	// continueFrom names the sender of the automatic message.
 	continueFrom = "agentd/claude-login"
 	continueText = "agentd applied a keeper-provided Claude login generation and observed an authentication error in this session. Please retry the work once with the available login. If authentication still fails, report the blocker; do not change credentials or start another login."
 )
@@ -170,6 +170,7 @@ func classifyEntries(tail []byte, assistantOnly bool) lastTurn {
 		}
 		t := lastTurn{ID: e.ID, User: e.Type == "user"}
 		t.At, _ = time.Parse(time.RFC3339Nano, e.Timestamp)
+		t.At = t.At.UTC()
 		if e.Type == "assistant" {
 			text := strings.ToLower(entryText(e.Message))
 			// The "API Error" text prefix marks an error only on an entry without a
@@ -209,7 +210,7 @@ func requestTime(before [][]byte, sidechain bool) time.Time {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
-		return at
+		return at.UTC()
 	}
 	return time.Time{}
 }

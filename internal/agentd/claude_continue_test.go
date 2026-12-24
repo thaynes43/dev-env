@@ -997,3 +997,14 @@ func TestClaudeContinueVetoesAChildRejectionFromBeforeResume(t *testing.T) {
 		t.Fatal("the prior launch's rejection held a replacement generation")
 	}
 }
+
+func TestClaudeContinueRechecksEquivalentOffsetTimestamps(t *testing.T) {
+	rg := newContinueRig(t, protocol.ModeRemote, true, true)
+	offset := time.FixedZone("fixture", 2*60*60+30*60)
+	start := loginNow.In(offset)
+	rg.transcript(userTurn(start), revokedTurn(start.Add(time.Minute)))
+	rg.generation(1)
+	if rg.enters != 1 {
+		t.Fatal("reparsing the same timestamp changed its failure identity")
+	}
+}
