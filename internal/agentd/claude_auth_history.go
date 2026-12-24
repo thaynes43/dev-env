@@ -294,6 +294,9 @@ func (d *Daemon) observeClaudeAuthHistory() {
 		// can rebuild its lower bracket from accepted responses in the tail.
 		for _, o := range observations {
 			if o.Rejected {
+				if !o.Sidechain && o.RequestAt.IsZero() && claudeWakeNeedsRequestTime(l, o.parentTailClipped) {
+					continue
+				}
 				if g := h.generationAt(o.Stamp); g != nil {
 					// A response can follow a write even though its request
 					// began on the older generation. Keep it off the new one.

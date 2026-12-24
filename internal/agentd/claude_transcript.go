@@ -188,51 +188,55 @@ func requestTime(before [][]byte) time.Time {
 	return time.Time{}
 }
 
-// readTranscriptTail returns the last transcriptTailBytes of the session's
-// transcript, a cut first line dropped; false when there is no transcript.
-func readTranscriptTail(s Settings, conversationID string) ([]byte, bool) {
+type claudeTranscriptTail struct {
+	data    []byte
+	clipped bool
+}
+
+// readTranscriptTail returns the bounded tail with any cut first line dropped.
+func readTranscriptTail(s Settings, conversationID string) claudeTranscriptTail {
 	if !conversationIDPattern.MatchString(conversationID) {
-		return nil, false
+		return claudeTranscriptTail{}
 	}
 	matches, _ := filepath.Glob(filepath.Join(s.ClaudeConfigDir, "projects", "*", conversationID+".jsonl"))
 	for _, path := range matches {
-		if raw, ok := readTail(path); ok {
-			return raw, true
+		if tail := readTail(path); tail.data != nil {
+			return tail
 		}
 	}
-	return nil, false
+	return claudeTranscriptTail{}
 }
 
-func readTail(path string) ([]byte, bool) {
+func readTail(path string) claudeTranscriptTail {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, false
+		return claudeTranscriptTail{}
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, false
+		return claudeTranscriptTail{}
 	}
 	defer func() { _ = f.Close() }()
 	return boundedTranscriptTail(f, fi.Size(), transcriptTailBytes)
 }
 
-func boundedTranscriptTail(f *os.File, size, limit int64) ([]byte, bool) {
+func boundedTranscriptTail(f *os.File, size, limit int64) claudeTranscriptTail {
 	cut := size > limit
 	if cut {
 		if _, err := f.Seek(size-limit, io.SeekStart); err != nil {
-			return nil, false
+			return claudeTranscriptTail{}
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit))
 	if err != nil {
-		return nil, false
+		return claudeTranscriptTail{}
 	}
 	if cut {
 		i := bytes.IndexByte(raw, '\n')
 		if i < 0 {
-			return nil, false
+			return claudeTranscriptTail{}
 		}
 		raw = raw[i+1:]
 	}
-	return raw, true
+	return claudeTranscriptTail{data: raw, clipped: cut}
 }

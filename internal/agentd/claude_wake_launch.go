@@ -89,6 +89,11 @@ func claudeWakeUsesFileLogin(l Launch) bool {
 	return true
 }
 
+// A clipped tail can hide a pre-renewal request the live hook has already seen.
+func claudeWakeNeedsRequestTime(l Launch, clipped bool) bool {
+	return clipped && l.ClaudeWakeConfigDir != "" && claudeWakeUsesFileLogin(l)
+}
+
 // The launch handoff and login commit use the claim lock. A late runner
 // cannot republish a CLI identity after a different launch has taken over.
 func saveClaudeWakeLaunch(stateDir string, launch claudeWakeLaunch, starting *Launch, settings []byte) error {

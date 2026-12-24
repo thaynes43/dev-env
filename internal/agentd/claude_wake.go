@@ -350,7 +350,7 @@ func readClaudeWakeTurn(launch claudeWakeLaunch) (lastTurn, time.Time) {
 		return lastTurn{}, time.Time{}
 	}
 	defer func() { _ = dir.Close() }()
-	tail := readClaudeAuthTail(dir, filepath.Base(path), transcriptTailBytes)
+	tail := readClaudeAuthTail(dir, filepath.Base(path), transcriptTailBytes).data
 	if !bytes.HasSuffix(tail, []byte{'\n'}) {
 		return lastTurn{}, time.Time{}
 	}

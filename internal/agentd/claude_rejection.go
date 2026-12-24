@@ -361,15 +361,15 @@ func (d *Daemon) observeClaudeRejection() {
 		readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
 		return
 	}
-	tail, ok := readTranscriptTail(d.S, l.ConversationID)
-	if !ok {
+	tail := readTranscriptTail(d.S, l.ConversationID)
+	if tail.data == nil {
 		return
 	}
 	// Explicit proof only: the most recent assistant turn, looking past trailing
 	// user and tool_result entries, carries a real model response (Accepted) and
 	// is dated after the rejected turn. User entries alone prove nothing.
 	proof := func(since time.Time) bool {
-		a := classifyLastAssistant(tail)
+		a := classifyLastAssistant(tail.data)
 		return a.Accepted && !a.At.IsZero() && a.At.After(since)
 	}
 	if d.unpersisted != nil && proof(d.unpersisted.ObservedAt) {
@@ -384,7 +384,7 @@ func (d *Daemon) observeClaudeRejection() {
 	// The most recent assistant turn, past trailing user and tool_result entries
 	// (mirrors the clear rule): a user entry inside the poll window does not lose
 	// the refusal, and a later accepted turn supersedes it.
-	turn := classifyLastAssistant(tail)
+	turn := classifyLastAssistant(tail.data)
 	if turn.Revoked && turn.ID != "" && turn.RequestAt.IsZero() {
 		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
 		turn.RequestAt = claims.requestAt(turn.ID, turn.At)
@@ -395,9 +395,8 @@ func (d *Daemon) observeClaudeRejection() {
 		// A known request after confirmation is about this login even if
 		// the exact write time was lost. That observation cannot authorize a wake.
 		appliedAt = generation.ConfirmedAt
-	} else if turn.RequestAt.IsZero() {
-		// The live rejection marker can retain an observation made after
-		// a known write. The wake still requires separate attribution.
+	} else if turn.RequestAt.IsZero() && !claudeWakeNeedsRequestTime(l, tail.clipped) {
+		// Preserve the fallback for a live rejection with no clipped wake evidence.
 		turn.RequestAt = turn.At
 	}
 	if !turn.Revoked || attributeClaudeRejection(appliedAt, turn, now) != claudeRejectionCurrent {

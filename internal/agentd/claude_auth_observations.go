@@ -34,12 +34,13 @@ func (t claudeAuthTime) end() time.Time {
 }
 
 type claudeAuthObservation struct {
-	entryID   string
-	RequestAt time.Time
-	Stamp     claudeAuthTime
-	Sidechain bool
-	Rejected  bool
-	Count     uint8
+	entryID           string
+	parentTailClipped bool
+	RequestAt         time.Time
+	Stamp             claudeAuthTime
+	Sidechain         bool
+	Rejected          bool
+	Count             uint8
 }
 
 // Native child transcripts live under the launch's conversation directory.
@@ -56,7 +57,10 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	}
 	defer func() { _ = dir.Close() }()
 	parent := readClaudeAuthTail(dir, l.ConversationID+".jsonl", transcriptTailBytes)
-	observations := appendClaudeAuthObservations(nil, parent, l.CreatedAt, now, false)
+	observations := appendClaudeAuthObservations(nil, parent.data, l.CreatedAt, now, false)
+	for i := range observations {
+		observations[i].parentTailClipped = parent.clipped
+	}
 
 	children, err := portalOpenDirectory(filepath.Join(project, l.ConversationID, "subagents"))
 	if err != nil {
@@ -98,7 +102,7 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	for _, child := range recent {
 		tail := readClaudeAuthTail(children, child.name, claudeAuthChildTail)
 		clear(seen)
-		for _, o := range appendClaudeAuthObservations(nil, tail, l.CreatedAt, now, true) {
+		for _, o := range appendClaudeAuthObservations(nil, tail.data, l.CreatedAt, now, true) {
 			at := o.Stamp.At
 			if seen[at] {
 				continue
@@ -128,19 +132,18 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	return observations
 }
 
-func readClaudeAuthTail(dir *os.File, name string, limit int64) []byte {
+func readClaudeAuthTail(dir *os.File, name string, limit int64) claudeTranscriptTail {
 	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil
+		return claudeTranscriptTail{}
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return nil
+		return claudeTranscriptTail{}
 	}
-	raw, _ := boundedTranscriptTail(f, fi.Size(), limit)
-	return raw
+	return boundedTranscriptTail(f, fi.Size(), limit)
 }
 
 func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []byte, launchAt, now time.Time, nativeChild bool) []claudeAuthObservation {

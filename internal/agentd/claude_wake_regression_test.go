@@ -222,6 +222,7 @@ func TestClaudeWakeWaitsThroughPartialTranscriptLine(t *testing.T) {
 func TestClaudeWakeKeepsRequestTimeOutsideBoundedTail(t *testing.T) {
 	rg := newWakeRig(t, protocol.ModeRemote, true, true)
 	request, failed := rg.afterFailure()
+	rg.bindProjectedWakeLaunch()
 	// The structured 401 arrived after generation 2 was written, but its
 	// request began on generation 1.
 	rg.transcript(userTurn(request), entry("assistant", failed,
@@ -230,11 +231,7 @@ func TestClaudeWakeKeepsRequestTimeOutsideBoundedTail(t *testing.T) {
 	if watch.check(failed) != wakeWait {
 		t.Fatal("the hook did not start waiting")
 	}
-	const prefix = `{"type":"file-history-snapshot","pad":"`
-	const suffix = `"}`
-	// Leave room for the failure and both line breaks, with the cut in the request.
-	padding := transcriptTailBytes - len(rg.lines[1]) - len(prefix) - len(suffix) - 3
-	rg.appendTurn(prefix + strings.Repeat("x", padding) + suffix)
+	rg.moveRequestOutsideTail()
 	turn := claudeWakeLastTurn(rg.launch)
 	if !turn.Revoked || turn.ID != watch.failure.ID || !turn.RequestAt.IsZero() {
 		t.Fatal("the fixture must push only the request outside the bounded tail")
@@ -250,11 +247,73 @@ func TestClaudeWakeKeepsRequestTimeOutsideBoundedTail(t *testing.T) {
 	rg.at(failed.Add(15 * time.Second))
 	rg.d.pollClaude(context.Background())
 	if marker := lookupRejection(rg.s, rg.d.now()); marker.kind != rejectionNone ||
-		readClaudeAppliedHistory(rg.s, 2).RejectionCount != 0 {
-		t.Error("the daemon charged the delayed failure to the replacement generation")
+		readClaudeAppliedHistory(rg.s, 1).RejectionCount != 1 || readClaudeAppliedHistory(rg.s, 2).RejectionCount != 0 {
+		t.Error("the daemon did not attribute the delayed failure to the original generation")
 	}
 	if step := watch.check(rg.d.now()); step != wakeClaimed {
 		t.Fatalf("the hook did not claim with the retained request time: %d", step)
+	}
+}
+
+func (rg *wakeRig) moveRequestOutsideTail() {
+	const prefix = `{"type":"file-history-snapshot","pad":"`
+	const suffix = `"}`
+	// Leave room for the failure and both line breaks, with the cut in the request.
+	padding := transcriptTailBytes - len(rg.lines[1]) - len(prefix) - len(suffix) - 3
+	rg.appendTurn(prefix + strings.Repeat("x", padding) + suffix)
+}
+
+func (rg *wakeRig) bindProjectedWakeLaunch() {
+	rg.t.Helper()
+	const boot = "001122aabbcc"
+	if err := writeJSONFile(rg.s.statePath(bootFile), bootRecord{BootID: boot}); err != nil {
+		rg.t.Fatal(err)
+	}
+	l := Launch{BootID: boot, CreatedAt: rg.launch.StartedAt, TUI: true, ConversationID: wakeConversation, Dir: rg.launch.Dir,
+		ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
+	if err := writeJSONFile(rg.s.statePath(launchFile), l); err != nil {
+		rg.t.Fatal(err)
+	}
+}
+
+func TestClaudeWakeKeepsRequestTimeWhenFirstRegistrationIsBusy(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	request, failed := rg.afterFailure()
+	rg.bindProjectedWakeLaunch()
+	rg.transcript(userTurn(request), entry("assistant", failed,
+		`,"uuid":"delayed-busy-failure","isApiErrorMessage":true,"apiErrorStatus":401`, `"API Error: 401"`))
+	publish(t, rg.live, projAccess(2, 9*time.Hour))
+	rg.at(request.Add(500 * time.Millisecond))
+	rg.d.syncClaudeAccess()
+
+	lock, err := lockClaudeWakeState(rg.s.StateDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	watch := rg.callback("StopFailure")
+	if step := watch.check(failed); step != wakeWait || !watch.failure.RequestAt.Equal(request) || len(rg.claims().Failures) != 0 {
+		t.Fatal("the fixture must observe the request while first registration is blocked")
+	}
+	rg.moveRequestOutsideTail()
+	rg.at(failed.Add(5 * time.Second))
+	rg.d.pollClaude(context.Background())
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rg.at(failed.Add(10 * time.Second))
+	rg.d.pollClaude(context.Background())
+	if marker := lookupRejection(rg.s, rg.d.now()); marker.kind != rejectionNone ||
+		readClaudeAppliedHistory(rg.s, 2).RejectionCount != 0 {
+		t.Error("the daemon charged a clipped, unattributed rejection to generation 2")
+	}
+	if step := watch.check(rg.d.now()); step != wakeClaimed {
+		t.Fatalf("the first registration did not recover with its retained request timestamp: %d", step)
+	}
+	rg.at(failed.Add(15 * time.Second))
+	rg.d.pollClaude(context.Background())
+	if readClaudeAppliedHistory(rg.s, 1).RejectionCount != 1 || readClaudeAppliedHistory(rg.s, 2).RejectionCount != 0 {
+		t.Fatal("the daemon did not use the request timestamp after it became available")
 	}
 }
 

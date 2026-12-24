@@ -44,7 +44,8 @@ The credential write succeeds on the first poll while another process holds
 the wake lock. The command from the launch settings returns status 2 after a
 durable claim. A panic, a missing binary, a killed helper and an unknown argument
 all produce a different status. Full daemon polling preserves the request time
-of a delayed 401 after its request leaves the transcript tail. The tests also
+of a delayed 401 after its request leaves the transcript tail. It waits for that
+evidence when the wake lock blocks the hook's first registration. The tests also
 cover an interrupted transcript write, an unreadable state file, a new conversation
 on an existing volume, cleanup of old settings and the five-second transcript poll.
 
