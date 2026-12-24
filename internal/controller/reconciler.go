@@ -710,8 +710,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 	hold := !obs.pod.missing && obs.pod.foreign == "" && isHoldPod(obs.pod.obj)
 	if obs.pod.missing && obs.claim.missing && s.HasResizeHomeRecord() && s.Status.ArchivedAt == nil && s.DeletionTimestamp.IsZero() {
 		_, err := ReadResizeHomeForStart(ctx, r.APIReader, &s)
-		if errors.Is(err, ErrResizeHomeMissing) {
+		switch {
+		case errors.Is(err, ErrResizeHomeMissing):
 			obs.buildErr = err
+		case err != nil && !errors.Is(err, ErrResizeHomeUnavailable):
+			return ctrl.Result{}, err
 		}
 	}
 

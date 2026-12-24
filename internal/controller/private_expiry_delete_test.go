@@ -160,17 +160,16 @@ func TestHomeExpiryDeletesOnlyAfterVerifyAndReleases(t *testing.T) {
 }
 
 func TestMissingRecordedHomeFinishesProvenExpiry(t *testing.T) {
-	f := newExpiryFixture(t, nil)
+	f := newExpiryFixture(t, func(tf *terminalFixture) {
+		tf.s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
+			ClaimUID: string(tf.home.UID), Previous: "20Gi", Storage: "40Gi", State: v1alpha1.HomeResizeRequested,
+		}
+	})
 	f.toArchived(t)
 	f.reconcileDeleting(t, 1)
 	if e := f.expiry(t); e.Phase != v1alpha1.HomeExpiryDeleting {
 		t.Fatalf("expected prior expiry proof, got %+v", e)
 	}
-	f.update(t, func(s *v1alpha1.AgentSession) {
-		s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
-			ClaimUID: string(f.home.UID), Previous: "20Gi", Storage: "40Gi", State: v1alpha1.HomeResizeRequested,
-		}
-	})
 	// The claim disappeared once the expiry's deletion intent was durable.
 	home := f.claim(t)
 	home.Finalizers = nil

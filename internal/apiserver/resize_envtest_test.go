@@ -346,6 +346,13 @@ func TestEnvtestRecordedHomeLossHoldsRebuild(t *testing.T) {
 				if _, err := r.Reconcile(ctx, req); err != nil {
 					t.Fatal(err)
 				}
+				if err := l.k8s.Get(ctx, sessionKey, s); err != nil {
+					t.Fatal(err)
+				}
+				ready = meta.FindStatusCondition(s.Status.Conditions, controller.ConditionPodReady)
+				if s.Status.Phase != v1alpha1.PhasePending || ready == nil || ready.Reason != "OriginalHomeUnavailable" || !strings.Contains(ready.Message, wantMissing) {
+					t.Errorf("recorded start did not report the missing HOME: phase %s condition %+v", s.Status.Phase, ready)
+				}
 				if err := l.k8s.Get(ctx, claimKey, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
 					t.Errorf("replacement HOME appeared: %v", err)
 				}
