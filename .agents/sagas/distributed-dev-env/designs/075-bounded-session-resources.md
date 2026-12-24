@@ -102,7 +102,7 @@ An older operator strictly rejects the whole templates file when `resourceCeilin
 
 ## 7. Build order and decisions
 
-Land this design after cross-family review before implementation. Treat the OP1474 contract as an input to OP1478. Land OP1474 and OP1478 before OP1479. Do not install OP1474 on its own: its HOME growth has no maximum, so install it only together with OP1479's `resourceCeilings.home` check. OP1480 can build alerts against existing metrics before its telemetry and display work. Integrate its requested-resource projection against the OP1478 resolver and test it against OP1479 before installation. OP1481 waits for signed images, green main CI and Tom's approval.
+Land this design after cross-family review before implementation. Treat the OP1474 contract as an input to OP1478. Land OP1474 and OP1478 before OP1479. OP1474 ships with HOME growth off. It can be installed before OP1479 for S, M and L changes, and OP1479 turns HOME growth on by connecting `resourceCeilings.home`. OP1480 can build alerts against existing metrics before its telemetry and display work. Integrate its requested-resource projection against the OP1478 resolver and test it against OP1479 before installation. OP1481 waits for signed images, green main CI and Tom's approval.
 
 | Story | Files and evidence |
 |---|---|
