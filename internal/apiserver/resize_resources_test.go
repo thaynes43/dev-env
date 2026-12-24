@@ -20,7 +20,7 @@ func TestExactResizeRejectsWholeRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
 		status    int
-		edit      func(*fixture)
+		edit      func(*testing.T, *fixture)
 	}{
 		{name: "mixed size", raw: `{"size":"M","resources":{"cpu":"3"}}`, status: http.StatusBadRequest},
 		{name: "mixed HOME", raw: `{"home":"40Gi","resources":{"cpu":"3"}}`, status: http.StatusBadRequest},
@@ -34,21 +34,21 @@ func TestExactResizeRejectsWholeRequest(t *testing.T) {
 		{name: "one above ceiling", raw: `{"resources":{"cpu":"3","memory":"17Gi"}}`, status: http.StatusConflict},
 		{name: "hard cap", raw: `{"resources":{"cpu":"8100m","memory":"5Gi"}}`, status: http.StatusUnprocessableEntity},
 		{name: "no ceiling", raw: `{"resources":{"cpu":"3","tmp":"10Gi"}}`, status: http.StatusConflict},
-		{name: "running intent", status: http.StatusConflict, edit: func(f *fixture) {
+		{name: "running intent", status: http.StatusConflict, edit: func(t *testing.T, f *fixture) {
 			s := f.session("resize-target")
 			s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
 			if err := f.c.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "suspending", status: http.StatusConflict, edit: func(f *fixture) {
+		{name: "suspending", status: http.StatusConflict, edit: func(t *testing.T, f *fixture) {
 			s := f.session("resize-target")
 			s.Status.Phase = v1alpha1.PhaseRunning
 			if err := f.c.Status().Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "archived", status: http.StatusConflict, edit: func(f *fixture) {
+		{name: "archived", status: http.StatusConflict, edit: func(t *testing.T, f *fixture) {
 			s := f.session("resize-target")
 			at := metav1.NewTime(f.now)
 			s.Status.ArchivedAt = &at
@@ -56,7 +56,7 @@ func TestExactResizeRejectsWholeRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "wrong claim", status: http.StatusConflict, edit: func(f *fixture) {
+		{name: "wrong claim", status: http.StatusConflict, edit: func(t *testing.T, f *fixture) {
 			var claim corev1.PersistentVolumeClaim
 			if err := f.c.Get(t.Context(), client.ObjectKey{Namespace: sessionNS, Name: controller.HomeClaimName("resize-target")}, &claim); err != nil {
 				t.Fatal(err)
@@ -66,7 +66,7 @@ func TestExactResizeRejectsWholeRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "missing claim", status: http.StatusConflict, edit: func(f *fixture) {
+		{name: "missing claim", status: http.StatusConflict, edit: func(t *testing.T, f *fixture) {
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: sessionNS, Name: controller.HomeClaimName("resize-target")}}
 			if err := f.c.Delete(t.Context(), claim); err != nil {
 				t.Fatal(err)
@@ -78,7 +78,7 @@ func TestExactResizeRejectsWholeRequest(t *testing.T) {
 			f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{CPU: "8", Memory: "16Gi"}
 			path := resizeFixture(t, f, humanSA)
 			if tc.edit != nil {
-				tc.edit(f)
+				tc.edit(t, f)
 			}
 			base := f.session("resize-target")
 			raw := tc.raw

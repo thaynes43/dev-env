@@ -49,7 +49,7 @@ Usage:
   agent-run reap <name>...                        end sessions: rescue and archive, or stop a private one
   agent-run suspend <name>...                     rescue and stop sessions, keeping their volumes
   agent-run resume <name>                         start a suspended session again, conversation intact
-  agent-run resize <name> --size L | --home 40Gi   increase compute or HOME for a suspended session
+  agent-run resize <name> --size L | --memory 16Gi | --home 40Gi   increase resources for a suspended session
   agent-run rescue list [--session <name>]        list the rescues on the shelf
   agent-run rescue restore <session>/<stamp> (--local | -p "<task>")
                                                   start a session that fetches a rescue
@@ -752,15 +752,21 @@ For a Codex host with a recorded stop in progress, resume requests Running and
 shows what is still waiting. Repeating resume keeps the same stop operation.
 The host is ready after recovery finishes and its replacement becomes ready.
 `,
-	"resize": `Usage: agent-run resize <name> (--size <S|M|L> | --home <quantity>) [-o json]
+	"resize": `Usage: agent-run resize <name> (--size <S|M|L> | --home <quantity> | <resource flags>) [-o json]
 
 Suspend the session and wait for its pod to go before resizing it. Use --size
-to raise its compute preset for the next resume. Use --home in a separate
-request to grow its existing HOME claim, for example --home 40Gi. The storage
-class must allow expansion. Check agent-run show for the next pod's size and
-the HOME request state before resuming. Requested means Kubernetes has the
-larger storage request. The filesystem can finish expanding when it mounts.
-Agent-run sends the request once. If the reply is lost, check show before
+to raise its preset, or combine --cpu, --memory and --tmp to raise exact
+limits for the next pod. For example, use --cpu 6 --memory 16Gi --tmp 32Gi.
+Each increase requires a configured ceiling. A lower value refuses the
+whole request. An equal value leaves the resource and its record alone.
+
+Use --home in a separate request, for example --home 40Gi. HOME growth
+requires a configured maximum and a storage class that permits expansion.
+Wait for Pending to resolve before resuming. Requested confirms the claim
+request. Check show for the claim's capacity and expansion errors. The
+filesystem may finish expanding when it mounts.
+
+Agent-run sends each request once. If the reply is lost, check show before
 requesting a resize again.
 `,
 	"log": `Usage: agent-run log <name> [--tail N] [-o json] [--once]

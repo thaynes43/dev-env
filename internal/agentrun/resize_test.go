@@ -68,17 +68,20 @@ func TestShowResizeDetailsOptIn(t *testing.T) {
 		if r.URL.Query().Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1 {
 			s.PodSize = "S"
 			s.HomeResize = &apiv1.HomeResize{Storage: "40Gi", State: "Requested"}
+			s.HomeClaim = &apiv1.HomeClaimResources{Request: "40Gi", Capacity: "20Gi", ResizeErrors: []string{"ControllerResizeError"}}
+			s.RequestedResourcesUnknown = "The resource templates could not be read."
 		}
 		writeTestJSON(w, http.StatusOK, s)
 	}
 	h.mustRun(ExitOK, "show", showOnceSession().Name)
-	contains(t, "stdout", h.stdout.String(), "current pod size:", "40Gi (Requested)")
+	contains(t, "stdout", h.stdout.String(), "current pod size:", "40Gi (Requested)", "HOME claim request:", "HOME claim capacity:",
+		"20Gi", "ControllerResizeError", "Unknown. The resource templates could not be read.")
 	h.mustRun(ExitOK, "show", showOnceSession().Name, "--json", "--once")
 	var raw map[string]any
 	if err := json.Unmarshal(h.stdout.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, pod := raw["podSize"]; pod || raw["homeResize"] != nil || raw["size"] != "L" {
+	if _, pod := raw["podSize"]; pod || raw["homeResize"] != nil || raw["homeClaim"] != nil || raw["requestedResourcesUnknown"] != nil || raw["size"] != "L" {
 		t.Fatalf("strict show received resize details: %s", h.stdout.String())
 	}
 }

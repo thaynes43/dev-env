@@ -1093,12 +1093,33 @@ func TestRCSizeReceiptAfterResize(t *testing.T) {
 				return v
 			}, http.StatusAccepted)
 			h.mustRun(tc.exit, rcArgs(h, "--size", "M", "--wait", "0")...)
-			if r := rcResult(t, h); tc.exit == ExitPending && r.Size != "L" {
-				t.Fatalf("replay omitted effective preset: %+v", r)
+			rcResult(t, h)
+			var r rcLaunchResult
+			if err := json.Unmarshal(h.stdout.Bytes(), &r); err != nil || tc.exit == ExitPending && r.Size != "L" {
+				t.Fatalf("unexpected replay receipt: %s", h.stdout.String())
 			}
 			if rcCountMessages(h) != 0 {
 				t.Fatal("unexpected handoff after replay")
 			}
 		})
+	}
+}
+
+func TestRCRefusesAnOlderResourceSchemaWithoutRetry(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, r *http.Request, b []byte) {
+		req := decodeCreate(t, b)
+		if r.Method != http.MethodPost || r.URL.Path != apiv1.SessionsPath || req.Resources == nil {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		writeTestJSON(w, http.StatusConflict, apiv1.ErrorResponse{Error: apiv1.Error{
+			Code: apiv1.CodeConflict, Reason: apiv1.ReasonResourceSchemaUnsupported, Message: apiv1.ResourceSchemaUnsupportedMessage,
+		}})
+	}
+	h.mustRun(ExitFailed, rcArgs(h, "--memory", "16Gi", "--wait", "0")...)
+	r := rcResult(t, h)
+	if r.Outcome != "failed" || r.Error == nil || r.Error.Message != apiv1.ResourceSchemaUnsupportedMessage ||
+		len(h.api.requests()) != 1 || len(h.sleeps) != 0 {
+		t.Fatalf("unexpected CRD refusal: %+v", r)
 	}
 }

@@ -3,7 +3,9 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -25,8 +27,7 @@ import (
 )
 
 func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
-	maximum := resource.MustParse("40Gi")
-	l := startLiveWith(t, func(s *Server) { s.HomeResizeMaximum = &maximum })
+	l, ceilingKey, _ := startLiveResize(t, "home: 40Gi")
 	ctx := context.Background()
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
 	stranger := l.token("upgrade-agent/alert-responder", []string{apiv1.TokenAudience}, nil)
@@ -103,8 +104,7 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 
 	r := &controller.Reconciler{
 		Client: l.k8s, APIReader: l.k8s, SessionNamespace: sessionNS,
-		Templates:         client.ObjectKey{Namespace: "dev-env-system", Name: templates.DefaultName},
-		HomeResizeMaximum: &maximum,
+		Templates: ceilingKey,
 	}
 	t.Run("grow HOME and reject shrink", func(t *testing.T) {
 		result := unmarshal[apiv1.ResizeSessionResult](t, l.want(http.MethodPost, resizePath, human, grow, http.StatusAccepted))
@@ -121,14 +121,35 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 		}
 		readResizeClaim(t, l, home, "20Gi")
 		l.want(http.MethodPost, resizePath, human, grow, http.StatusAccepted)
+		l.want(http.MethodPost, apiv1.SessionSuspendPath(s.Name), human, nil, http.StatusOK)
+		var afterSuspend v1alpha1.AgentSession
+		if err := l.k8s.Get(ctx, key, &afterSuspend); err != nil || !apiequality.Semantic.DeepEqual(saved.Spec.HomeResize, afterSuspend.Spec.HomeResize) {
+			t.Fatalf("repeated suspend changed pending intent: %v", err)
+		}
 		l.want(http.MethodPost, resumePath, human, nil, http.StatusConflict)
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
 		readResizeClaim(t, l, home, "40Gi")
+		var provisioned corev1.PersistentVolumeClaim
+		if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(home), &provisioned); err != nil {
+			t.Fatal(err)
+		}
+		provisioned.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}
+		provisioned.Status.Conditions = []corev1.PersistentVolumeClaimCondition{
+			{Type: corev1.PersistentVolumeClaimControllerResizeError, Status: corev1.ConditionTrue, Message: "fixture backend detail"},
+			{Type: corev1.PersistentVolumeClaimNodeResizeError, Status: corev1.ConditionFalse},
+		}
+		if err := l.k8s.Status().Update(ctx, &provisioned); err != nil {
+			t.Fatal(err)
+		}
 		got := unmarshal[apiv1.Session](t, l.want(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", human, nil, http.StatusOK))
 		if got.HomeResize == nil || got.HomeResize.State != "Requested" || got.HomeResize.Storage != "40Gi" {
 			t.Fatalf("HOME resize state: %+v", got.HomeResize)
+		}
+		if got.HomeClaim == nil || got.HomeClaim.Request != "40Gi" || got.HomeClaim.Capacity != "20Gi" ||
+			strings.Join(got.HomeClaim.ResizeErrors, ",") != "ControllerResizeError" {
+			t.Fatalf("show conflated intent and actual claim capacity: %+v", got.HomeClaim)
 		}
 		l.want(http.MethodPost, resizePath, human, apiv1.ResizeSessionRequest{Home: "30Gi"}, http.StatusConflict)
 		readResizeClaim(t, l, home, "40Gi")
@@ -180,8 +201,7 @@ func TestEnvtestResizeKeepsSessionAndHomeOnResume(t *testing.T) {
 }
 
 func TestEnvtestHomeResizeRefusesStorageClassWithoutExpansion(t *testing.T) {
-	maximum := resource.MustParse("40Gi")
-	l := startLiveWith(t, func(s *Server) { s.HomeResizeMaximum = &maximum })
+	l, _, _ := startLiveResize(t, "home: 40Gi")
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
 	class := createResizeClass(t, l, "resize-fixed", false)
 	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
@@ -252,6 +272,45 @@ func TestEnvtestResizedSessionCannotStartWithoutOriginalHome(t *testing.T) {
 	}
 }
 
+// Every test provisions its own inert ConfigMap in the local envtest.
+func startLiveResize(t *testing.T, ceilingYAML string) (*live, client.ObjectKey, func(string)) {
+	t.Helper()
+	doc, err := os.ReadFile("../templates/testdata/templates.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liveKey atomic.Pointer[client.ObjectKey]
+	l := startLiveWith(t, func(s *Server) {
+		s.ResizeTemplates = func(ctx context.Context) (*templates.Templates, error) {
+			return TemplatesFrom(s.Live, *liveKey.Load())(ctx)
+		}
+	})
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "dev-env-system", GenerateName: "resize-fixture-"},
+		Data:       map[string]string{templates.Key: string(doc) + "\nresourceCeilings: {" + ceilingYAML + "}\n"},
+	}
+	if err := l.k8s.Create(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKeyFromObject(cm)
+	liveKey.Store(&key)
+	t.Cleanup(func() {
+		if err := l.k8s.Delete(context.Background(), cm); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("remove local resize templates fixture: %v", err)
+		}
+	})
+	return l, key, func(ceilingYAML string) {
+		t.Helper()
+		cm.Data[templates.Key] = string(doc)
+		if ceilingYAML != "" {
+			cm.Data[templates.Key] += "\nresourceCeilings: {" + ceilingYAML + "}\n"
+		}
+		if err := l.k8s.Update(t.Context(), cm); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func createResizeClass(t *testing.T, l *live, name string, expand bool) string {
 	t.Helper()
 	class := &storagev1.StorageClass{
@@ -306,6 +365,26 @@ func createResizeSession(t *testing.T, l *live, token, class string, size v1alph
 	if err := l.k8s.Status().Update(ctx, home); err != nil {
 		t.Fatal(err)
 	}
+	for _, fixture := range []client.Object{&s, home} {
+		t.Cleanup(func() {
+			ctx := context.Background()
+			live := fixture.DeepCopyObject().(client.Object)
+			if err := l.k8s.Get(ctx, client.ObjectKeyFromObject(fixture), live); apierrors.IsNotFound(err) {
+				return
+			} else if err != nil || live.GetUID() != fixture.GetUID() {
+				t.Errorf("read local resize fixture for cleanup: %v", err)
+				return
+			}
+			live.SetFinalizers(nil)
+			if err := l.k8s.Update(ctx, live); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("clear local resize fixture finalizers: %v", err)
+			}
+			uid := live.GetUID()
+			if err := l.k8s.Delete(ctx, live, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("delete local resize fixture: %v", err)
+			}
+		})
+	}
 	return &s, home
 }
 
@@ -327,12 +406,192 @@ func checkLegacyResizeView(t *testing.T, l *live, token, path, size string) {
 	name := strings.TrimPrefix(path, apiv1.SessionsPath+"/")
 	l.waitSession(t, name, token, "next size "+size, func(v apiv1.Session) bool { return v.Size == size })
 	body := unmarshal[map[string]any](t, l.want(http.MethodGet, path, token, nil, http.StatusOK))
-	for _, field := range []string{"podSize", "homeResize"} {
+	for _, field := range []string{"podSize", "homeResize", "requestedResources", "requestedResourcesUnknown", "homeClaim"} {
 		if _, ok := body[field]; ok {
 			t.Fatalf("legacy Session read includes the unfamiliar key %q", field)
 		}
 	}
 	if body["size"] != size {
 		t.Fatalf("legacy size=%v want %s", body["size"], size)
+	}
+}
+
+func TestEnvtestHomeResizeRechecksLiveMaximum(t *testing.T) {
+	l, key, changeCeilings := startLiveResize(t, "home: 40Gi")
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-change-ceiling", true)
+	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+	path := apiv1.SessionResizePath(s.Name)
+	request := apiv1.ResizeSessionRequest{Home: "40Gi"}
+	l.want(http.MethodPost, path, human, request, http.StatusAccepted)
+	changeCeilings("")
+	r := controller.Reconciler{Client: l.k8s, APIReader: l.k8s, Templates: key}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	readResizeClaim(t, l, home, "20Gi")
+	got := unmarshal[apiv1.Session](t, l.want(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", human, nil, http.StatusOK))
+	if got.HomeResize == nil || got.HomeResize.State != "Refused" || got.HomeResize.Reason != "HOME growth is not enabled." {
+		t.Fatalf("unexpected HOME status: %+v", got.HomeResize)
+	}
+	l.want(http.MethodPost, path, human, request, http.StatusConflict)
+	readResizeClaim(t, l, home, "20Gi")
+}
+
+func TestEnvtestRefusedHomeRecordAllowsResume(t *testing.T) {
+	l, key, _ := startLiveResize(t, "home: 40Gi")
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-refused-uid", true)
+	s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+	s.Spec.HomeResize = &v1alpha1.SessionHomeResize{
+		ClaimUID: "different-claim", Previous: "20Gi", Storage: "40Gi", Caller: "test/operator",
+		At: metav1.Now(), State: v1alpha1.HomeResizePending,
+	}
+	if err := l.k8s.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	resumePath := apiv1.SessionResumePath(s.Name)
+	l.want(http.MethodPost, resumePath, human, nil, http.StatusConflict)
+	r := controller.Reconciler{Client: l.k8s, APIReader: l.k8s, Templates: key}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.k8s.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil || s.Spec.HomeResize == nil ||
+		s.Spec.HomeResize.State != v1alpha1.HomeResizeRefused || s.ResizeHomeUID() != "" {
+		t.Fatalf("refused record retained an active binding: %v %+v", err, s.Spec.HomeResize)
+	}
+	// The installed schema still preserves the historic UID on both legacy
+	// resize operations. Neither operation may touch the replacement claim.
+	l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, apiv1.ResizeSessionRequest{Home: "40Gi"}, http.StatusConflict)
+	l.want(http.MethodPost, apiv1.SessionResizePath(s.Name), human, apiv1.ResizeSessionRequest{Size: "M"}, http.StatusConflict)
+	readResizeClaim(t, l, home, "20Gi")
+	l.want(http.MethodPost, resumePath, human, nil, http.StatusAccepted)
+}
+
+func TestEnvtestHomePatchChecksClaimUIDAndVersion(t *testing.T) {
+	l := startLive(t)
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-patch-preconditions", true)
+	_, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+	for _, edit := range []func(*corev1.PersistentVolumeClaim){
+		func(h *corev1.PersistentVolumeClaim) { h.UID = "wrong-claim" },
+		func(h *corev1.PersistentVolumeClaim) { h.ResourceVersion = "0" },
+	} {
+		bad := home.DeepCopy()
+		edit(bad)
+		if err := controller.PatchResizeHome(t.Context(), l.k8s, bad, resource.MustParse("40Gi")); err == nil {
+			t.Fatal("the PVC accepted an incorrect identity or version")
+		}
+		readResizeClaim(t, l, home, "20Gi")
+	}
+}
+
+func TestEnvtestExactResourcesSurvivePresetRaisesAndReplacement(t *testing.T) {
+	l, templateKey, changeCeilings := startLiveResize(t, "cpu: '8', memory: 24Gi, tmp: 64Gi")
+	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	class := createResizeClass(t, l, "resize-exact-replacement", true)
+	r := controller.Reconciler{Client: l.k8s, APIReader: l.k8s, Templates: templateKey}
+	pr := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: controller.PriorityClassName}, Value: -10}
+	if err := l.k8s.Create(t.Context(), pr); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	for _, presetFirst := range []bool{false, true} {
+		changeCeilings("cpu: '8', memory: 24Gi, tmp: 64Gi")
+		s, home := createResizeSession(t, l, human, class, v1alpha1.SizeS)
+		key := client.ObjectKeyFromObject(s)
+		resizePath := apiv1.SessionResizePath(s.Name)
+		raise := func(req apiv1.ResizeSessionRequest) apiv1.ResizeSessionResult {
+			t.Helper()
+			return unmarshal[apiv1.ResizeSessionResult](t, l.want(http.MethodPost, resizePath, human, req, http.StatusOK))
+		}
+		if presetFirst {
+			raise(apiv1.ResizeSessionRequest{Size: "M"})
+		}
+		exact := apiv1.ResizeSessionRequest{Resources: &apiv1.ComputeResourceChoices{CPU: "6000m", Memory: "16Gi", Tmp: "32Gi"}}
+		receipt := raise(exact)
+		if receipt.SessionUID != string(s.UID) || receipt.Resources == nil || receipt.Resources.CPU != "6" {
+			t.Fatalf("exact resize receipt: %+v", receipt)
+		}
+		var current v1alpha1.AgentSession
+		if err := l.k8s.Get(t.Context(), key, &current); err != nil {
+			t.Fatal(err)
+		}
+		accepted := current.Spec.ResourceResize
+		previous := v1alpha1.SessionComputeResources{CPU: "2", Memory: "4Gi", Tmp: "8Gi"}
+		if presetFirst {
+			previous.CPU, previous.Memory = "4", "8Gi"
+		}
+		if accepted == nil || accepted.HomeUID != string(home.UID) || accepted.Caller != "human/"+humanSA ||
+			accepted.Previous != previous || current.Generation <= s.Generation || accepted.At.IsZero() {
+			t.Fatalf("exact resize audit: %+v", accepted)
+		}
+		if !presetFirst {
+			raise(apiv1.ResizeSessionRequest{Size: "M"})
+		}
+		showPath := apiv1.SessionPath(s.Name) + "?resize=v1"
+		got := unmarshal[apiv1.Session](t, l.want(http.MethodGet, showPath, human, nil, http.StatusOK))
+		res := got.RequestedResources
+		if res == nil || res.Preset != "M" || res.CPULimit != "6" || res.CPURequest != "250m" ||
+			res.MemoryLimit != "16Gi" || res.MemoryRequest != "4Gi" || res.TmpLimit != "32Gi" || res.HomeRequest != "20Gi" {
+			t.Fatalf("M should combine preset requests with larger choices: %+v", res)
+		}
+		changeCeilings("cpu: '2', memory: 4Gi, tmp: 48Gi")
+		beforeRetry := &v1alpha1.AgentSession{}
+		if err := l.k8s.Get(t.Context(), key, beforeRetry); err != nil {
+			t.Fatal(err)
+		}
+		raise(exact)
+		if err := l.k8s.Get(t.Context(), key, &current); err != nil || current.ResourceVersion != beforeRetry.ResourceVersion {
+			t.Fatalf("equal retry changed the Session: %v", err)
+		}
+		raise(apiv1.ResizeSessionRequest{Size: "L"})
+		raise(apiv1.ResizeSessionRequest{Resources: &apiv1.ComputeResourceChoices{Tmp: "48Gi"}})
+		if err := l.k8s.Get(t.Context(), key, &current); err != nil {
+			t.Fatal(err)
+		}
+		if audit := current.Spec.ResourceResize; audit.Overrides != (v1alpha1.SessionComputeResources{CPU: "6", Memory: "16Gi", Tmp: "48Gi"}) ||
+			audit.Previous != (v1alpha1.SessionComputeResources{Tmp: "32Gi"}) || audit.HomeUID != string(home.UID) {
+			t.Fatalf("later raise overwrote older fields: %+v", audit)
+		}
+		checkLegacyResizeView(t, l, human, apiv1.SessionPath(s.Name), "L")
+		l.want(http.MethodPost, apiv1.SessionResumePath(s.Name), human, nil, http.StatusAccepted)
+		var priorUID string
+		for _, tmpCeiling := range []string{"tmp: 8Gi", ""} {
+			changeCeilings(tmpCeiling)
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+			var pod corev1.Pod
+			if err := l.k8s.Get(t.Context(), key, &pod); err != nil {
+				t.Fatal(err)
+			}
+			c := pod.Spec.Containers[0]
+			if string(pod.UID) == priorUID || !metav1.IsControlledBy(&pod, s) ||
+				c.Resources.Requests.Cpu().String() != "1" || c.Resources.Limits.Cpu().String() != "8" ||
+				c.Resources.Requests.Memory().String() != "6Gi" || c.Resources.Limits.Memory().String() != "24Gi" {
+				t.Fatalf("replacement did not resolve maximum fields: %s %+v", pod.UID, c.Resources)
+			}
+			var tmp, mountedHome string
+			for _, v := range pod.Spec.Volumes {
+				if v.Name == "tmp" && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil {
+					tmp = v.EmptyDir.SizeLimit.String()
+				}
+				if v.Name == "home" && v.PersistentVolumeClaim != nil {
+					mountedHome = v.PersistentVolumeClaim.ClaimName
+				}
+			}
+			if tmp != "48Gi" || mountedHome != home.Name {
+				t.Fatalf("replacement did not keep its raised /tmp and HOME: tmp=%q home=%q", tmp, mountedHome)
+			}
+			readResizeClaim(t, l, home, "20Gi")
+			if err := l.k8s.Get(t.Context(), key, &current); err != nil || current.UID != s.UID ||
+				current.Status.Agent == nil || current.Status.Agent.ConversationID != s.Status.Agent.ConversationID {
+				t.Fatalf("replacement lost session or conversation identity: %v", err)
+			}
+			priorUID = string(pod.UID)
+			if err := l.k8s.Delete(t.Context(), &pod, client.GracePeriodSeconds(0)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

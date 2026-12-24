@@ -323,6 +323,9 @@ func holdRetryDue(s *v1alpha1.AgentSession, now time.Time, retry time.Duration) 
 // rescue, of the volume's last pod, is verified or proved there was nothing to
 // save. podExists must come from the API server, not the cache.
 func volumeRemovalAllowed(s *v1alpha1.AgentSession, podExists, archiveDue bool) error {
+	if s.HomeResizePending() {
+		return errors.New("the pending HOME resize must resolve before archival")
+	}
 	if codexStopPending(s) {
 		return errCodexStopActive
 	}

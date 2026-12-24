@@ -48,3 +48,11 @@ type HomeResize struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 }
+
+// HomeClaimResources reports the request and the provisioner's capacity from
+// the owned claim. Empty measurements mean the claim has no evidence.
+type HomeClaimResources struct {
+	Request      string   `json:"request,omitempty"`
+	Capacity     string   `json:"capacity,omitempty"`
+	ResizeErrors []string `json:"resizeErrors,omitempty"`
+}

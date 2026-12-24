@@ -33,6 +33,7 @@ func TestResizeCallerAuthority(t *testing.T) {
 		{"coordinator foreign", tokCoordinator, "unrelated", apiv1.ResizeSessionRequest{Size: "M"}, http.StatusForbidden},
 		{"coordinator large", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Size: "L"}, http.StatusForbidden},
 		{"coordinator HOME", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Home: "40Gi"}, http.StatusForbidden},
+		{"coordinator exact", tokCoordinator, coordinatorSA, apiv1.ResizeSessionRequest{Resources: &apiv1.ComputeResourceChoices{CPU: "3"}}, http.StatusForbidden},
 		{"unknown identity", tokStranger, "unrelated", apiv1.ResizeSessionRequest{Size: "M"}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestResizeCallerAuthority(t *testing.T) {
 			if err := f.c.Update(ctx, &pod); err != nil {
 				t.Fatal(err)
 			}
-			f.srv.HomeResizeMaximum = ptr.To(resource.MustParse("40Gi"))
+			f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Home: "40Gi"}
 			path := resizeFixture(t, f, tc.parent)
 			if tc.want == http.StatusOK {
 				target := f.session("resize-target")
@@ -102,7 +103,7 @@ func TestResizeHomeMaximum(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			if tc.maximum != "" {
-				f.srv.HomeResizeMaximum = ptr.To(resource.MustParse(tc.maximum))
+				f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Home: tc.maximum}
 			}
 			path := resizeFixture(t, f, humanSA)
 			w := f.do(http.MethodPost, path, tokHuman, apiv1.ResizeSessionRequest{Home: "40Gi"})

@@ -45,7 +45,6 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
@@ -135,8 +134,6 @@ type Reconciler struct {
 	codexStopAckActor string
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
-	// HomeResizeMaximum caps requested HOME storage. Nil disables HOME growth.
-	HomeResizeMaximum *resource.Quantity
 	// Client reads from the manager's cache and writes to the API server.
 	Client client.Client
 	// Templates is the dev-env-templates ConfigMap.
@@ -1035,6 +1032,17 @@ func (r *Reconciler) startHoldPod(ctx context.Context, s *v1alpha1.AgentSession,
 		obs.removalBlocked = fmt.Errorf("%w; no hold pod can start until the templates are fixed: %w", why, obs.templatesErr)
 		return nil
 	}
+	if s.ResizeHomeUID() != "" {
+		home, err := ReadResizeHome(ctx, r.APIReader, s)
+		if errors.Is(err, ErrResizeHomeUnavailable) {
+			obs.removalBlocked = err
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
+	}
 	pod, err := r.holdPod(s, obs.templates)
 	if err != nil {
 		obs.removalBlocked = fmt.Errorf("%w; the hold pod cannot be built: %w", why, err)
@@ -1202,6 +1210,9 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 	if fresh.UID != s.UID {
 		return ctrl.Result{}, false, homeguard.ErrUnsafe
 	}
+	if fresh.HomeResizePending() {
+		return ctrl.Result{RequeueAfter: time.Second}, false, nil
+	}
 	if codexStopPending(&fresh) || codexStopRecordsChanged(s, &fresh) {
 		obs.removalBlocked = errCodexStopActive
 		return ctrl.Result{RequeueAfter: time.Second}, false, nil
@@ -1324,7 +1335,7 @@ func (r *Reconciler) recordArchive(ctx context.Context, s *v1alpha1.AgentSession
 		}
 		switch {
 		case fresh.UID != s.UID, !fresh.DeletionTimestamp.IsZero(), fresh.Spec.OperatingMode != v1alpha1.OperatingModeSuspended,
-			codexStopPending(&fresh), codexStopRecordsChanged(s, &fresh), !rescued(&fresh),
+			fresh.HomeResizePending(), codexStopPending(&fresh), codexStopRecordsChanged(s, &fresh), !rescued(&fresh),
 			s.Status.Rescue == nil || fresh.Status.Rescue.PodUID != s.Status.Rescue.PodUID || fresh.Status.Rescue.Stamp != s.Status.Rescue.Stamp:
 			return false, nil
 		case fresh.Status.ArchivedAt != nil:

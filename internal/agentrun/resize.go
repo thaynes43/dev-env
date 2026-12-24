@@ -14,7 +14,7 @@ import (
 func (a *app) resize(ctx context.Context, args []string) error {
 	cmd := newCommand("resize", outputJSON)
 	var req apiv1.ResizeSessionRequest
-	nonemptyFlag(cmd.fs, "size", &req.Size)
+	nonemptyFlag(cmd.fs, "size", "value", &req.Size)
 	choices := resourceChoiceFlags(cmd.fs)
 	pos, err := cmd.parse(a, args)
 	if err != nil {
@@ -66,7 +66,7 @@ func (a *app) resize(ctx context.Context, args []string) error {
 		if r.Tmp != "" {
 			limits = append(limits, "/tmp "+r.Tmp)
 		}
-		a.outf("%s will use these limits on its next resume: %s.\n", result.Name, strings.Join(limits, ", "))
+		a.outf("On its next resume, %s will use %s.\n", result.Name, strings.Join(limits, ", "))
 		return nil
 	}
 	a.outf("%s will use size %s on its next resume.\n", result.Name, result.Size)

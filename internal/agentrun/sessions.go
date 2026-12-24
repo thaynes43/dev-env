@@ -255,6 +255,13 @@ func (a *app) printSession(s apiv1.Session) {
 			row("HOME resize reason", "%s", h.Reason)
 		}
 	}
+	if home := s.HomeClaim; home != nil {
+		row("HOME claim request", "%s", firstOf(home.Request, "Unknown"))
+		row("HOME claim capacity", "%s", firstOf(home.Capacity, "Unknown"))
+		if len(home.ResizeErrors) > 0 {
+			row("HOME expansion errors", "%s", strings.Join(home.ResizeErrors, ", "))
+		}
+	}
 	if s.Profile != "" {
 		shown := s.Profile
 		if s.Raise != nil && s.Raise.Ignored == "" && s.Raise.State != "" && s.Raise.State != "ignored" {

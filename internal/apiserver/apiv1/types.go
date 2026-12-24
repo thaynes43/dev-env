@@ -271,6 +271,7 @@ type Session struct {
 	// the latest HOME resize request.
 	PodSize                   string              `json:"podSize,omitempty"`
 	HomeResize                *HomeResize         `json:"homeResize,omitempty"`
+	HomeClaim                 *HomeClaimResources `json:"homeClaim,omitempty"`
 	RequestedResources        *RequestedResources `json:"requestedResources,omitempty"`
 	RequestedResourcesUnknown string              `json:"requestedResourcesUnknown,omitempty"`
 	// Raise is set only when the session carries a raise annotation

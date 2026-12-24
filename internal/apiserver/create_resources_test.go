@@ -46,6 +46,12 @@ func TestResourceCreateRetryAndRequestedView(t *testing.T) {
 	})
 	ctx := context.Background()
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
+	path := apiv1.LaunchPreflightPath + "?mode=local&agent=claude&model=claude-opus-5-5&repo=fixture&cpu=6"
+	preflight := unmarshal[apiv1.LaunchPreflight](t, l.want(http.MethodGet, path, human, nil, http.StatusOK))
+	if preflight.ResourceCheck == nil || preflight.ResourceCheck.State != apiv1.PreflightReady {
+		t.Fatalf("the installed schema refused resource preflight: %+v", preflight.ResourceCheck)
+	}
+
 	req := task()
 	req.Repo = "resource-fixture"
 	req.IdempotencyKey = "resource-fixture"
@@ -84,7 +90,7 @@ func TestResourceCreateRetryAndRequestedView(t *testing.T) {
 	req.IdempotencyKey = "different-key"
 	l.want(http.MethodPost, apiv1.SessionsPath, human, req, http.StatusUnprocessableEntity)
 
-	path := apiv1.SessionPath(created.Name)
+	path = apiv1.SessionPath(created.Name)
 	plain := unmarshal[apiv1.Session](t, l.want(http.MethodGet, path, human, nil, http.StatusOK))
 	if plain.RequestedResources != nil {
 		t.Fatal("default wire JSON gained resource details")

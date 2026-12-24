@@ -15,15 +15,15 @@ func resourceChoiceFlags(fs *flag.FlagSet) *apiv1.ResourceChoices {
 		"cpu": &choices.CPU, "memory": &choices.Memory,
 		"tmp": &choices.Tmp, "home": &choices.Home,
 	} {
-		nonemptyFlag(fs, name, target)
+		nonemptyFlag(fs, name, "quantity", target)
 	}
 	return choices
 }
 
-func nonemptyFlag(fs *flag.FlagSet, name string, target *string) {
+func nonemptyFlag(fs *flag.FlagSet, name, kind string, target *string) {
 	fs.Func(name, "", func(value string) error {
 		if value == "" || *target != "" {
-			return fmt.Errorf("--%s takes one nonempty value", name)
+			return fmt.Errorf("--%s takes one nonempty %s", name, kind)
 		}
 		*target = value
 		return nil

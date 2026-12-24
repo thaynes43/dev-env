@@ -18,7 +18,7 @@ func (s *Server) requestResourceResize(ctx context.Context, sess *v1alpha1.Agent
 	if err != nil {
 		return 0, nil, invalid(fieldError("resources", "%v", err))
 	}
-	t, err := s.codexHostTemplates(ctx)
+	t, err := s.readResizeTemplates(ctx)
 	if err != nil {
 		return 0, nil, err
 	}

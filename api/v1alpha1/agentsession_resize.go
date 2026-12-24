@@ -25,7 +25,7 @@ func (s *AgentSession) ResizeHomeUID() string {
 	if resize := s.Spec.ResourceResize; resize != nil {
 		return resize.HomeUID
 	}
-	if home := s.Spec.HomeResize; home != nil {
+	if home := s.Spec.HomeResize; home != nil && home.State != HomeResizeRefused {
 		return home.ClaimUID
 	}
 	return ""
