@@ -236,13 +236,18 @@ func (r *Recorder) Started() time.Time { return r.started }
 // Phase records a state the first time it is observed; repeating the same
 // state and reason keeps the first observation time.
 func (r *Recorder) Phase(name, state, source, reason string) {
+	r.PhaseAt(name, state, source, reason, r.now())
+}
+
+// PhaseAt records evidence observed before the phase's outcome was known.
+func (r *Recorder) PhaseAt(name, state, source, reason string, observed time.Time) {
 	old, ok := r.Result.Phases[name]
 	if ok && old.State == state && old.Reason == reason && old.FirstObservedAt != nil {
 		return
 	}
-	now := r.now().UTC()
-	since := r.Elapsed().Milliseconds()
-	r.Result.Phases[name] = apiv1.RCLaunchPhase{State: state, FirstObservedAt: &now, SinceRequestMs: &since, EvidenceSource: source, Reason: reason}
+	at := observed.UTC()
+	since := max(0, observed.Sub(r.started)).Milliseconds()
+	r.Result.Phases[name] = apiv1.RCLaunchPhase{State: state, FirstObservedAt: &at, SinceRequestMs: &since, EvidenceSource: source, Reason: reason}
 }
 
 // Unknown records a phase as unknown without an observation time.

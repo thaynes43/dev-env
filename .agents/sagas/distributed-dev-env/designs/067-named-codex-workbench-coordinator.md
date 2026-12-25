@@ -575,13 +575,20 @@ separators other than U+0020, line and paragraph separators, and characters
 above U+FFFF. Supplied and default titles are checked case-insensitively
 against names from one host-wide `thread/list` pass before the launch or
 rename. A duplicate default is refused with `title_duplicate` and asks the
-caller to pass `--title`. The listing takes up to 20 pages of 100 records
-across repos, accounts and providers and refuses an incomplete list. It
-filters to the interactive `cli` and `vscode` source kinds. Codex omits
-archived and persistent attached threads from this list. Rename requires
-an ID from the listing and excludes that ID from the duplicate check.
-[Pinned `ThreadSourceKind` enum](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server-protocol/schema/json/v2/ThreadListParams.json#L33-L46)
-[Interactive source filter](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/filters.rs#L6-L48)
+caller to change `--name` or pass `--title`. The listing takes up to 20 pages
+of 100 records across repos, accounts and providers. Explicit launch titles
+and all renames require a complete listing. A flagless launch can still
+set its default if the listing fails or is incomplete. The one-use name
+in the default makes a collision possible only if another thread has been
+deliberately named to match. The launch records `duplicate_check_unavailable`
+in `phases.host_ready.reason`. The listing omits `sourceKinds` to use the
+same default interactive list as the launch visibility check. The default
+includes `cli`, `vscode`, `atlas` and `chatgpt` and excludes sub-agent
+threads. Codex also omits archived and persistent attached threads.
+Rename requires an ID from the listing and excludes that ID from the
+duplicate check.
+[Interactive source filter](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/filters.rs#L6-L15)
+[Interactive session sources](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/rollout/src/lib.rs#L83-L90)
 
 An operation holds a case-folded title lock from its check through read-back.
 A competing operation for that title receives `title_busy` while other titles
@@ -598,19 +605,25 @@ name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
 Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
 the repository component is shortened while preserving the whole tmux name.
 Both routes require an exact full normalized handoff-preview match to the new
-ID before attempting the setter. Both poll under the binding lock until the
-preview matches or the existing wait expires. The pinned daemon returns the
-full first user message with surrounding whitespace and any model-context
-prefix removed. At the deadline, a partial or empty preview halts the
-coordinator route with `title_binding_unconfirmed`. The ordinary route binds
-the eligible candidate as in DESIGN-057 step 4, leaves its title alone and
-records `title_binding_unconfirmed` in `phases.thread_created.reason`. It
-holds both launch locks for the full `--wait` (up to ten minutes) when the
-preview stays incomplete. The ordinary route then releases both locks and
-makes one bounded visibility and first-response check. A response already
-present yields `responded` and exit 0 with the same `thread-launch.v1` fields.
-An in-progress turn with no observed response yields `visible` with
-`response_pending`. The caller can rename by the returned ID.
+ID before attempting the setter. The pinned daemon returns the full first
+user message with surrounding whitespace and any model-context prefix
+removed. The coordinator polls under the launch locks to the deadline,
+when a remaining partial or empty preview halts it with
+`title_binding_unconfirmed`.
+
+The ordinary route uses a two-poll title binding window starting with
+the first eligible candidate. One recheck on the normal two-second
+cadence gives the first message time to appear without spending the
+full `--wait` holding the locks. When the window closes, the ordinary route
+can bind an eligible candidate as in DESIGN-057 step 4, leave its title
+alone and record `title_binding_unconfirmed` in `phases.thread_created.reason`.
+The phase timestamp records when that candidate first appeared.
+The route releases both launch locks before checking visibility and
+polls for the response for the rest of `--wait`. If the wait expires
+before the recheck, the route can make one bounded visibility and
+response check on its last observed candidate. An observed response
+yields `responded` and exit 0 with the same `thread-launch.v1` fields.
+The caller can rename by the returned ID.
 For an exact preview match the peer-verified daemon reads the exact ID and
 cwd, sets the name once, and reads it back. A lost ACK or mismatched
 read-back reports `title_unconfirmed` and retains the observed thread ID.

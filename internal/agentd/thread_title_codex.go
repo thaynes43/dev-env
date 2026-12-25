@@ -96,9 +96,9 @@ func listCodexThreadNames(ctx context.Context, s Settings, pid int) ([]codexThre
 		return nil, err
 	}
 	defer func() { _ = r.conn.Close() }()
-	// ThreadSourceKind in rust-v0.177.3 lists cli and vscode as the two kinds
-	// that filters.rs maps to interactive session sources.
-	params := map[string]any{"limit": limit, "sourceKinds": []string{"cli", "vscode"}, "modelProviders": []string{}, "currentAccountOnly": false}
+	// Omit sourceKinds to include Codex's full interactive default, which
+	// includes Custom("atlas") and Custom("chatgpt") in rust-v0.177.3.
+	params := map[string]any{"limit": limit, "modelProviders": []string{}, "currentAccountOnly": false}
 	seenIDs := make(map[string]bool)
 	seenCursors := make(map[string]bool)
 	var threads []codexThreadNameMetadata

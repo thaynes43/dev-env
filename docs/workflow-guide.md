@@ -1159,8 +1159,13 @@ pod. Installation must use consistent reviewed replicas and stop-before-removal.
 
 Both coordinator and ordinary launches support `--title`. After binding the
 exact new thread, agentd reads its ID and cwd, sets the native name and reads
-it back through the peer-verified daemon RPC. Empty or partial previews give
-`title_binding_unconfirmed`. A lost ACK or mismatched read-back gives
+it back through the peer-verified daemon RPC. An ordinary launch gives an
+incomplete preview one recheck, then can continue polling for a response
+with `title_binding_unconfirmed` on the thread-created phase. A coordinator
+launch ends with that reason if the preview stays incomplete at the
+deadline. A flagless launch can set its default title when the host-wide
+duplicate check is unavailable. An explicit title requires a complete
+listing. A lost ACK or mismatched read-back gives
 `title_unconfirmed` with the observed thread ID. Use status to read the
 current title for that ID. Never relaunch to repair a title. Phone rendering,
 owner visibility, pairing and served-model evidence require live proof.

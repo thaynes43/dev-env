@@ -43,6 +43,9 @@ const (
 	codexThreadFrameBound = 1 << 20
 	// codexThreadObserveErrors consecutive observation failures end a run.
 	codexThreadObserveErrors = 3
+	// The first eligible candidate starts the ordinary title window. Give
+	// its preview one recheck before using the ordinary launch binding.
+	codexOrdinaryTitleBindingPolls = 2
 )
 
 var (
@@ -293,20 +296,22 @@ func (o codexThreadStatus) Locate(ctx context.Context, r *threadlaunch.Recorder)
 }
 
 type codexThreadAdapter struct {
-	s                Settings
-	sess             protocol.Session
-	req              CodexThreadRequest
-	d                codexThreadDeps
-	pid              int
-	cwd              string
-	before           map[string]bool
-	launched         time.Time
-	thread           string
-	bindingCandidate string
-	failures         int
-	title            string
-	unlockLaunch     func()
-	// once marks a final observation with no further polling.
+	s                  Settings
+	sess               protocol.Session
+	req                CodexThreadRequest
+	d                  codexThreadDeps
+	pid                int
+	cwd                string
+	before             map[string]bool
+	launched           time.Time
+	thread             string
+	bindingCandidate   string
+	candidateSeenAt    map[string]time.Time
+	ordinaryTitlePolls int
+	failures           int
+	title              string
+	unlockLaunch       func()
+	// once marks a status observation with no further polling.
 	once bool
 }
 
@@ -382,12 +387,14 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	a.unlockLaunch = unlock
 	names, err := a.d.listNames(ctx, a.s, a.pid)
 	if err != nil {
-		return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
-	}
-	if duplicateCodexThreadTitle(names, "", a.title) {
+		if a.req.Title != nil {
+			return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
+		}
+		r.Phase(apiv1.ThreadPhaseHostReady, "ok", "thread_list_default", "duplicate_check_unavailable")
+	} else if duplicateCodexThreadTitle(names, "", a.title) {
 		stop := threadlaunch.Halt(apiv1.ThreadFailed, "title_duplicate", apiv1.ThreadPhaseHostReady)
 		if a.req.Title == nil {
-			stop.Message = "Another thread on this host already uses the default title. Please pass --title with a different title."
+			stop.Message = "Another thread on this host already uses the default title. Change --name or pass --title with a different title."
 		}
 		return stop
 	}
@@ -541,6 +548,9 @@ func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Record
 		if ctx.Err() != nil || r.Elapsed() >= a.req.Wait {
 			return false, nil
 		}
+		if a.ordinaryTitlePolls > 0 {
+			a.ordinaryTitlePolls++
+		}
 		all, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
 		if ctx.Err() != nil {
 			return false, nil
@@ -552,8 +562,21 @@ func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Record
 		if err != nil {
 			return false, err
 		}
-		if !exact {
+		if !exact || a.ordinaryTitlePolls > codexOrdinaryTitleBindingPolls {
 			a.bindingCandidate = id
+			if a.req.Coordinator || id == "" {
+				return false, nil
+			}
+			if a.ordinaryTitlePolls == 0 {
+				a.ordinaryTitlePolls = 1
+				a.candidateSeenAt = make(map[string]time.Time)
+			}
+			if _, seen := a.candidateSeenAt[id]; !seen {
+				a.candidateSeenAt[id] = a.d.now()
+			}
+			if a.ordinaryTitlePolls >= codexOrdinaryTitleBindingPolls {
+				return a.visibleWithoutTitle(ctx, r)
+			}
 			return false, nil
 		}
 		a.bindingCandidate = ""
@@ -574,17 +597,21 @@ func (a *codexThreadAdapter) visibleAtBindingDeadline(ctx context.Context, r *th
 	if a.bindingCandidate == "" {
 		return false, nil
 	}
-	const reason = "title_binding_unconfirmed"
-	r.Result.ThreadID = a.bindingCandidate
 	if a.req.Coordinator {
+		const reason = "title_binding_unconfirmed"
+		r.Result.ThreadID = a.bindingCandidate
 		r.Unknown(apiv1.ThreadPhaseThreadCreated, "thread_list", reason)
 		return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, reason, apiv1.ThreadPhaseThreadCreated)
 	}
+	return a.visibleWithoutTitle(ctx, r)
+}
+
+func (a *codexThreadAdapter) visibleWithoutTitle(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
 	// The ordinary observer can use the candidate from the latest successful
-	// poll. It cannot write a title without a full preview match.
+	// poll. The title window has closed.
 	a.thread = a.bindingCandidate
-	a.once = true
-	r.Phase(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", reason)
+	r.Result.ThreadID = a.thread
+	r.PhaseAt(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", "title_binding_unconfirmed", a.candidateSeenAt[a.thread])
 	a.releaseLaunchLocks()
 	return a.sourceVisible(ctx, r)
 }
@@ -619,7 +646,7 @@ func retryable(err error) error {
 // meanwhile (from the phone, say) is never adopted. None is "poll again";
 // several, after preferring preview matches, is ambiguous. Only a full
 // normalized handoff match confirms a binding for title writes. A truncated
-// or empty preview provides a candidate for the binding deadline.
+// or empty preview provides a candidate for the ordinary fallback.
 func (a *codexThreadAdapter) bind(all []codexThreadSummary) (string, bool, error) {
 	handoff := normalizedText(a.req.Handoff)
 	var matched, unknown []codexThreadSummary

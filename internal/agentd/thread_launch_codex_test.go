@@ -42,13 +42,14 @@ type threadFake struct {
 	daemon   string
 	remote   string
 	// all and shown answer the all-sources and default lists after a launch.
-	all, shown []codexThreadSummary
-	turns      []codexTurnObservation // one per poll; the last repeats
-	listErrs   int
-	allListErr bool // status only: the all-sources read fails
-	state      string
-	launches   []codexWrapperCall
-	polls      int
+	all, shown  []codexThreadSummary
+	turns       []codexTurnObservation // one per poll; the last repeats
+	listErrs    int
+	allListErr  bool // status only: the all-sources read fails
+	state       string
+	launches    []codexWrapperCall
+	polls       int
+	titleWrites int
 }
 
 func (f *threadFake) deps() codexThreadDeps {
@@ -100,8 +101,11 @@ func (f *threadFake) deps() codexThreadDeps {
 			f.polls++
 			return f.turns[i], nil
 		},
-		trust:     func(context.Context, Settings, int, string) error { return nil },
-		title:     func(context.Context, Settings, int, string, string, string) error { return nil },
+		trust: func(context.Context, Settings, int, string) error { return nil },
+		title: func(context.Context, Settings, int, string, string, string) error {
+			f.titleWrites++
+			return nil
+		},
 		listNames: func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) { return nil, nil },
 		readName:  func(context.Context, Settings, int, string, string) (string, error) { return "", nil },
 		lockTitle: func(Settings, string) (func(), error) { return func() {}, nil },
@@ -164,7 +168,7 @@ func newThreadFake(cwd string) *threadFake {
 	fresh := codexThreadSummary{ID: newThread, Cwd: cwd, Source: "vscode", Preview: "Make a worktree", CreatedAt: threadNow.Unix()}
 	old := codexThreadSummary{ID: oldThread, Cwd: cwd, Source: "vscode", CreatedAt: threadNow.Unix() - 600}
 	return &threadFake{now: threadNow, all: []codexThreadSummary{fresh, old}, shown: []codexThreadSummary{fresh, old},
-		turns: []codexTurnObservation{{TurnID: turnID, Status: "completed", AgentMessage: true}}}
+		turns: []codexTurnObservation{{}, {TurnID: turnID, Status: "inProgress"}, {TurnID: turnID, Status: "completed", AgentMessage: true}}}
 }
 
 func launchThread(t *testing.T, f *threadFake, s Settings, sess protocol.Session, req CodexThreadRequest) apiv1.ThreadLaunchResult {
@@ -192,14 +196,16 @@ func launchThread(t *testing.T, f *threadFake, s Settings, sess protocol.Session
 func TestCodexThreadResponded(t *testing.T) {
 	s, sess, cwd := threadHost(t)
 	f := newThreadFake(cwd)
-	f.all[0].Preview = goodThreadRequest().Handoff
-	f.turns = []codexTurnObservation{{}, {TurnID: turnID, Status: "inProgress"}, {TurnID: turnID, Status: "completed", AgentMessage: true}}
 	got := launchThread(t, f, s, sess, goodThreadRequest())
 	if got.Permission == nil || got.Permission.Mode != apiv1.ThreadPermissionAlwaysAllow || got.Permission.Flag != "--dangerously-bypass-approvals-and-sandbox" {
 		t.Fatalf("permission %+v", got.Permission)
 	}
 	if got.Outcome != apiv1.ThreadResponded || got.Error != nil || got.ThreadID != newThread || got.Source != "vscode" || got.Cwd != cwd || got.Host != sess.Name {
 		t.Fatalf("result %+v", got)
+	}
+	if phase := got.Phases[apiv1.ThreadPhaseThreadCreated]; phase.Reason != "title_binding_unconfirmed" ||
+		got.TotalMs != 6000 || f.polls != 3 || f.titleWrites != 0 {
+		t.Fatalf("partial preview: phase %+v, elapsed %d ms, turn polls %d, title writes %d", phase, got.TotalMs, f.polls, f.titleWrites)
 	}
 	for phase, state := range map[string]string{
 		apiv1.ThreadPhaseHostReady: "ok", apiv1.ThreadPhasePaired: "unknown", apiv1.ThreadPhaseClientStarted: "ok",
@@ -230,6 +236,90 @@ func TestCodexThreadResponded(t *testing.T) {
 	}
 	if !slices.Contains(c.Env, "HOME="+s.Home) || !slices.Contains(c.Env, "CODEX_HOME="+s.CodexHome) {
 		t.Errorf("env lacks HOME/CODEX_HOME")
+	}
+}
+
+func TestCodexThreadFallbackRetriesResponseRead(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	f := newThreadFake(cwd)
+	req := goodThreadRequest()
+	d := f.deps()
+	d.lockTitle = lockCodexThreadTitle
+	list := d.list
+	initialPoll := true
+	d.list = func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error) {
+		if all && len(f.launches) == 1 && initialPoll {
+			initialPoll = false
+			return nil, nil
+		}
+		if !all {
+			for _, key := range []string{codexTitleKey(defaultCodexThreadTitle(req.Model, "dev-env", req.Name)), codexBindingKey(cwd, req.Handoff)} {
+				unlock, err := d.lockTitle(s, key)
+				if err != nil {
+					t.Fatalf("launch lock still held during visibility: %v", err)
+				}
+				unlock()
+			}
+		}
+		return list(ctx, s, pid, cwd, all)
+	}
+	turn := d.turn
+	reads := 0
+	d.turn = func(ctx context.Context, s Settings, pid int, id string) (codexTurnObservation, error) {
+		reads++
+		if reads == 1 {
+			return codexTurnObservation{}, errCodexHostUnknown
+		}
+		return turn(ctx, s, pid, id)
+	}
+	got := startCodexThread(context.Background(), s, sess, req, d)
+	if got.Outcome != apiv1.ThreadResponded || got.Error != nil || got.TotalMs != 10000 || reads != 4 {
+		t.Fatalf("response after transient read failure: %s/%+v, elapsed %d ms, reads %d", got.Outcome, got.Error, got.TotalMs, reads)
+	}
+	created := got.Phases[apiv1.ThreadPhaseThreadCreated]
+	if created.FirstObservedAt == nil || !created.FirstObservedAt.Equal(threadNow.Add(2*time.Second)) ||
+		created.SinceRequestMs == nil || *created.SinceRequestMs != 2000 {
+		t.Fatalf("first candidate observation should precede fallback by one poll: %+v", created)
+	}
+}
+
+func TestCodexThreadExactPreviewAfterTitleWindow(t *testing.T) {
+	for _, recheck := range []struct {
+		name string
+		err  error
+	}{
+		{"candidate temporarily absent", nil},
+		{"read error", errCodexHostUnknown},
+	} {
+		t.Run(recheck.name, func(t *testing.T) {
+			s, sess, cwd := threadHost(t)
+			f := newThreadFake(cwd)
+			req := goodThreadRequest()
+			d := f.deps()
+			list := d.list
+			polls := 0
+			d.list = func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error) {
+				if all && len(f.launches) == 1 {
+					polls++
+					switch polls {
+					case 2:
+						return nil, recheck.err
+					case 3:
+						f.all[0].Preview = req.Handoff
+					}
+				}
+				return list(ctx, s, pid, cwd, all)
+			}
+			got := startCodexThread(context.Background(), s, sess, req, d)
+			created := got.Phases[apiv1.ThreadPhaseThreadCreated]
+			if got.Outcome != apiv1.ThreadResponded || got.ThreadID != newThread || f.titleWrites != 0 || polls != 3 ||
+				created.Reason != "title_binding_unconfirmed" {
+				t.Fatalf("exact preview after the window: %+v, title writes %d, binding polls %d", got, f.titleWrites, polls)
+			}
+			if created.FirstObservedAt == nil || !created.FirstObservedAt.Equal(threadNow) {
+				t.Fatalf("reappearing candidate lost its initial observation: %+v", created)
+			}
+		})
 	}
 }
 
