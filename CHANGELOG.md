@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.121.0](https://github.com/thaynes43/dev-env/compare/v2.120.0...v2.121.0) (2026-12-25)
+
+
+### Features
+
+* **codex:** task titles for native threads, set at launch or by exact thread ID (OP1502) ([#1369](https://github.com/thaynes43/dev-env/issues/1369)) ([98a385a](https://github.com/thaynes43/dev-env/commit/98a385a6785564985378cf9c153ef5c5d9ae1868))
+
 ## [2.120.0](https://github.com/thaynes43/dev-env/compare/v2.119.1...v2.120.0) (2026-12-25)
 
 
