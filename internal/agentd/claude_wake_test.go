@@ -85,6 +85,19 @@ func (rg *wakeRig) saveLaunch() {
 func (rg *wakeRig) restart() {
 	rg.d = &Daemon{S: rg.s, R: rg.r, Log: slog.New(slog.NewTextHandler(rg.logs, nil)), Session: rg.session,
 		Self: "/agentd", Now: func() time.Time { return loginNow.Add(time.Hour) }}
+	d := rg.d
+	rg.t.Cleanup(func() { waitClaudeSubagentWorker(rg.t, d) })
+}
+
+func waitClaudeSubagentWorker(t *testing.T, d *Daemon) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for d.claudeSubagents.busy.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("subagent record worker did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (rg *wakeRig) transcript(lines ...string) {

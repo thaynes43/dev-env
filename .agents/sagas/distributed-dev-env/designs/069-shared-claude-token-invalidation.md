@@ -812,12 +812,28 @@ a 401 on the pinned CLI, with three simulated subagents.
   also keeps that path and the commit checked out there when agentd looked. This is a
   place to look, not proof of what the subagent committed: subagents can share a worktree.
 - It keeps the existing scan bounds (4,096 names, the 32 newest files, bounded tails).
-  When a bound is reached the record says its coverage is incomplete. It gives no exact
-  count of what it did not read.
+  A clipped tail covers the scan interval if its first complete timestamped row is at
+  or before the previous observation, or at or before launch on the first observation.
+  After an agentd restart, use the saved observation time, which can be up to a minute
+  older than the last scan. If there is no record, use the launch time. This can report
+  an interval covered before the restart as incomplete. A parent tail that misses the
+  previous observation, a child file modified after that observation and omitted by the
+  scan bounds, or a rebuild after invalid content makes coverage incomplete for 24 h
+  or until the launch changes. An omitted child whose file is unchanged since the
+  previous observation retains its recorded state.
+  The record saves those gaps even when it has no entries. An exhausted name bound with
+  unknown file times, a partial or broken row, a changed read, or a gap in a child's own
+  tail marks only the current scan incomplete. The record gives no exact count of
+  omitted observations. A persistently invalid record is rebuilt, and a launch change
+  can rebuild it immediately.
 - States say what was seen. `answered` means a response was recorded in that subagent's
-  transcript after the newer generation was written. It does not mean resumed,
-  uninterrupted or finished. `stopped` means none was seen. Missing, truncated or unreadable evidence is
-  `unknown`.
+  transcript after the newer generation was written. Resumption, continuity and
+  completion require their own evidence. `stopped` means no such response was seen.
+  A clipped transcript can establish either state when it contains the last rejection and all complete rows after
+  it, and the rejected generation can be established from the request time or a saved
+  observation. Missing or unreadable evidence needed for the state is `unknown`.
+  A partial final row, a changed file or a broken row after the rejection leaves an
+  unresolved state `unknown`. The `before-start` kind needs the whole transcript.
 - An incident stays open when the next generation arrives. A subagent that failed under
   one generation is still listed as `stopped` under the next, until it answers, the
   launch changes or 24 h pass. When it answers, its record changes to `answered` and is
