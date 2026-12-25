@@ -21,9 +21,10 @@ const (
 	claudeSubagentRecordEntries  = 64
 	claudeSubagentRejectionLimit = 32
 	claudeSubagentRetention      = 24 * time.Hour
-	claudeSubagentRecordRefresh  = time.Minute
 	claudeSubagentPathLimit      = 1024
 )
+
+var errClaudeSubagentRecordInvalid = errors.New("invalid Claude subagent record contents")
 
 // The pinned CLI uses lowercase hexadecimal agent IDs. Correlation keys for
 // parent results are tool-use IDs, never names derived from result text.
@@ -156,22 +157,24 @@ func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) 
 	}
 	f := os.NewFile(uintptr(fd), claudeSubagentRecordFile)
 	defer func() { _ = f.Close() }()
-	invalid := errors.New("invalid Claude subagent record")
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
-		info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() > claudeSubagentRecordBytes {
-		return r, nil, invalid
+		info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return r, nil, errors.New("Claude subagent record is not a private regular file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, claudeSubagentRecordBytes+1))
-	if err != nil || len(raw) > claudeSubagentRecordBytes || codexauth.DecodeStrict(raw, &r) != nil || !r.valid() {
-		return claudeSubagentRecord{}, nil, invalid
+	if err != nil {
+		return r, nil, err
+	}
+	if len(raw) > claudeSubagentRecordBytes || codexauth.DecodeStrict(raw, &r) != nil || !r.valid() {
+		return claudeSubagentRecord{}, raw, errClaudeSubagentRecordInvalid
 	}
 	return r, raw, nil
 }
 
 // Entries are ordered from newest to oldest. Drop the oldest when either
 // record limit is reached and report the missing coverage.
-func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte, previousAt time.Time) {
+func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte) bool {
 	for {
 		if len(r.Entries) >= claudeSubagentRecordEntries {
 			r.CoverageIncomplete = true
@@ -190,22 +193,10 @@ func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte,
 		}
 		raw, err := json.Marshal(r)
 		if err != nil {
-			return
+			return false
 		}
 		if len(raw) < claudeSubagentRecordBytes {
-			// Coalesce a timestamp-only update. Actual evidence is published
-			// on the first successful scan that sees it.
-			if !previousAt.IsZero() && r.ObservedAt.Sub(previousAt) < claudeSubagentRecordRefresh {
-				unchanged := r
-				unchanged.ObservedAt = previousAt
-				if current, err := json.Marshal(unchanged); err == nil && bytes.Equal(current, before) {
-					return
-				}
-			}
-			if r.valid() {
-				_ = writeClaudePrivateAtomic(s.statePath(claudeSubagentRecordFile), raw)
-			}
-			return
+			return r.valid() && (bytes.Equal(raw, before) || writeClaudePrivateAtomic(s.statePath(claudeSubagentRecordFile), raw) == nil)
 		}
 		r.CoverageIncomplete = true
 		r.noteOmitted(r.Entries[len(r.Entries)-1])

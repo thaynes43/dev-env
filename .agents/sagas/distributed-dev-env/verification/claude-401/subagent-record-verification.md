@@ -6,9 +6,9 @@ The loopback fixture ran Claude Code 2.1.354 with scratch credentials. Three bac
 
 A foreground Explore call wrote an authentication failure result without an agent ID. It also wrote a child transcript whose metadata linked it to the parent tool use. The test uses the captured shape and checks the join. It uses the same result with its child files removed for the synthetic parent-only case.
 
-The request count covers retained rejection observations. A provider may retry a request several times before the CLI writes one terminal error. Each child ID contributes at most one current incident. The scan flags incomplete coverage at its existing directory or tail limits. The record also flags its own limits of 64 incidents, 32 rejection keys per incident and 64 KiB.
+The request count covers retained rejection observations. A provider may retry a request several times before the CLI writes one terminal error. Each child ID contributes at most one current incident. A clipped tail can cover the interval between scans. Coverage is incomplete when that interval has a gap or the scan reaches a directory limit. The record also flags its own limits of 64 incidents, 32 rejection keys per incident and 64 KiB.
 
-The Go tests require a newer verified credential write before marking a child answered. They cover an older request that answers late, a manual retry, a child still stopped after another refresh, missing and partial evidence, a restart, a launch change and expiry. They also check shared worktrees, missing worktrees and checkout references outside the pod's work directories. The checkout reference records what agentd saw when it inspected the path.
+The Go tests require a newer verified credential write before marking a child answered. They cover an older request that answers late, a manual retry, a child still stopped after another refresh, long transcripts and scan gaps, missing and partial evidence, a restart, a launch change and expiry. A persistently invalid record is rebuilt after three scans. The tests also check shared worktrees, missing worktrees and checkout references outside the pod's work directories. The checkout reference records what agentd saw when it inspected the path.
 
 To regenerate the scrubbed fixture on a host with the pinned CLI and the loopback fence:
 

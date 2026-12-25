@@ -6,32 +6,68 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
+const claudeSubagentInvalidScans = 3
+
+type claudeSubagentMonitor struct {
+	busy atomic.Bool
+
+	// Only the worker uses these fields. A scan without incidents still
+	// establishes where the next coverage window starts.
+	launch     claudeAuthLaunch
+	observedAt time.Time
+	invalid    int
+}
+
 func (d *Daemon) observeClaudeSubagents(scan *claudeSubagentScan) {
-	if scan == nil || !d.claudeSubagentBusy.CompareAndSwap(false, true) {
+	m := &d.claudeSubagents
+	if scan == nil || !m.busy.CompareAndSwap(false, true) {
 		return
 	}
 	s := d.S
 	go func() {
-		defer d.claudeSubagentBusy.Store(false)
-		reconcileClaudeSubagents(s, scan)
+		defer m.busy.Store(false)
+		m.reconcile(s, scan)
 	}()
 }
 
-func reconcileClaudeSubagents(s Settings, scan *claudeSubagentScan) {
+func (m *claudeSubagentMonitor) reconcile(s Settings, scan *claudeSubagentScan) {
+	launchChanged := m.launch.valid() && m.launch != scan.identity
+	if m.launch != scan.identity {
+		m.launch, m.observedAt, m.invalid = scan.identity, time.Time{}, 0
+	}
 	r, before, err := readClaudeSubagentRecord(s)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	corrupt := errors.Is(err, errClaudeSubagentRecordInvalid)
+	switch {
+	case corrupt:
+		m.invalid = min(m.invalid+1, claudeSubagentInvalidScans)
+		if !launchChanged && m.invalid < claudeSubagentInvalidScans {
+			return
+		}
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		m.invalid = 0
 		return
+	default:
+		m.invalid = 0
 	}
 	if r.Launch != scan.identity {
 		r = claudeSubagentRecord{Version: 1, Launch: scan.identity}
 	}
-	previousAt := r.ObservedAt
+	since := maxClaudeSubagentTime(r.ObservedAt, m.observedAt)
+	if since.IsZero() {
+		since = scan.identity.CreatedAt
+	}
+	if scan.now.Before(since) {
+		return
+	}
 	history, _, _ := readClaudeAuthHistory(s)
-	updateClaudeSubagentRecord(s, scan, history, &r)
-	if len(r.Entries) == 0 && before == nil {
+	updateClaudeSubagentRecord(s, scan, history, since, &r)
+	r.CoverageIncomplete = r.CoverageIncomplete || corrupt
+	if len(r.Entries) == 0 && before == nil && !corrupt {
+		m.observedAt = scan.now
 		return
 	}
 	lock, err := lockClaudeState(s.StateDir, claudeSubagentRecordLock, true)
@@ -40,7 +76,8 @@ func reconcileClaudeSubagents(s Settings, scan *claudeSubagentScan) {
 	}
 	defer func() { _ = lock.Close() }()
 	_, current, err := readClaudeSubagentRecord(s)
-	if (err != nil && !errors.Is(err, os.ErrNotExist)) || !bytes.Equal(current, before) {
+	if !bytes.Equal(current, before) || corrupt != errors.Is(err, errClaudeSubagentRecordInvalid) ||
+		(!corrupt && err != nil && !errors.Is(err, os.ErrNotExist)) {
 		return
 	}
 	// The worker can finish after a new launch. Keep each file tied to the
@@ -48,14 +85,13 @@ func reconcileClaudeSubagents(s Settings, scan *claudeSubagentScan) {
 	l, ok := currentLaunch(s)
 	if ok && l.BootID == scan.identity.BootID && l.CreatedAt.Equal(scan.identity.CreatedAt) &&
 		l.ConversationID == scan.conversation && l.Dir == scan.launchDir {
-		saveClaudeSubagentRecord(s, r, before, previousAt)
+		if saveClaudeSubagentRecord(s, r, before) {
+			m.observedAt = scan.now
+		}
 	}
 }
 
-func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAuthHistory, r *claudeSubagentRecord) {
-	if scan.now.Before(r.ObservedAt) {
-		return
-	}
+func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAuthHistory, since time.Time, r *claudeSubagentRecord) {
 	cutoff := scan.now.Add(-claudeSubagentRetention)
 	r.ObservedAt, r.AppliedGeneration = scan.now, 0
 	h.Generations = slices.DeleteFunc(h.Generations, func(g claudeAuthGeneration) bool {
@@ -94,7 +130,8 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 		}
 		seenChildren[child.id] = true
 		evidence := readClaudeSubagentEvidence(child, scan.now)
-		r.CoverageIncomplete = r.CoverageIncomplete || evidence.incomplete
+		r.CoverageIncomplete = r.CoverageIncomplete || evidence.partialEnd || evidence.broken ||
+			claudeSubagentCoverageGap(evidence.clipped, evidence.firstAt, since)
 		entry, known := entries[child.id]
 		if !known {
 			if len(evidence.responses) == 0 || evidence.responses[len(evidence.responses)-1].kind != claudeChildRejected {
@@ -114,7 +151,7 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 			entries[child.id] = entry
 		}
 	}
-	failures, incomplete := claudeSubagentParentFailures(scan)
+	failures, incomplete := claudeSubagentParentFailures(scan, since)
 	r.CoverageIncomplete = r.CoverageIncomplete || incomplete
 	if len(failures) != 0 || hasNoID {
 		linked, incomplete := claudeSubagentLinkedResults(scan)
@@ -203,21 +240,28 @@ func updateClaudeSubagentIncident(e *claudeSubagentIncident, evidence claudeSuba
 		}
 		if response.priorAnswer {
 			e.Kind = claudeSubagentInterrupted
-		} else if !evidence.incomplete && e.Kind == claudeSubagentUnknownKind {
+		} else if !evidence.clipped && !evidence.broken && !evidence.partialEnd && e.Kind == claudeSubagentUnknownKind {
 			e.Kind = claudeSubagentBeforeStart
 		}
-		if e.RejectedGeneration == 0 && (!evidence.incomplete || !response.requestAt.IsZero()) {
+		if e.RejectedGeneration == 0 && ((!evidence.clipped && !evidence.broken) || !response.requestAt.IsZero()) {
 			e.RejectedGeneration = claudeSubagentRejectedGeneration(h, *response)
 		}
 	}
 	if e.LastRejection.IsZero() || e.State == claudeSubagentAnswered {
 		return latest
 	}
-	if evidence.incomplete || !generationKnown || e.RejectedGeneration == 0 || len(evidence.responses) == 0 {
+	if evidence.partialEnd || !generationKnown || e.RejectedGeneration == 0 {
+		return latest
+	}
+	suffix := evidence.responses[evidence.suffixStart:]
+	rejectionIndex := slices.IndexFunc(suffix, func(response claudeSubagentResponse) bool {
+		return response.kind == claudeChildRejected && response.stamp == e.LastRejection
+	})
+	if rejectionIndex < 0 {
 		return latest
 	}
 	e.State = claudeSubagentStopped
-	for _, response := range evidence.responses {
+	for _, response := range suffix[rejectionIndex+1:] {
 		if response.kind != claudeChildAccepted || response.stamp.At.Before(e.LastRejection.end()) {
 			continue
 		}
@@ -236,8 +280,7 @@ func updateClaudeSubagentIncident(e *claudeSubagentIncident, evidence claudeSuba
 			e.State = claudeSubagentUnknown
 		}
 	}
-	last := evidence.responses[len(evidence.responses)-1]
-	if last.kind == claudeChildOther || last.stamp.end().Before(e.LastRejection.end()) {
+	if suffix[len(suffix)-1].kind == claudeChildOther {
 		e.State = claudeSubagentUnknown
 	}
 	return latest

@@ -43,20 +43,28 @@ const (
 )
 
 type claudeSubagentEvidence struct {
-	responses  []claudeSubagentResponse
-	incomplete bool
+	responses   []claudeSubagentResponse
+	firstAt     time.Time
+	suffixStart int // index of the first conversational row after the last broken row
+	broken      bool
+	partialEnd  bool
+	clipped     bool
 }
 
 // Only newline-terminated rows can establish evidence. A concurrent append
 // may leave a final row with valid JSON before the writer finishes it.
 func completeClaudeSubagentRows(tail claudeTranscriptTail) ([]byte, bool) {
 	i := bytes.LastIndexByte(tail.data, '\n') + 1
-	return tail.data[:i], tail.clipped || tail.changed || i == 0 || i != len(tail.data)
+	return tail.data[:i], tail.changed || i == 0 || i != len(tail.data)
+}
+
+func claudeSubagentCoverageGap(tailClipped bool, firstAt, since time.Time) bool {
+	return tailClipped && (firstAt.IsZero() || firstAt.After(since))
 }
 
 func readClaudeSubagentEvidence(child claudeSubagentTail, now time.Time) claudeSubagentEvidence {
-	rows, incomplete := completeClaudeSubagentRows(child.tail)
-	result := claudeSubagentEvidence{incomplete: incomplete}
+	rows, partialEnd := completeClaudeSubagentRows(child.tail)
+	result := claudeSubagentEvidence{clipped: child.tail.clipped, partialEnd: partialEnd}
 	var requestAt time.Time
 	var priorAnswer bool
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
@@ -69,16 +77,21 @@ func readClaudeSubagentEvidence(child claudeSubagentTail, now time.Time) claudeS
 			Dir     string `json:"cwd"`
 		}
 		if json.Unmarshal(line, &row) != nil || (row.AgentID != "" && row.AgentID != child.id) {
-			result.incomplete = true
+			result.markBroken()
+			requestAt = time.Time{}
 			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+		if err == nil && result.firstAt.IsZero() && !at.After(now) {
+			result.firstAt = at
 		}
 		if row.Type != "user" && row.Type != "assistant" {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
 		stamp := claudeAuthTime{At: at.UTC(), PrecisionNanos: claudeTimestampPrecision(row.Timestamp)}
 		if err != nil || stamp.end().After(now) {
-			result.incomplete = true
+			result.markBroken()
+			requestAt = time.Time{}
 			continue
 		}
 		response := claudeSubagentResponse{stamp: stamp, dir: row.Dir, priorAnswer: priorAnswer}
@@ -102,6 +115,11 @@ func readClaudeSubagentEvidence(child claudeSubagentTail, now time.Time) claudeS
 	return result
 }
 
+func (e *claudeSubagentEvidence) markBroken() {
+	e.broken = true
+	e.suffixStart = len(e.responses)
+}
+
 type claudeSubagentParentFailure struct {
 	toolID string
 	stamp  claudeAuthTime
@@ -116,8 +134,9 @@ func claudeSubagentAuthResult(text string) bool {
 	return ok && (rest == "" || rest[0] < '0' || rest[0] > '9') && !claudeSubagentResultNamesID.MatchString(text)
 }
 
-func claudeSubagentParentFailures(scan *claudeSubagentScan) ([]claudeSubagentParentFailure, bool) {
+func claudeSubagentParentFailures(scan *claudeSubagentScan, since time.Time) ([]claudeSubagentParentFailure, bool) {
 	rows, incomplete := completeClaudeSubagentRows(scan.parent)
+	var firstAt time.Time
 	agents := make(map[string]bool)
 	var failures []claudeSubagentParentFailure
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
@@ -131,6 +150,12 @@ func claudeSubagentParentFailures(scan *claudeSubagentScan) ([]claudeSubagentPar
 		if json.Unmarshal(line, &row) != nil {
 			incomplete = true
 			continue
+		}
+		if firstAt.IsZero() {
+			at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+			if err == nil && !at.After(scan.now) {
+				firstAt = at
+			}
 		}
 		if row.IsSidechain || (row.Type != "assistant" && row.Type != "user") {
 			continue
@@ -173,7 +198,7 @@ func claudeSubagentParentFailures(scan *claudeSubagentScan) ([]claudeSubagentPar
 			}
 		}
 	}
-	return failures, incomplete
+	return failures, incomplete || claudeSubagentCoverageGap(scan.parent.clipped, firstAt, since)
 }
 
 // The pinned CLI can omit an ID from the parent result even though it wrote a

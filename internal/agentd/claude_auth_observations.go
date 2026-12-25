@@ -81,7 +81,7 @@ func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *c
 	defer func() { _ = children.Close() }()
 	if snapshot != nil {
 		snapshot.childDir = childDir
-		snapshot.incomplete = len(parent.data) == transcriptTailBytes
+		snapshot.incomplete = false
 	}
 	type childTranscript struct {
 		name     string
@@ -128,7 +128,6 @@ func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *c
 		if snapshot != nil {
 			id := strings.TrimSuffix(strings.TrimPrefix(child.name, "agent-"), ".jsonl")
 			snapshot.children = append(snapshot.children, claudeSubagentTail{id, tail})
-			snapshot.incomplete = snapshot.incomplete || len(tail.data) == claudeAuthChildTail
 		}
 		clear(seen)
 		for _, o := range appendClaudeAuthObservations(nil, tail.data, l.CreatedAt, now, true) {

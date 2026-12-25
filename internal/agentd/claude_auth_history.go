@@ -281,7 +281,7 @@ func (d *Daemon) observeClaudeAuthHistory() *claudeSubagentScan {
 	var subagents *claudeSubagentScan
 	if l.TUI && launch.Source == claudeSourceProjection {
 		now := d.now().UTC()
-		if !d.claudeSubagentBusy.Load() {
+		if !d.claudeSubagents.busy.Load() {
 			subagents = &claudeSubagentScan{identity: launch, conversation: l.ConversationID, launchDir: l.Dir, now: now}
 		}
 		observations = scanClaudeAuthObservations(d.S, l, now, subagents)

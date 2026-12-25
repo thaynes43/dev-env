@@ -205,6 +205,104 @@ func TestClaudeSubagentRecordPinnedThreeAndRefreshes(t *testing.T) {
 	}
 }
 
+func TestClaudeSubagentRecordLongChildHasConclusiveSuffix(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	three, _ := loadClaudeSubagentFixture(t)
+	r.load(three, true)
+	pad := fmt.Sprintf(`{"type":"attachment","payload":%q}`, strings.Repeat("x", 1000))
+	prefix := strings.Repeat(pad+"\n", 40)
+	for id, child := range three.Children {
+		r.childTranscript("agent-"+id+".jsonl", prefix+strings.Join(r.rows(child.Rows), "\n"))
+	}
+	at := r.created.Add(time.Minute)
+	r.pollAt(at)
+	got := r.record()
+	if got.RejectedRequests != 3 || got.DistinctSubagents != 3 {
+		t.Fatalf("clipped children were lost %+v", got)
+	}
+	for _, entry := range got.Entries {
+		if entry.State != claudeSubagentStopped || entry.Kind != claudeSubagentInterrupted {
+			t.Fatalf("complete rejection suffix was inconclusive %+v", entry)
+		}
+	}
+	r.nextGeneration(2, at.Add(time.Second))
+	id := got.Entries[0].AgentID
+	name := "agent-" + id + ".jsonl"
+	r.childTranscript(name, prefix+strings.Join(append(r.rows(three.Children[id].Rows),
+		userTurn(at.Add(2*time.Second)), claudeSubagentTestAnswer(at.Add(3*time.Second))), "\n"))
+	r.pollAt(at.Add(4 * time.Second))
+	if entry := claudeSubagentByID(t, r.record(), id); entry.State != claudeSubagentAnswered {
+		t.Fatalf("complete answer suffix was inconclusive %+v", entry)
+	}
+	id = got.Entries[1].AgentID
+	name = "agent-" + id + ".jsonl"
+	r.childTranscript(name, prefix+strings.Join(append(r.rows(three.Children[id].Rows),
+		"{", userTurn(at.Add(2*time.Second)), claudeSubagentTestAnswer(at.Add(3*time.Second))), "\n"))
+	r.pollAt(at.Add(5 * time.Second))
+	if entry := claudeSubagentByID(t, r.record(), id); entry.State != claudeSubagentUnknown {
+		t.Fatalf("a broken row after the rejection allowed an answer %+v", entry)
+	}
+}
+
+func TestClaudeSubagentClippedChildUsesPreviouslyObservedRequest(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	r.transcript(userTurn(r.created.Add(time.Second)))
+	at := r.created.Add(3 * time.Second)
+	name := "agent-a123.jsonl"
+	r.childTranscript(name, userTurn(at.Add(-time.Second))+"\n"+history401(at, true))
+	r.pollAt(at.Add(time.Second))
+	if entry := claudeSubagentByID(t, r.record(), "a123"); entry.State != claudeSubagentStopped {
+		t.Fatalf("complete initial transcript did not establish the failure %+v", entry)
+	}
+	padding := fmt.Sprintf(`{"type":"attachment","timestamp":%q,"payload":%q}`,
+		at.Add(-time.Second).Format(time.RFC3339Nano), strings.Repeat("x", 1000))
+	r.childTranscript(name, userTurn(at.Add(-time.Second))+"\n"+strings.Repeat(padding+"\n", 20)+history401(at, true))
+	r.restartDaemon()
+	r.pollAt(at.Add(2 * time.Second))
+	got := r.record()
+	if entry := claudeSubagentByID(t, got, "a123"); entry.State != claudeSubagentStopped ||
+		entry.RejectedGeneration != 1 || got.CoverageIncomplete {
+		t.Fatalf("clipping lost a previously observed request %+v", got)
+	}
+}
+
+func TestClaudeSubagentClippedParentCoverageUsesPreviousScan(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	at := r.created.Add(time.Minute)
+	r.transcript(userTurn(at))
+	r.pollAt(at.Add(time.Second)) // No incidents, so this scan is only in memory.
+	if _, _, err := readClaudeSubagentRecord(r.s); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("empty pre-incident scan wrote a record")
+	}
+	padding := func(stamp time.Time) string {
+		row := fmt.Sprintf(`{"type":"attachment","timestamp":%q,"payload":%q}`,
+			stamp.Format(time.RFC3339Nano), strings.Repeat("x", 1024))
+		return strings.Repeat(row+"\n", 300)
+	}
+	r.childTranscript("agent-a123.jsonl", userTurn(at)+"\n"+history401(at.Add(time.Second), true))
+	r.transcript(padding(at), userTurn(at.Add(2*time.Second)))
+	r.pollAt(at.Add(3 * time.Second))
+	if got := r.record(); got.CoverageIncomplete {
+		t.Fatal("a clipped parent with overlap lost coverage")
+	}
+	r.restartDaemon()
+	r.transcript(padding(at.Add(2*time.Second)), userTurn(at.Add(4*time.Second)))
+	r.pollAt(at.Add(5 * time.Second))
+	if got := r.record(); got.CoverageIncomplete {
+		t.Fatal("restart ignored the saved observation time")
+	}
+	r.transcript(padding(at.Add(6*time.Second)), userTurn(at.Add(7*time.Second)))
+	r.pollAt(at.Add(8 * time.Second))
+	got := r.record()
+	if !got.CoverageIncomplete || got.Entries[0].State != claudeSubagentStopped {
+		t.Fatal("a gap in the parent tail was missed or affected a complete child")
+	}
+	r.pollAt(at.Add(9 * time.Second))
+	if got := r.record(); got.CoverageIncomplete {
+		t.Fatal("overlapping parent tail after a gap did not restore coverage")
+	}
+}
+
 func TestClaudeSubagentRecordParentResultWithoutID(t *testing.T) {
 	_, explore := loadClaudeSubagentFixture(t)
 	t.Run("linked pinned transcript", func(t *testing.T) {
@@ -320,6 +418,44 @@ func TestClaudeSubagentRecordCountsRequestsAndClearsOnLaunch(t *testing.T) {
 	}
 }
 
+func TestClaudeSubagentRecordRecoversFromPersistentCorruption(t *testing.T) {
+	for _, newLaunch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("new launch %t", newLaunch), func(t *testing.T) {
+			r := newClaudeSubagentRig(t)
+			at := r.created.Add(time.Minute)
+			r.transcript(userTurn(at))
+			r.childTranscript("agent-a123.jsonl", userTurn(at)+"\n"+history401(at.Add(time.Second), true))
+			r.pollAt(at.Add(2 * time.Second))
+			path := r.s.statePath(claudeSubagentRecordFile)
+			if err := writeClaudePrivateAtomic(path, []byte("{")); err != nil {
+				t.Fatal(err)
+			}
+			r.pollAt(at.Add(3 * time.Second))
+			if _, _, err := readClaudeSubagentRecord(r.s); !errors.Is(err, errClaudeSubagentRecordInvalid) {
+				t.Fatal("one invalid read immediately reset the record")
+			}
+			if newLaunch {
+				launch := Launch{BootID: "123456abcdef", CreatedAt: at.Add(4 * time.Second), ConversationID: wakeConversation, TUI: true, Dir: "/work/repo"}
+				writeJSON(t, r.s.statePath(bootFile), bootRecord{BootID: launch.BootID})
+				writeJSON(t, r.s.statePath(resumeFile), launch)
+				r.pollAt(at.Add(5 * time.Second))
+				if got := r.record(); !got.CoverageIncomplete || len(got.Entries) != 0 || got.Launch.BootID != launch.BootID {
+					t.Fatalf("new launch did not rebuild the corrupt file %+v", got)
+				}
+				return
+			}
+			r.pollAt(at.Add(4 * time.Second))
+			if _, _, err := readClaudeSubagentRecord(r.s); !errors.Is(err, errClaudeSubagentRecordInvalid) {
+				t.Fatal("the record was rebuilt before the third invalid read")
+			}
+			r.pollAt(at.Add(5 * time.Second))
+			if got := r.record(); !got.CoverageIncomplete || len(got.Entries) != 1 {
+				t.Fatalf("persistent corruption did not rebuild the record %+v", got)
+			}
+		})
+	}
+}
+
 func TestClaudeSubagentRecordOverflow(t *testing.T) {
 	t.Run("transcript scan", func(t *testing.T) {
 		r := newClaudeSubagentRig(t)
@@ -354,7 +490,7 @@ func TestClaudeSubagentRecordOverflow(t *testing.T) {
 				}
 				record.Entries = append(record.Entries, entry)
 			}
-			saveClaudeSubagentRecord(r.s, record, nil, time.Time{})
+			saveClaudeSubagentRecord(r.s, record, nil)
 			got, raw, err := readClaudeSubagentRecord(r.s)
 			if err != nil || len(raw) >= claudeSubagentRecordBytes || !got.CoverageIncomplete ||
 				got.OmittedUntil.IsZero() || len(got.Entries) == 0 || got.Entries[0].AgentID != "0000" ||

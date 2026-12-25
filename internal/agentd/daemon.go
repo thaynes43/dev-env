@@ -70,7 +70,7 @@ type Daemon struct {
 	// Log one hold until the wake verdict can be published again.
 	claudeWakePublicationHeld bool
 	claudeHold                claudeHoldMonitor
-	claudeSubagentBusy        atomic.Bool
+	claudeSubagents           claudeSubagentMonitor
 	// Keep the latest failure's reports in memory when the ledger is unwritable.
 	lastClaudeWakeFailure string
 	lastClaudeWakeReports claudeWakeReport

@@ -92,7 +92,7 @@ func (rg *wakeRig) restart() {
 func waitClaudeSubagentWorker(t *testing.T, d *Daemon) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for d.claudeSubagentBusy.Load() {
+	for d.claudeSubagents.busy.Load() {
 		if time.Now().After(deadline) {
 			t.Fatal("subagent record worker did not finish")
 		}
