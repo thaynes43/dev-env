@@ -210,7 +210,12 @@ func TestCodexStopAcknowledgementAdmissionNamesExactWriters(t *testing.T) {
 			ack.At = metav1.NewTime(ack.At.Add(-time.Second))
 		},
 		"other status": func(s *v1alpha1.AgentSession) { s.Status.PendingReason = "unrelated change" },
-		"capability":   func(s *v1alpha1.AgentSession) { s.Status.CodexRemoteStopCapability.PodUID = "different-capability" },
+		"login state": func(s *v1alpha1.AgentSession) {
+			s.Status.ClaudeLoginState = &protocol.ClaudeLoginState{Wake: &protocol.ClaudeLoginWake{
+				ObservedAt: "2026-12-25T02:00:00Z", State: protocol.ClaudeWakeHeld,
+			}}
+		},
+		"capability": func(s *v1alpha1.AgentSession) { s.Status.CodexRemoteStopCapability.PodUID = "different-capability" },
 		"phase": func(s *v1alpha1.AgentSession) {
 			s.Status.CodexRemoteStop.Phase = v1alpha1.CodexRemoteStopRecoveryHold
 			s.Status.CodexRemoteStop.RecoveryHoldRescueAttempted = new(false)

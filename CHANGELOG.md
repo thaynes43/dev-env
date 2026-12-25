@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.120.0](https://github.com/thaynes43/dev-env/compare/v2.119.1...v2.120.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** show Claude login changes in session status ([#1370](https://github.com/thaynes43/dev-env/issues/1370)) ([4151892](https://github.com/thaynes43/dev-env/commit/4151892115b6950a8898cb7b94924f596655f5e5))
+
+
+### Bug Fixes
+
+* **agentd:** record Claude subagent interruptions ([#1367](https://github.com/thaynes43/dev-env/issues/1367)) ([cb2aca0](https://github.com/thaynes43/dev-env/commit/cb2aca02da356066e420a97613023fdee6930765))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([#1371](https://github.com/thaynes43/dev-env/issues/1371)) ([e5067c3](https://github.com/thaynes43/dev-env/commit/e5067c36f127e1944eee42f6e8733e83554b094e))
+
 ## [2.119.1](https://github.com/thaynes43/dev-env/compare/v2.119.0...v2.119.1) (2026-12-25)
 
 

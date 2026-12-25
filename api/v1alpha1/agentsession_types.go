@@ -888,6 +888,10 @@ type AgentSessionStatus struct {
 	// heartbeat with a usable Claude auth history snapshot.
 	// +optional
 	ClaudeAuthHistoryReportedAt *metav1.Time `json:"claudeAuthHistoryReportedAt,omitempty"`
+	// ClaudeLoginState holds the last usable login observations. Each section
+	// carries its own observation time and has no authority over the login.
+	// +optional
+	ClaudeLoginState *protocol.ClaudeLoginState `json:"claudeLoginState,omitempty"`
 
 	// TaskResult is how a task-mode session's task ended, derived by the
 	// operator from agent.task (DESIGN-021). Phase stays the pod's: a session

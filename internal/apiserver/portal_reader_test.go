@@ -508,3 +508,24 @@ func TestPortalReaderConversationUsageIsDefaultOffAndAllowlisted(t *testing.T) {
 		t.Fatal("the task usage key is gone")
 	}
 }
+
+func TestPortalActivityLabelsRoutineClaudeRefresh(t *testing.T) {
+	now := time.Date(2026, 12, 25, 2, 0, 0, 0, time.UTC)
+	heartbeat := metav1.NewTime(now)
+	s := &v1alpha1.AgentSession{
+		Spec: v1alpha1.AgentSessionSpec{Agent: v1alpha1.AgentClaude, Mode: v1alpha1.ModeRemote},
+		Status: v1alpha1.AgentSessionStatus{
+			Agent: &v1alpha1.AgentStatus{
+				Status: protocol.AgentLoginRequired, Message: "refreshing: waiting for the keeper's next generation", LastHeartbeat: &heartbeat,
+			},
+			RemoteControl: &v1alpha1.RemoteControlStatus{State: protocol.RemoteLoginRequired},
+		},
+	}
+	if got := portalActivity(s, now).RemoteControl.State; got != apiv1.PortalRemoteLoginChangingOver {
+		t.Fatalf("routine refresh displayed as %q", got)
+	}
+	s.Status.Agent.Message = "login-required: waiting for the keeper's Claude projection"
+	if got := portalActivity(s, now).RemoteControl.State; got != protocol.RemoteLoginRequired {
+		t.Fatalf("login required displayed as %q", got)
+	}
+}
