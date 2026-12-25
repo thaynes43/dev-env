@@ -274,32 +274,128 @@ func TestClaudeSubagentClippedParentCoverageUsesPreviousScan(t *testing.T) {
 	if _, _, err := readClaudeSubagentRecord(r.s); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("empty pre-incident scan wrote a record")
 	}
-	padding := func(stamp time.Time) string {
-		row := fmt.Sprintf(`{"type":"attachment","timestamp":%q,"payload":%q}`,
-			stamp.Format(time.RFC3339Nano), strings.Repeat("x", 1024))
-		return strings.Repeat(row+"\n", 300)
-	}
 	r.childTranscript("agent-a123.jsonl", userTurn(at)+"\n"+history401(at.Add(time.Second), true))
-	r.transcript(padding(at), userTurn(at.Add(2*time.Second)))
+	r.transcript(claudeSubagentParentPadding(at), userTurn(at.Add(2*time.Second)))
 	r.pollAt(at.Add(3 * time.Second))
 	if got := r.record(); got.CoverageIncomplete {
 		t.Fatal("a clipped parent with overlap lost coverage")
 	}
 	r.restartDaemon()
-	r.transcript(padding(at.Add(2*time.Second)), userTurn(at.Add(4*time.Second)))
+	r.transcript(claudeSubagentParentPadding(at.Add(2*time.Second)), userTurn(at.Add(4*time.Second)))
 	r.pollAt(at.Add(5 * time.Second))
 	if got := r.record(); got.CoverageIncomplete {
 		t.Fatal("restart ignored the saved observation time")
 	}
-	r.transcript(padding(at.Add(6*time.Second)), userTurn(at.Add(7*time.Second)))
-	r.pollAt(at.Add(8 * time.Second))
+	r.transcript(claudeSubagentParentPadding(at.Add(6*time.Second)), userTurn(at.Add(7*time.Second)))
+	gapAt := at.Add(8 * time.Second)
+	r.pollAt(gapAt)
 	got := r.record()
 	if !got.CoverageIncomplete || got.Entries[0].State != claudeSubagentStopped {
 		t.Fatal("a gap in the parent tail was missed or affected a complete child")
 	}
-	r.pollAt(at.Add(9 * time.Second))
-	if got := r.record(); got.CoverageIncomplete {
-		t.Fatal("overlapping parent tail after a gap did not restore coverage")
+	r.pollAt(gapAt.Add(time.Second))
+	if got := r.record(); !got.CoverageIncomplete || !got.OmittedUntil.Equal(gapAt.Add(claudeSubagentRetention)) {
+		t.Fatal("overlapping parent tail cleared an unexpired coverage gap")
+	}
+	r.pollAt(gapAt.Add(claudeSubagentRetention - time.Second))
+	if !r.record().CoverageIncomplete {
+		t.Fatal("coverage gap expired early")
+	}
+	r.pollAt(gapAt.Add(claudeSubagentRetention))
+	if got := r.record(); got.CoverageIncomplete || !got.OmittedUntil.IsZero() {
+		t.Fatal("coverage gap did not expire after retention")
+	}
+}
+
+func claudeSubagentParentPadding(stamp time.Time) string {
+	row := fmt.Sprintf(`{"type":"attachment","timestamp":%q,"payload":%q}`,
+		stamp.Format(time.RFC3339Nano), strings.Repeat("x", 1024))
+	return strings.Repeat(row+"\n", 300)
+}
+
+func TestClaudeSubagentEmptyGapSurvivesRestart(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	if err := os.MkdirAll(r.childDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := r.created.Add(time.Minute)
+	r.transcript(userTurn(at))
+	r.pollAt(at.Add(time.Second))
+	r.transcript(claudeSubagentParentPadding(at.Add(2*time.Second)), userTurn(at.Add(3*time.Second)))
+	gapAt := at.Add(4 * time.Second)
+	r.pollAt(gapAt)
+	if got := r.record(); len(got.Entries) != 0 || !got.CoverageIncomplete {
+		t.Fatal("did not persist the parent gap without incidents")
+	}
+	r.restartDaemon()
+	r.pollAt(gapAt.Add(time.Second))
+	if got := r.record(); len(got.Entries) != 0 || !got.CoverageIncomplete || !got.OmittedUntil.Equal(gapAt.Add(claudeSubagentRetention)) {
+		t.Fatal("restart lost the saved parent gap without incidents")
+	}
+}
+
+func TestClaudeSubagentChildFileBoundUsesModificationTime(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	at := r.created.Add(time.Minute)
+	r.transcript(userTurn(at))
+	setModified := func(i int, modified time.Time) {
+		name := fmt.Sprintf("agent-%04x.jsonl", i)
+		if err := os.Chtimes(filepath.Join(r.childDir, name), modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep one known child in the record and make it older than the selected 32.
+	r.childTranscript("agent-0000.jsonl", userTurn(at)+"\n"+history401(at.Add(time.Second), true))
+	setModified(0, at.Add(time.Second))
+	r.pollAt(at.Add(2 * time.Second))
+	for i := 1; i < 40; i++ {
+		r.childTranscript(fmt.Sprintf("agent-%04x.jsonl", i), userTurn(at))
+		setModified(i, at.Add(2*time.Second))
+	}
+	r.pollAt(at.Add(3 * time.Second))
+	if got := r.record(); got.CoverageIncomplete || got.DistinctSubagents != 1 {
+		t.Fatal("omitting old children made coverage incomplete")
+	}
+	for i := range 40 {
+		setModified(i, at.Add(4*time.Second))
+	}
+	gapAt := at.Add(5 * time.Second)
+	r.pollAt(gapAt)
+	r.pollAt(gapAt.Add(time.Second))
+	if got := r.record(); !got.CoverageIncomplete || !got.OmittedUntil.Equal(gapAt.Add(claudeSubagentRetention)) {
+		t.Fatal("omitting recently modified children did not leave a lasting gap")
+	}
+}
+
+func TestClaudeSubagentRecordCoalescesObservationTimeWrites(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	at := r.created.Add(time.Minute)
+	r.transcript(userTurn(at.Add(-2 * time.Second)))
+	r.childTranscript("agent-a123.jsonl", history401(at.Add(-time.Second), true))
+	r.pollAt(at)
+	path := r.s.statePath(claudeSubagentRecordFile)
+	before := mustRead(t, path)
+	pollAt := at.Add(59 * time.Second)
+	r.pollAt(pollAt)
+	if !bytes.Equal(mustRead(t, path), before) {
+		t.Fatal("a time-only change rewrote the record inside a minute")
+	}
+	if !r.d.claudeSubagents.observedAt.Equal(pollAt) {
+		t.Fatal("coalescing discarded the in-memory observation time")
+	}
+	r.pollAt(at.Add(time.Minute))
+	if !r.record().ObservedAt.Equal(at.Add(time.Minute)) {
+		t.Fatal("saved observation time did not advance after a minute")
+	}
+	r.transcript("{", userTurn(at.Add(time.Minute)))
+	r.pollAt(at.Add(time.Minute + time.Second))
+	if got := r.record(); !got.CoverageIncomplete || !got.OmittedUntil.IsZero() {
+		t.Fatal("coalescing hid a transient coverage change")
+	}
+	r.transcript(userTurn(at.Add(time.Minute)))
+	r.pollAt(at.Add(time.Minute + 2*time.Second))
+	if r.record().CoverageIncomplete {
+		t.Fatal("a broken parent row left a lasting coverage gap")
 	}
 }
 
@@ -451,6 +547,10 @@ func TestClaudeSubagentRecordRecoversFromPersistentCorruption(t *testing.T) {
 			r.pollAt(at.Add(5 * time.Second))
 			if got := r.record(); !got.CoverageIncomplete || len(got.Entries) != 1 {
 				t.Fatalf("persistent corruption did not rebuild the record %+v", got)
+			}
+			r.pollAt(at.Add(6 * time.Second))
+			if got := r.record(); !got.CoverageIncomplete || !got.OmittedUntil.Equal(at.Add(5*time.Second+claudeSubagentRetention)) {
+				t.Fatal("a clean scan cleared the gap left by rebuilding an invalid record")
 			}
 		})
 	}
