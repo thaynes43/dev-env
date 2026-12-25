@@ -69,6 +69,7 @@ type Daemon struct {
 	claudeSyncErr error
 	// Log one hold until the wake verdict can be published again.
 	claudeWakePublicationHeld bool
+	claudeHold                claudeHoldMonitor
 	// Keep the latest failure's reports in memory when the ledger is unwritable.
 	lastClaudeWakeFailure string
 	lastClaudeWakeReports claudeWakeReport
@@ -214,6 +215,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return fmt.Errorf("state dir: %w", err)
 	}
 	rec := bootRecord{BootID: newBootID(), BootedAt: d.now().UTC(), Boot: protocol.BootBooting, CurrentStep: "admitting workspace"}
+	holdSession := d.projectsClaude() && d.Session.Mode != protocol.ModeTask
+	if holdSession {
+		d.claudeHold.start(d.S, rec.BootID)
+	}
 	if d.Session.SessionUID != "" && d.S.PodUID != "" {
 		rec.Daemon = &daemonProcess{SessionUID: d.Session.SessionUID, PodUID: d.S.PodUID, Pid: os.Getpid(), Start: procStartTime(os.Getpid())}
 	}
@@ -262,6 +267,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	progress("rendering configuration")
 	steps := Render(ctx, d.R, d.S, d.Session)
+	if holdSession {
+		d.claudeHold.checkRuntime(d.S, d.Log)
+	}
 	if d.S.PrivateProjectBootstrap {
 		progress("bootstrapping projects: reading catalog")
 		report, err := refreshPrivateProjects(ctx, d.R, d.S, d.ProjectCatalog, progress)
@@ -456,6 +464,9 @@ func (d *Daemon) startAgent(ctx context.Context, ws protocol.Workspace, repo Ste
 	// immediately before the spawn (DESIGN-064 5.9, N2).
 	if why := startDeadlineRefusal(d.S.StartDeadline, false, d.now()); why != "" {
 		return d.refuseLaunch(ctx, why)
+	}
+	if launch.ClaudeWakeConfigDir != "" && claudeWakeUsesFileLogin(launch) {
+		d.claudeHold.initialize(d.S)
 	}
 	// A summoned session's launch record is never removed, even when the tmux
 	// start fails (OP780 fix round 2): its provider may have started.

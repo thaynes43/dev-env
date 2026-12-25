@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,15 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
+			runtimeDir := filepath.Join(root, "runtime's directory")
+			if err := os.Mkdir(runtimeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			staleHold := filepath.Join(runtimeDir, claudeHoldFile)
+			if err := os.WriteFile(staleHold, []byte("earlier launch"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if fail {
 				if err := os.WriteFile(stateDir, nil, 0o600); err != nil {
 					t.Fatal(err)
@@ -89,7 +99,7 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 			}
 			l := Launch{Provider: protocol.AgentClaude, TUI: true, ConversationID: wakeConversation,
 				Argv: []string{script, "--session-id", wakeConversation}, Unset: unsetForRemote,
-				Dir: root, ClaudeWakeConfigDir: userConfig, LogPath: filepath.Join(root, "session.log")}
+				BootID: "fixture-boot", Dir: root, ClaudeWakeConfigDir: userConfig, LogPath: filepath.Join(root, "session.log")}
 			devnull, err := os.Open(os.DevNull)
 			if err != nil {
 				t.Fatal(err)
@@ -119,7 +129,7 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 			}
 			var launch claudeWakeLaunch
 			if err := readClaudeWakeJSON(stateDir, claudeWakeLaunchFile, &launch); err != nil ||
-				launch.Conversation != wakeConversation || launch.CLI.Pid <= 0 || !launch.FileLogin {
+				launch.Conversation != wakeConversation || launch.CLI.Pid <= 0 || !launch.FileLogin || launch.HoldBoot != l.BootID {
 				t.Fatalf("runner did not record the launched CLI identity: %v", err)
 			}
 			var stored struct {
@@ -140,6 +150,19 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 					!strings.Contains(command.Command, " --launch "+shellQuote(launch.ID)+" ") {
 					t.Fatalf("invalid launch command for %s", event)
 				}
+			}
+			hold := stored.Hooks["PostToolBatch"]
+			if len(hold) != 1 || hold[0].Matcher != "" || len(hold[0].Hooks) != 1 {
+				t.Fatal("the PostToolBatch hold is missing")
+			}
+			command := hold[0].Hooks[0]
+			if command.AsyncRewake || command.Timeout != 240 || command.StatusMessage == "" ||
+				!strings.HasPrefix(command.Command, "if [ -f "+shellQuote(staleHold)) ||
+				!strings.HasSuffix(command.Command, "; exit 0") {
+				t.Fatal("the hold command does not use the synchronous, fail-open boundary")
+			}
+			if _, err := os.Stat(staleHold); !os.IsNotExist(err) {
+				t.Fatal("an earlier launch's hold file remained")
 			}
 			if _, err := os.Stat(lines[1]); !os.IsNotExist(err) {
 				t.Fatal("temporary launch settings remained after CLI exit")
@@ -180,7 +203,8 @@ func TestClaudeWakeRejectsCallbackAndStateErrors(t *testing.T) {
 	for _, example := range examples {
 		t.Run(example.name, func(t *testing.T) {
 			var output bytes.Buffer
-			if code := RunClaudeWake(context.Background(), example.args, strings.NewReader(example.input), &output); code == 2 || output.Len() != 0 {
+			args := append(example.args, "--parent", strconv.Itoa(os.Getppid()))
+			if code := RunClaudeWake(context.Background(), args, strings.NewReader(example.input), &output); code != 1 || output.Len() != 0 {
 				t.Fatal("an invalid invocation produced a wake")
 			}
 		})

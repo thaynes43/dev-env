@@ -108,7 +108,7 @@ func TestClaudeWakeGeneratedCommandExitStatus(t *testing.T) {
 			now := time.Now().UTC()
 			l := Launch{TUI: true, ConversationID: wakeConversation, Dir: rg.launch.Dir,
 				ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
-			launch, path, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, binary, now.Add(-time.Minute))
+			launch, path, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "", binary, now.Add(-time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,6 +187,122 @@ func TestClaudeWakeChildProcess(t *testing.T) {
 			args = append(args, "--unexpected")
 		}
 		os.Exit(RunClaudeWake(context.Background(), args, os.Stdin, os.Stderr))
+	}
+}
+
+func TestClaudeWakeOrphanCannotClaim(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	now := time.Now().UTC()
+	rg.launch.StartedAt = now.Add(-time.Minute)
+	rg.saveLaunch()
+	lock, err := lockClaudeWakeState(rg.s.StateDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Close()
+	rg.transcript(userTurn(now.Add(-20*time.Second)), revokedTurn(now.Add(-10*time.Second)))
+	saveLogin := func(generation uint64, at time.Time) {
+		t.Helper()
+		if err := writeJSONFile(rg.s.statePath("claude-access-generation.json"), claudeReceipt{Generation: generation}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSONFile(rg.s.statePath(claudeWakeLoginFile), claudeWakeLogin{
+			Version: 1, Generation: generation, Ready: true, WrittenAt: at, ConfirmedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveLogin(1, now.Add(-30*time.Second))
+	payload, err := json.Marshal(rg.callback("StopFailure").callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := shellQuote(self) + " -test.run=^TestClaudeWakeChildProcess$ -- claude-wake-hook --state-dir " +
+		shellQuote(rg.s.StateDir) + " --launch " + shellQuote(rg.launch.ID) + " --parent \"$$\"; exit 0"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	cmd.Env = []string{"DEV_ENV_WAKE_TEST_MODE=claimed"}
+	cmd.Stdin = bytes.NewReader(payload)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close(); _ = writer.Close() }()
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	_ = writer.Close()
+	failure := claudeWakeLastTurn(rg.launch).ID
+	for !pidAlive(rg.claims().Failures[failure].Watcher) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("hook did not register before losing its shell")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	saveLogin(2, time.Now().UTC())
+	if err := reader.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		t.Fatalf("the orphaned hook did not exit: %v", err)
+	}
+	if rg.claims().Generation != 0 {
+		t.Fatal("the orphaned hook spent a wake claim")
+	}
+}
+
+func TestClaudeWakeRechecksAfterClaimWhileTranscriptIsPartial(t *testing.T) {
+	for _, superseded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer turn=%t", superseded), func(t *testing.T) {
+			rg := newWakeRig(t, protocol.ModeRemote, true, true)
+			_, failed := rg.afterFailure()
+			now := failed.Add(time.Minute)
+			rg.at(now)
+			publish(t, rg.live, projAccess(2, 9*time.Hour))
+			rg.d.syncClaudeAccess()
+			watch := rg.callback("StopFailure")
+			watch.failure = claudeWakeLastTurn(rg.launch)
+			login, err := readClaudeWakeLogin(rg.s.StateDir)
+			if err != nil || watch.claim(rg.launch, login, now, true) != wakeClaimed {
+				t.Fatalf("could not durably claim the fixture wake: %v", err)
+			}
+			watch.delivery = &claudeWakeDelivery{rg.launch, login, now.Add(claudeWakeDeliveryWait)}
+			f, err := os.OpenFile(rg.launch.transcriptPath(), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			line := `{"type":"custom-title"}`
+			want := wakeClaimed
+			if superseded {
+				line, want = userTurn(now), wakeStop
+			}
+			cut := len(line) / 2
+			if _, err := f.WriteString(line[:cut]); err != nil {
+				t.Fatal(err)
+			}
+			if got := watch.check(now); got != wakeWait {
+				t.Fatalf("partial line ended the claimed wake: %d", got)
+			}
+			if _, err := f.WriteString(line[cut:] + "\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got := watch.check(now.Add(time.Second)); got != want {
+				t.Fatalf("after the line completed: got %d, want %d", got, want)
+			}
+		})
 	}
 }
 
@@ -371,7 +487,7 @@ func TestClaudeWakeLaunchRemovesAbandonedSettings(t *testing.T) {
 	}
 	l := Launch{TUI: true, ConversationID: wakeConversation, Dir: rg.launch.Dir,
 		ClaudeWakeConfigDir: rg.s.ClaudeConfigDir, Unset: unsetForRemote}
-	_, current, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "/synthetic/agentd", rg.d.now())
+	_, current, err := prepareClaudeWakeLaunch(l, rg.s.StateDir, "", "/synthetic/agentd", rg.d.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +536,7 @@ func TestClaudeWakeReportsHeldWhenLedgerIsFull(t *testing.T) {
 	claims := newClaudeWakeClaims(wakeConversation)
 	for i := 1; i <= claudeWakeMaxFailures; i++ {
 		at := failed.Add(-time.Duration(i) * time.Second)
-		claims.Failures[fmt.Sprintf("previous-failure-%d", i)] = claudeWakeFailure{
+		claims.Failures[fmt.Sprintf("failure-%d", at.UnixNano())] = claudeWakeFailure{
 			At: at, Generation: uint64(i), ClaimedAt: at,
 		}
 	}
@@ -431,11 +547,51 @@ func TestClaudeWakeReportsHeldWhenLedgerIsFull(t *testing.T) {
 	rg.at(failed.Add(claudeWakeHookDelay))
 	rg.d.observeClaudeWake()
 	rg.d.observeClaudeWake()
-	if got := strings.Count(rg.logs.String(), wakeHookAbsent.message()); got != 1 {
+	if strings.Contains(rg.logs.String(), wakeHookAbsent.message()) {
+		t.Error("a full ledger was reported as an absent hook")
+	}
+	if got := strings.Count(rg.logs.String(), wakeLedgerFull.message()); got != 1 {
 		t.Errorf("held reports with a full ledger = %d, want 1", got)
 	}
 	stored := rg.claims()
 	if len(stored.Failures) != claudeWakeMaxFailures || stored.Generation != claims.Generation {
 		t.Fatal("an unclaimed failure displaced a recorded claim")
+	}
+	watch := rg.callback("StopFailure")
+	if watch.check(rg.d.now()) != wakeWait {
+		t.Fatal("the new failure did not register and wait for a login")
+	}
+	stored = rg.claims()
+	older := failed.Add(-time.Second)
+	if len(stored.Failures) != 1 || stored.Generation != claims.Generation || !stored.RetiredThrough.Equal(older) {
+		t.Fatal("compaction lost the claimed generation or the retired failure boundary")
+	}
+	rg.transcript(userTurn(older.Add(-time.Second)), revokedTurn(older))
+	publish(t, rg.live, projAccess(claims.Generation+1, 9*time.Hour))
+	rg.at(failed.Add(time.Minute))
+	rg.d.syncClaudeAccess()
+	replayed := rg.callback("StopFailure")
+	if replayed.check(rg.d.now()) != wakeStop || rg.claims().Generation != claims.Generation {
+		t.Fatal("a retired failure spent a claim with a later login")
+	}
+}
+
+func TestClaudeWakePrunedFailureStaysRetiredAfterClockStep(t *testing.T) {
+	rg := newWakeRig(t, protocol.ModeRemote, true, true)
+	_, failed := rg.afterFailure()
+	turn := claudeWakeLastTurn(rg.launch)
+	claims := rg.claims()
+	claims.Generation = 1
+	claims.Failures[turn.ID] = claudeWakeFailure{At: failed, Generation: 1, ClaimedAt: failed}
+	claims.prune("later-failure", failed.Add(claudeWakeLimit))
+	if err := claims.save(rg.s.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, rg.live, projAccess(2, 9*time.Hour))
+	rg.at(failed.Add(time.Minute))
+	rg.d.syncClaudeAccess()
+	watch := rg.callback("StopFailure")
+	if watch.check(rg.d.now()) != wakeStop || rg.claims().Generation != 1 {
+		t.Fatal("an expired, pruned failure reclaimed a wake after the clock moved back")
 	}
 }

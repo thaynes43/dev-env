@@ -85,6 +85,18 @@ func SyncClaudeAccess(s Settings, now time.Time) error {
 }
 
 func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCredentials func(string, []byte) error) error {
+	return applyClaudeProjection(s, now, clock, writeCredentials, nil)
+}
+
+// The receipt fences the credentials write and the history follows it. The
+// hold uses the outcome at the write site, independently of both files.
+type claudeProjectionApplication struct {
+	Generation uint64
+	ExpiresAt  time.Time
+	Written    bool
+}
+
+func applyClaudeProjection(s Settings, now time.Time, clock func() time.Time, writeCredentials func(string, []byte) error, observe func(claudeProjectionApplication)) error {
 	if s.ClaudeLiveFile == "" {
 		return nil
 	}
@@ -160,6 +172,9 @@ func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCr
 		if os.Chmod(credPath, 0o600) != nil {
 			return ErrClaudeAccess
 		}
+	}
+	if observe != nil {
+		observe(claudeProjectionApplication{a.Generation, a.ExpiresAt, changed})
 	}
 	confirmedAt := writtenAt
 	if confirmedAt.IsZero() {

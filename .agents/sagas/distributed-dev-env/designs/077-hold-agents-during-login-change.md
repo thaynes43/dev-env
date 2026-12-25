@@ -104,6 +104,9 @@ delivery stay as they are.
   the main session.
 - **Sessions already running.** The hook is given at launch, so a session gets it when it
   is next resumed on an image that has it. Codex sessions are not affected.
+- **Explicit Remote Control continuations of retained tasks.** The login hold follows
+  the original session mode. A task keeps its no-hold behavior when the owner opens
+  an explicit Remote Control continuation.
 
 The cost is a pause of up to 3 minutes and 15 s for each login, and only for an agent that
 reaches a step boundary inside the hold. At the cadence seen on December 24 that is 4 or 5

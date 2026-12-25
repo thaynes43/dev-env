@@ -18,6 +18,10 @@ var errClaudeWakeBusy = errors.New("claude wake state is busy")
 const claudeWakeLockFile = "claude-wake.lock"
 
 func lockClaudeWakeState(stateDir string, create bool) (*os.File, error) {
+	return lockClaudeState(stateDir, claudeWakeLockFile, create)
+}
+
+func lockClaudeState(stateDir, name string, create bool) (*os.File, error) {
 	if err := noSymlinkComponents(stateDir); err != nil {
 		return nil, err
 	}
@@ -25,7 +29,7 @@ func lockClaudeWakeState(stateDir string, create bool) (*os.File, error) {
 	if create {
 		flags |= os.O_CREATE
 	}
-	file, err := os.OpenFile(filepath.Join(stateDir, claudeWakeLockFile), flags, 0o600)
+	file, err := os.OpenFile(filepath.Join(stateDir, name), flags, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +77,14 @@ func (d *Daemon) applyClaudeAccessForWake() error {
 }
 
 func (d *Daemon) applyClaudeAccessWithWriter(writeCredentials func(string, []byte) error) error {
-	syncErr := syncClaudeAccess(d.S, d.now(), d.now, writeCredentials)
+	observed := false
+	syncErr := applyClaudeProjection(d.S, d.now(), d.now, writeCredentials, func(applied claudeProjectionApplication) {
+		observed = true
+		d.pollClaudeHold(applied)
+	})
+	if !observed {
+		d.pollClaudeHold(claudeProjectionApplication{})
+	}
 	held := d.publishClaudeWakeLogin(syncErr == nil) != nil
 	if held {
 		// The projection receipt can still match a stale verdict for this generation.

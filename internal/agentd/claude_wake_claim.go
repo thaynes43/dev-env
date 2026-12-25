@@ -23,6 +23,7 @@ const (
 	wakeExpired
 	wakeUncertain
 	wakeHookAbsent
+	wakeLedgerFull
 )
 
 func (r claudeWakeReport) message() string {
@@ -37,6 +38,8 @@ func (r claudeWakeReport) message() string {
 		return "Claude wake was claimed but no later turn was observed"
 	case wakeHookAbsent:
 		return "Claude wake is held without a live hook"
+	case wakeLedgerFull:
+		return "Claude wake is held because its claims ledger is full"
 	default:
 		return ""
 	}
@@ -53,10 +56,11 @@ type claudeWakeFailure struct {
 }
 
 type claudeWakeClaims struct {
-	Version      int                          `json:"version"`
-	Conversation string                       `json:"conversation"`
-	Generation   uint64                       `json:"generation,omitempty"`
-	Failures     map[string]claudeWakeFailure `json:"failures"`
+	Version        int                          `json:"version"`
+	Conversation   string                       `json:"conversation"`
+	Generation     uint64                       `json:"generation,omitempty"`
+	RetiredThrough time.Time                    `json:"retiredThrough,omitzero"`
+	Failures       map[string]claudeWakeFailure `json:"failures"`
 }
 
 func claudeWakeClaimsName(conversation string) string {
@@ -105,12 +109,31 @@ func (c claudeWakeClaims) save(stateDir string) error {
 	return writeFileDurable(filepath.Join(stateDir, claudeWakeClaimsName(c.Conversation)), raw, 0o600)
 }
 
-func (c claudeWakeClaims) prune(current string, now time.Time) {
+func (c *claudeWakeClaims) prune(current string, now time.Time) {
 	for id, failure := range c.Failures {
 		if id != current && (failure.At.IsZero() || !now.Before(failure.At.Add(claudeWakeLimit))) {
-			delete(c.Failures, id)
+			c.retire(id, failure.At)
 		}
 	}
+}
+
+// Reserve a slot for a new failure. The timestamp fence prevents retired
+// failures from being registered again, even against a later generation.
+func (c *claudeWakeClaims) makeRoom(at time.Time) bool {
+	if len(c.Failures) < claudeWakeMaxFailures {
+		return true
+	}
+	for id, failure := range c.Failures {
+		if failure.At.Before(at) {
+			c.retire(id, failure.At)
+		}
+	}
+	return len(c.Failures) < claudeWakeMaxFailures
+}
+
+func (c *claudeWakeClaims) retire(id string, at time.Time) {
+	delete(c.Failures, id)
+	c.RetiredThrough = maxWakeTime(c.RetiredThrough, at)
 }
 
 func claudeWakeFailureKey(turn lastTurn) string {
@@ -169,6 +192,7 @@ func (d *Daemon) observeClaudeWake() {
 		}
 	}()
 	now := d.now()
+	claims.prune(key, now)
 	failure := claims.Failures[key]
 	if !failure.At.IsZero() && !failure.At.Equal(turn.At) {
 		return
@@ -188,6 +212,8 @@ func (d *Daemon) observeClaudeWake() {
 		if !pidAlive(launch.CLI) || now.Sub(failure.ClaimedAt) >= claudeWakeReportDelay {
 			report = wakeUncertain
 		}
+	case report != wakeExpired && failure.At.IsZero() && len(claims.Failures) >= claudeWakeMaxFailures:
+		report = wakeLedgerFull
 	case report != wakeExpired && (failure.Watching != launch.ID || !pidAlive(failure.Watcher)) && pidAlive(launch.CLI) &&
 		now.Sub(maxWakeTime(launch.StartedAt, turn.At)) >= claudeWakeHookDelay:
 		report = wakeHookAbsent
@@ -195,7 +221,6 @@ func (d *Daemon) observeClaudeWake() {
 	if report == 0 || failure.Reported&report != 0 {
 		return
 	}
-	claims.prune(key, now)
 	failure.At = turn.At
 	failure.Reported |= report
 	claims.Failures[key] = failure

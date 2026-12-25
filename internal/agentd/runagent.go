@@ -593,7 +593,7 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		self, err := os.Executable()
 		if err == nil {
 			var settingsPath string
-			wake, settingsPath, err = prepareClaudeWakeLaunch(l, stateDir, self, time.Now())
+			wake, settingsPath, err = prepareClaudeWakeLaunch(l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), self, time.Now())
 			if err == nil {
 				defer func() { _ = os.Remove(settingsPath) }()
 				argv = append([]string{l.Argv[0], "--settings", settingsPath}, l.Argv[1:]...)
