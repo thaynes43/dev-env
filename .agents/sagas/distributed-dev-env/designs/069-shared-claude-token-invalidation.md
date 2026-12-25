@@ -843,17 +843,36 @@ a 401 on the pinned CLI, with three simulated subagents.
 
 #### Part D. Visible and truthful state (OP1492)
 
-Session status gains counts of subagents by state (stopped, answered, unknown) and, beside
-them, by kind (before-start, interrupted, no-id, unknown), over the records
-part C keeps for the current launch, whether coverage was complete, how long a rejection
-has stood without a newer login, and whether a continue was held or is uncertain. Rejected requests have their own count.
-Each value carries the time it was observed and expires on that age, not on the
-heartbeat's, because a fresh heartbeat can repeat an old snapshot. A routine gap reads
-"login changing over", not "login required".
+Session status gains an optional `claudeLoginState` observation. It gives counts
+of subagents by state (stopped, answered, unknown) and by kind (before-start,
+interrupted, no-id, unknown) over the records part C keeps for the current
+launch. The same scan gives coverage and a separate rejected-request count.
+When a subagent is still stopped after a verified newer credentials write,
+`subagents.stoppedAfterNewerLoginSince` gives the earliest evidenced start
+of that condition among the stopped subagents.
 
-The counts and a long rejection (3 minutes) start as dashboard panels and unrouted
-warnings. Nothing here pages. The keeper's existing page for a login that truly needs a
-person stays exactly as it is, also when a scheduled refresh is what failed.
+The report gives the start of a standing rejection while no newer login has
+settled it. The wake is clear, waiting for a newer login, held, or uncertain.
+`lastHold` independently reports the most recent outcome from the DESIGN-077
+hold scheduler. The fixed codes are `released-after-write`, `reached-limit`,
+`clock-unavailable`, `superseded`, `claim-unavailable`, `claim-lost`,
+`claim-save-failed`, `interrupted-by-restart`, `window-passed`, `hooks-disabled`,
+`boot-unavailable`, `changed-before-publication`, `window-ended-before-publication`
+and `publication-failed`. The report contains only bounded counts, fixed words
+and timestamps.
+
+Each observation carries its own time. A fresh heartbeat can repeat an old
+snapshot. After five minutes the reader marks it stale and the session collector
+stops emitting that observation. Text `agent-run show` requests the optional
+named Session view with `?claude-login-state=v1`. The view omits the key when
+there is no observation. Default JSON, strict show and usage export keep their
+existing view. A routine gap reads "login changing over".
+
+The counts and ages feed dashboard panels. The two unrouted warnings cover a
+rejection standing for three minutes and a subagent still stopped 30 minutes
+after a newer login. Nothing here pages. The keeper's existing page for a login
+that truly needs a person stays exactly as it is, also when a scheduled refresh
+is what failed.
 
 #### Acceptance
 
@@ -861,7 +880,7 @@ person stays exactly as it is, also when a scheduled refresh is what failed.
 | --- | --- | --- |
 | A | First, on the pinned CLI in the fixture: a 401, a real restart with the same conversation and one wake after the new login. Then one turn in an idle session; unsent text, a question and a permission dialog left alone; a running turn finishes first; no key is ever sent; a user's own hook still runs and the user settings file does not change. Tests: the December 24 timeline, a delayed old 401, a failed credentials write, a lost write time, an unknown request start, a dead new token, a changed account, a newer user turn, one failure across two refreshes, two failures close together, two hooks racing on a resume, a hook left by a dead CLI, a subagent's callback, a second `claude` in the pod, compaction and a fork, a crash after the claim, an agentd restart with the CLI alive, the time limit across a restart, a wait of more than 600 s on the pinned CLI, a hook the CLI ended, disabled hooks, and a launch file that cannot be written | A natural refresh with a 401 shows one wake, after the write, with Remote Control registered, and the session goes on with its work. A session resumed on the previous image starts without the hook |
 | C | OP1488's fake provider: three subagents fail together; overflow, bad names, a late answer, a manual retry and a subagent still stopped after the next refresh are recorded truthfully; each of the four kinds, with `no-id` taken from a parent result that has no subagent transcript; one subagent with several rejected requests; a shared or missing worktree | A disposable session with three small subagents crosses natural refreshes. Five things are shown apart: the keeper's generation, the pod's generation, the first accepted request, each child's recovery under its own ID, and that no tool side effect happened twice |
-| D | Schema acceptance and refusal cases; an old snapshot on a fresh heartbeat; a subagent counted as stopped and then as answered; a `no-id` record counted by kind with state unknown; old agentd, old operator and strict old clients still work | The counts match the disposable session; no page for a routine refresh; the keeper's page still fires in its own test |
+| D | Schema acceptance and refusal cases. An old snapshot on a fresh heartbeat. A subagent counted as stopped and then as answered. A `no-id` record counted by kind with state unknown. A wake held after a failed write and a timestamped last hold outcome. Both warning thresholds and the end of stale series. The opt-in named read and compatibility with old agentd, old operator and strict old clients. | The counts match the disposable session. A routine refresh sends no page. The keeper's page still fires in its own test. |
 
 Rollout order, each step with its own approval from Tom:
 
