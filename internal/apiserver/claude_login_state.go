@@ -67,7 +67,8 @@ func mergeClaudeLoginState(old, incoming *protocol.ClaudeLoginState, now, launch
 
 // A fresh heartbeat may repeat an old observation. A newer observation with
 // unchanged values refreshes the stored time at most once per minute. Changes
-// take effect immediately, and delayed observations cannot roll anything back.
+// take effect immediately. A delayed observation cannot replace a newer
+// stored observation.
 func mergeClaudeLoginObservation[T comparable](old, next *T, now, floor time.Time, stamp func(*T) *protocol.ClaudeAuthTimestamp) *T {
 	if old != nil && stamp(old).Time().Before(floor) {
 		old = nil

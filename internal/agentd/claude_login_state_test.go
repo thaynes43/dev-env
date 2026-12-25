@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,18 +88,44 @@ func TestClaudeLoginHeartbeatCountsNoIDAsUnknown(t *testing.T) {
 	}
 }
 
-func TestClaudeLoginStandingRejectionAfterSameLoginAnswer(t *testing.T) {
-	r := newClaudeHistoryRig(t)
-	r.apply(1)
+func TestClaudeLoginStandingRejectionDoesNotRestartOnAnotherFailure(t *testing.T) {
+	r := newClaudeSubagentRig(t)
 	first := r.created.Add(2 * time.Second)
 	accepted := first.Add(time.Minute)
-	last := first.Add(5 * time.Minute)
-	r.transcript(history401(first, false), acceptedTurn(accepted), history401(last, false))
-	r.observeAfter(last)
+	unresolved := first.Add(2 * time.Minute)
+	r.transcript(history401(first, true), acceptedTurn(accepted), history401(unresolved, true))
+	r.pollAt(unresolved.Add(time.Second))
 	state := r.d.claudeLoginHeartbeat()
-	if !state.Valid() || state.Rejection == nil || state.Rejection.Since.Time().Before(last) ||
+	if !state.Valid() || state.Rejection == nil || state.Rejection.Since.Time().Before(unresolved) ||
 		!state.Rejection.ObservedAt.Time().Equal(r.now) {
 		t.Fatalf("the first rejection is already resolved, report %+v", state)
+	}
+	r.restartDaemon()
+	retry := unresolved.Add(2 * time.Minute)
+	r.appendTurn(history401(retry, true))
+	r.pollAt(retry.Add(time.Second))
+	if got := r.d.claudeLoginHeartbeat().Rejection; got == nil || got.Since != state.Rejection.Since {
+		t.Fatalf("another rejection on the same login changed when it began: %+v", got)
+	}
+}
+
+func TestClaudeLoginStandingRejectionRequiresReadableNewEvidence(t *testing.T) {
+	r := newClaudeSubagentRig(t)
+	at := r.created.Add(time.Minute)
+	r.transcript(history401(at, false))
+	r.pollAt(at.Add(time.Second))
+	first := r.d.claudeLoginHeartbeat().Rejection
+	if first == nil || first.Since == "" {
+		t.Fatal("the rejection did not reach the initial observation")
+	}
+
+	path := filepath.Join(r.s.ClaudeConfigDir, "projects", "-work-repo", wakeConversation+".jsonl")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	r.pollAt(at.Add(2 * time.Minute))
+	if got := r.d.claudeLoginHeartbeat().Rejection; got == nil || *got != *first {
+		t.Fatalf("an unreadable transcript refreshed earlier evidence: %+v", got)
 	}
 }
 
@@ -112,13 +140,12 @@ func TestClaudeLoginStateIncludesWakeAndHoldObservations(t *testing.T) {
 		t.Fatalf("bad hold outcome %+v", hold)
 	}
 
-	history := newClaudeHistoryRig(t)
-	history.apply(1)
-	rejectionAt := history.created.Add(time.Minute)
-	history.transcript(history401(rejectionAt, false))
-	history.observeAfter(rejectionAt.Add(claudeWakeHookDelay))
+	history := newWakeRig(t, protocol.ModeRemote, true, true)
+	_, failed := history.afterFailure()
+	history.at(failed.Add(claudeWakeHookDelay))
+	history.d.observeClaudeWake()
 	wake := history.d.claudeLoginHeartbeat().Wake
-	if wake == nil || wake.State != protocol.ClaudeWakeHeld || !wake.ObservedAt.Time().Equal(history.now) {
+	if wake == nil || wake.State != protocol.ClaudeWakeHeld || !wake.ObservedAt.Time().Equal(history.d.now()) {
 		t.Fatalf("bad wake observation %+v", wake)
 	}
 }

@@ -293,6 +293,7 @@ func (d *Daemon) observeClaudeAuthHistory() *claudeSubagentScan {
 			}
 		}
 	}
+	var observed claudeAuthHistory
 	updateClaudeAuthHistory(d.S, func(h *claudeAuthHistory) {
 		h.Launch = &launch
 		// Record rejections before acceptance so a delayed earlier rejection
@@ -321,7 +322,9 @@ func (d *Daemon) observeClaudeAuthHistory() *claudeSubagentScan {
 				}
 			}
 		}
+		observed = *h
 	})
+	d.observeClaudeLoginRejection(observed, subagents)
 	return subagents
 }
 

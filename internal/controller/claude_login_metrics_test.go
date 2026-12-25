@@ -64,6 +64,16 @@ func TestClaudeLoginMetricsUseObservationAgeAndSessionLifetime(t *testing.T) {
 	}
 	save()
 	check(series(MetricClaudeRejectionAge, 0))
+
+	now = rejected.Add(time.Minute)
+	s.Status.ClaudeLoginState.Rejection = &protocol.ClaudeLoginRejection{ObservedAt: at(now)}
+	save()
+	check() // The ordinary refresh cleared before the warning threshold.
+
+	rejected = now.Add(time.Minute)
+	now = rejected
+	s.Status.ClaudeLoginState.Rejection = &protocol.ClaudeLoginRejection{ObservedAt: at(now), Since: at(rejected)}
+	save()
 	now = rejected.Add(protocol.ClaudeLoginRejectionWarningAge - time.Second)
 	check(series(MetricClaudeRejectionAge, 179))
 	now = now.Add(time.Second)

@@ -71,7 +71,7 @@ type Daemon struct {
 	claudeWakePublicationHeld bool
 	claudeHold                claudeHoldMonitor
 	claudeSubagents           claudeSubagentMonitor
-	claudeLoginRejection      *protocol.ClaudeLoginRejection
+	claudeLoginRejection      *claudeLoginRejectionReading
 	claudeLoginWake           *protocol.ClaudeLoginWake
 	// Keep the latest failure's reports in memory when the ledger is unwritable.
 	lastClaudeWakeFailure string
@@ -738,7 +738,6 @@ func (d *Daemon) pollClaude(ctx context.Context) {
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
 	subagents := d.observeClaudeAuthHistory()
-	d.observeClaudeLoginRejection()
 	d.observeClaudeWake()
 	d.observeClaudeSubagents(subagents)
 }

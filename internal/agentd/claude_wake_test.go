@@ -284,6 +284,10 @@ func TestClaudeWakeFailedCredentialWrite(t *testing.T) {
 	if step := watch.check(rg.d.now()); step != wakeWait || rg.claims().Generation != 0 {
 		t.Fatal("the receipt for a failed write authorized a claim")
 	}
+	rg.d.observeClaudeWake()
+	if state := rg.d.claudeLoginHeartbeat(); state == nil || state.Wake == nil || state.Wake.State != protocol.ClaudeWakeHeld {
+		t.Fatal("a failed credentials write did not report the wake as held")
+	}
 	rg.at(failed.Add(2 * time.Minute))
 	rg.d.syncClaudeAccess()
 	applied := readClaudeAppliedHistory(rg.s, 2)

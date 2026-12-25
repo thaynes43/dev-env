@@ -1001,7 +1001,7 @@ history or sends an invalid one. A session without a usable snapshot omits
 both keys. Ordinary show omits both keys, and an explicit request against an
 older operator exits with an error.
 
-Plain-text `agent-run show <name>` reports the Claude login change separately.
+Plain-text `agent-run show <name>` reports the Claude login change.
 A routine gap reads "login changing over". Each row shows when agentd last
 observed its value. After five minutes the row is marked stale and describes
 what agentd last saw. A heartbeat can carry the same old observation.

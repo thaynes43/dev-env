@@ -300,6 +300,15 @@ func TestClaudeAuthHistoryHeartbeatAndShow(t *testing.T) {
 			beat(withState(bad))
 			checkStored(want)
 		}
+
+		lastHold := &protocol.ClaudeLoginHold{ObservedAt: stamp(), Outcome: "released-after-write"}
+		beat(withState(mustJSON(t, protocol.ClaudeLoginState{LastHold: lastHold})))
+		clock.Step(time.Second)
+		started := clock.Now()
+		beat(json.RawMessage(mustJSON(t, protocol.Status{
+			Session: task.name, Agent: protocol.AgentState{State: protocol.AgentBusy, StartedAt: &started},
+		})))
+		checkStored(&protocol.ClaudeLoginState{LastHold: lastHold})
 	})
 }
 

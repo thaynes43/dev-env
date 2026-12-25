@@ -1,6 +1,8 @@
 package agentd
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -18,8 +20,8 @@ func (d *Daemon) claudeLoginHeartbeat() *protocol.ClaudeLoginState {
 			h, _, _ := readClaudeAuthHistory(d.S)
 			out.Subagents = summarizeClaudeSubagents(r, h)
 		}
-		if r := d.claudeLoginRejection; r != nil && !r.ObservedAt.Time().Before(launch.CreatedAt) {
-			out.Rejection = r
+		if r := d.claudeLoginRejection; r != nil && !r.report.ObservedAt.Time().Before(launch.CreatedAt) {
+			out.Rejection = &r.report
 		}
 		if w := d.claudeLoginWake; w != nil && !w.ObservedAt.Time().Before(launch.CreatedAt) {
 			out.Wake = w
@@ -79,46 +81,63 @@ func claudeStoppedAfterNewerLogin(e claudeSubagentIncident, r claudeSubagentReco
 	return time.Time{}
 }
 
-// Observe on the login poll. A later heartbeat can resend this exact reading.
-func (d *Daemon) observeClaudeLoginRejection() {
-	if !d.projectsClaude() {
+type claudeLoginRejectionReading struct {
+	generation uint64
+	report     protocol.ClaudeLoginRejection
+}
+
+// Observe from the login poll's bounded read. A missing or incomplete parent
+// tail can hide an acceptance, so it cannot refresh a standing rejection.
+func (d *Daemon) observeClaudeLoginRejection(h claudeAuthHistory, scan *claudeSubagentScan) {
+	if scan == nil || len(h.Generations) == 0 {
 		return
 	}
-	l, ok := currentLaunch(d.S)
-	var p agentPid
-	if !ok || !l.TUI || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
+	rows, partial := completeClaudeSubagentRows(scan.parent)
+	if partial || len(bytes.TrimSpace(rows)) == 0 {
 		return
 	}
-	launch := claudeHistoryLaunch(d.S, d.Session.Mode, l)
-	h, _, err := readClaudeAuthHistory(d.S)
-	if err != nil || h.Launch == nil || *h.Launch != launch || len(h.Generations) == 0 {
-		return
+	for row := range bytes.SplitSeq(rows, []byte{'\n'}) {
+		if len(bytes.TrimSpace(row)) != 0 && !json.Valid(row) {
+			return
+		}
 	}
-	now := d.now().UTC()
+
+	now := scan.now
 	v := lookupRejection(d.S, now)
-	if v.kind == rejectionUnverifiable {
-		return
-	}
 	g := h.Generations[len(h.Generations)-1]
-	if g.ConfirmedAt.After(now) {
+	if v.kind == rejectionUnverifiable || g.ConfirmedAt.After(now) ||
+		(v.applied > g.AppliedGeneration && d.claudeSyncErr == nil) {
+		// The receipt can advance before a failed credentials write. When a
+		// successful sync outruns history, the older history cannot tell.
 		return
 	}
-	since := standingClaudeRejection(g, launch)
+	var previous time.Time
+	if r := d.claudeLoginRejection; r != nil && r.generation == g.AppliedGeneration {
+		previous = r.report.Since.Time()
+	}
+	since := standingClaudeRejection(g, scan.identity, previous)
 	for _, m := range []*claudeRejection{&v.m, d.unpersisted} {
-		if m != nil && m.Generation == g.AppliedGeneration && !m.ObservedAt.Before(launch.CreatedAt) &&
+		if m != nil && m.Generation == g.AppliedGeneration && !m.ObservedAt.Before(scan.identity.CreatedAt) &&
 			m.ObservedAt.After(g.LastAccepted.At) && !m.ObservedAt.After(now) && (since.IsZero() || m.ObservedAt.Before(since)) {
 			since = m.ObservedAt
 		}
 	}
+	if since.IsZero() && g.CredentialWrittenAt.IsZero() && g.LastAccepted.IsZero() {
+		// A no-op confirmation with no accepted response gives no write boundary.
+		return
+	}
 	if !since.After(now) {
-		d.claudeLoginRejection = &protocol.ClaudeLoginRejection{
-			ObservedAt: claudeAuthHeartbeatTimestamp(now),
-			Since:      claudeAuthHeartbeatTimestamp(since),
+		d.claudeLoginRejection = &claudeLoginRejectionReading{
+			generation: g.AppliedGeneration,
+			report: protocol.ClaudeLoginRejection{
+				ObservedAt: claudeAuthHeartbeatTimestamp(now),
+				Since:      claudeAuthHeartbeatTimestamp(since),
+			},
 		}
 	}
 }
 
-func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch) time.Time {
+func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch, previous time.Time) time.Time {
 	if g.LastRejectionLaunch == nil || *g.LastRejectionLaunch != launch ||
 		!g.FirstAcceptedAfterLastRejection.IsZero() {
 		return time.Time{}
@@ -127,7 +146,20 @@ func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch) ti
 		g.LastAccepted.At.Before(g.FirstRejection.end()) {
 		return g.FirstRejection.end()
 	}
-	return g.LastRejection.end()
+	unresolvedAfter := maxWakeTime(launch.CreatedAt, g.LastAccepted.end())
+	since := g.LastRejection.end()
+	// Keep the earlier observed start if subsequent rejections saturate the
+	// saved keys. A later accepted response or a new launch retires it.
+	if !previous.Before(unresolvedAfter) && previous.Before(since) {
+		since = previous
+	}
+	for _, key := range g.SeenRejections {
+		// Deduplication keys retain the instant but omit its precision.
+		if end := key.At.Add(time.Second); !key.At.Before(unresolvedAfter) && end.Before(since) {
+			since = end
+		}
+	}
+	return since
 }
 
 func (d *Daemon) recordClaudeLoginWake(report claudeWakeReport, now time.Time) {

@@ -222,7 +222,8 @@ func (d *Daemon) observeClaudeWake() {
 		report = wakeHookAbsent
 	}
 	observed := report
-	if d.claudeWakePublicationHeld && observed != wakeUncertain {
+	if (observed == 0 && failure.Generation == 0 && (loginErr != nil || !login.Ready)) ||
+		(d.claudeWakePublicationHeld && observed != wakeUncertain) {
 		observed = wakeOwner
 	}
 	d.recordClaudeLoginWake(observed, now)

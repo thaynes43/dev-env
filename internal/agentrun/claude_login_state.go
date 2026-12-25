@@ -14,9 +14,14 @@ func claudeLoginChangingOver(s apiv1.Session, now time.Time) bool {
 	if s.Agent != protocol.AgentClaude {
 		return false
 	}
-	if a := s.AgentStatus; a != nil && strings.HasPrefix(a.Message, "refreshing:") &&
-		a.LastHeartbeat != nil && !a.LastHeartbeat.After(now) && now.Sub(*a.LastHeartbeat) < protocol.ClaudeLoginStateMaxAge {
-		return true
+	if a := s.AgentStatus; a != nil {
+		if strings.HasPrefix(a.Message, "login-required:") {
+			return false
+		}
+		if strings.HasPrefix(a.Message, "refreshing:") && a.LastHeartbeat != nil &&
+			!a.LastHeartbeat.After(now) && now.Sub(*a.LastHeartbeat) < protocol.ClaudeLoginStateMaxAge {
+			return true
+		}
 	}
 	if state := s.ClaudeLoginState; state.Valid() && state.Rejection != nil {
 		r := state.Rejection
@@ -64,10 +69,10 @@ func printClaudeLoginState(row func(string, string, ...any), s apiv1.Session, no
 			row("Claude login", "no standing rejection observed (%s)", when)
 		case !protocol.ClaudeLoginObservationFresh(now, r.ObservedAt):
 			row("Claude login", "rejection had stood for %s (%s)", age(r.ObservedAt.Time(), r.Since.Time()), when)
-		case now.Sub(r.Since.Time()) < protocol.ClaudeLoginRejectionWarningAge:
+		case claudeLoginChangingOver(s, now):
 			row("Claude login", "%s, rejection standing for %s (%s)", loginChangingOver, age(now, r.Since.Time()), when)
 		default:
-			row("Claude login", "rejection standing for %s, waiting for a newer login (%s)", age(now, r.Since.Time()), when)
+			row("Claude login", "rejection standing for %s without a newer login (%s)", age(now, r.Since.Time()), when)
 		}
 	}
 	if w := state.Wake; w != nil {
