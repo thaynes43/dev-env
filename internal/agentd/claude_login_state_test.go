@@ -107,6 +107,24 @@ func TestClaudeLoginStandingRejectionDoesNotRestartOnAnotherFailure(t *testing.T
 	if got := r.d.claudeLoginHeartbeat().Rejection; got == nil || got.Since != state.Rejection.Since {
 		t.Fatalf("another rejection on the same login changed when it began: %+v", got)
 	}
+
+	retries := make([]string, 0, claudeAuthCountLimit)
+	for i := range int(claudeAuthCountLimit) {
+		retries = append(retries, history401(retry.Add(time.Duration(i+1)*time.Second), true))
+	}
+	r.appendTurn(retries...)
+	r.pollAt(retry.Add(2 * time.Minute))
+	if h, _ := r.history(); h.Generations[0].RejectionCount != claudeAuthCountLimit {
+		t.Fatal("fixture did not saturate the history")
+	}
+	if got := r.d.claudeLoginHeartbeat().Rejection; got == nil || got.Since != state.Rejection.Since {
+		t.Fatalf("saturation changed the live standing rejection: %+v", got)
+	}
+	r.restartDaemon()
+	r.pollAt(retry.Add(3 * time.Minute))
+	if got := r.d.claudeLoginHeartbeat(); got != nil && got.Rejection != nil {
+		t.Fatalf("restart invented a new start for a saturated rejection: %+v", got.Rejection)
+	}
 }
 
 func TestClaudeLoginStandingRejectionRequiresReadableNewEvidence(t *testing.T) {

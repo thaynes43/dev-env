@@ -115,7 +115,10 @@ func (d *Daemon) observeClaudeLoginRejection(h claudeAuthHistory, scan *claudeSu
 	if r := d.claudeLoginRejection; r != nil && r.generation == g.AppliedGeneration {
 		previous = r.report.Since.Time()
 	}
-	since := standingClaudeRejection(g, scan.identity, previous)
+	since, known := standingClaudeRejection(g, scan.identity, previous)
+	if !known {
+		return
+	}
 	for _, m := range []*claudeRejection{&v.m, d.unpersisted} {
 		if m != nil && m.Generation == g.AppliedGeneration && !m.ObservedAt.Before(scan.identity.CreatedAt) &&
 			m.ObservedAt.After(g.LastAccepted.At) && !m.ObservedAt.After(now) && (since.IsZero() || m.ObservedAt.Before(since)) {
@@ -137,21 +140,26 @@ func (d *Daemon) observeClaudeLoginRejection(h claudeAuthHistory, scan *claudeSu
 	}
 }
 
-func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch, previous time.Time) time.Time {
+func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch, previous time.Time) (time.Time, bool) {
 	if g.LastRejectionLaunch == nil || *g.LastRejectionLaunch != launch ||
 		!g.FirstAcceptedAfterLastRejection.IsZero() {
-		return time.Time{}
+		return time.Time{}, true
 	}
 	if g.FirstRejectionLaunch != nil && *g.FirstRejectionLaunch == launch &&
 		g.LastAccepted.At.Before(g.FirstRejection.end()) {
-		return g.FirstRejection.end()
+		return g.FirstRejection.end(), true
 	}
 	unresolvedAfter := maxWakeTime(launch.CreatedAt, g.LastAccepted.end())
 	since := g.LastRejection.end()
 	// Keep the earlier observed start if subsequent rejections saturate the
 	// saved keys. A later accepted response or a new launch retires it.
-	if !previous.Before(unresolvedAfter) && previous.Before(since) {
+	if !previous.Before(unresolvedAfter) && !previous.After(since) {
 		since = previous
+	} else if g.RejectionCount == claudeAuthCountLimit {
+		// After a restart, a saturated history can have lost the start of
+		// this rejection. Let the last report age instead of resetting it
+		// to the latest retry.
+		return time.Time{}, false
 	}
 	for _, key := range g.SeenRejections {
 		// Deduplication keys retain the instant but omit its precision.
@@ -159,7 +167,7 @@ func standingClaudeRejection(g claudeAuthGeneration, launch claudeAuthLaunch, pr
 			since = end
 		}
 	}
-	return since
+	return since, true
 }
 
 func (d *Daemon) recordClaudeLoginWake(report claudeWakeReport, now time.Time) {
