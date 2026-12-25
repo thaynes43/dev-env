@@ -164,6 +164,8 @@ var codexLayout = []historyRule{
 // internal/agentd for every name agentd writes there and fails when this table
 // lacks one, so a new agentd file is classified in the change that adds it.
 var agentdLayout = []historyRule{
+	{"claude-hold-claim.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-hold.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-launch.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-login.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake.lock", protocol.HistoryClassNotHistory, kindAny},
