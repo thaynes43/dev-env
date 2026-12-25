@@ -103,6 +103,7 @@ func TestClaudeAuthHistoryHeartbeatAndShow(t *testing.T) {
 	if code != agentrun.ExitOK || emptyOnce != legacyOnce {
 		t.Fatalf("strict CLI did not accept an acknowledged view without history: exit %d", code)
 	}
+	checkPreSliceClaudeAuthHistoryCLI(t, l, human, task.name)
 
 	at := protocol.ClaudeAuthTimestamp(now.Format(time.RFC3339Nano))
 	h := &protocol.ClaudeAuthHistory{
@@ -205,9 +206,9 @@ func TestClaudeAuthHistoryHeartbeatAndShow(t *testing.T) {
 	}
 }
 
-// For the mixed-version fixture, build agent-run from pre-slice 05a6b847
-// and pass its absolute path. Ordinary CI checks the unchanged response
-// bytes above and needs only the source and binary under test.
+// For the mixed-version fixture, pass the absolute path to an agent-run
+// built before the optional view under test. Ordinary CI also compares the
+// legacy response before and after diagnostic state arrives.
 func checkPreSliceClaudeAuthHistoryCLI(t *testing.T, l *live, token, name string) {
 	t.Helper()
 	binary := os.Getenv("DEV_ENV_TEST_LEGACY_AGENT_RUN")
