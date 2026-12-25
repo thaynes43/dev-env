@@ -204,6 +204,103 @@ func TestClaudeAuthHistoryHeartbeatAndShow(t *testing.T) {
 			t.Fatalf("unusable or old heartbeat fixture %d changed history or did not refresh liveness", i)
 		}
 	}
+
+	t.Run("login state", func(t *testing.T) {
+		path := showPath + "?" + apiv1.ClaudeLoginStateQuery + "=" + apiv1.ClaudeLoginStateV1
+		assertAbsent := func(path string) {
+			t.Helper()
+			if got := l.want(http.MethodGet, path, human, nil, http.StatusOK); bytes.Contains(got, []byte(`"claudeLoginState"`)) {
+				t.Fatal("login state appeared in a view without the observation or without opt-in")
+			}
+		}
+		assertAbsent(path)
+		checkLegacyLoginUsageExport(t, l, human, task)
+
+		withState := func(raw string) json.RawMessage {
+			return json.RawMessage(strings.TrimSuffix(string(legacy), "}") + `,"claudeLoginState":` + raw + `}`)
+		}
+		stamp := func() protocol.ClaudeAuthTimestamp {
+			return protocol.ClaudeAuthTimestamp(clock.Now().Format(time.RFC3339Nano))
+		}
+		report := &protocol.ClaudeLoginState{
+			Subagents: &protocol.ClaudeLoginSubagents{
+				ObservedAt: stamp(), Stopped: 1, UnknownState: 1, Interrupted: 1, NoID: 1, RejectedRequests: 3,
+			},
+			Rejection: &protocol.ClaudeLoginRejection{ObservedAt: stamp(), Since: stamp()},
+			Wake:      &protocol.ClaudeLoginWake{ObservedAt: stamp(), State: protocol.ClaudeWakeWaitingForLogin},
+		}
+		checkStored := func(want *protocol.ClaudeLoginState) {
+			t.Helper()
+			got := stored()
+			if !apiequality.Semantic.DeepEqual(got.ClaudeLoginState, want) ||
+				got.Agent.LastHeartbeat == nil || !got.Agent.LastHeartbeat.Time.Equal(clock.Now().Truncate(time.Second)) {
+				t.Fatal("login observations changed unexpectedly or liveness did not advance")
+			}
+		}
+		raw := withState(mustJSON(t, report))
+		beat(raw)
+		checkStored(report)
+		clock.Step(protocol.ClaudeLoginStateMaxAge + time.Second)
+		beat(raw)
+		checkStored(report)
+		beat(legacy)
+		checkStored(report)
+
+		deadline := time.Now().Add(cacheLagBound)
+		for {
+			got := unmarshal[apiv1.Session](t, l.want(http.MethodGet, path, human, nil, http.StatusOK))
+			if apiequality.Semantic.DeepEqual(got.ClaudeLoginState, report) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the opted-in view did not show the stored login observations")
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		assertAbsent(showPath)
+		assertAbsent(optPath)
+		assertAbsent(apiv1.SessionsPath)
+		checkPreSliceClaudeAuthHistoryCLI(t, l, human, task.name)
+		checkLegacyLoginUsageExport(t, l, human, task)
+		if code, _ := l.show(human, task.name, "--json", "--once"); code != agentrun.ExitOK {
+			t.Fatalf("strict show refused a session with stored login state: exit %d", code)
+		}
+
+		changed := &protocol.ClaudeLoginState{
+			Subagents: &protocol.ClaudeLoginSubagents{
+				ObservedAt: stamp(), Answered: 1, UnknownState: 1, Interrupted: 1, NoID: 1, RejectedRequests: 3,
+			},
+			Rejection: &protocol.ClaudeLoginRejection{ObservedAt: stamp()},
+		}
+		beat(withState(mustJSON(t, changed)))
+		want := changed.DeepCopy()
+		want.Wake = report.Wake
+		checkStored(want)
+		beat(raw)
+		checkStored(want)
+
+		clock.Step(time.Second)
+		changed.Subagents.ObservedAt, changed.Rejection.ObservedAt = stamp(), stamp()
+		beat(withState(mustJSON(t, changed)))
+		checkStored(want)
+		clock.Step(protocol.ClaudeLoginStateRefresh)
+		changed.Subagents.ObservedAt, changed.Rejection.ObservedAt = stamp(), stamp()
+		beat(withState(mustJSON(t, changed)))
+		want.Subagents, want.Rejection = changed.Subagents, changed.Rejection
+		checkStored(want)
+
+		for _, bad := range []string{
+			`{"subagents":{"observedAt":"2026-12-25T02:00:00Z"}}`,
+			`{"wake":{"observedAt":"2026-11-19T20:00:00Z","state":"free text"}}`,
+			`{"wake":{"observedAt":"2030-01-01T00:00:00Z","state":"clear"}}`,
+			`{"wake":{"observedAt":"2026-11-19T20:00:00Z","state":"clear","agentId":"fixture"}}`,
+			`{"wake":{"observedAt":"2026-11-19T20:00:00Z","state":"clear"` + strings.Repeat(" ", protocol.ClaudeLoginStateMaxBytes) + `}}`,
+		} {
+			clock.Step(time.Second)
+			beat(withState(bad))
+			checkStored(want)
+		}
+	})
 }
 
 // For the mixed-version fixture, pass the absolute path to an agent-run
@@ -230,7 +327,7 @@ func checkPreSliceClaudeAuthHistoryCLI(t *testing.T, l *live, token, name string
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		out, err := cmd.Output()
 		cancel()
-		if err != nil || bytes.Contains(out, []byte(`"claudeAuthHistory`)) {
+		if err != nil || bytes.Contains(out, []byte(`"claudeAuthHistory`)) || bytes.Contains(out, []byte(`"claudeLoginState"`)) {
 			t.Fatalf("pre-slice agent-run failed %v: %v", flags, err)
 		}
 		if got := unmarshal[apiv1.Session](t, out); got.Name != name {
@@ -238,4 +335,31 @@ func checkPreSliceClaudeAuthHistoryCLI(t *testing.T, l *live, token, name string
 		}
 		t.Logf("pre-slice agent-run accepted %v", flags)
 	}
+}
+
+func checkLegacyLoginUsageExport(t *testing.T, l *live, token string, task outcomeTask) {
+	t.Helper()
+	binary := os.Getenv("DEV_ENV_TEST_LEGACY_AGENT_RUN")
+	if binary == "" {
+		return
+	}
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "fixture-token")
+	manifest := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selection := `{"selections":[{"name":` + mustJSON(t, task.name) + `,"expectedUID":` + mustJSON(t, task.uid) + `}]}`
+	if err := os.WriteFile(manifest, []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "usage-export", "--manifest", manifest, "--output-dir", filepath.Join(dir, "report"),
+		"--api-url", l.base, "--token-file", tokenFile, "--ca-file", l.caFile)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("legacy usage export refused the Session read: %v", err)
+	}
+	t.Log("legacy usage export accepted the Session read")
 }

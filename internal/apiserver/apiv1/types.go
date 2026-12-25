@@ -33,6 +33,12 @@ const (
 	ClaudeAuthHistoryV1     = "v1"
 )
 
+// ClaudeLoginStateQuery opts a named Session read into login observations.
+const (
+	ClaudeLoginStateQuery = "claude-login-state"
+	ClaudeLoginStateV1    = "v1"
+)
+
 // CanaryResult exposes one retained managed publication to its fixed initiating
 // client. Context contains existing publisher assertions, not private receipts.
 type CanaryResult struct {
@@ -328,6 +334,8 @@ type Session struct {
 	ClaudeAuthHistory *protocol.ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
 	// ClaudeAuthHistoryReportedAt is the operator's receipt time for that snapshot.
 	ClaudeAuthHistoryReportedAt *time.Time `json:"claudeAuthHistoryReportedAt,omitempty"`
+	// ClaudeLoginState is present only on an opted-in named Session read.
+	ClaudeLoginState *protocol.ClaudeLoginState `json:"claudeLoginState,omitempty"`
 	// UsageRollup sums the retained descendants' own initial invocations. It is
 	// present only on a single Session's view, and only when it has
 	// descendants.
