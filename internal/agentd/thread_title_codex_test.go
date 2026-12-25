@@ -354,11 +354,7 @@ func TestCodexThreadTitleLockStopsBothWriters(t *testing.T) {
 	f := newThreadFake(cwd)
 	d := f.deps()
 	d.lockTitle = realCodexThreadDeps().lockTitle
-	unlock, err := d.lockTitle(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
+	takeCodexTitleFixtureLock(t, s, codexTitleKey("TEST LOCK"))
 	d.listNames = func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) {
 		t.Error("a competing title writer reached the listing")
 		return nil, nil
@@ -372,6 +368,89 @@ func TestCodexThreadTitleLockStopsBothWriters(t *testing.T) {
 	}, d)
 	if launch.Error == nil || launch.Error.Code != "title_busy" || rename.Code != "title_busy" || len(f.launches) != 0 {
 		t.Fatalf("launch error %+v, rename %+v, launched %d", launch.Error, rename, len(f.launches))
+	}
+}
+
+func takeCodexTitleFixtureLock(t *testing.T, s Settings, key string) {
+	t.Helper()
+	unlock, err := lockCodexThreadTitle(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
+}
+
+func TestCodexThreadTitleLockAllowsIndependentTitles(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	sess.SessionUID = "synthetic-uid"
+	takeCodexTitleFixtureLock(t, s, codexTitleKey("Another title still binding"))
+	takeCodexTitleFixtureLock(t, s, codexBindingKey(cwd, "An independent handoff"))
+	for _, explicit := range []bool{false, true} {
+		f := newThreadFake(cwd)
+		d := f.deps()
+		d.lockTitle = lockCodexThreadTitle
+		req := goodThreadRequest()
+		if explicit {
+			title := "Independent launch"
+			req.Title = &title
+		}
+		result := startCodexThread(context.Background(), s, sess, req, d)
+		if result.Outcome != apiv1.ThreadResponded || len(f.launches) != 1 {
+			t.Fatalf("independent launch refused: %+v", result.Error)
+		}
+	}
+	d := newThreadFake(cwd).deps()
+	d.lockTitle = lockCodexThreadTitle
+	d.listNames = func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) {
+		return []codexThreadNameMetadata{{ID: newThread}}, nil
+	}
+	req := CodexThreadTitleRequest{Host: sess.Name, ExpectedSessionUID: sess.SessionUID, ThreadID: newThread, Title: "Independent rename"}
+	if result := renameCodexThread(context.Background(), s, sess, req, d); result.Code != "" || result.Title != req.Title {
+		t.Fatalf("independent rename refused: %+v", result)
+	}
+}
+
+func TestCodexThreadTitleLockFencesThreadID(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	sess.SessionUID = "synthetic-uid"
+	takeCodexTitleFixtureLock(t, s, "thread:"+newThread)
+	f := newThreadFake(cwd)
+	d := f.deps()
+	d.lockTitle = lockCodexThreadTitle
+	d.listNames = func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) {
+		return []codexThreadNameMetadata{{ID: newThread}}, nil
+	}
+	d.title = func(context.Context, Settings, int, string, string, string) error {
+		t.Error("a competing writer entered the same ID's read/set/read sequence")
+		return nil
+	}
+	req := CodexThreadTitleRequest{Host: sess.Name, ExpectedSessionUID: sess.SessionUID, ThreadID: newThread, Title: "New title for the same ID"}
+	if result := renameCodexThread(context.Background(), s, sess, req, d); result.Code != "title_busy" || result.Title != "" {
+		t.Fatalf("competing rename result %+v", result)
+	}
+	launch := startCodexThread(context.Background(), s, sess, goodThreadRequest(), d)
+	if launch.Error == nil || launch.Error.Code != "title_unconfirmed" || launch.ThreadID != newThread || len(f.launches) != 1 {
+		t.Fatalf("competing launch result %+v, launches %d", launch, len(f.launches))
+	}
+}
+
+func TestCodexThreadTitleLockFencesIdenticalHandoffs(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	takeCodexTitleFixtureLock(t, s, codexBindingKey(cwd, goodThreadRequest().Handoff))
+	f := newThreadFake(cwd)
+	d := f.deps()
+	d.lockTitle = lockCodexThreadTitle
+	d.trust = func(context.Context, Settings, int, string) error {
+		t.Error("a competing launch with the same handoff reached folder trust")
+		return nil
+	}
+	title := "Different title, same handoff"
+	req := goodThreadRequest()
+	req.Title = &title
+	req.Handoff = " \n" + req.Handoff + "\t"
+	result := startCodexThread(context.Background(), s, sess, req, d)
+	if result.Error == nil || result.Error.Code != "thread_binding_busy" || len(f.launches) != 0 {
+		t.Fatalf("competing launch result %+v, launches %d", result, len(f.launches))
 	}
 }
 

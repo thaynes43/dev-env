@@ -102,6 +102,7 @@ var messages = map[string]string{
 	"title_unconfirmed":                "The exact thread title metadata is unconfirmed; do not relaunch",
 	"title_duplicate":                  "Another thread on this host already uses that title",
 	"title_busy":                       "The host's thread title operation is busy or unavailable",
+	"thread_binding_busy":              "Another launch is binding the same handoff in this repository, or the binding lock is unavailable",
 	"invalid_input":                    "Invalid launch input",
 	"no_host_selected":                 "Host selection did not choose a host to use, so no thread was started",
 	"provider_not_qualified":           cursorUnqualified,

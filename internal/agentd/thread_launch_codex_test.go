@@ -104,7 +104,7 @@ func (f *threadFake) deps() codexThreadDeps {
 		title:     func(context.Context, Settings, int, string, string, string) error { return nil },
 		listNames: func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) { return nil, nil },
 		readName:  func(context.Context, Settings, int, string, string) (string, error) { return "", nil },
-		lockTitle: func(Settings) (func(), error) { return func() {}, nil },
+		lockTitle: func(Settings, string) (func(), error) { return func() {}, nil },
 		launch: func(_ context.Context, c codexWrapperCall) ([]byte, error) {
 			f.launches = append(f.launches, c)
 			state := f.state

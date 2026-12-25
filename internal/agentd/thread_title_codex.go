@@ -2,10 +2,15 @@ package agentd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -13,7 +18,44 @@ import (
 
 const codexThreadTitleLock = "codex-thread-title.lock"
 
-var errCodexThreadNameUnsupported = errors.New("Codex daemon has no thread/name/set")
+var (
+	errCodexThreadNameUnsupported = errors.New("codex daemon has no thread/name/set")
+	errCodexThreadTitleBusy       = errors.New("native title operation is busy or unavailable")
+)
+
+// codexTitleKey canonicalizes the same Unicode fold classes as EqualFold.
+func codexTitleKey(title string) string {
+	return "title:" + strings.Map(func(r rune) rune {
+		first := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			first = min(first, next)
+		}
+		return first
+	}, title)
+}
+
+func codexBindingKey(cwd, handoff string) string {
+	return "launch:" + cwd + "\x00" + normalizedText(handoff)
+}
+
+// The title, launch binding and exact ID each have their own key. OFD locks
+// on distinct bytes are independent even within one process. Closing the
+// private descriptor releases only its own lock.
+// The zero-byte lock file holds no titles and needs no per-title cleanup.
+func lockCodexThreadTitle(s Settings, key string) (func(), error) {
+	f, err := openPrivateNativeLock(s, codexThreadTitleLock)
+	if err != nil {
+		return nil, errCodexThreadTitleBusy
+	}
+	hash := sha256.Sum256([]byte(key))
+	offset := int64(binary.LittleEndian.Uint64(hash[:]) >> 2)
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: unix.SEEK_SET, Start: offset, Len: 1}
+	if unix.FcntlFlock(f.Fd(), unix.F_OFD_SETLK, &lock) != nil {
+		_ = f.Close()
+		return nil, errCodexThreadTitleBusy
+	}
+	return func() { _ = f.Close() }, nil
+}
 
 func defaultCodexThreadTitle(model, repo, name string) string {
 	label := "GPT"
@@ -111,8 +153,18 @@ func readCodexThreadName(ctx context.Context, s Settings, pid int, id, cwd strin
 	return r.readThreadName(id, cwd)
 }
 
-// setCodexThreadTitle runs only after the caller binds the ID and holds the
-// title lock. It makes a single metadata write and verifies it on that ID.
+// writeTitle runs after binding under the proposed title's lock. The ID lock
+// also fences a concurrent rename to a different title for the same thread.
+func (d codexThreadDeps) writeTitle(ctx context.Context, s Settings, pid int, id, cwd, title string) error {
+	unlock, err := d.lockTitle(s, "thread:"+id)
+	if err != nil {
+		return errCodexThreadTitleBusy
+	}
+	defer unlock()
+	return d.title(ctx, s, pid, id, cwd, title)
+}
+
+// setCodexThreadTitle makes a single metadata write and verifies it on that ID.
 func setCodexThreadTitle(ctx context.Context, s Settings, pid int, id, cwd, title string) error {
 	if !apiv1.ValidThreadID(id) {
 		return errCodexHostUnknown
@@ -183,7 +235,7 @@ func renameCodexThread(ctx context.Context, s Settings, sess protocol.Session, r
 	if err != nil || p.State != "Live" || p.PID <= 0 {
 		return refuse("daemon_unavailable")
 	}
-	unlock, err := d.lockTitle(s)
+	unlock, err := d.lockTitle(s, codexTitleKey(title))
 	if err != nil {
 		return refuse("title_busy")
 	}
@@ -205,7 +257,9 @@ func renameCodexThread(ctx context.Context, s Settings, sess protocol.Session, r
 	if duplicateCodexThreadTitle(threads, req.ThreadID, title) {
 		return refuse("title_duplicate")
 	}
-	switch err := d.title(ctx, s, p.PID, req.ThreadID, "", title); {
+	switch err := d.writeTitle(ctx, s, p.PID, req.ThreadID, "", title); {
+	case errors.Is(err, errCodexThreadTitleBusy):
+		return refuse("title_busy")
 	case errors.Is(err, errCodexThreadNameUnsupported):
 		return refuse("route_unsupported")
 	case err != nil:

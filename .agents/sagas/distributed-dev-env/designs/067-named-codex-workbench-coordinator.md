@@ -574,9 +574,13 @@ takes up to eight pages of 100 records across repos, accounts, providers and
 source kinds and refuses an incomplete list. Codex omits archived threads and
 persistent attached threads from this list, so their IDs are outside the
 rename route. The thread being renamed is excluded from its duplicate check.
-Platform title operations on the same host hold a common lock through the
-write and read-back. A concurrent platform writer receives `title_busy`.
-Codex clients can still change metadata independently.
+An operation holds a case-folded title lock from its check through read-back.
+A competing operation for that title receives `title_busy` while other titles
+can proceed. The read, write and read-back also hold a lock on the exact ID to
+exclude simultaneous platform writes to one thread. Launches with the same
+normalized handoff in the same repository cannot bind in parallel because
+they could claim the same new thread. Codex clients can still change metadata
+independently.
 [Pinned thread-list schema](../../../../internal/agentd/testdata/codex_thread_launch/ThreadListParams.json)
 
 `thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
