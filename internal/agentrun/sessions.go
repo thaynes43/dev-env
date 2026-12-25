@@ -146,6 +146,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 	}
 	if cmd.c.output == outputText {
 		query.Set(apiv1.SessionDispatchQuery, apiv1.SessionDispatchV1)
+		query.Set(apiv1.ClaudeLoginStateQuery, apiv1.ClaudeLoginStateV1)
 	}
 	if !once {
 		query.Set(apiv1.SessionResizeQuery, apiv1.SessionResizeV1)
@@ -184,6 +185,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 		s.CapturedUsage = apiv1.NormalizeCapturedUsage(s.UID, s.CapturedUsage)
 	}
 	if cmd.c.output == outputJSON {
+		s.ClaudeLoginState = nil
 		return a.printJSON(s)
 	}
 	a.printSession(s)
@@ -304,8 +306,13 @@ func (a *app) printSession(s apiv1.Session) {
 	if r := s.SummonRegistration; r != nil && s.Caller != "" && s.Mode == "remote" {
 		row("registration", "%s", summonRegistrationLine(s, *r))
 	}
+	printClaudeLoginState(row, s, now)
 	if st := s.AgentStatus; st != nil {
-		row("agent state", "%s", firstOf(st.State, "-"))
+		state := firstOf(st.State, "-")
+		if state == protocol.AgentLoginRequired && claudeLoginChangingOver(s, now) {
+			state = loginChangingOver
+		}
+		row("agent state", "%s", state)
 		if st.Branch != "" {
 			row("branch", "%s at %s", st.Branch, dash(st.Head))
 		}
@@ -326,7 +333,14 @@ func (a *app) printSession(s apiv1.Session) {
 			row("task", "%s", res)
 		}
 		if st.Message != "" {
-			row("message", "%s", st.Message)
+			message := st.Message
+			if rest, ok := strings.CutPrefix(message, "refreshing:"); ok && s.Agent == protocol.AgentClaude {
+				message = loginChangingOver + ":" + rest
+				if st.LastHeartbeat != nil {
+					message += " (reported " + age(now, *st.LastHeartbeat) + " ago)"
+				}
+			}
+			row("message", "%s", message)
 		}
 		for _, p := range st.Problems {
 			row("problem", "%s", p)
@@ -504,6 +518,9 @@ func remoteControlLine(s apiv1.Session, rc apiv1.RemoteControl, now time.Time) s
 		}
 		return line + ": agentd records no live CLI process, so the entry is offline"
 	case protocol.RemoteLoginRequired:
+		if claudeLoginChangingOver(s, now) {
+			return loginChangingOver
+		}
 		if s.Agent == protocol.AgentCodex {
 			return line + ": no current keeper Codex login, so no phone entry"
 		}

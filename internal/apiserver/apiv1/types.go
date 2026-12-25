@@ -642,6 +642,9 @@ const PortalRemoteControlURLPattern = `^https://claude\.ai/code/session_[A-Za-z0
 // such as registered, starting or pair-code-issued.
 const PortalRemoteControlStatePattern = `^[a-z][a-z-]{0,31}$`
 
+// PortalRemoteLoginChangingOver labels a routine Claude projection refresh.
+const PortalRemoteLoginChangingOver = "login-changing-over"
+
 // PortalConversationUsage is DESIGN-029's allowlist of a session's measured
 // conversation usage: the result word and reason, the per-served-model counters,
 // the counts and when it was observed. It carries no path, no id, no record text,
