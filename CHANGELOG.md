@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.119.1](https://github.com/thaynes43/dev-env/compare/v2.119.0...v2.119.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agentd:** hold Claude between tool batches during login refresh ([#1365](https://github.com/thaynes43/dev-env/issues/1365)) ([21d4a0d](https://github.com/thaynes43/dev-env/commit/21d4a0d560c168ee178f7781ecba2a075a653fe7))
+* **agentd:** wake Claude after a renewed login ([#1363](https://github.com/thaynes43/dev-env/issues/1363)) ([96416cc](https://github.com/thaynes43/dev-env/commit/96416cc8a862f44f060f2dc131248194bb6741d9))
+
 ## [2.119.0](https://github.com/thaynes43/dev-env/compare/v2.118.0...v2.119.0) (2026-12-24)
 
 
