@@ -161,10 +161,10 @@ func goodThreadRequest() CodexThreadRequest {
 }
 
 func newThreadFake(cwd string) *threadFake {
-	fresh := codexThreadSummary{ID: newThread, Cwd: cwd, Source: "vscode", Preview: goodThreadRequest().Handoff, CreatedAt: threadNow.Unix()}
+	fresh := codexThreadSummary{ID: newThread, Cwd: cwd, Source: "vscode", Preview: "Make a worktree", CreatedAt: threadNow.Unix()}
 	old := codexThreadSummary{ID: oldThread, Cwd: cwd, Source: "vscode", CreatedAt: threadNow.Unix() - 600}
 	return &threadFake{now: threadNow, all: []codexThreadSummary{fresh, old}, shown: []codexThreadSummary{fresh, old},
-		turns: []codexTurnObservation{{}, {TurnID: turnID, Status: "inProgress"}, {TurnID: turnID, Status: "completed", AgentMessage: true}}}
+		turns: []codexTurnObservation{{TurnID: turnID, Status: "completed", AgentMessage: true}}}
 }
 
 func launchThread(t *testing.T, f *threadFake, s Settings, sess protocol.Session, req CodexThreadRequest) apiv1.ThreadLaunchResult {
@@ -192,6 +192,8 @@ func launchThread(t *testing.T, f *threadFake, s Settings, sess protocol.Session
 func TestCodexThreadResponded(t *testing.T) {
 	s, sess, cwd := threadHost(t)
 	f := newThreadFake(cwd)
+	f.all[0].Preview = goodThreadRequest().Handoff
+	f.turns = []codexTurnObservation{{}, {TurnID: turnID, Status: "inProgress"}, {TurnID: turnID, Status: "completed", AgentMessage: true}}
 	got := launchThread(t, f, s, sess, goodThreadRequest())
 	if got.Permission == nil || got.Permission.Mode != apiv1.ThreadPermissionAlwaysAllow || got.Permission.Flag != "--dangerously-bypass-approvals-and-sandbox" {
 		t.Fatalf("permission %+v", got.Permission)
@@ -336,6 +338,37 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 			t.Fatalf("got %s/%+v", got.Outcome, got.Error)
 		}
 	})
+	t.Run("partial candidate disappears before the deadline", func(t *testing.T) {
+		s, sess, cwd := threadHost(t)
+		f := newThreadFake(cwd)
+		d := f.deps()
+		sleep := d.sleep
+		d.sleep = func(ctx context.Context, delay time.Duration) error {
+			f.all = f.shown[1:]
+			return sleep(ctx, delay)
+		}
+		req := goodThreadRequest()
+		req.Wait = 4 * time.Second
+		got := startCodexThread(context.Background(), s, sess, req, d)
+		if got.Outcome != apiv1.ThreadTimedOut || got.ThreadID != "" || got.Error == nil || got.Error.Code != "thread_not_observed" {
+			t.Fatalf("got %s %s/%+v", got.Outcome, got.ThreadID, got.Error)
+		}
+	})
+	t.Run("caller cancels while the preview is pending", func(t *testing.T) {
+		s, sess, cwd := threadHost(t)
+		f := newThreadFake(cwd)
+		d := f.deps()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d.sleep = func(ctx context.Context, _ time.Duration) error {
+			cancel()
+			return ctx.Err()
+		}
+		got := startCodexThread(ctx, s, sess, goodThreadRequest(), d)
+		if got.ThreadID != "" || f.polls != 0 {
+			t.Fatalf("observed a candidate after cancellation: %+v, turn polls %d", got, f.polls)
+		}
+	})
 	t.Run("old thread at the same cwd is not new", func(t *testing.T) {
 		s, sess, cwd := threadHost(t)
 		f := newThreadFake(cwd)
@@ -377,7 +410,7 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 		f := newThreadFake(cwd)
 		req := goodThreadRequest()
 		req.Handoff = "Make a worktree,\n\nthen summarize."
-		f.all[0].Preview = "Make a worktree, then summarize."
+		f.all[0].Preview = "Make a worktree, then"
 		if got := launchThread(t, f, s, sess, req); got.Outcome != apiv1.ThreadResponded {
 			t.Fatalf("got %s/%+v", got.Outcome, got.Error)
 		}

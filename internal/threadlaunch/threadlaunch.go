@@ -187,6 +187,10 @@ type Options struct {
 	Wait  time.Duration
 	Poll  time.Duration
 	Sleep func(context.Context, time.Duration) error
+	// VisibilityAtDeadline can finish an already observed binding when the
+	// wait expires. It and the final response observation use the caller's
+	// context, with any read bounds enforced by the adapter.
+	VisibilityAtDeadline func(context.Context, *Recorder) (bool, error)
 }
 
 // Recorder holds the result while an adapter fills it.
@@ -277,11 +281,11 @@ func (r *Recorder) ok(phase string) bool { return r.Result.Phases[phase].State =
 
 // Run drives one adapter: preflight, one create, then polls visibility and the
 // first response until done or the wait ends. It never repeats Create.
-func Run(ctx context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadLaunchResult {
+func Run(parent context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadLaunchResult {
 	if o.Poll <= 0 {
 		o.Poll = 2 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, max(0, o.Wait-rec.Elapsed()))
+	ctx, cancel := context.WithTimeout(parent, max(0, o.Wait-rec.Elapsed()))
 	defer cancel()
 	deadline := func(phase string) apiv1.ThreadLaunchResult {
 		switch {
@@ -331,7 +335,18 @@ func Run(ctx context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadL
 		}
 	}
 	if err := poll(a.Visible); err != nil {
-		return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		if o.VisibilityAtDeadline == nil || !errors.Is(err, errDeadline) || parent.Err() != nil ||
+			(ctx.Err() == nil && rec.Elapsed() < o.Wait) {
+			return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		}
+		ctx = parent
+		visible, err := o.VisibilityAtDeadline(ctx, rec)
+		if err != nil {
+			return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		}
+		if !visible {
+			return deadline(apiv1.ThreadPhaseThreadCreated)
+		}
 	}
 	if err := poll(a.FirstResponse); err != nil {
 		if errors.Is(err, ErrNotObservable) {

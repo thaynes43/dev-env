@@ -10,16 +10,17 @@ import (
 // and refuses an empty one, but has no length limit of its own.
 const ThreadTitleMaxRunes = 80
 
-const ThreadTitleRule = "use 1 to 80 Unicode characters after trimming, with no control characters, line breaks or characters above U+FFFF"
+const ThreadTitleRule = "use 1 to 80 Unicode characters after trimming, with only ordinary spaces and no control or format characters, line or paragraph separators, or characters above U+FFFF"
 
-// NormalizeThreadTitle validates the supplied text before trimming so a
-// leading or trailing newline or control character is still invalid.
+// NormalizeThreadTitle validates before trimming so disallowed characters
+// at the start or end are refused too.
 func NormalizeThreadTitle(s string) (string, bool) {
 	if !utf8.ValidString(s) {
 		return "", false
 	}
 	for _, r := range s {
-		if r > 0xffff || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		if r > 0xffff || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) ||
+			(r != ' ' && unicode.Is(unicode.Zs, r)) {
 			return "", false
 		}
 	}

@@ -139,11 +139,20 @@ one adapter and one registry row.
    is `ok`; `invalid-input`, `name-consumed`, `prerequisite-unavailable` and
    `unsupported-client` fail before a launch; anything else is `unconfirmed`
    and never retried.
-4. **Visible.** A thread not in the snapshot, with the same cwd and
-   `createdAt` at or after the launch, is `thread_created`. More than one
-   candidate is narrowed by the handoff matching its `preview`; still more is
-   `unconfirmed` (`thread_ambiguous`). A thread whose non-empty preview does
-   not match the handoff, or a sub-agent's thread, is never adopted. The same id must then be in the default
+4. **Visible.** Look for a new thread in the same cwd whose `createdAt`
+   fits the launch window. Narrow candidates by matching the handoff to
+   their `preview`. If that still leaves more than one, return `unconfirmed`
+   (`thread_ambiguous`). Exclude sub-agent threads and non-empty previews
+   that do not match. Both routes keep polling under the binding lock for
+   a full normalized preview match, which confirms `thread_created` and
+   permits the title write. At the binding deadline, a coordinator launch
+   with only a partial or empty match halts as `title_binding_unconfirmed`.
+   An ordinary launch binds the sole eligible candidate from the latest
+   successful poll, skips the title write, and records
+   `title_binding_unconfirmed` as the reason on the successful
+   `thread_created` phase. It checks visibility and can return `responded`
+   if the first response is already observable. The caller can set the
+   title later by exact thread ID. The bound ID must be in the default
    `thread/list` (no `sourceKinds`: the interactive sources the phone lists):
    `source_visible` `ok`, reason the source (for example `vscode`). Present only
    in the all-sources list is `hidden` with code `hidden_source`: a failure,

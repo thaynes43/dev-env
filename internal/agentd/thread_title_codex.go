@@ -85,8 +85,8 @@ func duplicateCodexThreadTitle(threads []codexThreadNameMetadata, id, title stri
 	return false
 }
 
-// listCodexThreadNames takes one bounded host-wide listing, across repository,
-// account and model provider. A partial listing cannot prove uniqueness.
+// listCodexThreadNames lists interactive chats across repositories, accounts
+// and providers. A partial listing cannot prove uniqueness.
 func listCodexThreadNames(ctx context.Context, s Settings, pid int) ([]codexThreadNameMetadata, error) {
 	const limit = 100 // thread/list's maximum in the pinned Codex daemon
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -96,11 +96,13 @@ func listCodexThreadNames(ctx context.Context, s Settings, pid int) ([]codexThre
 		return nil, err
 	}
 	defer func() { _ = r.conn.Close() }()
-	params := map[string]any{"limit": limit, "sourceKinds": codexAllSourceKinds, "modelProviders": []string{}, "currentAccountOnly": false}
+	// ThreadSourceKind in rust-v0.177.3 lists cli and vscode as the two kinds
+	// that filters.rs maps to interactive session sources.
+	params := map[string]any{"limit": limit, "sourceKinds": []string{"cli", "vscode"}, "modelProviders": []string{}, "currentAccountOnly": false}
 	seenIDs := make(map[string]bool)
 	seenCursors := make(map[string]bool)
 	var threads []codexThreadNameMetadata
-	for range 8 {
+	for range 20 {
 		var page struct {
 			Data *[]codexThreadNameMetadata `json:"data"`
 			Next *string                    `json:"nextCursor"`

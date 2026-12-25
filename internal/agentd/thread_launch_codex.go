@@ -169,7 +169,10 @@ func startCodexThread(ctx context.Context, s Settings, sess protocol.Session, re
 	if wait <= 0 || wait > 10*time.Minute {
 		return rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
 	}
-	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep})
+	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{
+		Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep,
+		VisibilityAtDeadline: a.visibleAtBindingDeadline,
+	})
 }
 
 // CodexThreadStatusRequest names one existing thread on this host. Repo is the
@@ -290,19 +293,20 @@ func (o codexThreadStatus) Locate(ctx context.Context, r *threadlaunch.Recorder)
 }
 
 type codexThreadAdapter struct {
-	s            Settings
-	sess         protocol.Session
-	req          CodexThreadRequest
-	d            codexThreadDeps
-	pid          int
-	cwd          string
-	before       map[string]bool
-	launched     time.Time
-	thread       string
-	failures     int
-	title        string
-	unlockLaunch func()
-	// once marks a status pass: one observation, no launch and no poll.
+	s                Settings
+	sess             protocol.Session
+	req              CodexThreadRequest
+	d                codexThreadDeps
+	pid              int
+	cwd              string
+	before           map[string]bool
+	launched         time.Time
+	thread           string
+	bindingCandidate string
+	failures         int
+	title            string
+	unlockLaunch     func()
+	// once marks a final observation with no further polling.
 	once bool
 }
 
@@ -376,14 +380,16 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 		return threadlaunch.Halt(apiv1.ThreadFailed, "title_busy", apiv1.ThreadPhaseHostReady)
 	}
 	a.unlockLaunch = unlock
-	if a.req.Title != nil {
-		names, err := a.d.listNames(ctx, a.s, a.pid)
-		if err != nil {
-			return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
+	names, err := a.d.listNames(ctx, a.s, a.pid)
+	if err != nil {
+		return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
+	}
+	if duplicateCodexThreadTitle(names, "", a.title) {
+		stop := threadlaunch.Halt(apiv1.ThreadFailed, "title_duplicate", apiv1.ThreadPhaseHostReady)
+		if a.req.Title == nil {
+			stop.Message = "Another thread on this host already uses the default title. Please pass --title with a different title."
 		}
-		if duplicateCodexThreadTitle(names, "", a.title) {
-			return threadlaunch.Halt(apiv1.ThreadFailed, "title_duplicate", apiv1.ThreadPhaseHostReady)
-		}
+		return stop
 	}
 	releaseBinding, err := a.d.lockTitle(a.s, codexBindingKey(a.cwd, a.req.Handoff))
 	if err != nil {
@@ -532,20 +538,27 @@ var errRetryObservation = errors.New("observation failed; polling again")
 
 func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
 	if a.thread == "" {
+		if ctx.Err() != nil || r.Elapsed() >= a.req.Wait {
+			return false, nil
+		}
 		all, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
+		if ctx.Err() != nil {
+			return false, nil
+		}
 		if err := a.observed(err); err != nil {
 			return false, retryable(err)
 		}
 		id, exact, err := a.bind(all)
-		if err != nil || id == "" {
+		if err != nil {
 			return false, err
 		}
+		if !exact {
+			a.bindingCandidate = id
+			return false, nil
+		}
+		a.bindingCandidate = ""
 		a.thread = id
 		r.Result.ThreadID = id
-		if !exact {
-			r.Unknown(apiv1.ThreadPhaseThreadCreated, "thread_list", "title_binding_unconfirmed")
-			return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_binding_unconfirmed", apiv1.ThreadPhaseThreadCreated)
-		}
 		r.Phase(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", "new_thread_for_cwd")
 		// One mutation only, after exact new-ID binding. A lost ACK cannot
 		// turn into a fresh launch or a second setter attempt.
@@ -554,6 +567,29 @@ func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Record
 		}
 		a.releaseLaunchLocks()
 	}
+	return a.sourceVisible(ctx, r)
+}
+
+func (a *codexThreadAdapter) visibleAtBindingDeadline(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
+	if a.bindingCandidate == "" {
+		return false, nil
+	}
+	const reason = "title_binding_unconfirmed"
+	r.Result.ThreadID = a.bindingCandidate
+	if a.req.Coordinator {
+		r.Unknown(apiv1.ThreadPhaseThreadCreated, "thread_list", reason)
+		return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, reason, apiv1.ThreadPhaseThreadCreated)
+	}
+	// The ordinary observer can use the candidate from the latest successful
+	// poll. It cannot write a title without a full preview match.
+	a.thread = a.bindingCandidate
+	a.once = true
+	r.Phase(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", reason)
+	a.releaseLaunchLocks()
+	return a.sourceVisible(ctx, r)
+}
+
+func (a *codexThreadAdapter) sourceVisible(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
 	shown, err := a.d.list(ctx, a.s, a.pid, a.cwd, false)
 	if err := a.observed(err); err != nil {
 		return false, retryable(err)
@@ -582,8 +618,8 @@ func retryable(err error) error {
 // non-empty preview must match the handoff, so another thread started there
 // meanwhile (from the phone, say) is never adopted. None is "poll again";
 // several, after preferring preview matches, is ambiguous. Only a full
-// normalized handoff match confirms a binding for title writes. Truncated and
-// empty previews are reported as unbound candidates and never permit a write.
+// normalized handoff match confirms a binding for title writes. A truncated
+// or empty preview provides a candidate for the binding deadline.
 func (a *codexThreadAdapter) bind(all []codexThreadSummary) (string, bool, error) {
 	handoff := normalizedText(a.req.Handoff)
 	var matched, unknown []codexThreadSummary
