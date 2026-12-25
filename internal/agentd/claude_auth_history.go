@@ -264,22 +264,27 @@ func claudeHistoryLaunch(s Settings, mode string, l Launch) claudeAuthLaunch {
 	return claudeAuthLaunch{BootID: l.BootID, CreatedAt: l.CreatedAt.UTC(), Source: source}
 }
 
-func (d *Daemon) observeClaudeAuthHistory() {
+func (d *Daemon) observeClaudeAuthHistory() *claudeSubagentScan {
 	if d.Session.Agent != protocol.AgentClaude {
-		return
+		return nil
 	}
 	l, ok := currentLaunch(d.S)
 	var p agentPid
 	if !ok || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
-		return
+		return nil
 	}
 	launch := claudeHistoryLaunch(d.S, d.Session.Mode, l)
 	if !launch.valid() {
-		return
+		return nil
 	}
 	var observations []claudeAuthObservation
+	var subagents *claudeSubagentScan
 	if l.TUI && launch.Source == claudeSourceProjection {
-		observations = readClaudeAuthObservations(d.S, l, d.now())
+		now := d.now().UTC()
+		if !d.claudeSubagentBusy.Load() {
+			subagents = &claudeSubagentScan{identity: launch, conversation: l.ConversationID, launchDir: l.Dir, now: now}
+		}
+		observations = scanClaudeAuthObservations(d.S, l, now, subagents)
 		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
 		for i := range observations {
 			o := &observations[i]
@@ -317,6 +322,7 @@ func (d *Daemon) observeClaudeAuthHistory() {
 			}
 		}
 	})
+	return subagents
 }
 
 func (h *claudeAuthHistory) generationAt(stamp claudeAuthTime) *claudeAuthGeneration {

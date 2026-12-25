@@ -17,10 +17,11 @@ import (
 const (
 	claudeSubagentRecordFile     = "claude-subagents.json"
 	claudeSubagentRecordLock     = "claude-subagents.lock"
-	claudeSubagentRecordBytes    = 128 << 10
+	claudeSubagentRecordBytes    = codexauth.MaxBytes
 	claudeSubagentRecordEntries  = 64
 	claudeSubagentRejectionLimit = 32
 	claudeSubagentRetention      = 24 * time.Hour
+	claudeSubagentRecordRefresh  = time.Minute
 	claudeSubagentPathLimit      = 1024
 )
 
@@ -53,6 +54,7 @@ type claudeSubagentRecord struct {
 	ObservedAt         time.Time                `json:"observedAt"`
 	AppliedGeneration  uint64                   `json:"appliedGeneration,omitempty"`
 	CoverageIncomplete bool                     `json:"coverageIncomplete"`
+	OmittedUntil       time.Time                `json:"omittedUntil,omitzero"`
 	RejectedRequests   int                      `json:"rejectedRequests"`
 	DistinctSubagents  int                      `json:"distinctSubagents"`
 	Entries            []claudeSubagentIncident `json:"entries"`
@@ -86,7 +88,8 @@ func (r claudeSubagentRecord) valid() bool {
 	agents, tools := make(map[string]bool), make(map[string]bool)
 	requests := 0
 	for _, e := range r.Entries {
-		if !e.valid(r.Launch.CreatedAt) || agents[e.AgentID] || tools[e.ParentToolID] {
+		if !e.valid(r.Launch.CreatedAt) || e.LastRejection.end().After(r.ObservedAt) ||
+			e.AnsweredAt.After(r.ObservedAt) || agents[e.AgentID] || tools[e.ParentToolID] {
 			return false
 		}
 		if e.AgentID != "" {
@@ -106,7 +109,8 @@ func (e claudeSubagentIncident) valid(launchAt time.Time) bool {
 			return false
 		}
 	case claudeSubagentNoID:
-		if e.AgentID != "" || !claudeSubagentToolID.MatchString(e.ParentToolID) || e.State != claudeSubagentUnknown {
+		if e.AgentID != "" || !claudeSubagentToolID.MatchString(e.ParentToolID) ||
+			e.State != claudeSubagentUnknown || e.Dir != "" || e.Commit != "" || len(e.SeenRejections) != 1 {
 			return false
 		}
 	default:
@@ -141,10 +145,16 @@ func (e claudeSubagentIncident) valid(launchAt time.Time) bool {
 
 func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) {
 	var r claudeSubagentRecord
-	f, err := os.OpenFile(s.statePath(claudeSubagentRecordFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	dir, err := portalOpenDirectory(s.StateDir)
 	if err != nil {
 		return r, nil, err
 	}
+	defer func() { _ = dir.Close() }()
+	fd, err := syscall.Openat(int(dir.Fd()), claudeSubagentRecordFile, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return r, nil, err
+	}
+	f := os.NewFile(uintptr(fd), claudeSubagentRecordFile)
 	defer func() { _ = f.Close() }()
 	invalid := errors.New("invalid Claude subagent record")
 	info, err := f.Stat()
@@ -161,10 +171,13 @@ func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) 
 
 // Entries are ordered from newest to oldest. Drop the oldest when either
 // record limit is reached and report the missing coverage.
-func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte) {
+func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte, previousAt time.Time) {
 	for {
 		if len(r.Entries) >= claudeSubagentRecordEntries {
 			r.CoverageIncomplete = true
+			for _, entry := range r.Entries[claudeSubagentRecordEntries:] {
+				r.noteOmitted(entry)
+			}
 			r.Entries = r.Entries[:claudeSubagentRecordEntries]
 		}
 		r.RejectedRequests, r.DistinctSubagents = 0, 0
@@ -180,12 +193,27 @@ func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte)
 			return
 		}
 		if len(raw) < claudeSubagentRecordBytes {
-			if !bytes.Equal(raw, before) && r.valid() {
+			// Coalesce a timestamp-only update. Actual evidence is published
+			// on the first successful scan that sees it.
+			if !previousAt.IsZero() && r.ObservedAt.Sub(previousAt) < claudeSubagentRecordRefresh {
+				unchanged := r
+				unchanged.ObservedAt = previousAt
+				if current, err := json.Marshal(unchanged); err == nil && bytes.Equal(current, before) {
+					return
+				}
+			}
+			if r.valid() {
 				_ = writeClaudePrivateAtomic(s.statePath(claudeSubagentRecordFile), raw)
 			}
 			return
 		}
 		r.CoverageIncomplete = true
+		r.noteOmitted(r.Entries[len(r.Entries)-1])
 		r.Entries = r.Entries[:len(r.Entries)-1]
 	}
+}
+
+func (r *claudeSubagentRecord) noteOmitted(entry claudeSubagentIncident) {
+	expiry := maxClaudeSubagentTime(entry.LastRejection.At, entry.AnsweredAt).Add(claudeSubagentRetention)
+	r.OmittedUntil = maxClaudeSubagentTime(r.OmittedUntil, expiry)
 }

@@ -191,6 +191,7 @@ func requestTime(before [][]byte) time.Time {
 type claudeTranscriptTail struct {
 	data    []byte
 	clipped bool
+	changed bool
 }
 
 // readTranscriptTail returns the bounded tail with any cut first line dropped.
@@ -231,6 +232,7 @@ func boundedTranscriptTail(f *os.File, size, limit int64) claudeTranscriptTail {
 	if err != nil {
 		return claudeTranscriptTail{}
 	}
+	changed := int64(len(raw)) != min(size, limit)
 	if cut {
 		i := bytes.IndexByte(raw, '\n')
 		if i < 0 {
@@ -238,5 +240,5 @@ func boundedTranscriptTail(f *os.File, size, limit int64) claudeTranscriptTail {
 		}
 		raw = raw[i+1:]
 	}
-	return claudeTranscriptTail{data: raw, clipped: cut}
+	return claudeTranscriptTail{data: raw, clipped: cut, changed: changed}
 }

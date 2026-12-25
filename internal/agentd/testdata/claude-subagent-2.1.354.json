@@ -6,6 +6,7 @@
         "type": "user",
         "isSidechain": false,
         "timestamp": "2026-01-01T00:00:10.000Z",
+        "uuid": "00000000-0000-4000-8000-000000000001",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -18,7 +19,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.015Z",
+        "timestamp": "2026-01-01T00:00:10.014Z",
+        "uuid": "00000000-0000-4000-8000-000000000002",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -56,7 +58,8 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.021Z",
+        "timestamp": "2026-01-01T00:00:10.019Z",
+        "uuid": "00000000-0000-4000-8000-000000000003",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -75,7 +78,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.024Z",
+        "timestamp": "2026-01-01T00:00:10.022Z",
+        "uuid": "00000000-0000-4000-8000-000000000004",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -113,7 +117,8 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.027Z",
+        "timestamp": "2026-01-01T00:00:10.025Z",
+        "uuid": "00000000-0000-4000-8000-000000000005",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -132,7 +137,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.029Z",
+        "timestamp": "2026-01-01T00:00:10.027Z",
+        "uuid": "00000000-0000-4000-8000-000000000006",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -170,7 +176,8 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.032Z",
+        "timestamp": "2026-01-01T00:00:10.030Z",
+        "uuid": "00000000-0000-4000-8000-000000000007",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -189,7 +196,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.065Z",
+        "timestamp": "2026-01-01T00:00:10.045Z",
+        "uuid": "00000000-0000-4000-8000-000000000008",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -225,7 +233,8 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:11.890Z",
+        "timestamp": "2026-01-01T00:00:11.877Z",
+        "uuid": "00000000-0000-4000-8000-000000000009",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -238,13 +247,14 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:11.890Z",
+        "timestamp": "2026-01-01T00:00:11.877Z",
+        "uuid": "00000000-0000-4000-8000-00000000000a",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
             {
               "type": "text",
-              "text": "<task-notification><task-id>a0000000000000001</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+              "text": "<task-notification><task-id>a0000000000000001</task-id><status>failed</status><result>Agent terminated early due to an API error: Failed to authenticate. API Error: 401</result></task-notification>"
             }
           ]
         }
@@ -252,13 +262,14 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:11.893Z",
+        "timestamp": "2026-01-01T00:00:11.880Z",
+        "uuid": "00000000-0000-4000-8000-00000000000b",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
             {
               "type": "text",
-              "text": "<task-notification><task-id>a0000000000000002</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+              "text": "<task-notification><task-id>a0000000000000002</task-id><status>failed</status><result>Agent terminated early due to an API error: Failed to authenticate. API Error: 401</result></task-notification>"
             }
           ]
         }
@@ -266,7 +277,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:12.449Z",
+        "timestamp": "2026-01-01T00:00:12.505Z",
+        "uuid": "00000000-0000-4000-8000-00000000000c",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -302,13 +314,14 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:12.452Z",
+        "timestamp": "2026-01-01T00:00:12.512Z",
+        "uuid": "00000000-0000-4000-8000-00000000000d",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
             {
               "type": "text",
-              "text": "<task-notification><task-id>a0000000000000003</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+              "text": "<task-notification><task-id>a0000000000000003</task-id><status>failed</status><result>Agent terminated early due to an API error: Failed to authenticate. API Error: 401</result></task-notification>"
             }
           ]
         }
@@ -316,7 +329,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:12.459Z",
+        "timestamp": "2026-01-01T00:00:12.523Z",
+        "uuid": "00000000-0000-4000-8000-00000000000e",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -361,7 +375,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.025Z",
+            "timestamp": "2026-01-01T00:00:10.024Z",
+            "uuid": "00000000-0000-4000-8000-00000000000f",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {
@@ -375,7 +390,8 @@
           {
             "type": "assistant",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.058Z",
+            "timestamp": "2026-01-01T00:00:10.054Z",
+            "uuid": "00000000-0000-4000-8000-000000000010",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {
@@ -414,7 +430,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.095Z",
+            "timestamp": "2026-01-01T00:00:10.078Z",
+            "uuid": "00000000-0000-4000-8000-000000000011",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {
@@ -433,7 +450,8 @@
             "isApiErrorMessage": true,
             "apiErrorStatus": 401,
             "error": "authentication_failed",
-            "timestamp": "2026-01-01T00:00:11.853Z",
+            "timestamp": "2026-01-01T00:00:11.809Z",
+            "uuid": "00000000-0000-4000-8000-000000000012",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {
@@ -477,7 +495,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.018Z",
+            "timestamp": "2026-01-01T00:00:10.017Z",
+            "uuid": "00000000-0000-4000-8000-000000000013",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000002",
             "message": {
@@ -491,7 +510,8 @@
           {
             "type": "assistant",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.049Z",
+            "timestamp": "2026-01-01T00:00:10.047Z",
+            "uuid": "00000000-0000-4000-8000-000000000014",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000002",
             "message": {
@@ -530,7 +550,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.099Z",
+            "timestamp": "2026-01-01T00:00:10.084Z",
+            "uuid": "00000000-0000-4000-8000-000000000015",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000002",
             "message": {
@@ -549,7 +570,8 @@
             "isApiErrorMessage": true,
             "apiErrorStatus": 401,
             "error": "authentication_failed",
-            "timestamp": "2026-01-01T00:00:11.857Z",
+            "timestamp": "2026-01-01T00:00:11.829Z",
+            "uuid": "00000000-0000-4000-8000-000000000016",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000002",
             "message": {
@@ -593,7 +615,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.030Z",
+            "timestamp": "2026-01-01T00:00:10.028Z",
+            "uuid": "00000000-0000-4000-8000-000000000017",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000003",
             "message": {
@@ -607,7 +630,8 @@
           {
             "type": "assistant",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.067Z",
+            "timestamp": "2026-01-01T00:00:10.060Z",
+            "uuid": "00000000-0000-4000-8000-000000000018",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000003",
             "message": {
@@ -646,7 +670,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.091Z",
+            "timestamp": "2026-01-01T00:00:10.081Z",
+            "uuid": "00000000-0000-4000-8000-000000000019",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000003",
             "message": {
@@ -665,7 +690,8 @@
             "isApiErrorMessage": true,
             "apiErrorStatus": 401,
             "error": "authentication_failed",
-            "timestamp": "2026-01-01T00:00:11.905Z",
+            "timestamp": "2026-01-01T00:00:11.884Z",
+            "uuid": "00000000-0000-4000-8000-00000000001a",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000003",
             "message": {
@@ -707,6 +733,7 @@
         "type": "user",
         "isSidechain": false,
         "timestamp": "2026-01-01T00:00:10.000Z",
+        "uuid": "00000000-0000-4000-8000-000000000001",
         "cwd": "/fixture/work/shared",
         "message": {
           "content": [
@@ -719,7 +746,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:10.016Z",
+        "timestamp": "2026-01-01T00:00:10.017Z",
+        "uuid": "00000000-0000-4000-8000-000000000002",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -757,16 +785,17 @@
       {
         "type": "user",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:11.805Z",
+        "timestamp": "2026-01-01T00:00:11.803Z",
+        "uuid": "00000000-0000-4000-8000-000000000003",
         "cwd": "/fixture/work/shared",
-        "toolUseResult": "Agent terminated early due to an API error. The agent's output was: API Error: 401",
+        "toolUseResult": "Error: Agent terminated early due to an API error: Failed to authenticate. API Error: 401",
         "message": {
           "content": [
             {
               "type": "tool_result",
               "is_error": true,
               "tool_use_id": "toolu_fixture_agent_one",
-              "content": "Agent terminated early due to an API error. The agent's output was: API Error: 401"
+              "content": "Agent terminated early due to an API error: Failed to authenticate. API Error: 401"
             }
           ]
         }
@@ -774,7 +803,8 @@
       {
         "type": "assistant",
         "isSidechain": false,
-        "timestamp": "2026-01-01T00:00:12.383Z",
+        "timestamp": "2026-01-01T00:00:12.385Z",
+        "uuid": "00000000-0000-4000-8000-000000000004",
         "cwd": "/fixture/work/shared",
         "message": {
           "model": "claude-sonnet-5-6",
@@ -819,7 +849,8 @@
           {
             "type": "user",
             "isSidechain": true,
-            "timestamp": "2026-01-01T00:00:10.020Z",
+            "timestamp": "2026-01-01T00:00:10.021Z",
+            "uuid": "00000000-0000-4000-8000-000000000005",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {
@@ -836,7 +867,8 @@
             "isApiErrorMessage": true,
             "apiErrorStatus": 401,
             "error": "authentication_failed",
-            "timestamp": "2026-01-01T00:00:11.802Z",
+            "timestamp": "2026-01-01T00:00:11.799Z",
+            "uuid": "00000000-0000-4000-8000-000000000006",
             "cwd": "/fixture/work/shared",
             "agentId": "a0000000000000001",
             "message": {

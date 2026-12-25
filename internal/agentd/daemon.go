@@ -70,6 +70,7 @@ type Daemon struct {
 	// Log one hold until the wake verdict can be published again.
 	claudeWakePublicationHeld bool
 	claudeHold                claudeHoldMonitor
+	claudeSubagentBusy        atomic.Bool
 	// Keep the latest failure's reports in memory when the ledger is unwritable.
 	lastClaudeWakeFailure string
 	lastClaudeWakeReports claudeWakeReport
@@ -734,8 +735,9 @@ func (d *Daemon) pollClaude(ctx context.Context) {
 	d.observeClaudeRejection()
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
-	d.observeClaudeAuthHistory()
+	subagents := d.observeClaudeAuthHistory()
 	d.observeClaudeWake()
+	d.observeClaudeSubagents(subagents)
 }
 
 // syncClaudeAccess follows the keeper's newest generation on each poll. It

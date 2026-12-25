@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,13 @@ type claudeAuthObservation struct {
 // Cap the scan and read only bounded tails from the newest children it finds.
 // A separately launched process has no binding here.
 func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAuthObservation {
+	return scanClaudeAuthObservations(s, l, now, nil)
+}
+
+func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *claudeSubagentScan) []claudeAuthObservation {
+	if snapshot != nil {
+		snapshot.incomplete = true
+	}
 	if !conversationIDPattern.MatchString(l.ConversationID) || !filepath.IsAbs(l.Dir) {
 		return nil
 	}
@@ -57,16 +65,24 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	}
 	defer func() { _ = dir.Close() }()
 	parent := readClaudeAuthTail(dir, l.ConversationID+".jsonl", transcriptTailBytes)
+	if snapshot != nil {
+		snapshot.parent = parent
+	}
 	observations := appendClaudeAuthObservations(nil, parent.data, l.CreatedAt, now, false)
 	for i := range observations {
 		observations[i].parentTailClipped = parent.clipped
 	}
 
-	children, err := portalOpenDirectory(filepath.Join(project, l.ConversationID, "subagents"))
+	childDir := filepath.Join(project, l.ConversationID, "subagents")
+	children, err := portalOpenDirectory(childDir)
 	if err != nil {
 		return observations
 	}
 	defer func() { _ = children.Close() }()
+	if snapshot != nil {
+		snapshot.childDir = childDir
+		snapshot.incomplete = len(parent.data) == transcriptTailBytes
+	}
 	type childTranscript struct {
 		name     string
 		modified time.Time
@@ -75,6 +91,9 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	for remaining := claudeAuthChildEntries; remaining > 0; {
 		names, readErr := children.Readdirnames(min(remaining, claudeAuthChildBatch))
 		remaining -= len(names)
+		if snapshot != nil && (remaining == 0 || (readErr != nil && readErr != io.EOF)) {
+			snapshot.incomplete = true
+		}
 		for _, name := range names {
 			if !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
 				continue
@@ -82,6 +101,8 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 			var st unix.Stat_t
 			if unix.Fstatat(int(children.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
 				recent = append(recent, childTranscript{name, time.Unix(st.Mtim.Sec, st.Mtim.Nsec)})
+			} else if snapshot != nil {
+				snapshot.incomplete = true
 			}
 		}
 		slices.SortFunc(recent, func(a, b childTranscript) int {
@@ -90,6 +111,9 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 			}
 			return cmp.Compare(a.name, b.name)
 		})
+		if snapshot != nil && len(recent) >= claudeAuthChildFiles {
+			snapshot.incomplete = true
+		}
 		recent = recent[:min(len(recent), claudeAuthChildFiles)]
 		if readErr != nil {
 			break
@@ -101,6 +125,11 @@ func readClaudeAuthObservations(s Settings, l Launch, now time.Time) []claudeAut
 	seen := make(map[time.Time]bool)
 	for _, child := range recent {
 		tail := readClaudeAuthTail(children, child.name, claudeAuthChildTail)
+		if snapshot != nil {
+			id := strings.TrimSuffix(strings.TrimPrefix(child.name, "agent-"), ".jsonl")
+			snapshot.children = append(snapshot.children, claudeSubagentTail{id, tail})
+			snapshot.incomplete = snapshot.incomplete || len(tail.data) == claudeAuthChildTail
+		}
 		clear(seen)
 		for _, o := range appendClaudeAuthObservations(nil, tail.data, l.CreatedAt, now, true) {
 			at := o.Stamp.At
@@ -170,10 +199,10 @@ func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []b
 			continue
 		}
 		sidechain := nativeChild || e.IsSidechain
-		rejected := e.IsAPIError && (string(e.APIErrorStatus) == "401" || string(e.Error) == `"`+authErrorCode+`"`)
+		rejected := e.authRejected()
 		// Only structured rejection evidence is needed from a sidechain.
 		// Acceptance needs a parent response with model and usage evidence.
-		if !rejected && (sidechain || e.IsAPIError || len(e.APIErrorStatus) != 0 || len(e.Error) != 0 || !acceptedResponse(e.Message)) {
+		if !rejected && (sidechain || !e.authAccepted()) {
 			continue
 		}
 		o := claudeAuthObservation{Stamp: stamp, Sidechain: sidechain, Rejected: rejected, Count: 1}
@@ -186,6 +215,14 @@ func appendClaudeAuthObservations(observations []claudeAuthObservation, tail []b
 		observations = append(observations, o)
 	}
 	return observations
+}
+
+func (e transcriptEntry) authRejected() bool {
+	return e.IsAPIError && (string(e.APIErrorStatus) == "401" || string(e.Error) == `"`+authErrorCode+`"`)
+}
+
+func (e transcriptEntry) authAccepted() bool {
+	return !e.IsAPIError && len(e.APIErrorStatus) == 0 && len(e.Error) == 0 && acceptedResponse(e.Message)
 }
 
 func claudeTimestampPrecision(timestamp string) int64 {

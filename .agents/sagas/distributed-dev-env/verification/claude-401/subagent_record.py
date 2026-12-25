@@ -13,7 +13,7 @@ from runner import VERSION, preflight
 
 ERROR = "Agent terminated early due to an API error"
 AUTH = "API Error: 401"
-FIXED_ERROR = ERROR + ". The agent's output was: " + AUTH
+FIXED_ERROR = ERROR + ": Failed to authenticate. " + AUTH
 
 
 class RecordScenario(Scenario):
@@ -55,12 +55,15 @@ class RecordScenario(Scenario):
         origin = min(datetime.fromisoformat(row["timestamp"])
                      for entries in rows.values() for row in entries)
         base = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=10)
+        entry_ids = {row["uuid"]: f"00000000-0000-4000-8000-{i + 1:012x}"
+                     for i, row in enumerate(row for entries in rows.values() for row in entries)}
 
         def scrub_row(row):
             out = {k: row[k] for k in ("type", "isSidechain", "isApiErrorMessage",
                                        "apiErrorStatus", "error") if k in row}
             stamp = base + (datetime.fromisoformat(row["timestamp"]) - origin)
             out["timestamp"] = stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            out["uuid"] = entry_ids[row["uuid"]]
             if row.get("cwd"):
                 out["cwd"] = "/fixture/work/shared"
             if row.get("agentId") in ids:
@@ -77,9 +80,12 @@ class RecordScenario(Scenario):
                     body = tool_result_text(block)
                     if body.startswith(ERROR) and AUTH in body:
                         assert not any(ident in body for ident in ids)
+                        assert body.startswith(FIXED_ERROR)
                         item["content"] = FIXED_ERROR
-                        assert isinstance(row.get("toolUseResult"), str)
-                        out["toolUseResult"] = FIXED_ERROR
+                        result = row["toolUseResult"]
+                        assert result.startswith("Error: " + FIXED_ERROR)
+                        assert not any(ident in result for ident in ids)
+                        out["toolUseResult"] = "Error: " + FIXED_ERROR
                     blocks.append(item)
                 elif kind == "text":
                     text = block.get("text", "")
@@ -113,6 +119,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     cli = shutil.which("claude")
+    if not cli:
+        parser.error(f"Claude Code {VERSION} must be installed")
     preflight(cli)
     three = RecordScenario("three", target="subagent", count=3, background=True, resume=True)
     explore = RecordScenario("explore", target="subagent", resume=True,
@@ -122,7 +130,7 @@ def main():
         children = trial.capture["children"]
         assert len(children) == count
         assert all(child["rows"][-1].get("apiErrorStatus") == 401 for child in children.values())
-    assert any(row.get("toolUseResult") == FIXED_ERROR for row in explore.capture["parent"])
+    assert any(row.get("toolUseResult") == "Error: " + FIXED_ERROR for row in explore.capture["parent"])
     args.output.write_text(json.dumps({"version": VERSION, "three": three.capture,
                                        "explore": explore.capture}, indent=2) + "\n")
 
