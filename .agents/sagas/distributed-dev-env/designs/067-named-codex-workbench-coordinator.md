@@ -605,9 +605,12 @@ prefix removed. At the deadline, a partial or empty preview halts the
 coordinator route with `title_binding_unconfirmed`. The ordinary route binds
 the eligible candidate as in DESIGN-057 step 4, leaves its title alone and
 records `title_binding_unconfirmed` in `phases.thread_created.reason`. It
-checks visibility and the first response using the existing bounded reads.
-A response already present still yields `responded` and exit 0 with the
-same `thread-launch.v1` fields. The caller can rename by the returned ID.
+holds both launch locks for the full `--wait` (up to ten minutes) when the
+preview stays incomplete. The ordinary route then releases both locks and
+makes one bounded visibility and first-response check. A response already
+present yields `responded` and exit 0 with the same `thread-launch.v1` fields.
+An in-progress turn with no observed response yields `visible` with
+`response_pending`. The caller can rename by the returned ID.
 For an exact preview match the peer-verified daemon reads the exact ID and
 cwd, sets the name once, and reads it back. A lost ACK or mismatched
 read-back reports `title_unconfirmed` and retains the observed thread ID.
