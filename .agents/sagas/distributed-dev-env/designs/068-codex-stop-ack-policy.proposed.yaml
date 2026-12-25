@@ -83,6 +83,8 @@ spec:
        (!has(oldObject.status.claudeAuthHistory) || oldObject.status.claudeAuthHistory == object.status.claudeAuthHistory)) &&
       (has(oldObject.status.claudeAuthHistoryReportedAt) == has(object.status.claudeAuthHistoryReportedAt) &&
        (!has(oldObject.status.claudeAuthHistoryReportedAt) || oldObject.status.claudeAuthHistoryReportedAt == object.status.claudeAuthHistoryReportedAt)) &&
+      (has(oldObject.status.claudeLoginState) == has(object.status.claudeLoginState) &&
+       (!has(oldObject.status.claudeLoginState) || oldObject.status.claudeLoginState == object.status.claudeLoginState)) &&
       (has(oldObject.status.taskResult) == has(object.status.taskResult) &&
        (!has(oldObject.status.taskResult) || oldObject.status.taskResult == object.status.taskResult)) &&
       (has(oldObject.status.remoteControl) == has(object.status.remoteControl) &&

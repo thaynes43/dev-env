@@ -109,7 +109,7 @@ func TestClaudeLoginStandingRejectionDoesNotRestartOnAnotherFailure(t *testing.T
 	}
 
 	retries := make([]string, 0, claudeAuthCountLimit)
-	for i := range int(claudeAuthCountLimit) {
+	for i := range claudeAuthCountLimit {
 		retries = append(retries, history401(retry.Add(time.Duration(i+1)*time.Second), true))
 	}
 	r.appendTurn(retries...)
