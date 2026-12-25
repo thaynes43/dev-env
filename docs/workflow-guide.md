@@ -1001,6 +1001,36 @@ history or sends an invalid one. A session without a usable snapshot omits
 both keys. Ordinary show omits both keys, and an explicit request against an
 older operator exits with an error.
 
+Plain-text `agent-run show <name>` reports the Claude login change.
+A routine gap reads "login changing over". Each row shows when agentd last
+observed its value. After five minutes the row is marked stale and describes
+what agentd last saw. A heartbeat can carry the same old observation.
+
+- Subagent counts cover the current launch's retained interruption records.
+  `stopped` means no answer was seen on a newer login. `answered` means an answer
+  was seen on a newer login. `unknown` means the available evidence cannot
+  establish the state. These states describe observations of answers.
+- The kinds are `before-start` for a rejection before the first answer,
+  `interrupted` for a rejection after an answer, `no-id` for a parent result
+  without an ID, and `unknown` when the evidence cannot establish the kind.
+  A `no-id` result counts under `unknown` state.
+- Rejected requests are counted separately from subagents. One subagent can
+  account for multiple requests. Incomplete coverage means the bounded scan
+  missed some evidence, so the counts describe only the records it kept. An
+  absent row means the session has no usable observation for it.
+- The standing rejection age measures from the rejection that still applies.
+  A newer applied login or an observed answer on the same login can clear it.
+  The stopped-after-newer-login age starts when a newer credentials write and
+  an ongoing stop are both known. The underlying observations use transcript
+  times and local write evidence.
+- The wake row shows whether the automatic continue is waiting for a newer
+  login, held, or uncertain. The last login hold row reports the scheduler's
+  latest outcome, such as release after a credentials write or reaching its
+  time limit. The ages of those two observations can differ.
+
+The named Session API read can opt in with `?claude-login-state=v1`. It omits
+`claudeLoginState` when no observation exists. Text show requests this view.
+
 For a summoned remote session with a stored registration record, `agent-run
 show <name>` adds a `registration` row: the current Remote Control state,
 the operator's settlement (`registered at <time>` or `unavailable at <time>`
@@ -1017,6 +1047,32 @@ key. Older strict clients (`show --json --once` and `usage export`) still
 read sessions without the record; for a session with it, their detail read
 rejects the unknown `summonRegistration` key. Updated clients accept it;
 usage export continues to export usage only.
+
+**Claude session login warnings**
+
+The session collector exports `dev_env_session_claude_subagents` by state,
+`dev_env_session_claude_standing_rejection_seconds`, and
+`dev_env_session_claude_stopped_after_newer_login_seconds`. Each series ends
+when its session ends or the corresponding observation reaches five minutes
+old. The age gauges also disappear when the condition they measure clears.
+
+For the haynes-ops warning rules, keep both warnings unrouted, including
+catch-all routes. Leave the keeper's existing page and its routing in place.
+
+```yaml
+- alert: DevEnvClaudeSessionStandingRejection
+  expr: max by (session) (dev_env_session_claude_standing_rejection_seconds) >= 180
+  labels:
+    severity: warning
+  annotations:
+    summary: Claude login rejection has stood for 3 minutes
+- alert: DevEnvClaudeSessionSubagentsStillStopped
+  expr: max by (session) (dev_env_session_claude_stopped_after_newer_login_seconds) >= 1800
+  labels:
+    severity: warning
+  annotations:
+    summary: Claude subagents are still stopped 30 minutes after a newer login
+```
 
 `--title "Main coordinator"` sets optional role text at create. For
 `claude-opus-5-5` the Claude app shows `Opus | Main coordinator`. The session's

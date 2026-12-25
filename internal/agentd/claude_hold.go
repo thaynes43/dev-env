@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
 const (
@@ -52,6 +54,7 @@ type claudeHoldMonitor struct {
 	boot           string
 	uncertainEmpty atomic.Bool
 	latest         atomic.Pointer[claudeHoldUpdate]
+	lastOutcome    atomic.Pointer[protocol.ClaudeLoginHold]
 	busy           atomic.Bool
 	elapsed        func() (time.Duration, error)
 
@@ -201,11 +204,11 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		// Release the waiters before saving the terminal marker.
 		closeClaudeHoldClaim(s, h.active.Generation, writeClaim)
 		duration := max(0, min(u.elapsed, h.active.End)-h.opened)
-		h.report(log, h.active.Generation, outcome, duration, h.late)
+		h.report(log, u.now, h.active.Generation, outcome, duration, h.late)
 		h.active = claudeLoginHold{}
 	}
 	if h.seen != 0 && h.seen < u.generation {
-		h.report(log, h.seen, "superseded before hold", 0, false)
+		h.report(log, u.now, h.seen, "superseded before hold", 0, false)
 	}
 	h.seen = u.generation
 	if u.generation <= h.reported && h.repair != u.generation {
@@ -222,7 +225,7 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	lock, err := lockClaudeState(s.StateDir, claudeHoldLockFile, true)
 	if err != nil {
 		if !u.now.Before(end) {
-			h.report(log, u.generation, "claim state unavailable", 0, false)
+			h.report(log, u.now, u.generation, "claim state unavailable", 0, false)
 		}
 		return
 	}
@@ -238,7 +241,7 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		} else {
 			h.repair = 0
 		}
-		h.report(log, u.generation, outcome, 0, false)
+		h.report(log, u.now, u.generation, outcome, 0, false)
 		return
 	}
 	if *claim.Generation >= u.generation {
@@ -246,7 +249,7 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		// explains a hold whose terminal outcome was interrupted.
 		if *claim.Generation == u.generation && !claim.Closed {
 			_ = writeClaim(s, u.generation, true)
-			h.report(log, u.generation, "claim already used before agentd restart", 0, false)
+			h.report(log, u.now, u.generation, "claim already used before agentd restart", 0, false)
 		} else {
 			h.reported = u.generation
 		}
@@ -254,12 +257,12 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	}
 	switch {
 	case !u.now.Before(end):
-		h.report(log, u.generation, "window passed", 0, false)
+		h.report(log, u.now, u.generation, "window passed", 0, false)
 		return
 	case u.now.Before(due.Add(-claudeHoldLead)):
 		return
 	case !u.clockOK:
-		h.report(log, u.generation, "clock unavailable", 0, false)
+		h.report(log, u.now, u.generation, "clock unavailable", 0, false)
 		return
 	}
 	launch, ok := h.currentLaunch(s)
@@ -267,17 +270,17 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 		return
 	}
 	if claudeHoldHooksDisabled(launch) {
-		h.report(log, u.generation, "hooks disabled", 0, false)
+		h.report(log, u.now, u.generation, "hooks disabled", 0, false)
 		return
 	}
 	boot := claudeKernelBoot()
 	if boot == "" {
-		h.report(log, u.generation, "boot identity unavailable", 0, false)
+		h.report(log, u.now, u.generation, "boot identity unavailable", 0, false)
 		return
 	}
 	hold := claudeLoginHold{1, launch.ID, boot, u.generation, u.elapsed + end.Sub(u.now)}
 	if writeClaim(s, hold.Generation, false) != nil {
-		h.report(log, u.generation, "claim could not be saved", 0, false)
+		h.report(log, u.now, u.generation, "claim could not be saved", 0, false)
 		return
 	}
 
@@ -287,17 +290,17 @@ func (h *claudeHoldMonitor) reconcile(s Settings, log *slog.Logger, u *claudeHol
 	current, ok := h.currentLaunch(s)
 	if !ok || current != launch || h.latest.Load().generation != hold.Generation {
 		_ = writeClaim(s, hold.Generation, true)
-		h.report(log, u.generation, "launch or login changed before publication", 0, false)
+		h.report(log, u.now, u.generation, "launch or login changed before publication", 0, false)
 		return
 	}
 	if err != nil || elapsed >= hold.End {
 		_ = writeClaim(s, hold.Generation, true)
-		h.report(log, u.generation, "window ended before publication", 0, false)
+		h.report(log, u.now, u.generation, "window ended before publication", 0, false)
 		return
 	}
 	if err := writeJSONFile(path, hold); err != nil {
 		_ = writeClaim(s, hold.Generation, true)
-		h.report(log, u.generation, "hold could not be published", 0, false)
+		h.report(log, u.now, u.generation, "hold could not be published", 0, false)
 		return
 	}
 	h.active, h.opened = hold, elapsed
@@ -352,11 +355,14 @@ func closeClaudeHoldClaim(s Settings, generation uint64, writeClaim claudeHoldCl
 	}
 }
 
-func (h *claudeHoldMonitor) report(log *slog.Logger, generation uint64, outcome string, duration time.Duration, late bool) {
+func (h *claudeHoldMonitor) report(log *slog.Logger, now time.Time, generation uint64, outcome string, duration time.Duration, late bool) {
 	if generation <= h.reported {
 		return
 	}
 	h.reported = generation
+	if code := claudeLoginHoldOutcome(outcome); code != "" {
+		h.lastOutcome.Store(&protocol.ClaudeLoginHold{ObservedAt: claudeAuthHeartbeatTimestamp(now), Outcome: code})
+	}
 	if log != nil {
 		log.Info("Claude login hold", "generation", generation, "outcome", outcome,
 			"duration", duration, "armedLate", late)

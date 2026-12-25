@@ -771,6 +771,7 @@ func TestWaitingAttentionNamesUnregisteredRemoteState(t *testing.T) {
 	now := time.Date(2026, 10, 29, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ state, words string }{
 		{"login-required", "Remote Control needs a login"}, {"unpaired", "Remote Control is not paired"},
+		{apiv1.PortalRemoteLoginChangingOver, "Claude login changing over"},
 		{"offline", "Remote Control is offline"}, {"pair-code-issued", "A pairing code was issued but pairing is not confirmed"},
 		{"errored", "Remote Control reported an error"}, {"starting", "Remote Control is starting"},
 		{"not-reported", "Remote Control state was not reported"}, {"future-state", "Remote Control state future-state"},

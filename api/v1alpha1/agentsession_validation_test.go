@@ -3600,6 +3600,110 @@ func TestClaudeAuthHistoryReportedAtSchema(t *testing.T) {
 	wantInvalid(t, k8s.Status().Patch(ctx(t), s, patch), "claudeAuthHistoryReportedAt")
 }
 
+func TestClaudeLoginStateSchema(t *testing.T) {
+	const at protocol.ClaudeAuthTimestamp = "2026-12-25T02:00:00.123456789Z"
+	const later protocol.ClaudeAuthTimestamp = "2026-12-25T02:00:00.123456790Z"
+	for _, tc := range []struct {
+		name string
+		edit func(*protocol.ClaudeLoginState) *protocol.ClaudeLoginState
+		want string
+	}{
+		{"bounds", nil, ""},
+		{"omitted", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState { return nil }, ""},
+		{"cleared rejection only", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			return &protocol.ClaudeLoginState{Rejection: &protocol.ClaudeLoginRejection{ObservedAt: at}}
+		}, ""},
+		{"empty", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			return &protocol.ClaudeLoginState{}
+		}, "at least one login observation"},
+		{"negative count", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Answered = -1
+			return h
+		}, "answered"},
+		{"count above cap", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Stopped = 65
+			return h
+		}, "stopped"},
+		{"requests above cap", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.RejectedRequests = 2049
+			return h
+		}, "rejectedRequests"},
+		{"requests below incident count", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.RejectedRequests = 63
+			return h
+		}, "request counts must fit the record"},
+		{"different state and kind totals", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.BeforeStart++
+			return h
+		}, "same bounded set"},
+		{"no-id reported with known state", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Interrupted--
+			h.Subagents.NoID++
+			return h
+		}, "no-id results must be unknown"},
+		{"new login time without stopped agents", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Answered = h.Subagents.Stopped
+			h.Subagents.Stopped = 0
+			return h
+		}, "a newer-login stop needs a stopped subagent"},
+		{"new login beyond observation", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.StoppedAfterNewerLoginSince = later
+			return h
+		}, "a newer-login stop needs a stopped subagent"},
+		{"rejection beyond observation", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Rejection.Since = later
+			return h
+		}, "rejection must precede or coincide"},
+		{"unknown wake state", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Wake.State = "arbitrary data"
+			return h
+		}, "wake.state"},
+		{"unknown hold outcome", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.LastHold.Outcome = "arbitrary data"
+			return h
+		}, "lastHold.outcome"},
+		{"missing observation time", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Wake.ObservedAt = ""
+			return h
+		}, "wake.observedAt"},
+		{"timestamp outside calendar", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.LastHold.ObservedAt = "2026-13-25T02:00:00Z"
+			return h
+		}, "lastHold.observedAt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := remoteSession()
+			if err := k8s.Create(ctx(t), s); err != nil {
+				t.Fatal(err)
+			}
+			h := &protocol.ClaudeLoginState{
+				Subagents: &protocol.ClaudeLoginSubagents{
+					ObservedAt: at, CoverageComplete: true, Stopped: 62, UnknownState: 2,
+					Interrupted: 62, NoID: 2, RejectedRequests: 2048, StoppedAfterNewerLoginSince: at,
+				},
+				Rejection: &protocol.ClaudeLoginRejection{ObservedAt: at, Since: "2026-12-25T02:00:00Z"},
+				Wake:      &protocol.ClaudeLoginWake{ObservedAt: at, State: protocol.ClaudeWakeUncertain},
+				LastHold:  &protocol.ClaudeLoginHold{ObservedAt: at, Outcome: "window-ended-before-publication"},
+			}
+			if tc.edit != nil {
+				h = tc.edit(h)
+			}
+			s.Status.ClaudeLoginState = h
+			err := k8s.Status().Update(ctx(t), s)
+			if tc.want != "" {
+				wantInvalid(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := get(t, s).Status.ClaudeLoginState; !apiequality.Semantic.DeepEqual(stored, h) {
+				t.Fatal("login state changed through the API round trip")
+			}
+		})
+	}
+}
+
 const (
 	codexStopOperationID = "62cd2664-1c33-4c7f-9d3a-048a5cdc25ae"
 	nextCodexStopID      = "361ed2b6-808d-4e5f-9688-a99aba8316ef"

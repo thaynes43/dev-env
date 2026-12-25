@@ -134,6 +134,7 @@ func remoteControlView(a *apiv1.PortalSessionActivity) (string, string) {
 var remoteControlStates = map[string]string{
 	"starting": "Starting", "login-required": "Login required", "offline": "Offline",
 	"unpaired": "Not paired", "errored": "Error",
+	apiv1.PortalRemoteLoginChangingOver: "login changing over",
 }
 
 // remoteControlAttentionState gives a complete phrase for the terminal handoff.
@@ -151,6 +152,8 @@ func remoteControlAttentionState(rc *apiv1.PortalRemoteControl) string {
 		return "Remote Control is not paired"
 	case "login-required":
 		return "Remote Control needs a login"
+	case apiv1.PortalRemoteLoginChangingOver:
+		return "Claude login changing over"
 	case "errored":
 		return "Remote Control reported an error"
 	case "pair-code-issued":

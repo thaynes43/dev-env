@@ -487,6 +487,7 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 		return 0, nil, err
 	}
 	includeClaudeAuthHistory := r.URL.Query().Get(apiv1.ClaudeAuthHistoryQuery) == apiv1.ClaudeAuthHistoryV1
+	includeClaudeLoginState := r.URL.Query().Get(apiv1.ClaudeLoginStateQuery) == apiv1.ClaudeLoginStateV1
 	includeDispatch := r.URL.Query().Get(apiv1.SessionDispatchQuery) == apiv1.SessionDispatchV1
 	includeResize := r.URL.Query().Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
 	show := func(sess *v1alpha1.AgentSession, v apiv1.Session) (int, any, error) {
@@ -509,6 +510,9 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 					v.ClaudeAuthHistoryReportedAt = &at.Time
 				}
 			}
+		}
+		if includeClaudeLoginState && sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeLoginState.Valid() {
+			v.ClaudeLoginState = sess.Status.ClaudeLoginState
 		}
 		return http.StatusOK, v, nil
 	}

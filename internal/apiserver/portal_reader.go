@@ -306,6 +306,13 @@ func portalActivity(s *v1alpha1.AgentSession, now time.Time) *apiv1.PortalSessio
 		a.RequestedModel = s.Spec.Model
 	}
 	if st := s.Status.Agent; st != nil {
+		// A Claude launch can wait through a routine projection refresh.
+		// Keep the wire change confined to the portal's existing label.
+		if s.Spec.Agent == v1alpha1.AgentClaude && a.RemoteControl != nil &&
+			a.RemoteControl.State == protocol.RemoteLoginRequired && strings.HasPrefix(st.Message, "refreshing:") &&
+			st.LastHeartbeat != nil && !st.LastHeartbeat.After(now) && now.Sub(st.LastHeartbeat.Time) < protocol.ClaudeLoginStateMaxAge {
+			a.RemoteControl.State = apiv1.PortalRemoteLoginChangingOver
+		}
 		switch st.Status {
 		case protocol.AgentPending, protocol.AgentBusy, protocol.AgentIdle, protocol.AgentWaiting, protocol.AgentExited, protocol.AgentFailed, protocol.AgentInterrupted:
 			a.AgentState = st.Status
