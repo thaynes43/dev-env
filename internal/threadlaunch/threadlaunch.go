@@ -92,11 +92,16 @@ func Names() []string {
 	return out
 }
 
+// ThreadTitleHostUnsupported is the launch refusal from an older host image.
+const ThreadTitleHostUnsupported = "The host's agentd does not accept --title. Use a host running an image with native thread titles. No thread was launched."
+
 // Fixed diagnostics. Messages are client text, never reflected native output.
 var messages = map[string]string{
 	"coordinator_required":             "This host requires explicit coordinator intent and matching controller metadata and target UIDs",
-	"title_binding_unconfirmed":        "The new thread exists; its title was not set because the thread could not be identified exactly. Do not start it again",
+	"title_binding_unconfirmed":        "A candidate thread appeared, but its handoff preview did not confirm the ID. Inspect the candidate without relaunching",
 	"title_unconfirmed":                "The exact thread title metadata is unconfirmed; do not relaunch",
+	"title_duplicate":                  "Another thread on this host already uses that title",
+	"title_busy":                       "The host's thread title operation is busy or unavailable",
 	"invalid_input":                    "Invalid launch input",
 	"no_host_selected":                 "Host selection did not choose a host to use, so no thread was started",
 	"provider_not_qualified":           cursorUnqualified,

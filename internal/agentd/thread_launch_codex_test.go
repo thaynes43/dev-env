@@ -100,7 +100,11 @@ func (f *threadFake) deps() codexThreadDeps {
 			f.polls++
 			return f.turns[i], nil
 		},
-		trust: func(context.Context, Settings, int, string) error { return nil },
+		trust:     func(context.Context, Settings, int, string) error { return nil },
+		title:     func(context.Context, Settings, int, string, string, string) error { return nil },
+		listNames: func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) { return nil, nil },
+		readName:  func(context.Context, Settings, int, string, string) (string, error) { return "", nil },
+		lockTitle: func(Settings) (func(), error) { return func() {}, nil },
 		launch: func(_ context.Context, c codexWrapperCall) ([]byte, error) {
 			f.launches = append(f.launches, c)
 			state := f.state
@@ -157,7 +161,7 @@ func goodThreadRequest() CodexThreadRequest {
 }
 
 func newThreadFake(cwd string) *threadFake {
-	fresh := codexThreadSummary{ID: newThread, Cwd: cwd, Source: "vscode", Preview: "Make a worktree", CreatedAt: threadNow.Unix()}
+	fresh := codexThreadSummary{ID: newThread, Cwd: cwd, Source: "vscode", Preview: goodThreadRequest().Handoff, CreatedAt: threadNow.Unix()}
 	old := codexThreadSummary{ID: oldThread, Cwd: cwd, Source: "vscode", CreatedAt: threadNow.Unix() - 600}
 	return &threadFake{now: threadNow, all: []codexThreadSummary{fresh, old}, shown: []codexThreadSummary{fresh, old},
 		turns: []codexTurnObservation{{}, {TurnID: turnID, Status: "inProgress"}, {TurnID: turnID, Status: "completed", AgentMessage: true}}}
@@ -373,7 +377,7 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 		f := newThreadFake(cwd)
 		req := goodThreadRequest()
 		req.Handoff = "Make a worktree,\n\nthen summarize."
-		f.all[0].Preview = "Make a worktree, then"
+		f.all[0].Preview = "Make a worktree, then summarize."
 		if got := launchThread(t, f, s, sess, req); got.Outcome != apiv1.ThreadResponded {
 			t.Fatalf("got %s/%+v", got.Outcome, got.Error)
 		}
@@ -508,7 +512,16 @@ func threadRPCFixture(t *testing.T, answer func(method string, params map[string
 					"platformFamily": "unix", "platformOs": "linux",
 				}
 			}
-			if conn.WriteJSON(map[string]any{"id": *request.ID, "result": result}) != nil {
+			reply := map[string]any{"id": *request.ID}
+			switch value := result.(type) {
+			case error:
+				return // the connection closes after receiving the request
+			case codexRPCFault:
+				reply["error"] = value
+			default:
+				reply["result"] = value
+			}
+			if conn.WriteJSON(reply) != nil {
 				return
 			}
 		}

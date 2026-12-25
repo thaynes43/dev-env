@@ -190,10 +190,13 @@ func TestCodexCoordinatorTitleAfterExactBinding(t *testing.T) {
 			if end == "confirmed" || end == "lost-ack" {
 				f.all[0].Preview = req.Handoff
 			}
-			d.title = func(_ context.Context, got Settings, pid int, id, dir string) error {
+			d.title = func(_ context.Context, got Settings, pid int, id, dir, title string) error {
 				titles++
 				if id != newThread || dir != cwd || pid != 4242 || len(f.launches) != 1 || got.PodUID != s.PodUID {
 					t.Fatal("title before exact binding")
+				}
+				if title != "GPT | dev-env "+req.Name {
+					t.Errorf("unexpected default title %q", title)
 				}
 				if end == "lost-ack" {
 					return errors.New("ACK lost")
@@ -229,7 +232,8 @@ func TestCodexCoordinatorTitleAfterExactBinding(t *testing.T) {
 	}
 }
 
-func TestCodexCoordinatorNativeTitleRPC(t *testing.T) {
+func TestCodexNativeTitleRPC(t *testing.T) {
+	const wantTitle = "Astra | Synthetic task"
 	for _, fault := range []string{"none", "read-id", "read-cwd", "set-ack", "readback-name", "readback-id"} {
 		t.Run(fault, func(t *testing.T) {
 			reads, sets := 0, 0
@@ -248,23 +252,22 @@ func TestCodexCoordinatorNativeTitleRPC(t *testing.T) {
 						cwd = "/other"
 					}
 					if reads > 1 && fault != "readback-name" {
-						name = "GPT | Dev-env coordinator 2"
+						name = wantTitle
 					}
 					return map[string]any{"thread": map[string]any{"id": id, "cwd": cwd, "name": name}}
 				case "thread/name/set":
 					sets++
-					if params["threadId"] != newThread || params["name"] != "GPT | Dev-env coordinator 2" || len(params) != 2 {
+					if params["threadId"] != newThread || params["name"] != wantTitle || len(params) != 2 {
 						t.Error("wrong title mutation", params)
 					}
 					if fault == "set-ack" {
-						return nil
+						return errors.New("lost acknowledgement")
 					}
 					return map[string]any{}
 				}
 				return nil
 			})
-			s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = "reserved", "session-uid", "pod-uid"
-			err := setCodexCoordinatorTitle(context.Background(), s, os.Getpid(), newThread, "/synthetic/repo")
+			err := setCodexThreadTitle(context.Background(), s, os.Getpid(), newThread, "/synthetic/repo", wantTitle)
 			if (fault == "none") != (err == nil) {
 				t.Fatalf("fault=%s err=%v", fault, err)
 			}
@@ -336,25 +339,9 @@ func TestCodexCoordinatorTitlePinnedSchema(t *testing.T) {
 	}
 }
 
-func TestCodexCoordinatorTitleInvalidBindingDoesNotConnect(t *testing.T) {
-	for _, fault := range []string{"id", "host-metadata", "session-metadata", "pod-uid"} {
-		t.Run(fault, func(t *testing.T) {
-			s, seen := threadRPCFixture(t, func(string, map[string]any) any { return nil })
-			s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = "reserved", "session-uid", "pod-uid"
-			id := newThread
-			switch fault {
-			case "id":
-				id = "not-an-id"
-			case "host-metadata":
-				s.CodexCoordinatorHost = ""
-			case "session-metadata":
-				s.CodexCoordinatorUID = ""
-			case "pod-uid":
-				s.PodUID = ""
-			}
-			if setCodexCoordinatorTitle(context.Background(), s, os.Getpid(), id, "/synthetic/repo") == nil || len(*seen) != 0 {
-				t.Fatal("invalid binding reached native RPC")
-			}
-		})
+func TestCodexThreadTitleInvalidBindingDoesNotConnect(t *testing.T) {
+	s, seen := threadRPCFixture(t, func(string, map[string]any) any { return nil })
+	if setCodexThreadTitle(context.Background(), s, os.Getpid(), "not-an-id", "/synthetic/repo", "A task") == nil || len(*seen) != 0 {
+		t.Fatal("invalid binding reached native RPC")
 	}
 }

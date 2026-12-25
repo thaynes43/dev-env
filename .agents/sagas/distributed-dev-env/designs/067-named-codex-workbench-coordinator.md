@@ -568,11 +568,16 @@ and emits a name update. Its
 [normalizer](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/util.rs#L89-L97)
 trims and rejects an empty name. The platform caps titles at 80 Unicode code
 points after trimming, with no control characters, line breaks or characters
-above U+FFFF. A supplied title is checked case-insensitively against names in
-one host-wide listing snapshot of nonarchived threads, before the launch or
-rename. The thread being renamed is excluded. Platform title operations on
-the same host hold a common lock from the check through the write and read-back.
-Other Codex clients can still change metadata independently.
+above U+FFFF. A supplied title is checked case-insensitively against names
+returned by one host-wide `thread/list` pass before the launch or rename. It
+takes up to eight pages of 100 records across repos, accounts, providers and
+source kinds and refuses an incomplete list. Codex omits archived threads and
+persistent attached threads from this list, so their IDs are outside the
+rename route. The thread being renamed is excluded from its duplicate check.
+Platform title operations on the same host hold a common lock through the
+write and read-back. A concurrent platform writer receives `title_busy`.
+Codex clients can still change metadata independently.
+[Pinned thread-list schema](../../../../internal/agentd/testdata/codex_thread_launch/ThreadListParams.json)
 
 `thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
 An omitted title defaults to the model label, repository and one-use tmux

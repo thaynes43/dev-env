@@ -9,6 +9,7 @@
 //	DELETE /v1/sessions/{name}             reap: rescue, suspend, archive (D-45)
 //	POST   /v1/sessions/{name}/heartbeat   agentd's status (D-41), the session's own pod only
 //	POST   /v1/sessions/{name}/threads     start one Codex thread on that host (DESIGN-057 10), by exec;
+//	PUT    /v1/sessions/{name}/threads/{thread}/title   rename one Codex thread on that host by exact ID;
 //	                                       a session only on a host of its own profile or below it
 //	POST   /v1/codex-hosts/select          choose a paired Codex host (DESIGN-063); off unless CodexHosts is set
 //	POST   /v1/codex-hosts/release         clear this caller's lease on that host; off with select
@@ -404,6 +405,9 @@ func (s *Server) Handler() http.Handler {
 	// profile or one below it, since a handoff is an always-allow first instruction.
 	mux.Handle(apiv1.SessionsPath+"/{name}/threads", s.serve(route{methods: map[string]handler{
 		http.MethodPost: s.startThread,
+	}}))
+	mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
+		http.MethodPut: s.renameThreadTitle,
 	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/decision", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodGet:  s.readChildDecision,

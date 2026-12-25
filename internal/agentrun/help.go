@@ -963,13 +963,14 @@ rechecks at the API, and records the reason/requester on the new session.
 This select command, even with --fresh-host, never creates a host.
 `,
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
-                         --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
+                         --handoff FILE [--repo R] [--name N] [--title TEXT] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
                          --model <full id> --effort <e>
-                         --name <fresh-unique-name> --handoff FILE
+                         --name <fresh-unique-name> --handoff FILE [--title TEXT]
        agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e] [--size S|M|L]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
+       agent-run thread title <codex-host> <thread-id> --title TEXT [--coordinator]
 
 Starts one fresh interactive thread that Tom can see in his provider's phone app
 (DESIGN-057) and prints one thread-launch.v1 JSON line. The handoff is the
@@ -985,13 +986,17 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   or a workbench-by-creation session with a workbench pod is admitted. Raised
                   sessions cannot substitute their pod account or profile label. Both target UIDs
                   and controller host metadata are checked before launch. No pool
-                  selection, other host or ordinary-intent fallback. After exact-ID
-                  binding, native title metadata is set and read back. A lost ACK
-                  stays unconfirmed. Never relaunch it. The earlier review by another
-                  model family covered the fixed gpt-6.1-sol/medium pair (OP858 and
-                  DESIGN-067 section 14).
-                  Nothing is installed or accepted; the setting is empty and no named
-                  coordinator host exists.
+                  selection, other host or ordinary-intent fallback.
+
+--title           native Codex display title. Defaults to MODEL-LABEL | REPO NAME,
+                  where NAME is the tmux --name and the label is Astra, Sol or GPT.
+                  Supply 1 to 80 Unicode characters after trimming. Control characters,
+                  line breaks and characters above U+FFFF are refused. A supplied title
+                  that case-insensitively matches another thread is refused before launch.
+                  Both launch paths set the title once after an exact full handoff preview
+                  binds the new ID. A partial or empty preview gives title_binding_unconfirmed.
+                  A lost ACK or a mismatched read-back gives title_unconfirmed. Inspect the
+                  reported thread ID. Never start the thread again to repair its title.
 
 --agent codex     an existing Codex --interactive session (--host), paired once with
                   agent-run pair. It runs agentd ctl thread-start in that pod. From Tom's
@@ -1101,7 +1106,8 @@ the first turn and its newest items) and prints one thread-launch.v1 line:
                       newest 20 threads for that repo (thread_not_found), or the
                       host or the observation was unavailable
 A failed status launched nothing, so running it again is always safe. The
-result has no name, requestedModel or deadline; client_started stays unknown
+result includes title when the daemon reports a native name. The result has
+no tmux name, requestedModel or deadline; client_started stays unknown
 (status does not look at the client process) and paired is reported, never
 required. Its permission field and handoff phase repeat thread start's
 contract (permission source launch_contract): they mean something only for a
@@ -1110,6 +1116,14 @@ An ordinary session pod has no exec and no API route for status yet
 (status_route_unavailable): run it from a workbench session, the v1 pod or
 Tom's kubeconfig. --agent claude is refused (its first response is not
 observable; see agent-run rc status); cursor and grok are not qualified.
+
+thread title updates the native display name of an existing thread by exact ID.
+Use --coordinator for the reserved host. Session pods use the operator's host
+profile or ancestry checks. Workbench, v1 and machine clients can use direct
+exec on ordinary hosts. The host requires the ID in its listing, checks for a
+duplicate title and confirms the exact ID and new name with the Codex daemon.
+The command changes only native title metadata and prints a JSON receipt with
+host, threadId and the confirmed title or a refusal code.
 `,
 	"pair": `Usage: agent-run pair <name>
 

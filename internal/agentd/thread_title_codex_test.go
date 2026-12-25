@@ -1,0 +1,400 @@
+package agentd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+)
+
+func threadRPCMethods(calls []map[string]any) []string {
+	methods := make([]string, 0, len(calls))
+	for _, call := range calls {
+		methods = append(methods, call["method"].(string))
+	}
+	return methods
+}
+
+func TestCodexLaunchNativeTitleBothRoutes(t *testing.T) {
+	const wantTitle = "Résumé  東京"
+	for _, route := range []string{"ordinary", "coordinator"} {
+		for _, tc := range []struct {
+			name, code, preview string
+			methods             []string
+		}{
+			{"confirmed", "", "Make a worktree,   then summarize the open PRs.", []string{"thread/read", "thread/name/set", "thread/read"}},
+			{"lost ack", "title_unconfirmed", goodThreadRequest().Handoff, []string{"thread/read", "thread/name/set"}},
+			{"wrong readback", "title_unconfirmed", goodThreadRequest().Handoff, []string{"thread/read", "thread/name/set", "thread/read"}},
+			{"partial preview", "title_binding_unconfirmed", "Make a worktree", nil},
+			{"empty preview", "title_binding_unconfirmed", "", nil},
+			{"duplicate", "title_duplicate", "", nil},
+		} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				s, sess, cwd := threadHost(t)
+				req := goodThreadRequest()
+				if route == "coordinator" {
+					meta, bound, coord := coordinatorEntryFixture()
+					s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID
+					sess.Name, sess.SessionUID = bound.Name, bound.SessionUID
+					req = coord
+				}
+				explicit := "  " + wantTitle + "  "
+				req.Title = &explicit
+				f := newThreadFake(cwd)
+				f.all[0].Preview = tc.preview
+				var bound atomic.Bool
+				var gotTitle string
+				rpc, seen := threadRPCFixture(t, func(method string, params map[string]any) any {
+					switch method {
+					case "thread/list":
+						if bound.Load() || params["cwd"] != nil {
+							t.Error("the explicit title needs a host-wide listing before binding")
+						}
+						name := "Another task"
+						if tc.name == "duplicate" {
+							name = "RÉSUMÉ  東京"
+						}
+						return map[string]any{"data": []codexThreadNameMetadata{{ID: oldThread, Name: name}}}
+					case "thread/read":
+						if !bound.Load() || params["threadId"] != newThread || params["includeTurns"] != false {
+							t.Error("title read was not metadata-only on the bound thread")
+						}
+						name := gotTitle
+						if tc.name == "wrong readback" {
+							name = "Unexpected provider title"
+						}
+						return map[string]any{"thread": map[string]any{"id": newThread, "cwd": cwd, "name": name}}
+					case "thread/name/set":
+						gotTitle, _ = params["name"].(string)
+						if !bound.Load() || params["threadId"] != newThread || gotTitle != wantTitle {
+							t.Errorf("wrong title write %#v", params)
+						}
+						if tc.name == "lost ack" {
+							return errors.New("fixture dropped acknowledgement")
+						}
+						return map[string]any{}
+					}
+					return nil
+				})
+				s.CodexHome = rpc.CodexHome
+				d := f.deps()
+				d.daemon = func(Settings) (codexHostProcess, error) {
+					return codexHostProcess{State: "Live", PID: os.Getpid()}, nil
+				}
+				d.remote = func(context.Context, Settings, int) (string, error) { return "connected", nil }
+				d.listNames, d.title = listCodexThreadNames, setCodexThreadTitle
+				d.lockTitle = realCodexThreadDeps().lockTitle
+				d.trust = func(context.Context, Settings, int, string) error {
+					if tc.name == "duplicate" {
+						t.Error("a duplicate title must be refused before writing folder trust")
+					}
+					return nil
+				}
+				repoList := d.list
+				d.list = func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error) {
+					threads, err := repoList(ctx, s, pid, cwd, all)
+					if all && len(f.launches) == 1 {
+						bound.Store(true)
+					}
+					return threads, err
+				}
+				result := startCodexThread(context.Background(), s, sess, req, d)
+				wantOutcome, wantLaunches, wantID := apiv1.ThreadResponded, 1, newThread
+				if tc.code != "" {
+					wantOutcome = apiv1.ThreadUnconfirmed
+				}
+				if tc.code == "title_duplicate" {
+					wantOutcome, wantLaunches, wantID = apiv1.ThreadFailed, 0, ""
+				}
+				if result.Outcome != wantOutcome || result.ThreadID != wantID || len(f.launches) != wantLaunches ||
+					(tc.code == "" && result.Error != nil) || (tc.code != "" && (result.Error == nil || result.Error.Code != tc.code)) {
+					t.Fatalf("result %+v, error %+v, launches %d", result, result.Error, len(f.launches))
+				}
+				if tc.code == "title_binding_unconfirmed" && result.Phases[apiv1.ThreadPhaseThreadCreated].State != "unknown" {
+					t.Fatal("an unbound candidate was reported as confirmed")
+				}
+				wantMethods := []string{"initialize", "initialized", "thread/list"}
+				if len(tc.methods) > 0 {
+					wantMethods = append(wantMethods, "initialize", "initialized")
+					wantMethods = append(wantMethods, tc.methods...)
+				}
+				if got := threadRPCMethods(*seen); !slices.Equal(got, wantMethods) {
+					t.Fatalf("methods %v, want %v", got, wantMethods)
+				}
+			})
+		}
+	}
+}
+
+func TestCodexDefaultThreadTitlesOnOneHost(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	cases := []struct{ model, effort, name, title string }{
+		{"gpt-6.3-astra", "high", "first-task", "Astra | dev-env first-task"},
+		{"gpt-6.3-astra", "high", "second-task", "Astra | dev-env second-task"},
+		{"gpt-6.2-sol", "high", "third-task", "Sol | dev-env third-task"},
+		{"gpt-6-astra", "xhigh", "fourth-task", "GPT | dev-env fourth-task"},
+	}
+	for i, tc := range cases {
+		f := newThreadFake(cwd)
+		id := []string{newThread, twoThread, oldThread, "0199a000-0000-7000-8000-000000000005"}[i]
+		// Replace the fake's historical ID so this case always binds a new one.
+		f.all[0].ID, f.all[1].ID = id, "0199a000-0000-7000-8000-000000000004"
+		f.shown = f.all
+		d := f.deps()
+		d.listNames = func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) {
+			t.Error("an omitted title should not need a duplicate listing")
+			return nil, nil
+		}
+		d.list = func(_ context.Context, _ Settings, _ int, _ string, _ bool) ([]codexThreadSummary, error) {
+			if len(f.launches) == 0 {
+				return f.all[1:], nil
+			}
+			return f.all, nil
+		}
+		d.turn = func(context.Context, Settings, int, string) (codexTurnObservation, error) {
+			return codexTurnObservation{TurnID: turnID, Status: "completed", AgentMessage: true}, nil
+		}
+		var written []string
+		d.title = func(_ context.Context, _ Settings, _ int, bound, _, title string) error {
+			if bound != id {
+				t.Errorf("bound %q, want %q", bound, id)
+			}
+			written = append(written, title)
+			return nil
+		}
+		req := goodThreadRequest()
+		req.Model, req.Effort, req.Name = tc.model, tc.effort, tc.name
+		result := startCodexThread(context.Background(), s, sess, req, d)
+		if result.Outcome != apiv1.ThreadResponded || !slices.Equal(written, []string{tc.title}) {
+			t.Fatalf("outcome %+v, names %v, want %q", result, written, tc.title)
+		}
+	}
+}
+
+func TestCodexRenameExactThreadID(t *testing.T) {
+	const wantTitle = "Localized title é"
+	for _, tc := range []struct {
+		name, code string
+		methods    []string
+	}{
+		{"confirmed", "", []string{"thread/list", "initialize", "initialized", "thread/read", "thread/name/set", "thread/read"}},
+		{"same thread title", "", []string{"thread/list", "initialize", "initialized", "thread/read", "thread/name/set", "thread/read"}},
+		{"foreign or unknown ID", "thread_not_found", []string{"thread/list"}},
+		{"attached thread omitted by provider", "thread_not_found", []string{"thread/list"}},
+		{"mismatched read ID", "title_unconfirmed", []string{"thread/list", "initialize", "initialized", "thread/read"}},
+		{"duplicate", "title_duplicate", []string{"thread/list"}},
+		{"method missing", "route_unsupported", []string{"thread/list", "initialize", "initialized", "thread/read", "thread/name/set"}},
+		{"invalid title", "invalid_input", nil},
+		{"malformed ID", "invalid_input", nil},
+		{"changed session UID", "thread_target_changed", nil},
+		{"changed pod UID", "thread_target_changed", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, sess, cwd := threadHost(t)
+			sess.SessionUID, s.PodUID = "synthetic-session-uid", "synthetic-pod-uid"
+			req := CodexThreadTitleRequest{Host: sess.Name, ThreadID: newThread, Title: "  " + wantTitle + " ",
+				ExpectedSessionUID: sess.SessionUID, ExpectedPodUID: s.PodUID}
+			if tc.name == "invalid title" {
+				req.Title = "line\nbreak"
+			}
+			if tc.name == "malformed ID" {
+				req.ThreadID = "partial-id"
+			}
+			if tc.name == "changed session UID" {
+				req.ExpectedSessionUID = "replaced-session"
+			}
+			if tc.name == "changed pod UID" {
+				req.ExpectedPodUID = "replaced-pod"
+			}
+			name := "Previous title"
+			if tc.name == "same thread title" {
+				name = wantTitle
+			}
+			rpc, seen := threadRPCFixture(t, func(method string, params map[string]any) any {
+				switch method {
+				case "thread/list":
+					threads := []codexThreadNameMetadata{{ID: oldThread, Name: "Different task"}}
+					if tc.name == "duplicate" {
+						threads[0].Name = strings.ToUpper(wantTitle)
+					}
+					if tc.name != "foreign or unknown ID" && tc.name != "attached thread omitted by provider" {
+						threads = append(threads, codexThreadNameMetadata{ID: newThread, Name: name})
+					}
+					return map[string]any{"data": threads}
+				case "thread/read":
+					if params["threadId"] != newThread || params["includeTurns"] != false {
+						t.Errorf("read did not use the exact ID and metadata only: %v", params)
+					}
+					id := newThread
+					if tc.name == "mismatched read ID" {
+						id = oldThread
+					}
+					return map[string]any{"thread": map[string]any{"id": id, "cwd": cwd, "name": name}}
+				case "thread/name/set":
+					if params["name"] != wantTitle || params["threadId"] != newThread {
+						t.Errorf("wrong setter params: %v", params)
+					}
+					if tc.name == "method missing" {
+						return codexRPCFault{Code: -32601, Message: "Method not found"}
+					}
+					name = params["name"].(string)
+					return map[string]any{}
+				}
+				return nil
+			})
+			s.CodexHome = rpc.CodexHome
+			d := realCodexThreadDeps()
+			d.daemon = func(Settings) (codexHostProcess, error) {
+				return codexHostProcess{State: "Live", PID: os.Getpid()}, nil
+			}
+			result := renameCodexThread(context.Background(), s, sess, req, d)
+			expected := apiv1.ThreadTitleResult{Host: req.Host, ThreadID: req.ThreadID, Code: tc.code}
+			if tc.code == "" {
+				expected.Title = wantTitle
+			}
+			if result != expected {
+				t.Fatalf("result %+v, want %+v", result, expected)
+			}
+			var wantMethods []string
+			if len(tc.methods) > 0 {
+				wantMethods = append([]string{"initialize", "initialized"}, tc.methods...)
+			}
+			if got := threadRPCMethods(*seen); !slices.Equal(got, wantMethods) {
+				t.Fatalf("methods %v, want %v", got, wantMethods)
+			}
+		})
+	}
+}
+
+func TestCodexThreadTitleListingFollowsCursorOrRefuses(t *testing.T) {
+	for _, repeat := range []bool{false, true} {
+		rpc, seen := threadRPCFixture(t, func(method string, params map[string]any) any {
+			if method != "thread/list" {
+				return nil
+			}
+			providers, ok := params["modelProviders"].([]any)
+			if !ok || len(providers) != 0 || params["currentAccountOnly"] != false || params["cwd"] != nil {
+				t.Errorf("listing is not host-wide: %v", params)
+			}
+			switch params["cursor"] {
+			case nil:
+				return map[string]any{"data": []codexThreadNameMetadata{{ID: oldThread, Name: "First"}}, "nextCursor": "next"}
+			case "next":
+				page := map[string]any{"data": []codexThreadNameMetadata{{ID: newThread, Name: "Second"}}}
+				if repeat {
+					page["nextCursor"] = "next"
+				}
+				return page
+			default:
+				t.Errorf("unexpected cursor %v", params["cursor"])
+				return nil
+			}
+		})
+		names, err := listCodexThreadNames(context.Background(), rpc, os.Getpid())
+		if repeat && (err == nil || names != nil) {
+			t.Fatalf("a repeated cursor returned a partial listing: %v %v", names, err)
+		}
+		if !repeat && (err != nil || !duplicateCodexThreadTitle(names, "", "SECOND")) {
+			t.Fatalf("missing title on the second page: %v %v", names, err)
+		}
+		if got := threadRPCMethods(*seen); !slices.Equal(got, []string{"initialize", "initialized", "thread/list", "thread/list"}) {
+			t.Fatalf("methods %v", got)
+		}
+	}
+}
+
+func TestCodexThreadStatusReadsProviderTitleOnlyWhenRequested(t *testing.T) {
+	for _, include := range []bool{false, true} {
+		s, sess, cwd := threadHost(t)
+		f := newThreadFake(cwd)
+		f.turns = []codexTurnObservation{{TurnID: turnID, Status: "completed", AgentMessage: true}}
+		var calls []string
+		d := statusDeps(t, f, &calls)
+		const native = "Title changed by the provider"
+		rpc, seen := threadRPCFixture(t, func(method string, params map[string]any) any {
+			if method == "initialize" {
+				return nil // the fixture provides the handshake
+			}
+			if method != "thread/read" || params["threadId"] != newThread || params["includeTurns"] != false {
+				t.Errorf("unwanted status operation: %s %v", method, params)
+				return nil
+			}
+			return map[string]any{"thread": map[string]any{"id": newThread, "cwd": cwd, "name": native}}
+		})
+		s.CodexHome = rpc.CodexHome
+		d.readName = func(ctx context.Context, s Settings, _ int, id, cwd string) (string, error) {
+			return readCodexThreadName(ctx, s, os.Getpid(), id, cwd)
+		}
+		result := observeCodexThread(context.Background(), s, sess, CodexThreadStatusRequest{ThreadID: newThread, IncludeTitle: include}, d)
+		var want string
+		var wantMethods []string
+		if include {
+			want, wantMethods = native, []string{"initialize", "initialized", "thread/read"}
+		}
+		if result.Outcome != apiv1.ThreadResponded || result.Title != want || !slices.Equal(threadRPCMethods(*seen), wantMethods) {
+			t.Fatalf("include=%t result %+v, methods %v", include, result, threadRPCMethods(*seen))
+		}
+		data, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(data), `"title":`) != include {
+			t.Fatalf("include=%t, receipt %s, error %v", include, data, err)
+		}
+	}
+}
+
+func TestCodexThreadTitleLockStopsBothWriters(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	sess.SessionUID = "synthetic-uid"
+	f := newThreadFake(cwd)
+	d := f.deps()
+	d.lockTitle = realCodexThreadDeps().lockTitle
+	unlock, err := d.lockTitle(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	d.listNames = func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) {
+		t.Error("a competing title writer reached the listing")
+		return nil, nil
+	}
+	title := "Test lock"
+	req := goodThreadRequest()
+	req.Title = &title
+	launch := startCodexThread(context.Background(), s, sess, req, d)
+	rename := renameCodexThread(context.Background(), s, sess, CodexThreadTitleRequest{
+		Host: sess.Name, ExpectedSessionUID: sess.SessionUID, ThreadID: newThread, Title: title,
+	}, d)
+	if launch.Error == nil || launch.Error.Code != "title_busy" || rename.Code != "title_busy" || len(f.launches) != 0 {
+		t.Fatalf("launch error %+v, rename %+v, launched %d", launch.Error, rename, len(f.launches))
+	}
+}
+
+func TestCodexLaunchRefusesInvalidThreadTitles(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	for name, title := range map[string]string{
+		"empty": "", "blank": "  ", "long": strings.Repeat("é", 81),
+		"newline": "title\n", "control": "ti\t tle", "non-BMP": "title 😀",
+		"line-separator": "x\u2028y", "invalid-utf8": "\xff",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newThreadFake(cwd)
+			d := f.deps()
+			d.access = func(Settings, time.Time) error {
+				t.Fatal("invalid title reached host readiness")
+				return nil
+			}
+			req := goodThreadRequest()
+			req.Title = &title
+			result := startCodexThread(context.Background(), s, sess, req, d)
+			if result.Error == nil || result.Error.Code != "invalid_input" || len(f.launches) != 0 {
+				t.Fatalf("result %+v, error %+v, launches %d", result, result.Error, len(f.launches))
+			}
+		})
+	}
+}

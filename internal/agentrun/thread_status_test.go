@@ -49,7 +49,7 @@ func TestThreadStatusCodexExecsHost(t *testing.T) {
 			h, c := threadHarness(t, runningOn(codexHostView(""), "talosw02"), tc.exit, hostResult(t, tc.outcome, tc.code))
 			h.mustRun(tc.exit, statusArgs("--repo", "dev-env")...)
 			want := "env KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false /usr/bin/kubectl --context test-context exec -n dev-agents " + threadHostName +
-				" -c agent -- agentd ctl thread-status --thread " + statusThread + " --repo dev-env"
+				" -c agent -- agentd ctl thread-status --thread " + statusThread + " --repo dev-env --include-title"
 			if strings.Join(c.argv, " ") != want || c.calls != 1 {
 				t.Fatalf("exec (%d)\n%s\nwant\n%s", c.calls, strings.Join(c.argv, " "), want)
 			}
@@ -63,7 +63,7 @@ func TestThreadStatusCodexExecsHost(t *testing.T) {
 	// Without --repo the host uses its own repo: the flag is not sent.
 	h, c := threadHarness(t, runningOn(codexHostView(""), "talosw02"), 0, hostResult(t, apiv1.ThreadResponded, ""))
 	h.mustRun(ExitOK, statusArgs()...)
-	if slices.Contains(c.argv, "--repo") || c.argv[len(c.argv)-1] != statusThread {
+	if slices.Contains(c.argv, "--repo") || c.argv[len(c.argv)-2] != statusThread || c.argv[len(c.argv)-1] != "--include-title" {
 		t.Fatalf("exec %q", c.argv)
 	}
 	// A workbench session is a session pod with exec: it keeps this route.

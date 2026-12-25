@@ -203,6 +203,7 @@ var agentdLayout = []historyRule{
 	{"rescue.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"project-bootstrap.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"codex-host-supervisor.lock", protocol.HistoryClassNotHistory, kindAny},
+	{codexThreadTitleLock, protocol.HistoryClassNotHistory, kindAny},
 	{"codex-access-generation.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"native-invocation.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"explicit-claude-rc.lock", protocol.HistoryClassNotHistory, kindAny},
