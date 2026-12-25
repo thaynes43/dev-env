@@ -552,6 +552,61 @@ not relaunch the thread. No shell/TUI rename, resume or new turn is needed.
 The daemon RPC transport already checks its Unix peer PID and UID.
 ([codex_host_rpc.go:51–99][native-rpc-peer])
 
+### Slice d: task titles for native threads
+
+OP1502 applies a native title to each new Codex thread on ordinary and named
+coordinator hosts. The display title is separate from the tmux `--name`,
+the stable native thread ID, the host's `spec.title` and the paired computer
+name. OP858 notes 12049 and 12050 record the prior coordinator title in the
+Codex footer and the path given to the owner. The three duplicate chats in
+OP1502 show why a host-level label is insufficient.
+
+The image pins Codex `rust-v0.177.3`. Its
+[`thread/name/set` implementation](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/request_processors/thread_processor.rs#L2047-L2078)
+validates the ID, updates live and stored metadata through the thread manager,
+and emits a name update. Its
+[normalizer](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/util.rs#L89-L97)
+trims and rejects an empty name. The platform caps titles at 80 Unicode code
+points after trimming, with no control characters, line breaks or characters
+above U+FFFF. A supplied title is checked case-insensitively against names in
+one host-wide listing snapshot of nonarchived threads, before the launch or
+rename. The thread being renamed is excluded. Platform title operations on
+the same host hold a common lock from the check through the write and read-back.
+Other Codex clients can still change metadata independently.
+
+`thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
+An omitted title defaults to the model label, repository and one-use tmux
+name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
+Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
+the repository component is shortened while preserving the whole tmux name.
+Both routes require an exact full normalized handoff-preview match to the new
+ID before attempting the setter. A partial or empty match reports
+`title_binding_unconfirmed`. The peer-verified daemon then reads the exact
+ID and cwd, sets the name once, and reads it back. A lost ACK or mismatched
+read-back reports `title_unconfirmed` and retains the observed thread ID.
+Neither outcome authorizes a retry of the launch.
+
+`agent-run thread title <host> <thread-id> --title "<text>"` renames an existing
+thread. Session callers use the operator API and the existing profile or
+strict-ancestry fence. An explicit `--coordinator` uses the named host's
+privileged API path and Session/Pod UID fences. Authorized exec callers use the
+pod exec route for ordinary hosts. Agentd verifies host identity and requires
+the exact ID in the listing, reads that ID, sets its name and reads back the
+same ID. This changes native metadata only. Status reads the title from
+`thread/read`; it requests the title field from agentd explicitly, so older
+status clients and strict `show --json --once` session views keep their wire shape.
+
+The client omits the launch field when no title was given, and recognizes an
+old operator's unknown-field refusal for the explicit field. Old clients can
+launch through a new operator and receive the default on an updated host.
+An old agentd refuses the new launch flag and the rename verb with
+`route_unsupported`. A flagless launch against an old host uses its existing
+behavior. The busy coordinator on 2.116.1 gains these operations on its next
+natural pod move. Owner rename in the app, automatic-title interactions and
+the rendering of a fresh task title remain Unknown. Live acceptance requires
+a released and pinned version, the provider-reported name of an exact new
+thread, and Tom's check on iOS followed by Windows.
+
 ## 8. Questions to Tom and the answer's way back
 
 The repository says Codex native phone-prompt delivery is not verified; an
