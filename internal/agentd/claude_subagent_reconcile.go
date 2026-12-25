@@ -56,7 +56,8 @@ func (m *claudeSubagentMonitor) reconcile(s Settings, scan *claudeSubagentScan) 
 	if r.Launch != scan.identity {
 		r = claudeSubagentRecord{Version: 1, Launch: scan.identity}
 	}
-	since := maxClaudeSubagentTime(r.ObservedAt, m.observedAt)
+	savedAt := r.ObservedAt
+	since := maxClaudeSubagentTime(savedAt, m.observedAt)
 	if since.IsZero() {
 		since = scan.identity.CreatedAt
 	}
@@ -65,8 +66,10 @@ func (m *claudeSubagentMonitor) reconcile(s Settings, scan *claudeSubagentScan) 
 	}
 	history, _, _ := readClaudeAuthHistory(s)
 	updateClaudeSubagentRecord(s, scan, history, since, &r)
-	r.CoverageIncomplete = r.CoverageIncomplete || corrupt
-	if len(r.Entries) == 0 && before == nil && !corrupt {
+	if corrupt {
+		r.noteCoverageGap(scan.now)
+	}
+	if len(r.Entries) == 0 && before == nil && r.OmittedUntil.IsZero() {
 		m.observedAt = scan.now
 		return
 	}
@@ -85,7 +88,7 @@ func (m *claudeSubagentMonitor) reconcile(s Settings, scan *claudeSubagentScan) 
 	l, ok := currentLaunch(s)
 	if ok && l.BootID == scan.identity.BootID && l.CreatedAt.Equal(scan.identity.CreatedAt) &&
 		l.ConversationID == scan.conversation && l.Dir == scan.launchDir {
-		if saveClaudeSubagentRecord(s, r, before) {
+		if saveClaudeSubagentRecord(s, r, before, savedAt) {
 			m.observedAt = scan.now
 		}
 	}
@@ -151,8 +154,21 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 			entries[child.id] = entry
 		}
 	}
-	failures, incomplete := claudeSubagentParentFailures(scan, since)
+	failures, incomplete, gap := claudeSubagentParentFailures(scan, since)
 	r.CoverageIncomplete = r.CoverageIncomplete || incomplete
+	for _, child := range scan.omittedChildren {
+		if child.modified.After(since) {
+			gap = true
+			continue
+		}
+		id := claudeAuthChildID(child.name)
+		if _, known := entries[id]; known {
+			seenChildren[id] = true
+		}
+	}
+	if gap {
+		r.noteCoverageGap(scan.now)
+	}
 	if len(failures) != 0 || hasNoID {
 		linked, incomplete := claudeSubagentLinkedResults(scan)
 		r.CoverageIncomplete = r.CoverageIncomplete || incomplete

@@ -18,6 +18,7 @@ type claudeSubagentScan struct {
 	parent                  claudeTranscriptTail
 	childDir                string
 	children                []claudeSubagentTail
+	omittedChildren         []claudeAuthChildTranscript
 	incomplete              bool
 }
 
@@ -134,11 +135,10 @@ func claudeSubagentAuthResult(text string) bool {
 	return ok && (rest == "" || rest[0] < '0' || rest[0] > '9') && !claudeSubagentResultNamesID.MatchString(text)
 }
 
-func claudeSubagentParentFailures(scan *claudeSubagentScan, since time.Time) ([]claudeSubagentParentFailure, bool) {
+func claudeSubagentParentFailures(scan *claudeSubagentScan, since time.Time) (failures []claudeSubagentParentFailure, incomplete, gap bool) {
 	rows, incomplete := completeClaudeSubagentRows(scan.parent)
 	var firstAt time.Time
 	agents := make(map[string]bool)
-	var failures []claudeSubagentParentFailure
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -198,7 +198,8 @@ func claudeSubagentParentFailures(scan *claudeSubagentScan, since time.Time) ([]
 			}
 		}
 	}
-	return failures, incomplete || claudeSubagentCoverageGap(scan.parent.clipped, firstAt, since)
+	gap = !scan.parent.changed && claudeSubagentCoverageGap(scan.parent.clipped, firstAt, since)
+	return failures, incomplete, gap
 }
 
 // The pinned CLI can omit an ID from the parent result even though it wrote a

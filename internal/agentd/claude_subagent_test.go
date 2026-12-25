@@ -590,7 +590,7 @@ func TestClaudeSubagentRecordOverflow(t *testing.T) {
 				}
 				record.Entries = append(record.Entries, entry)
 			}
-			saveClaudeSubagentRecord(r.s, record, nil)
+			saveClaudeSubagentRecord(r.s, record, nil, time.Time{})
 			got, raw, err := readClaudeSubagentRecord(r.s)
 			if err != nil || len(raw) >= claudeSubagentRecordBytes || !got.CoverageIncomplete ||
 				got.OmittedUntil.IsZero() || len(got.Entries) == 0 || got.Entries[0].AgentID != "0000" ||

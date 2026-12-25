@@ -814,10 +814,15 @@ a 401 on the pinned CLI, with three simulated subagents.
 - It keeps the existing scan bounds (4,096 names, the 32 newest files, bounded tails).
   A clipped tail covers the scan interval if its first complete timestamped row is at
   or before the previous observation, or at or before launch on the first observation.
-  After an agentd restart, use the saved observation time. A gap, an exhausted scan
-  bound or unreadable data makes coverage incomplete. The record gives no exact count
-  of omitted observations. A persistently invalid record is rebuilt with incomplete
-  coverage, and a launch change can rebuild it immediately.
+  After an agentd restart, use the saved observation time, which can be up to a minute
+  older than the last scan. A parent tail that misses the previous observation, a child
+  omitted by the scan bounds whose file changed after that observation, or a rebuild
+  after invalid content makes coverage incomplete for 24 h or until the launch changes.
+  The record saves those gaps even when it has no entries. An exhausted name bound with
+  unknown file times, a partial or broken row, a changed read, or a gap in a child's own
+  tail marks only the current scan incomplete. The record gives no exact count of
+  omitted observations. A persistently invalid record is rebuilt, and a launch change
+  can rebuild it immediately.
 - States say what was seen. `answered` means a response was recorded in that subagent's
   transcript after the newer generation was written. Resumption, continuity and
   completion require their own evidence. `stopped` means no such response was seen.

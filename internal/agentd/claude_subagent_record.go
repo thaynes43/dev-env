@@ -21,6 +21,7 @@ const (
 	claudeSubagentRecordEntries  = 64
 	claudeSubagentRejectionLimit = 32
 	claudeSubagentRetention      = 24 * time.Hour
+	claudeSubagentWriteInterval  = time.Minute
 	claudeSubagentPathLimit      = 1024
 )
 
@@ -160,7 +161,7 @@ func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) 
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
 		info.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return r, nil, errors.New("Claude subagent record is not a private regular file")
+		return r, nil, errors.New("subagent record is not a private regular file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, claudeSubagentRecordBytes+1))
 	if err != nil {
@@ -174,7 +175,7 @@ func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) 
 
 // Entries are ordered from newest to oldest. Drop the oldest when either
 // record limit is reached and report the missing coverage.
-func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte) bool {
+func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte, savedAt time.Time) bool {
 	for {
 		if len(r.Entries) >= claudeSubagentRecordEntries {
 			r.CoverageIncomplete = true
@@ -191,6 +192,15 @@ func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte)
 			}
 			r.CoverageIncomplete = r.CoverageIncomplete || len(e.SeenRejections) == claudeSubagentRejectionLimit
 		}
+		// Coalesce time-only changes against the last write. Reconcile still
+		// advances the worker's in-memory observation time after each scan.
+		if !savedAt.IsZero() && r.ObservedAt.Before(savedAt.Add(claudeSubagentWriteInterval)) {
+			candidate := r
+			candidate.ObservedAt = savedAt
+			if raw, err := json.Marshal(candidate); err == nil && bytes.Equal(raw, before) {
+				return true
+			}
+		}
 		raw, err := json.Marshal(r)
 		if err != nil {
 			return false
@@ -202,6 +212,11 @@ func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte)
 		r.noteOmitted(r.Entries[len(r.Entries)-1])
 		r.Entries = r.Entries[:len(r.Entries)-1]
 	}
+}
+
+func (r *claudeSubagentRecord) noteCoverageGap(at time.Time) {
+	r.CoverageIncomplete = true
+	r.OmittedUntil = maxClaudeSubagentTime(r.OmittedUntil, at.Add(claudeSubagentRetention))
 }
 
 func (r *claudeSubagentRecord) noteOmitted(entry claudeSubagentIncident) {

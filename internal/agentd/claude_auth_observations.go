@@ -44,6 +44,15 @@ type claudeAuthObservation struct {
 	Count             uint8
 }
 
+type claudeAuthChildTranscript struct {
+	name     string
+	modified time.Time
+}
+
+func claudeAuthChildID(name string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
+}
+
 // Native child transcripts live under the launch's conversation directory.
 // Cap the scan and read only bounded tails from the newest children it finds.
 // A separately launched process has no binding here.
@@ -83,11 +92,7 @@ func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *c
 		snapshot.childDir = childDir
 		snapshot.incomplete = false
 	}
-	type childTranscript struct {
-		name     string
-		modified time.Time
-	}
-	var recent []childTranscript
+	var recent []claudeAuthChildTranscript
 	for remaining := claudeAuthChildEntries; remaining > 0; {
 		names, readErr := children.Readdirnames(min(remaining, claudeAuthChildBatch))
 		remaining -= len(names)
@@ -100,21 +105,22 @@ func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *c
 			}
 			var st unix.Stat_t
 			if unix.Fstatat(int(children.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
-				recent = append(recent, childTranscript{name, time.Unix(st.Mtim.Sec, st.Mtim.Nsec)})
+				recent = append(recent, claudeAuthChildTranscript{name, time.Unix(st.Mtim.Sec, st.Mtim.Nsec)})
 			} else if snapshot != nil {
 				snapshot.incomplete = true
 			}
 		}
-		slices.SortFunc(recent, func(a, b childTranscript) int {
+		slices.SortFunc(recent, func(a, b claudeAuthChildTranscript) int {
 			if byTime := b.modified.Compare(a.modified); byTime != 0 {
 				return byTime
 			}
 			return cmp.Compare(a.name, b.name)
 		})
-		if snapshot != nil && len(recent) >= claudeAuthChildFiles {
-			snapshot.incomplete = true
+		keep := min(len(recent), claudeAuthChildFiles)
+		if snapshot != nil {
+			snapshot.omittedChildren = append(snapshot.omittedChildren, recent[keep:]...)
 		}
-		recent = recent[:min(len(recent), claudeAuthChildFiles)]
+		recent = recent[:keep]
 		if readErr != nil {
 			break
 		}
@@ -126,8 +132,7 @@ func scanClaudeAuthObservations(s Settings, l Launch, now time.Time, snapshot *c
 	for _, child := range recent {
 		tail := readClaudeAuthTail(children, child.name, claudeAuthChildTail)
 		if snapshot != nil {
-			id := strings.TrimSuffix(strings.TrimPrefix(child.name, "agent-"), ".jsonl")
-			snapshot.children = append(snapshot.children, claudeSubagentTail{id, tail})
+			snapshot.children = append(snapshot.children, claudeSubagentTail{claudeAuthChildID(child.name), tail})
 		}
 		clear(seen)
 		for _, o := range appendClaudeAuthObservations(nil, tail.data, l.CreatedAt, now, true) {
