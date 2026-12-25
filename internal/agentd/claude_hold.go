@@ -84,6 +84,26 @@ func (h *claudeHoldMonitor) start(s Settings, boot string) {
 	}
 }
 
+func claudeHoldRuntimeReady(dir string) bool {
+	if !filepath.IsAbs(dir) || noSymlinkComponents(dir) != nil {
+		return false
+	}
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir() && unix.Access(dir, unix.W_OK|unix.X_OK) == nil
+}
+
+// Render can create the directory after startup cleanup. If that still leaves
+// no usable directory, report once at boot and leave the scheduler off.
+func (h *claudeHoldMonitor) checkRuntime(s Settings, log *slog.Logger) {
+	if h.boot != "" && claudeHoldRuntimeReady(s.RuntimeDir) {
+		return
+	}
+	h.boot = ""
+	if log != nil {
+		log.Info("Claude login hold is off for this boot", "reason", "runtime directory unavailable")
+	}
+}
+
 // Only the first-launch path can create the empty claim. It does so before
 // launch.json. An existing claim, even an invalid one, stays for recovery.
 func (h *claudeHoldMonitor) initialize(s Settings) {

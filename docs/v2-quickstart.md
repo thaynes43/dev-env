@@ -663,9 +663,10 @@ nobody signs in per session.
   followed at 05:50, as expected, and sessions read it, and generation 4 by
   12:13, when you checked the status on your phone. The ChatGPT token is good
   until 2026-10-29, so its first automatic refresh has not come due yet.
-- A projected Claude TUI can pause between a tool batch and the next model
-  request, including in native subagents. The screen says "Waiting for the
-  Claude login to change." Agentd predicts the refresh from the login's expiry.
+- A projected Claude session started in interactive mode can pause between a tool
+  batch and the next model request, including in native subagents. The screen
+  says "Waiting for the Claude login to change." Agentd predicts the refresh
+  from the login's expiry.
   The pause ends when agentd writes the new login or the predicted window ends,
   up to 3 minutes and 15 seconds after it opens.
 - In a projected Claude TUI launched with wake hooks, an older-login 401 can

@@ -215,7 +215,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return fmt.Errorf("state dir: %w", err)
 	}
 	rec := bootRecord{BootID: newBootID(), BootedAt: d.now().UTC(), Boot: protocol.BootBooting, CurrentStep: "admitting workspace"}
-	if d.projectsClaude() && d.Session.Mode != protocol.ModeTask {
+	holdSession := d.projectsClaude() && d.Session.Mode != protocol.ModeTask
+	if holdSession {
 		d.claudeHold.start(d.S, rec.BootID)
 	}
 	if d.Session.SessionUID != "" && d.S.PodUID != "" {
@@ -266,6 +267,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	progress("rendering configuration")
 	steps := Render(ctx, d.R, d.S, d.Session)
+	if holdSession {
+		d.claudeHold.checkRuntime(d.S, d.Log)
+	}
 	if d.S.PrivateProjectBootstrap {
 		progress("bootstrapping projects: reading catalog")
 		report, err := refreshPrivateProjects(ctx, d.R, d.S, d.ProjectCatalog, progress)

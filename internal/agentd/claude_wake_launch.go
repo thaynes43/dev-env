@@ -66,7 +66,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now ti
 		"SessionStart": {{Matcher: "resume", Hooks: []claudeWakeCommand{command}}},
 	}
 	holdPath := claudeHoldPath(runtimeDir)
-	runtimeOK := holdPath != "" && noSymlinkComponents(runtimeDir) == nil
+	runtimeOK := claudeHoldRuntimeReady(runtimeDir)
 	if launch.FileLogin && l.ExplicitClaudeRC == nil && l.BootID != "" && runtimeOK {
 		launch.HoldBoot = l.BootID
 		hooks["PostToolBatch"] = []claudeWakeMatcher{{Hooks: []claudeWakeCommand{

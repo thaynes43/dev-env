@@ -127,6 +127,7 @@ func TestClaudeHoldFirstLaunchSavesEmptyClaimBeforeLaunch(t *testing.T) {
 	if err := os.Mkdir(s.RuntimeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	d.claudeHold.checkRuntime(s, d.Log)
 	r := &claudeHoldRig{t: t, s: s, h: &d.claudeHold}
 	run := func() {
 		t.Helper()
@@ -144,6 +145,24 @@ func TestClaudeHoldFirstLaunchSavesEmptyClaimBeforeLaunch(t *testing.T) {
 	}
 	run()
 	r.claimGeneration(1)
+}
+
+func TestClaudeHoldUnavailableRuntimeReportsOnceAtBoot(t *testing.T) {
+	for _, dir := range []string{"", filepath.Join(t.TempDir(), "missing-after-render")} {
+		t.Run(fmt.Sprintf("configured=%t", dir != ""), func(t *testing.T) {
+			s := Settings{RuntimeDir: dir}
+			var logs strings.Builder
+			d := &Daemon{S: s, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+			d.claudeHold.start(s, "first")
+			d.claudeHold.checkRuntime(s, d.Log)
+			for i := 0; i < 2; i++ {
+				d.pollClaudeHold(claudeProjectionApplication{Generation: 1, ExpiresAt: loginNow.Add(8 * time.Hour)})
+			}
+			if d.claudeHold.latest.Load() != nil || strings.Count(logs.String(), "runtime directory unavailable") != 1 {
+				t.Fatal("the unavailable runtime did not leave the hold off with one boot diagnostic")
+			}
+		})
+	}
 }
 
 func TestClaudeHoldPredictionWithDifferentLoginLives(t *testing.T) {
