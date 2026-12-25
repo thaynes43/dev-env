@@ -163,6 +163,9 @@ func (d *Daemon) observeClaudeWake() {
 	}
 	turn := claudeWakeLastTurn(launch)
 	if !turn.Revoked {
+		if !turn.At.IsZero() {
+			d.recordClaudeLoginWake(0, d.now())
+		}
 		return
 	}
 	lock, err := lockClaudeWakeState(d.S.StateDir, false)
@@ -218,6 +221,11 @@ func (d *Daemon) observeClaudeWake() {
 		now.Sub(maxWakeTime(launch.StartedAt, turn.At)) >= claudeWakeHookDelay:
 		report = wakeHookAbsent
 	}
+	observed := report
+	if d.claudeWakePublicationHeld && observed != wakeUncertain {
+		observed = wakeOwner
+	}
+	d.recordClaudeLoginWake(observed, now)
 	if report == 0 || failure.Reported&report != 0 {
 		return
 	}
@@ -252,6 +260,7 @@ func (d *Daemon) reportUnboundClaudeWake() {
 	if !turn.Revoked || d.now().Sub(maxWakeTime(l.CreatedAt, turn.At)) < claudeWakeHookDelay {
 		return
 	}
+	d.recordClaudeLoginWake(wakeHookAbsent, d.now())
 	d.logClaudeWakeReport(l.ConversationID, claudeWakeFailureKey(turn), wakeHookAbsent)
 }
 

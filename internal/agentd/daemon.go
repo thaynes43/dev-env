@@ -71,6 +71,8 @@ type Daemon struct {
 	claudeWakePublicationHeld bool
 	claudeHold                claudeHoldMonitor
 	claudeSubagents           claudeSubagentMonitor
+	claudeLoginRejection      *protocol.ClaudeLoginRejection
+	claudeLoginWake           *protocol.ClaudeLoginWake
 	// Keep the latest failure's reports in memory when the ledger is unwritable.
 	lastClaudeWakeFailure string
 	lastClaudeWakeReports claudeWakeReport
@@ -736,6 +738,7 @@ func (d *Daemon) pollClaude(ctx context.Context) {
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
 	subagents := d.observeClaudeAuthHistory()
+	d.observeClaudeLoginRejection()
 	d.observeClaudeWake()
 	d.observeClaudeSubagents(subagents)
 }
@@ -856,6 +859,7 @@ func (d *Daemon) beat(ctx context.Context) {
 	st := collectHeartbeatStatus(ctx, d.R, d.S, d.Session, d.now())
 	st.ConversationUsage = d.conversationUsage()
 	d.overlayRejection(&st)
+	st.ClaudeLoginState = d.claudeLoginHeartbeat()
 	st.HomeHeadroom = d.homeHeadroom.Sample(d.S.Home, d.now(), d.Log)
 	// A passive allowance reading rides the heartbeat (DESIGN-059). A refused
 	// one is not sent, and its step names the reason.
