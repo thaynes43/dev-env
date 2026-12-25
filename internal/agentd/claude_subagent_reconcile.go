@@ -2,10 +2,10 @@ package agentd
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"os"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -69,6 +69,7 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 	}
 	r.CoverageIncomplete = scan.incomplete || r.AppliedGeneration == 0 || !r.OmittedUntil.IsZero()
 	entries := make(map[string]claudeSubagentIncident)
+	hasNoID := false
 	for _, entry := range r.Entries {
 		if !maxClaudeSubagentTime(entry.LastRejection.At, entry.AnsweredAt).After(cutoff) {
 			continue
@@ -76,6 +77,7 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 		key := entry.AgentID
 		if key == "" {
 			key = "tool:" + entry.ParentToolID
+			hasNoID = true
 		}
 		if entry.State != claudeSubagentAnswered {
 			entry.State = claudeSubagentUnknown
@@ -114,13 +116,17 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 	}
 	failures, incomplete := claudeSubagentParentFailures(scan)
 	r.CoverageIncomplete = r.CoverageIncomplete || incomplete
-	if len(failures) != 0 {
+	if len(failures) != 0 || hasNoID {
 		linked, incomplete := claudeSubagentLinkedResults(scan)
 		r.CoverageIncomplete = r.CoverageIncomplete || incomplete
+		for toolID, agentID := range linked {
+			if _, known := entries[agentID]; known {
+				delete(entries, "tool:"+toolID)
+			}
+		}
 		for _, failure := range failures {
 			key := "tool:" + failure.toolID
 			if _, known := entries[linked[failure.toolID]]; known {
-				delete(entries, key)
 				continue
 			}
 			if !failure.stamp.At.After(cutoff) {
@@ -153,7 +159,10 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 		if byTime := bAt.Compare(aAt); byTime != 0 {
 			return byTime
 		}
-		return strings.Compare(a.AgentID+a.ParentToolID, b.AgentID+b.ParentToolID)
+		if byAgent := cmp.Compare(a.AgentID, b.AgentID); byAgent != 0 {
+			return byAgent
+		}
+		return cmp.Compare(a.ParentToolID, b.ParentToolID)
 	})
 }
 
@@ -197,7 +206,7 @@ func updateClaudeSubagentIncident(e *claudeSubagentIncident, evidence claudeSuba
 		} else if !evidence.incomplete && e.Kind == claudeSubagentUnknownKind {
 			e.Kind = claudeSubagentBeforeStart
 		}
-		if e.RejectedGeneration == 0 {
+		if e.RejectedGeneration == 0 && (!evidence.incomplete || !response.requestAt.IsZero()) {
 			e.RejectedGeneration = claudeSubagentRejectedGeneration(h, *response)
 		}
 	}
@@ -221,8 +230,9 @@ func updateClaudeSubagentIncident(e *claudeSubagentIncident, evidence claudeSuba
 		}
 		// A no-op confirmation or a tail without the request cannot establish
 		// which write the request followed.
-		if current := h.generationAt(response.stamp); current != nil && current.AppliedGeneration > e.RejectedGeneration &&
-			(g == nil || (g.AppliedGeneration > e.RejectedGeneration && g.CredentialWrittenAt.IsZero())) {
+		current := h.generationAt(response.stamp)
+		if current == nil || (current.AppliedGeneration > e.RejectedGeneration &&
+			(g == nil || (g.AppliedGeneration > e.RejectedGeneration && g.CredentialWrittenAt.IsZero()))) {
 			e.State = claudeSubagentUnknown
 		}
 	}
