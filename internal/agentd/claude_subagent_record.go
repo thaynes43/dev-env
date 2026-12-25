@@ -1,0 +1,191 @@
+package agentd
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/codexauth"
+)
+
+const (
+	claudeSubagentRecordFile     = "claude-subagents.json"
+	claudeSubagentRecordLock     = "claude-subagents.lock"
+	claudeSubagentRecordBytes    = 128 << 10
+	claudeSubagentRecordEntries  = 64
+	claudeSubagentRejectionLimit = 32
+	claudeSubagentRetention      = 24 * time.Hour
+	claudeSubagentPathLimit      = 1024
+)
+
+// The pinned CLI uses lowercase hexadecimal agent IDs. Correlation keys for
+// parent results are tool-use IDs, never names derived from result text.
+var (
+	claudeSubagentID       = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
+	claudeSubagentToolID   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	claudeSubagentEntryID  = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	claudeSubagentCommitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+)
+
+type claudeSubagentKind string
+type claudeSubagentState string
+
+const (
+	claudeSubagentBeforeStart claudeSubagentKind = "before-start"
+	claudeSubagentInterrupted claudeSubagentKind = "interrupted"
+	claudeSubagentNoID        claudeSubagentKind = "no-id"
+	claudeSubagentUnknownKind claudeSubagentKind = "unknown"
+
+	claudeSubagentStopped  claudeSubagentState = "stopped"
+	claudeSubagentAnswered claudeSubagentState = "answered"
+	claudeSubagentUnknown  claudeSubagentState = "unknown"
+)
+
+type claudeSubagentRecord struct {
+	Version            int                      `json:"version"`
+	Launch             claudeAuthLaunch         `json:"launch"`
+	ObservedAt         time.Time                `json:"observedAt"`
+	AppliedGeneration  uint64                   `json:"appliedGeneration,omitempty"`
+	CoverageIncomplete bool                     `json:"coverageIncomplete"`
+	RejectedRequests   int                      `json:"rejectedRequests"`
+	DistinctSubagents  int                      `json:"distinctSubagents"`
+	Entries            []claudeSubagentIncident `json:"entries"`
+}
+
+type claudeSubagentIncident struct {
+	AgentID            string                    `json:"agentId,omitempty"`
+	ParentToolID       string                    `json:"parentToolId,omitempty"`
+	Kind               claudeSubagentKind        `json:"kind"`
+	State              claudeSubagentState       `json:"state"`
+	RejectedGeneration uint64                    `json:"rejectedGeneration,omitempty"`
+	FirstRejectedAt    time.Time                 `json:"firstRejectedAt"`
+	LastRejection      claudeAuthTime            `json:"lastRejection"`
+	AnsweredAt         time.Time                 `json:"answeredAt,omitzero"`
+	AnsweredGeneration uint64                    `json:"answeredGeneration,omitempty"`
+	Dir                string                    `json:"dir,omitempty"`
+	Commit             string                    `json:"commit,omitempty"`
+	SeenRejections     []claudeSubagentRejection `json:"seenRejections"`
+}
+
+type claudeSubagentRejection struct {
+	EntryID string    `json:"entryId,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+func (r claudeSubagentRecord) valid() bool {
+	if r.Version != 1 || !r.Launch.valid() || r.ObservedAt.Before(r.Launch.CreatedAt) ||
+		len(r.Entries) > claudeSubagentRecordEntries {
+		return false
+	}
+	agents, tools := make(map[string]bool), make(map[string]bool)
+	requests := 0
+	for _, e := range r.Entries {
+		if !e.valid(r.Launch.CreatedAt) || agents[e.AgentID] || tools[e.ParentToolID] {
+			return false
+		}
+		if e.AgentID != "" {
+			agents[e.AgentID] = true
+		} else {
+			tools[e.ParentToolID] = true
+		}
+		requests += len(e.SeenRejections)
+	}
+	return r.RejectedRequests == requests && r.DistinctSubagents == len(agents)
+}
+
+func (e claudeSubagentIncident) valid(launchAt time.Time) bool {
+	switch e.Kind {
+	case claudeSubagentBeforeStart, claudeSubagentInterrupted, claudeSubagentUnknownKind:
+		if !claudeSubagentID.MatchString(e.AgentID) || e.ParentToolID != "" {
+			return false
+		}
+	case claudeSubagentNoID:
+		if e.AgentID != "" || !claudeSubagentToolID.MatchString(e.ParentToolID) || e.State != claudeSubagentUnknown {
+			return false
+		}
+	default:
+		return false
+	}
+	switch e.State {
+	case claudeSubagentStopped, claudeSubagentUnknown:
+		if !e.AnsweredAt.IsZero() || e.AnsweredGeneration != 0 {
+			return false
+		}
+	case claudeSubagentAnswered:
+		if e.AnsweredAt.Before(e.LastRejection.end()) || e.RejectedGeneration == 0 ||
+			e.AnsweredGeneration <= e.RejectedGeneration {
+			return false
+		}
+	default:
+		return false
+	}
+	if e.FirstRejectedAt.Before(launchAt) || e.LastRejection.At.Before(e.FirstRejectedAt) ||
+		e.LastRejection.PrecisionNanos < 1 || e.LastRejection.PrecisionNanos > int64(time.Second) ||
+		len(e.SeenRejections) == 0 || len(e.SeenRejections) > claudeSubagentRejectionLimit {
+		return false
+	}
+	for _, k := range e.SeenRejections {
+		if k.At.Before(e.FirstRejectedAt) || (k.EntryID != "" && !claudeSubagentEntryID.MatchString(k.EntryID)) {
+			return false
+		}
+	}
+	return (e.Dir == "" || (len(e.Dir) <= claudeSubagentPathLimit && filepath.IsAbs(e.Dir) && filepath.Clean(e.Dir) == e.Dir)) &&
+		(e.Commit == "" || (e.Dir != "" && claudeSubagentCommitID.MatchString(e.Commit)))
+}
+
+func readClaudeSubagentRecord(s Settings) (claudeSubagentRecord, []byte, error) {
+	var r claudeSubagentRecord
+	f, err := os.OpenFile(s.statePath(claudeSubagentRecordFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return r, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	invalid := errors.New("invalid Claude subagent record")
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
+		info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() > claudeSubagentRecordBytes {
+		return r, nil, invalid
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, claudeSubagentRecordBytes+1))
+	if err != nil || len(raw) > claudeSubagentRecordBytes || codexauth.DecodeStrict(raw, &r) != nil || !r.valid() {
+		return claudeSubagentRecord{}, nil, invalid
+	}
+	return r, raw, nil
+}
+
+// Entries are ordered from newest to oldest. Drop the oldest when either
+// record limit is reached and report the missing coverage.
+func saveClaudeSubagentRecord(s Settings, r claudeSubagentRecord, before []byte) {
+	for {
+		if len(r.Entries) >= claudeSubagentRecordEntries {
+			r.CoverageIncomplete = true
+			r.Entries = r.Entries[:claudeSubagentRecordEntries]
+		}
+		r.RejectedRequests, r.DistinctSubagents = 0, 0
+		for _, e := range r.Entries {
+			r.RejectedRequests += len(e.SeenRejections)
+			if e.AgentID != "" {
+				r.DistinctSubagents++
+			}
+			r.CoverageIncomplete = r.CoverageIncomplete || len(e.SeenRejections) == claudeSubagentRejectionLimit
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return
+		}
+		if len(raw) < claudeSubagentRecordBytes {
+			if !bytes.Equal(raw, before) && r.valid() {
+				_ = writeClaudePrivateAtomic(s.statePath(claudeSubagentRecordFile), raw)
+			}
+			return
+		}
+		r.CoverageIncomplete = true
+		r.Entries = r.Entries[:len(r.Entries)-1]
+	}
+}
