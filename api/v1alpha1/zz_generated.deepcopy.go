@@ -443,6 +443,10 @@ func (in *AgentSessionStatus) DeepCopyInto(out *AgentSessionStatus) {
 		in, out := &in.ClaudeAuthHistoryReportedAt, &out.ClaudeAuthHistoryReportedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.ClaudeLoginState != nil {
+		in, out := &in.ClaudeLoginState, &out.ClaudeLoginState
+		*out = (*in).DeepCopy()
+	}
 	if in.TaskResult != nil {
 		in, out := &in.TaskResult, &out.TaskResult
 		*out = new(TaskResultStatus)
