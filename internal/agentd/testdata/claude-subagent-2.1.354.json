@@ -1,0 +1,875 @@
+{
+  "version": "2.1.354",
+  "three": {
+    "parent": [
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.000Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.015Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_fixture_agent_one",
+              "name": "Agent"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.021Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_fixture_agent_one"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "isAsync": true,
+          "status": "async_launched",
+          "agentId": "a0000000000000002"
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.024Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_fixture_agent_two",
+              "name": "Agent"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.027Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_fixture_agent_two"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "isAsync": true,
+          "status": "async_launched",
+          "agentId": "a0000000000000001"
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.029Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_fixture_agent_three",
+              "name": "Agent"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.032Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_fixture_agent_three"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "isAsync": true,
+          "status": "async_launched",
+          "agentId": "a0000000000000003"
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.065Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:11.890Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:11.890Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text",
+              "text": "<task-notification><task-id>a0000000000000001</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:11.893Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text",
+              "text": "<task-notification><task-id>a0000000000000002</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:12.449Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:12.452Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text",
+              "text": "<task-notification><task-id>a0000000000000003</task-id><status>failed</status><result>Agent terminated early due to an API error. The agent's output was: API Error: 401</result></task-notification>"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:12.459Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      }
+    ],
+    "children": {
+      "a0000000000000001": {
+        "metadata": {
+          "agentType": "general-purpose",
+          "toolUseId": "toolu_fixture_agent_two",
+          "finished": true
+        },
+        "rows": [
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.025Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.058Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "model": "claude-sonnet-5-6",
+              "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 1,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "",
+                "iterations": [],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_fixture_bash_two",
+                  "name": "Bash"
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.095Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_result",
+                  "is_error": false,
+                  "tool_use_id": "toolu_fixture_bash_two"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "isApiErrorMessage": true,
+            "apiErrorStatus": 401,
+            "error": "authentication_failed",
+            "timestamp": "2026-01-01T00:00:11.853Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "model": "<synthetic>",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "a0000000000000002": {
+        "metadata": {
+          "agentType": "general-purpose",
+          "toolUseId": "toolu_fixture_agent_one",
+          "finished": true
+        },
+        "rows": [
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.018Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000002",
+            "message": {
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.049Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000002",
+            "message": {
+              "model": "claude-sonnet-5-6",
+              "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 1,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "",
+                "iterations": [],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_fixture_bash_one",
+                  "name": "Bash"
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.099Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000002",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_result",
+                  "is_error": false,
+                  "tool_use_id": "toolu_fixture_bash_one"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "isApiErrorMessage": true,
+            "apiErrorStatus": 401,
+            "error": "authentication_failed",
+            "timestamp": "2026-01-01T00:00:11.857Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000002",
+            "message": {
+              "model": "<synthetic>",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "a0000000000000003": {
+        "metadata": {
+          "agentType": "general-purpose",
+          "toolUseId": "toolu_fixture_agent_three",
+          "finished": true
+        },
+        "rows": [
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.030Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000003",
+            "message": {
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.067Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000003",
+            "message": {
+              "model": "claude-sonnet-5-6",
+              "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 1,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "",
+                "iterations": [],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_fixture_bash_three",
+                  "name": "Bash"
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.091Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000003",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_result",
+                  "is_error": false,
+                  "tool_use_id": "toolu_fixture_bash_three"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "isApiErrorMessage": true,
+            "apiErrorStatus": 401,
+            "error": "authentication_failed",
+            "timestamp": "2026-01-01T00:00:11.905Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000003",
+            "message": {
+              "model": "<synthetic>",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "explore": {
+    "parent": [
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.000Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:10.016Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_fixture_agent_one",
+              "name": "Agent"
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:11.805Z",
+        "cwd": "/fixture/work/shared",
+        "toolUseResult": "Agent terminated early due to an API error. The agent's output was: API Error: 401",
+        "message": {
+          "content": [
+            {
+              "type": "tool_result",
+              "is_error": true,
+              "tool_use_id": "toolu_fixture_agent_one",
+              "content": "Agent terminated early due to an API error. The agent's output was: API Error: 401"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "isSidechain": false,
+        "timestamp": "2026-01-01T00:00:12.383Z",
+        "cwd": "/fixture/work/shared",
+        "message": {
+          "model": "claude-sonnet-5-6",
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "content": [
+            {
+              "type": "text"
+            }
+          ]
+        }
+      }
+    ],
+    "children": {
+      "a0000000000000001": {
+        "metadata": {
+          "agentType": "Explore",
+          "toolUseId": "toolu_fixture_agent_one",
+          "finished": true
+        },
+        "rows": [
+          {
+            "type": "user",
+            "isSidechain": true,
+            "timestamp": "2026-01-01T00:00:10.020Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "isSidechain": true,
+            "isApiErrorMessage": true,
+            "apiErrorStatus": 401,
+            "error": "authentication_failed",
+            "timestamp": "2026-01-01T00:00:11.802Z",
+            "cwd": "/fixture/work/shared",
+            "agentId": "a0000000000000001",
+            "message": {
+              "model": "<synthetic>",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
