@@ -118,9 +118,6 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 			key = "tool:" + entry.ParentToolID
 			hasNoID = true
 		}
-		if entry.State != claudeSubagentAnswered {
-			entry.State = claudeSubagentUnknown
-		}
 		entries[key] = entry
 	}
 
@@ -141,6 +138,9 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 				continue
 			}
 			entry = claudeSubagentIncident{AgentID: child.id}
+		}
+		if entry.State != claudeSubagentAnswered {
+			entry.State = claudeSubagentUnknown
 		}
 		if rejection := updateClaudeSubagentIncident(&entry, evidence, &h, scan.identity.CreatedAt, cutoff, r.AppliedGeneration != 0); rejection != nil {
 			loc, seen := locations[rejection.dir]
@@ -203,6 +203,9 @@ func updateClaudeSubagentRecord(s Settings, scan *claudeSubagentScan, h claudeAu
 	for _, entry := range entries {
 		if entry.AgentID != "" && !seenChildren[entry.AgentID] {
 			r.CoverageIncomplete = true
+			if entry.State != claudeSubagentAnswered {
+				entry.State = claudeSubagentUnknown
+			}
 		}
 		r.Entries = append(r.Entries, entry)
 	}

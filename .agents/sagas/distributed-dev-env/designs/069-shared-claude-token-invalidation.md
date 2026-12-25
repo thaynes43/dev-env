@@ -815,9 +815,12 @@ a 401 on the pinned CLI, with three simulated subagents.
   A clipped tail covers the scan interval if its first complete timestamped row is at
   or before the previous observation, or at or before launch on the first observation.
   After an agentd restart, use the saved observation time, which can be up to a minute
-  older than the last scan. A parent tail that misses the previous observation, a child
-  omitted by the scan bounds whose file changed after that observation, or a rebuild
-  after invalid content makes coverage incomplete for 24 h or until the launch changes.
+  older than the last scan. If there is no record, use the launch time. This can report
+  an interval covered before the restart as incomplete. A parent tail that misses the
+  previous observation, a child file modified after that observation and omitted by the
+  scan bounds, or a rebuild after invalid content makes coverage incomplete for 24 h
+  or until the launch changes. An omitted child whose file is unchanged since the
+  previous observation retains its recorded state.
   The record saves those gaps even when it has no entries. An exhausted name bound with
   unknown file times, a partial or broken row, a changed read, or a gap in a child's own
   tail marks only the current scan incomplete. The record gives no exact count of

@@ -355,15 +355,24 @@ func TestClaudeSubagentChildFileBoundUsesModificationTime(t *testing.T) {
 	r.pollAt(at.Add(3 * time.Second))
 	if got := r.record(); got.CoverageIncomplete || got.DistinctSubagents != 1 {
 		t.Fatal("omitting old children made coverage incomplete")
+	} else if entry := claudeSubagentByID(t, got, "0000"); entry.State != claudeSubagentStopped {
+		t.Fatal("omitting an unchanged child lost its recorded state")
+	}
+	r.restartDaemon()
+	r.nextGeneration(2, at.Add(4*time.Second))
+	if got := r.record(); got.CoverageIncomplete || claudeSubagentByID(t, got, "0000").State != claudeSubagentStopped {
+		t.Fatal("restart or a new generation lost the unchanged child's state")
 	}
 	for i := range 40 {
-		setModified(i, at.Add(4*time.Second))
+		setModified(i, at.Add(5*time.Second+time.Duration(i)))
 	}
-	gapAt := at.Add(5 * time.Second)
+	gapAt := at.Add(6 * time.Second)
 	r.pollAt(gapAt)
 	r.pollAt(gapAt.Add(time.Second))
 	if got := r.record(); !got.CoverageIncomplete || !got.OmittedUntil.Equal(gapAt.Add(claudeSubagentRetention)) {
 		t.Fatal("omitting recently modified children did not leave a lasting gap")
+	} else if entry := claudeSubagentByID(t, got, "0000"); entry.State != claudeSubagentUnknown {
+		t.Fatal("omitting a changed child kept a stale stopped state")
 	}
 }
 
