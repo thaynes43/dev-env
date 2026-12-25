@@ -109,6 +109,10 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	if req.Repo != "" {
 		argv = append(argv, "--repo", req.Repo)
 	}
+	if req.Title != nil {
+		title, _ := apiv1.NormalizeThreadTitle(*req.Title)
+		argv = append(argv, "--title", title)
+	}
 	if req.Coordinator {
 		// Recheck the live target immediately before name-addressed exec. The
 		// receiver checks both UIDs too, closing a replacement after this read.
@@ -135,6 +139,9 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	// The handoff goes on stdin only, exactly as given: never in argv or a log.
 	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, argv, strings.NewReader(req.Handoff), stdout, stderr)
 	res := hostThreadResult(rec, sess.Name, wait, []byte(stdout.String()), stderr.String(), err)
+	if req.Title != nil && res.Error != nil && res.Error.Code == "host_unsupported" {
+		res.Error.Code, res.Error.Message = "route_unsupported", threadlaunch.ThreadTitleHostUnsupported
+	}
 	if req.Coordinator && res.Outcome == apiv1.ThreadFailed && res.Error != nil && res.Error.Code == "coordinator_required" &&
 		(req.Model != "gpt-6.1-sol" || req.Effort != "medium") {
 		// agentd uses this code for several coordinator checks, including on older hosts.
@@ -167,7 +174,7 @@ func (s *Server) threadProfileFence(ctx context.Context, c *caller, host *v1alph
 	if c.session != nil && s.sessionAncestry(ctx, host, c.session.Name, c.session.UID) == ancestryFound {
 		return nil
 	}
-	return forbidden("a session starts a thread only on a Codex host of its own profile, or on one it or its children started: you run profile %q and %s runs %q",
+	return forbidden("a session can manage threads only on a Codex host of its own profile or on one it or its children started: you run profile %q and %s runs %q",
 		c.profile, host.Name, hostProfile)
 }
 
@@ -184,6 +191,11 @@ func validThreadStart(req apiv1.ThreadStartRequest) (time.Duration, []apiv1.Fiel
 	}
 	if !apiv1.ValidThreadName(req.Name) {
 		fields = append(fields, fieldError("name", "1 to 64 letters, digits, - or _, starting with a letter or digit"))
+	}
+	if req.Title != nil {
+		if _, valid := apiv1.NormalizeThreadTitle(*req.Title); !valid {
+			fields = append(fields, fieldError("title", "%s", apiv1.ThreadTitleRule))
+		}
 	}
 	if req.Repo != "" && !apiv1.ValidRepoName(req.Repo) {
 		fields = append(fields, fieldError("repo", "not a repository name"))

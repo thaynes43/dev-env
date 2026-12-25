@@ -539,6 +539,9 @@ proof. The pinned handler is the version evidence.
 [thread_processor.rs:4838–4855][native-name-read],
 [OpenAI app-server, API overview][official-app-server])
 
+[Slice d](#slice-d-task-titles-for-native-threads) supersedes the fixed title
+and coordinator-only scope of the original slice (b) below.
+
 Add a bounded setter to the existing peer-verified daemon RPC client in slice (b),
 after the fresh thread ID is unambiguously bound. Set `GPT | Dev-env coordinator 2`
 as native thread metadata, separately from the tmux name and host title.
@@ -551,6 +554,103 @@ without writing or relaunching. Read name metadata back; a lost ACK stays unconf
 not relaunch the thread. No shell/TUI rename, resume or new turn is needed.
 The daemon RPC transport already checks its Unix peer PID and UID.
 ([codex_host_rpc.go:51–99][native-rpc-peer])
+
+### Slice d: task titles for native threads
+
+OP1502 applies a native title to each new Codex thread on ordinary and named
+coordinator hosts. The display title is separate from the tmux `--name`,
+the stable native thread ID, the host's `spec.title` and the paired computer
+name. OP858 notes 12049 and 12050 record the prior coordinator title in the
+Codex footer and the path given to the owner. The three duplicate chats in
+OP1502 show why a host-level label is insufficient.
+
+The image pins Codex `rust-v0.177.3`. Its
+[`thread/name/set` implementation](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/request_processors/thread_processor.rs#L2047-L2078)
+validates the ID, updates live and stored metadata through the thread manager,
+and emits a name update. Its
+[normalizer](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/util.rs#L89-L97)
+trims and rejects an empty name. The platform caps titles at 80 Unicode code
+points after trimming. It disallows control and format characters, space
+separators other than U+0020, line and paragraph separators, and characters
+above U+FFFF. Supplied and default titles are checked case-insensitively
+against names from one host-wide `thread/list` pass before the launch or
+rename. A duplicate default is refused with `title_duplicate` and asks the
+caller to change `--name` or pass `--title`. The listing takes up to 20 pages
+of 100 records across repos, accounts and providers. Explicit launch titles
+and all renames require a complete listing. A flagless launch can still
+set its default if the listing fails or is incomplete. The one-use name
+in the default makes a collision possible only if another thread has been
+deliberately named to match. The launch records `duplicate_check_unavailable`
+in `phases.host_ready.reason`. The listing omits `sourceKinds` to use the
+same default interactive list as the launch visibility check. The default
+includes `cli`, `vscode`, `atlas` and `chatgpt` and excludes sub-agent
+threads. Codex also omits archived and persistent attached threads.
+Rename requires an ID from the listing and excludes that ID from the
+duplicate check.
+[Interactive source filter](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/filters.rs#L6-L15)
+[Interactive session sources](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/rollout/src/lib.rs#L83-L90)
+
+An operation holds a case-folded title lock from its check through read-back.
+A competing operation for that title receives `title_busy` while other titles
+can proceed. The read, write and read-back also hold a lock on the exact ID to
+exclude simultaneous platform writes to one thread. Launches with the same
+normalized handoff in the same repository cannot bind in parallel because
+they could claim the same new thread. Codex clients can still change metadata
+independently.
+[Pinned thread-list schema](../../../../internal/agentd/testdata/codex_thread_launch/ThreadListParams.json)
+
+`thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
+An omitted title defaults to the model label, repository and one-use tmux
+name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
+Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
+the repository component is shortened while preserving the whole tmux name.
+Both routes require an exact full normalized handoff-preview match to the new
+ID before attempting the setter. The pinned daemon returns the full first
+user message with surrounding whitespace and any model-context prefix
+removed. The coordinator polls under the launch locks to the deadline,
+when a remaining partial or empty preview halts it with
+`title_binding_unconfirmed`.
+
+The ordinary route uses a two-poll title binding window starting with
+the first eligible candidate. One recheck on the normal two-second
+cadence gives the first message time to appear without spending the
+full `--wait` holding the locks. When the window closes, the ordinary route
+can bind an eligible candidate as in DESIGN-057 step 4, leave its title
+alone and record `title_binding_unconfirmed` in `phases.thread_created.reason`.
+The phase timestamp records when that candidate first appeared.
+The route releases both launch locks before checking visibility and
+polls for the response for the rest of `--wait`. If the wait expires
+before the recheck, the route can make one bounded visibility and
+response check on its last observed candidate. An observed response
+yields `responded` and exit 0 with the same `thread-launch.v1` fields.
+The caller can rename by the returned ID.
+For an exact preview match the peer-verified daemon reads the exact ID and
+cwd, sets the name once, and reads it back. A lost ACK or mismatched
+read-back reports `title_unconfirmed` and retains the observed thread ID.
+A title outcome never authorizes a retry of the launch.
+[`user_message_preview`](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/protocol.rs#L3058-L3062)
+[`strip_user_message_prefix`](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/protocol.rs#L158-L164)
+
+`agent-run thread title <host> <thread-id> --title "<text>"` renames an existing
+thread. Session callers use the operator API and the existing profile or
+strict-ancestry fence. An explicit `--coordinator` uses the named host's
+privileged API path and Session/Pod UID fences. Authorized exec callers use the
+pod exec route for ordinary hosts. Agentd verifies host identity and requires
+the exact ID in the listing, reads that ID, sets its name and reads back the
+same ID. This changes native metadata only. Status reads the title from
+`thread/read`; it requests the title field from agentd explicitly, so older
+status clients and strict `show --json --once` session views keep their wire shape.
+
+The client omits the launch field when no title was given, and recognizes an
+old operator's unknown-field refusal for the explicit field. Old clients can
+launch through a new operator and receive the default on an updated host.
+An old agentd refuses the new launch flag and the rename verb with
+`route_unsupported`. A flagless launch against an old host uses its existing
+behavior. The busy coordinator on 2.116.1 gains these operations on its next
+natural pod move. Owner rename in the app, automatic-title interactions and
+the rendering of a fresh task title remain Unknown. Live acceptance requires
+a released and pinned version, the provider-reported name of an exact new
+thread, and Tom's check on iOS followed by Windows.
 
 ## 8. Questions to Tom and the answer's way back
 
@@ -1073,12 +1173,11 @@ built in this slice.
     misleading instructions. Metadata delivery grants no owner authority. A burst
     may delay a wake; overflow requires resync, never silent event loss.
 
-13. **Native title proof uses fakes only.** Against a real daemon a title
-    failure ends a launch as unconfirmed while the thread and its answer may be
-    fine. The daemon's thread preview length, exact cwd/read timing and name
-    readback remain slice (d) proof, beyond the fake daemon and offline schema
-    checks. If the real daemon shortens a preview, a coordinator launch with a
-    long handoff ends `title_binding_unconfirmed` before its answer is observed.
+13. **Native title proof uses fakes only.** The installed daemon's preview
+    timing, exact cwd and name read-back remain live acceptance work. If the
+    preview is still incomplete at the binding deadline, a coordinator
+    launch ends `title_binding_unconfirmed`. An ordinary launch can still
+    report the bound thread's response and skip the title write.
     "Exact" means equality of normalized text, not launch identity: two launches
     with the same handoff text in the same directory within the same second
     could bind each other's thread if only the other thread is listed at the

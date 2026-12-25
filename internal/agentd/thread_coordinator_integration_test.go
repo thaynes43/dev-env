@@ -56,7 +56,25 @@ func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 			f := newThreadFake(cwd)
 			f.all[0].Preview = req.Handoff
 			d := f.deps()
-			d.title = func(context.Context, Settings, int, string, string) error { return nil }
+			titleCalls := 0
+			explicitTitle := ""
+			if pair.model == "gpt-6.3-astra" && pair.effort == "high" {
+				explicitTitle = "Astra | Café task"
+			}
+			d.title = func(_ context.Context, _ Settings, _ int, id, dir, title string) error {
+				titleCalls++
+				want := "GPT | dev-env " + req.Name
+				if pair.model == "gpt-6.3-astra" {
+					want = "Astra | dev-env " + req.Name
+				}
+				if explicitTitle != "" {
+					want = explicitTitle
+				}
+				if id != newThread || dir != cwd || title != want {
+					t.Errorf("launch title %q for %s, want %q for %s", title, id, want, newThread)
+				}
+				return nil
+			}
 			capture := configureCoordinatorNativeFixture(t, &s, &d, f)
 
 			api := coordinatorIntegrationServer(t, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID)
@@ -86,10 +104,13 @@ func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 			args := []string{"thread", "start", "--agent", "codex", "--coordinator", "--host", sess.Name,
 				"--model", pair.model, "--effort", pair.effort, "--name", req.Name, "--handoff", handoff,
 				"--api-url", server.URL, "--token-file", token, "--ca-file", ca}
+			if explicitTitle != "" {
+				args = append(args, "--title", explicitTitle)
+			}
 			exit := agentrun.Run(context.Background(), args, env)
 			server.Close()
-			if exit != agentrun.ExitOK || len(f.launches) != 1 {
-				t.Fatalf("exit=%d wrapper calls=%d stdout=%s stderr=%s", exit, len(f.launches), &stdout, &stderr)
+			if exit != agentrun.ExitOK || len(f.launches) != 1 || titleCalls != 1 {
+				t.Fatalf("exit=%d wrapper calls=%d title calls=%d stdout=%s stderr=%s", exit, len(f.launches), titleCalls, &stdout, &stderr)
 			}
 
 			got, err := os.ReadFile(capture)
@@ -231,6 +252,10 @@ func (launch coordinatorLocalExec) Run(ctx context.Context, _, pod, container st
 	fs.StringVar(&req.Model, "model", "", "")
 	fs.StringVar(&req.Effort, "effort", "", "")
 	fs.StringVar(&req.Name, "name", "", "")
+	fs.Func("title", "", func(value string) error {
+		req.Title = &value
+		return nil
+	})
 	fs.DurationVar(&req.Wait, "wait", 5*time.Minute, "")
 	if err := fs.Parse(argv[3:]); err != nil || fs.NArg() != 0 || req.Host != pod {
 		return errors.New("invalid coordinator exec flags or target")

@@ -38,6 +38,7 @@ const threadAPIGrace = 2 * time.Minute
 type threadArgs struct {
 	agent, host, project, repo, model, effort, handoff, name, key string
 	resources                                                     *apiv1.ResourceChoices
+	title                                                         *string
 	sizeFlag                                                      *string
 	coordinator                                                   bool
 	allowNoWorkers                                                bool
@@ -54,6 +55,8 @@ func (a *app) thread(ctx context.Context, args []string) error {
 			return a.threadStart(ctx, args[1:])
 		case "status":
 			return a.threadStatus(ctx, args[1:])
+		case "title":
+			return a.threadTitle(ctx, args[1:])
 		}
 	}
 	return a.threadRefuse("", apiv1.ThreadFailed, "invalid_input", ExitUsage)
@@ -98,6 +101,10 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 	})
 	cmd.fs.StringVar(&t.handoff, "handoff", "", "")
 	cmd.fs.StringVar(&t.name, "name", "", "")
+	cmd.fs.Func("title", "", func(value string) error {
+		t.title = &value
+		return nil
+	})
 	cmd.fs.StringVar(&t.key, "idempotency-key", "", "")
 	cmd.fs.DurationVar(&t.wait, "wait", 5*time.Minute, "")
 	pos, err := cmd.parse(a, args)
@@ -114,6 +121,16 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 			_, _ = io.WriteString(a.env.Stderr, "agent-run: thread start --agent is one of "+strings.Join(threadlaunch.Names(), ", ")+"\n")
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
+	}
+	if t.title != nil {
+		title, valid := apiv1.NormalizeThreadTitle(*t.title)
+		if p.Name != "codex" || !valid {
+			rec := threadlaunch.NewRecorder(p.Name, a.env.Now)
+			result := rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
+			result.Error.Message = "--title is for Codex. " + apiv1.ThreadTitleRule + "."
+			return a.threadEmit(result, ExitUsage)
+		}
+		t.title = &title
 	}
 	t.resources = resourceChoices(choiceFlags)
 	if (t.sizeFlag != nil || t.resources != nil) && p.Route != threadlaunch.RouteSession {
@@ -226,6 +243,9 @@ func (a *app) threadOnHost(ctx context.Context, cmd *command, t threadArgs) erro
 	if t.repo != "" {
 		argv = append(argv, "--repo", t.repo)
 	}
+	if t.title != nil {
+		argv = append(argv, "--title", *t.title)
+	}
 	if a.env.RunCapture == nil {
 		return a.threadEmit(rec.Finish(apiv1.ThreadFailed, "exec_failed", apiv1.ThreadPhaseHostReady, t.wait), ExitFailed)
 	}
@@ -247,6 +267,11 @@ func (a *app) threadOnHost(ctx context.Context, cmd *command, t threadArgs) erro
 	res, decodeErr := apiv1.DecodeThreadLaunch(bytes.TrimSuffix(out, []byte("\n")))
 	switch {
 	case decodeErr != nil && empty && code == 2 && bytes.Contains(errCopy.data, []byte("usage: ctl")):
+		if t.title != nil {
+			res := rec.Finish(apiv1.ThreadFailed, "route_unsupported", apiv1.ThreadPhaseHostReady, t.wait)
+			res.Error.Message = threadlaunch.ThreadTitleHostUnsupported
+			return a.threadEmit(res, ExitFailed)
+		}
 		// agentd's ctl answers an unknown verb with its usage and exit 2.
 		return a.threadEmit(rec.Finish(apiv1.ThreadFailed, "host_unsupported", apiv1.ThreadPhaseHostReady, t.wait), ExitFailed)
 	case decodeErr != nil && empty && code == 1:
@@ -288,14 +313,14 @@ func (a *app) threadViaAPI(ctx context.Context, cmd *command, t threadArgs, hand
 		}
 		return refuse("api_unreachable", ExitFailed)
 	}
-	payload, err := json.Marshal(apiv1.ThreadStartRequest{Coordinator: t.coordinator, Model: t.model, Effort: t.effort, Name: t.name, Repo: t.repo, Wait: t.wait.String(), Handoff: string(handoff)})
+	payload, err := json.Marshal(apiv1.ThreadStartRequest{Coordinator: t.coordinator, Model: t.model, Effort: t.effort, Name: t.name, Title: t.title, Repo: t.repo, Wait: t.wait.String(), Handoff: string(handoff)})
 	if err != nil {
 		return refuse("invalid_input", ExitUsage)
 	}
 	// This one request may run for the whole wait; the API's usual 30 s
 	// client timeout would cut it short.
 	long := *c
-	long.http = &http.Client{Transport: c.http.Transport, Timeout: t.wait + threadAPIGrace}
+	long.http = &http.Client{Transport: c.http.Transport, Timeout: t.wait + threadAPIGrace, CheckRedirect: threadNoRedirect}
 	status, raw, err := a.send(ctx, &long, http.MethodPost, c.url+apiv1.SessionThreadsPath(url.PathEscape(t.host)), payload)
 	var ee *exitError
 	var certErr *tls.CertificateVerificationError
@@ -326,6 +351,10 @@ func (a *app) threadViaAPI(ctx context.Context, cmd *command, t threadArgs, hand
 		say("the API answered %d %s", status, http.StatusText(status))
 	}
 	switch {
+	case t.title != nil && status == http.StatusBadRequest && isAPIError && strings.Contains(doc.Error.Message, `unknown field "title"`):
+		res := rec.Finish(apiv1.ThreadFailed, "route_unsupported", apiv1.ThreadPhaseHostReady, t.wait)
+		res.Error.Message = "The operator does not accept --title yet. No thread was launched."
+		return a.threadEmit(res, ExitFailed)
 	case status == http.StatusNotFound && (!isAPIError || strings.HasPrefix(doc.Error.Message, "no route ")):
 		// An operator without the route answers its catch-all 404 before it
 		// reads the token.
@@ -428,7 +457,16 @@ func (a *app) threadStatus(ctx context.Context, args []string) error {
 	execCtx, cancel := context.WithTimeout(ctx, threadStatusBound)
 	defer cancel()
 	errCopy := &cappedOutput{}
-	code, out, err := a.env.RunCapture(execCtx, argv, strings.NewReader(""), io.MultiWriter(a.env.Stderr, errCopy))
+	code, out, err := a.env.RunCapture(execCtx, append(argv, "--include-title"), strings.NewReader(""), errCopy)
+	if err == nil && code == 2 && len(bytes.TrimSpace(out)) == 0 &&
+		bytes.Contains(errCopy.data, []byte("usage: ctl thread-status")) &&
+		!bytes.Contains(errCopy.data, []byte("--include-title")) {
+		// The host recognizes status but predates the title opt-in. The
+		// previous invocation exited in flag parsing, before any reads.
+		errCopy = &cappedOutput{}
+		code, out, err = a.env.RunCapture(execCtx, argv, strings.NewReader(""), errCopy)
+	}
+	_, _ = a.env.Stderr.Write(errCopy.data)
 	// Nothing on this path launches, so a lost or invalid answer is a failed
 	// observation, never an unconfirmed launch: checking again is safe.
 	unavailable := func() error {

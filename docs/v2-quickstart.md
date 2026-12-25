@@ -352,11 +352,16 @@ pair a phone with it once.
    ask the thread to make a worktree first. An agent in the v1 pod or a
    workbench session can start one for you on the paired host with
    `agent-run thread start --agent codex --host <name> --model <id> --effort
-   <e> --handoff <file>`; it reports `responded` once the thread has answered,
-   and the thread is in your phone's list. If the answer comes after its wait,
+   <e> --handoff <file> --title "Astra | HaynesNetwork Goodreads"`. Omit
+   `--title` for a default based on the model, repository and tmux name.
    `agent-run thread status --agent codex --host <name> --thread <id>` checks
-   again without starting or sending anything ([workflow guide section
-   3](workflow-guide.md#start-an-owner-interactive-codex-task-on-a-paired-v2-host)).
+   for the reply and shows the provider's native name as `title`.
+5. To rename an existing chat on an updated host, run
+   `agent-run thread title <host> <thread-id> --title "<text>"`. Use
+   `--coordinator` for the reserved host. Copy the exact `threadId` from the
+   launch or status receipt. The rename updates the thread's native title
+   metadata. What the phone shows remains unverified until Tom looks.
+   [Codex thread workflow](workflow-guide.md#start-an-owner-interactive-codex-task-on-a-paired-v2-host)
 
 - The pairing lives on the session's volume. Suspend and resume keep it;
   reaping the host loses it.

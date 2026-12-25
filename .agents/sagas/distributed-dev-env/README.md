@@ -405,6 +405,9 @@ explicit approval in phase 5.
 - **`agent-run`**: one static Go CLI with v1's verbs, calling the API from anywhere.
 - Shared state, item by item, is in DESIGN-001 section 6.
 
+The OP1502 launch title, exact-ID rename and provider read-back contract is in
+[DESIGN-067 slice d](designs/067-named-codex-workbench-coordinator.md#slice-d-task-titles-for-native-threads).
+
 ## Hard news
 
 1. **The Max login cannot be shared by pods.** Two processes refreshing one Claude Max

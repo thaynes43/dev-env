@@ -417,6 +417,26 @@ func TestCtlThreadStart(t *testing.T) {
 	}
 }
 
+func TestCtlThreadTitle(t *testing.T) {
+	const id = "0199a000-0000-7000-8000-000000000002"
+	env := map[string]string{"HOME": t.TempDir(), "AGENTD_SESSION": `{"sessionUID":"fixture-session","name":"r-1","repo":"r","agent":"codex","mode":"remote","model":"gpt-6-luna"}`}
+	for _, tc := range []struct {
+		id, title, uid, refusal string
+	}{
+		{id, "line\nbreak", "fixture-session", "invalid_input"},
+		{"partial-id", "Task", "fixture-session", "invalid_input"},
+		{id, "Task", "wrong-session", "thread_target_changed"},
+	} {
+		code, out, errOut := runArgs([]string{"ctl", "thread-title", "--host", "r-1", "--thread", tc.id, "--title", tc.title,
+			"--expected-session-uid", tc.uid}, env)
+		var r apiv1.ThreadTitleResult
+		if json.Unmarshal([]byte(out), &r) != nil || code != exitFailure || errOut != "" ||
+			r.Code != tc.refusal || r.Host != "r-1" || r.ThreadID != tc.id || r.Title != "" {
+			t.Errorf("refusal %q: %d %q %q", tc.refusal, code, out, errOut)
+		}
+	}
+}
+
 func TestCodexStopVersionJSONIsOptIn(t *testing.T) {
 	runVersion := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer

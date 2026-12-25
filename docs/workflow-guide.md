@@ -1177,10 +1177,8 @@ awake. A suspended standby has an archived phone entry until it is resumed.
 DESIGN-067 slice (b) is merged source and local-test work only (PR 1165,
 `16921a30`, 2026-11-16). The review by another model family approved heads
 `15de34da` and `0782e3fc`; `cf4a607a` added only a message and wording and was read
-as well, recorded on story 858 and in design section 14. Nothing
-is installed or accepted; the setting is empty and no named coordinator host exists. Slice (c1), owner
-confirmation and the reviewed install packet still precede a privileged host.
-The existing Fable coordinator keeps custody and watch lanes.
+as well, recorded on story 858 and in design section 14. The reviewed install
+packet and owner confirmation govern commissioning a named host.
 
 After that separate installation, a coordinator launch must name the reserved
 host explicitly, with `--coordinator`, a full model ID, an explicit effort and a
@@ -1215,15 +1213,18 @@ on existing Kubernetes rights. This metadata is not a credential: a workbench
 process can forge its own environment, and a flag change cannot revoke a live
 pod. Installation must use consistent reviewed replicas and stop-before-removal.
 
-After binding the exact new native thread, agentd sets its name metadata to
-`GPT | Dev-env coordinator 2` and reads the same ID, cwd and name back through
-the peer-verified daemon RPC. This is separate from tmux and the platform host
-title. The title is fixed platform text, `GPT | Dev-env coordinator 2`; choosing
-the name belongs to slice (d). Empty or partial-preview guesses skip the write
-and return `title_binding_unconfirmed`. A lost ACK is `title_unconfirmed`, with
-the known thread ID retained; inspect it and never relaunch to repair uncertainty. A later response observation
-from `thread status` does not confirm the name metadata ACK. Phone rendering, owner
-visibility, pairing and served-model evidence remain separate live proof.
+Both coordinator and ordinary launches support `--title`. After binding the
+exact new thread, agentd reads its ID and cwd, sets the native name and reads
+it back through the peer-verified daemon RPC. An ordinary launch gives an
+incomplete preview one recheck, then can continue polling for a response
+with `title_binding_unconfirmed` on the thread-created phase. A coordinator
+launch ends with that reason if the preview stays incomplete at the
+deadline. A flagless launch can set its default title when the host-wide
+duplicate check is unavailable. An explicit title requires a complete
+listing. A lost ACK or mismatched read-back gives
+`title_unconfirmed` with the observed thread ID. Use status to read the
+current title for that ID. Never relaunch to repair a title. Phone rendering,
+owner visibility, pairing and served-model evidence require live proof.
 
 Ordinary host selection excludes the configured reserved name regardless of
 annotations or profile. It also excludes workbench accounts (including defaults,
@@ -1296,8 +1297,23 @@ Use this when Tom must see and drive the thread on his phone.
 
    ```bash
    "${v2run[@]}" thread start --agent codex --host <codex-host> \
-     --model gpt-6-astra --effort xhigh --handoff task.md [--repo dev-env]
+     --model gpt-6-astra --effort xhigh --handoff task.md [--repo dev-env] [--title "GPT | Dev-env task"]
    ```
+
+   `--title` is the native display name. When omitted it uses the model label,
+   repository and tmux name, such as `Astra | haynesnetwork goodreads-op1500`.
+   Supply 1 to 80 Unicode characters after trimming, with no control characters,
+   line breaks or characters above U+FFFF. An explicit title must differ
+   case-insensitively from every other title listed on that host.
+
+   On an updated host, use
+   `agent-run thread title <host> <thread-id> --title "<text>"` to rename an
+   existing chat. Add `--coordinator` for the named workbench host. Agentd matches
+   that exact ID against its listing and reads the new native name back before
+   reporting success. The operator uses the same profile, ancestry and
+   coordinator gates as launch. Authorized direct exec reaches ordinary hosts.
+   `thread status` reports `title` when the daemon supplies a native name.
+   [DESIGN-067 slice d](../.agents/sagas/distributed-dev-env/designs/067-named-codex-workbench-coordinator.md#slice-d-task-titles-for-native-threads)
 
    Without `--host`, and only when the operator was started with
    `--enable-codex-host-select`, `thread start --agent codex` first calls

@@ -92,11 +92,17 @@ func Names() []string {
 	return out
 }
 
+// ThreadTitleHostUnsupported is the launch refusal from an older host image.
+const ThreadTitleHostUnsupported = "The host's agentd does not accept --title. Use a host running an image with native thread titles. No thread was launched."
+
 // Fixed diagnostics. Messages are client text, never reflected native output.
 var messages = map[string]string{
 	"coordinator_required":             "This host requires explicit coordinator intent and matching controller metadata and target UIDs",
-	"title_binding_unconfirmed":        "The new thread exists; its title was not set because the thread could not be identified exactly. Do not start it again",
+	"title_binding_unconfirmed":        "A candidate thread appeared, but its handoff preview did not confirm the ID. Inspect the candidate without relaunching",
 	"title_unconfirmed":                "The exact thread title metadata is unconfirmed; do not relaunch",
+	"title_duplicate":                  "Another thread on this host already uses that title",
+	"title_busy":                       "The host's thread title operation is busy or unavailable",
+	"thread_binding_busy":              "Another launch is binding the same handoff in this repository, or the binding lock is unavailable",
 	"invalid_input":                    "Invalid launch input",
 	"no_host_selected":                 "Host selection did not choose a host to use, so no thread was started",
 	"provider_not_qualified":           cursorUnqualified,
@@ -181,6 +187,10 @@ type Options struct {
 	Wait  time.Duration
 	Poll  time.Duration
 	Sleep func(context.Context, time.Duration) error
+	// VisibilityAtDeadline can finish an already observed binding when the
+	// wait expires. It and the final response observation use the caller's
+	// context, with any read bounds enforced by the adapter.
+	VisibilityAtDeadline func(context.Context, *Recorder) (bool, error)
 }
 
 // Recorder holds the result while an adapter fills it.
@@ -226,13 +236,18 @@ func (r *Recorder) Started() time.Time { return r.started }
 // Phase records a state the first time it is observed; repeating the same
 // state and reason keeps the first observation time.
 func (r *Recorder) Phase(name, state, source, reason string) {
+	r.PhaseAt(name, state, source, reason, r.now())
+}
+
+// PhaseAt records evidence observed before the phase's outcome was known.
+func (r *Recorder) PhaseAt(name, state, source, reason string, observed time.Time) {
 	old, ok := r.Result.Phases[name]
 	if ok && old.State == state && old.Reason == reason && old.FirstObservedAt != nil {
 		return
 	}
-	now := r.now().UTC()
-	since := r.Elapsed().Milliseconds()
-	r.Result.Phases[name] = apiv1.RCLaunchPhase{State: state, FirstObservedAt: &now, SinceRequestMs: &since, EvidenceSource: source, Reason: reason}
+	at := observed.UTC()
+	since := max(0, observed.Sub(r.started)).Milliseconds()
+	r.Result.Phases[name] = apiv1.RCLaunchPhase{State: state, FirstObservedAt: &at, SinceRequestMs: &since, EvidenceSource: source, Reason: reason}
 }
 
 // Unknown records a phase as unknown without an observation time.
@@ -271,11 +286,11 @@ func (r *Recorder) ok(phase string) bool { return r.Result.Phases[phase].State =
 
 // Run drives one adapter: preflight, one create, then polls visibility and the
 // first response until done or the wait ends. It never repeats Create.
-func Run(ctx context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadLaunchResult {
+func Run(parent context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadLaunchResult {
 	if o.Poll <= 0 {
 		o.Poll = 2 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, max(0, o.Wait-rec.Elapsed()))
+	ctx, cancel := context.WithTimeout(parent, max(0, o.Wait-rec.Elapsed()))
 	defer cancel()
 	deadline := func(phase string) apiv1.ThreadLaunchResult {
 		switch {
@@ -325,7 +340,18 @@ func Run(ctx context.Context, a Adapter, rec *Recorder, o Options) apiv1.ThreadL
 		}
 	}
 	if err := poll(a.Visible); err != nil {
-		return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		if o.VisibilityAtDeadline == nil || !errors.Is(err, errDeadline) || parent.Err() != nil ||
+			(ctx.Err() == nil && rec.Elapsed() < o.Wait) {
+			return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		}
+		ctx = parent
+		visible, err := o.VisibilityAtDeadline(ctx, rec)
+		if err != nil {
+			return end(apiv1.ThreadPhaseThreadCreated, err, apiv1.ThreadUnconfirmed)
+		}
+		if !visible {
+			return deadline(apiv1.ThreadPhaseThreadCreated)
+		}
 	}
 	if err := poll(a.FirstResponse); err != nil {
 		if errors.Is(err, ErrNotObservable) {

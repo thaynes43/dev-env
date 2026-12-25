@@ -29,8 +29,8 @@ import (
 // `thread/start`, and passes no sandbox or approval flag. Before that client
 // starts, thread start writes folder trust for the one platform repository
 // through the host daemon's config/value/write (DESIGN-057 section 12).
-// thread status does not. A coordinator launch also sets and reads back native
-// title metadata after exact-ID binding. All other native access is read-only
+// thread status does not. A launch also sets and reads back native title
+// metadata after exact-ID binding. All other native access is read-only
 // observation over the peer-verified control socket. It never pairs,
 // logs in, resumes, forks or retries a launch.
 
@@ -43,6 +43,9 @@ const (
 	codexThreadFrameBound = 1 << 20
 	// codexThreadObserveErrors consecutive observation failures end a run.
 	codexThreadObserveErrors = 3
+	// The first eligible candidate starts the ordinary title window. Give
+	// its preview one recheck before using the ordinary launch binding.
+	codexOrdinaryTitleBindingPolls = 2
 )
 
 var (
@@ -57,6 +60,7 @@ var (
 // CodexThreadRequest is one launch. Handoff is the new thread's first message.
 type CodexThreadRequest struct {
 	Model, Effort, Repo, Name, Handoff       string
+	Title                                    *string
 	Coordinator                              bool
 	Host, ExpectedSessionUID, ExpectedPodUID string
 	Wait                                     time.Duration
@@ -82,19 +86,22 @@ type codexWrapperCall struct {
 }
 
 type codexThreadDeps struct {
-	access  func(Settings, time.Time) error
-	daemon  func(Settings) (codexHostProcess, error)
-	remote  func(context.Context, Settings, int) (string, error)
-	paired  func(Settings) bool
-	list    func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error)
-	turn    func(ctx context.Context, s Settings, pid int, threadID string) (codexTurnObservation, error)
-	launch  func(context.Context, codexWrapperCall) ([]byte, error)
-	trust   func(context.Context, Settings, int, string) error
-	title   func(context.Context, Settings, int, string, string) error
-	python  func() (string, error)
-	wrapper func() (string, error)
-	now     func() time.Time
-	sleep   func(context.Context, time.Duration) error
+	access    func(Settings, time.Time) error
+	daemon    func(Settings) (codexHostProcess, error)
+	remote    func(context.Context, Settings, int) (string, error)
+	paired    func(Settings) bool
+	list      func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error)
+	turn      func(ctx context.Context, s Settings, pid int, threadID string) (codexTurnObservation, error)
+	launch    func(context.Context, codexWrapperCall) ([]byte, error)
+	trust     func(context.Context, Settings, int, string) error
+	title     func(context.Context, Settings, int, string, string, string) error
+	listNames func(context.Context, Settings, int) ([]codexThreadNameMetadata, error)
+	readName  func(context.Context, Settings, int, string, string) (string, error)
+	lockTitle func(Settings, string) (func(), error)
+	python    func() (string, error)
+	wrapper   func() (string, error)
+	now       func() time.Time
+	sleep     func(context.Context, time.Duration) error
 }
 
 func realCodexThreadDeps() codexThreadDeps {
@@ -108,12 +115,15 @@ func realCodexThreadDeps() codexThreadDeps {
 		paired: func(s Settings) bool {
 			return readJSONFile(s.statePath(codexPairIssuedFile), &codexPairIssued{}) == nil
 		},
-		list:   listCodexThreads,
-		turn:   readCodexFirstTurn,
-		launch: runCodexThreadWrapper,
-		trust:  writeCodexProjectTrust,
-		title:  setCodexCoordinatorTitle,
-		python: func() (string, error) { return exec.LookPath("python3") },
+		list:      listCodexThreads,
+		turn:      readCodexFirstTurn,
+		launch:    runCodexThreadWrapper,
+		trust:     writeCodexProjectTrust,
+		title:     setCodexThreadTitle,
+		listNames: listCodexThreadNames,
+		readName:  readCodexThreadName,
+		lockTitle: lockCodexThreadTitle,
+		python:    func() (string, error) { return exec.LookPath("python3") },
 		wrapper: func() (string, error) {
 			info, err := os.Stat(CodexThreadWrapper)
 			if err != nil || !info.Mode().IsRegular() {
@@ -157,17 +167,22 @@ func startCodexThread(ctx context.Context, s Settings, sess protocol.Session, re
 		defer unlock()
 	}
 	a := &codexThreadAdapter{s: s, sess: sess, req: req, d: d}
+	defer a.releaseLaunchLocks()
 	wait := req.Wait
 	if wait <= 0 || wait > 10*time.Minute {
 		return rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
 	}
-	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep})
+	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{
+		Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep,
+		VisibilityAtDeadline: a.visibleAtBindingDeadline,
+	})
 }
 
 // CodexThreadStatusRequest names one existing thread on this host. Repo is the
 // repository the thread was started in; empty is the host's own.
 type CodexThreadStatusRequest struct {
 	ThreadID, Repo string
+	IncludeTitle   bool
 }
 
 // ObserveCodexThread is `agent-run thread status` on this host (DESIGN-057
@@ -187,7 +202,15 @@ func observeCodexThread(ctx context.Context, s Settings, sess protocol.Session, 
 	d = d.observeOnly()
 	rec := threadlaunch.NewStatusRecorder("codex", d.now)
 	a := &codexThreadAdapter{s: s, sess: sess, req: CodexThreadRequest{Repo: req.Repo}, d: d, thread: req.ThreadID, once: true}
-	return threadlaunch.Observe(ctx, codexThreadStatus{a}, rec)
+	result := threadlaunch.Observe(ctx, codexThreadStatus{a}, rec)
+	if req.IncludeTitle && result.ThreadID != "" {
+		// A provider or owner title can be larger than a platform title. Leave
+		// room for the rest of the bounded status document and JSON escaping.
+		if name, err := a.d.readName(ctx, a.s, a.pid, result.ThreadID, a.cwd); err == nil && len(name) <= 4096 {
+			result.Title = name
+		}
+	}
+	return result
 }
 
 // observeOnly drops the launch half, so a status pass holds no wrapper,
@@ -195,6 +218,7 @@ func observeCodexThread(ctx context.Context, s Settings, sess protocol.Session, 
 // A later change that reached for one on this path would stop, not launch.
 func (d codexThreadDeps) observeOnly() codexThreadDeps {
 	d.launch, d.python, d.wrapper, d.sleep, d.trust, d.title = nil, nil, nil, nil, nil, nil
+	d.listNames, d.lockTitle = nil, nil
 	return d
 }
 
@@ -272,18 +296,30 @@ func (o codexThreadStatus) Locate(ctx context.Context, r *threadlaunch.Recorder)
 }
 
 type codexThreadAdapter struct {
-	s        Settings
-	sess     protocol.Session
-	req      CodexThreadRequest
-	d        codexThreadDeps
-	pid      int
-	cwd      string
-	before   map[string]bool
-	launched time.Time
-	thread   string
-	failures int
-	// once marks a status pass: one observation, no launch and no poll.
+	s                  Settings
+	sess               protocol.Session
+	req                CodexThreadRequest
+	d                  codexThreadDeps
+	pid                int
+	cwd                string
+	before             map[string]bool
+	launched           time.Time
+	thread             string
+	bindingCandidate   string
+	candidateSeenAt    map[string]time.Time
+	ordinaryTitlePolls int
+	failures           int
+	title              string
+	unlockLaunch       func()
+	// once marks a status observation with no further polling.
 	once bool
+}
+
+func (a *codexThreadAdapter) releaseLaunchLocks() {
+	if a.unlockLaunch != nil {
+		a.unlockLaunch()
+		a.unlockLaunch = nil
+	}
 }
 
 func validCodexThreadRequest(req CodexThreadRequest) bool {
@@ -320,6 +356,13 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	if a.req.Coordinator && !validCodexThreadRequest(a.req) {
 		return threadlaunch.Halt(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady)
 	}
+	if a.req.Title != nil {
+		var valid bool
+		a.title, valid = apiv1.NormalizeThreadTitle(*a.req.Title)
+		if !valid {
+			return threadlaunch.Halt(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady)
+		}
+	}
 	r.Result.Name, r.Result.RequestedModel = a.req.Name, a.req.Model
 	if err := a.hostReady(ctx, r); err != nil {
 		return err
@@ -333,6 +376,35 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	r.Phase(apiv1.ThreadPhasePaired, "unknown", "host_state", "pair_code_issued")
 	if err := a.resolveCwd(r); err != nil {
 		return err
+	}
+	if a.req.Title == nil {
+		a.title = defaultCodexThreadTitle(a.req.Model, filepath.Base(a.cwd), a.req.Name)
+	}
+	unlock, err := a.d.lockTitle(a.s, codexTitleKey(a.title))
+	if err != nil {
+		return threadlaunch.Halt(apiv1.ThreadFailed, "title_busy", apiv1.ThreadPhaseHostReady)
+	}
+	a.unlockLaunch = unlock
+	names, err := a.d.listNames(ctx, a.s, a.pid)
+	if err != nil {
+		if a.req.Title != nil {
+			return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
+		}
+		r.Phase(apiv1.ThreadPhaseHostReady, "ok", "thread_list_default", "duplicate_check_unavailable")
+	} else if duplicateCodexThreadTitle(names, "", a.title) {
+		stop := threadlaunch.Halt(apiv1.ThreadFailed, "title_duplicate", apiv1.ThreadPhaseHostReady)
+		if a.req.Title == nil {
+			stop.Message = "Another thread on this host already uses the default title. Change --name or pass --title with a different title."
+		}
+		return stop
+	}
+	releaseBinding, err := a.d.lockTitle(a.s, codexBindingKey(a.cwd, a.req.Handoff))
+	if err != nil {
+		return threadlaunch.Halt(apiv1.ThreadFailed, "thread_binding_busy", apiv1.ThreadPhaseHostReady)
+	}
+	a.unlockLaunch = func() {
+		releaseBinding()
+		unlock()
 	}
 	// Trust the platform clone before the client starts, so Codex does not
 	// stop on its folder prompt. A status pass does not call Preflight.
@@ -473,29 +545,78 @@ var errRetryObservation = errors.New("observation failed; polling again")
 
 func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
 	if a.thread == "" {
+		if ctx.Err() != nil || r.Elapsed() >= a.req.Wait {
+			return false, nil
+		}
+		if a.ordinaryTitlePolls > 0 {
+			a.ordinaryTitlePolls++
+		}
 		all, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
+		if ctx.Err() != nil {
+			return false, nil
+		}
 		if err := a.observed(err); err != nil {
 			return false, retryable(err)
 		}
 		id, exact, err := a.bind(all)
-		if err != nil || id == "" {
+		if err != nil {
 			return false, err
 		}
+		if !exact || a.ordinaryTitlePolls > codexOrdinaryTitleBindingPolls {
+			a.bindingCandidate = id
+			if a.req.Coordinator || id == "" {
+				return false, nil
+			}
+			if a.ordinaryTitlePolls == 0 {
+				a.ordinaryTitlePolls = 1
+				a.candidateSeenAt = make(map[string]time.Time)
+			}
+			if _, seen := a.candidateSeenAt[id]; !seen {
+				a.candidateSeenAt[id] = a.d.now()
+			}
+			if a.ordinaryTitlePolls >= codexOrdinaryTitleBindingPolls {
+				return a.visibleWithoutTitle(ctx, r)
+			}
+			return false, nil
+		}
+		a.bindingCandidate = ""
 		a.thread = id
 		r.Result.ThreadID = id
 		r.Phase(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", "new_thread_for_cwd")
-		if a.req.Coordinator {
-			if !exact {
-				return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_binding_unconfirmed", apiv1.ThreadPhaseThreadCreated)
-			}
-			// One mutation only, after exact new-ID binding. A lost ACK cannot
-			// turn into a fresh launch or a second setter attempt.
-			if codexCoordinatorEntry(a.s, a.sess, a.req) != nil || a.d.title == nil || a.d.title(ctx, a.s, a.pid, id, a.cwd) != nil {
-				return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_unconfirmed", apiv1.ThreadPhaseThreadCreated)
-			}
+		// One mutation only, after exact new-ID binding. A lost ACK cannot
+		// turn into a fresh launch or a second setter attempt.
+		if codexCoordinatorEntry(a.s, a.sess, a.req) != nil || a.d.writeTitle(ctx, a.s, a.pid, id, a.cwd, a.title) != nil {
+			return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_unconfirmed", apiv1.ThreadPhaseThreadCreated)
 		}
-
+		a.releaseLaunchLocks()
 	}
+	return a.sourceVisible(ctx, r)
+}
+
+func (a *codexThreadAdapter) visibleAtBindingDeadline(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
+	if a.bindingCandidate == "" {
+		return false, nil
+	}
+	if a.req.Coordinator {
+		const reason = "title_binding_unconfirmed"
+		r.Result.ThreadID = a.bindingCandidate
+		r.Unknown(apiv1.ThreadPhaseThreadCreated, "thread_list", reason)
+		return false, threadlaunch.Halt(apiv1.ThreadUnconfirmed, reason, apiv1.ThreadPhaseThreadCreated)
+	}
+	return a.visibleWithoutTitle(ctx, r)
+}
+
+func (a *codexThreadAdapter) visibleWithoutTitle(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
+	// The ordinary observer can use the candidate from the latest successful
+	// poll. The title window has closed.
+	a.thread = a.bindingCandidate
+	r.Result.ThreadID = a.thread
+	r.PhaseAt(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", "title_binding_unconfirmed", a.candidateSeenAt[a.thread])
+	a.releaseLaunchLocks()
+	return a.sourceVisible(ctx, r)
+}
+
+func (a *codexThreadAdapter) sourceVisible(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
 	shown, err := a.d.list(ctx, a.s, a.pid, a.cwd, false)
 	if err := a.observed(err); err != nil {
 		return false, retryable(err)
@@ -524,8 +645,8 @@ func retryable(err error) error {
 // non-empty preview must match the handoff, so another thread started there
 // meanwhile (from the phone, say) is never adopted. None is "poll again";
 // several, after preferring preview matches, is ambiguous. Only a full
-// normalized handoff match confirms a binding for title writes; truncated or
-// empty previews retain the ordinary observer heuristic but permit no rename.
+// normalized handoff match confirms a binding for title writes. A truncated
+// or empty preview provides a candidate for the ordinary fallback.
 func (a *codexThreadAdapter) bind(all []codexThreadSummary) (string, bool, error) {
 	handoff := normalizedText(a.req.Handoff)
 	var matched, unknown []codexThreadSummary
@@ -604,8 +725,8 @@ func runCodexThreadWrapper(ctx context.Context, c codexWrapperCall) ([]byte, err
 	return out.data, nil
 }
 
-// openCodexThreadObserver opens a fresh read-only connection with the
-// version-checked handshake and the wider frame bound.
+// openCodexThreadObserver opens a fresh peer-verified connection with the
+// version-checked handshake and the wider frame bound for read operations.
 func openCodexThreadObserver(ctx context.Context, s Settings, pid int) (*codexHostRPC, error) {
 	r, err := openCodexHostRPC(ctx, s, pid)
 	if err != nil {
