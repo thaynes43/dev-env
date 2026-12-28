@@ -24,8 +24,10 @@ Both commits are from `openai/codex`. The login helper pins `rust-v0.160.1`
 The clients accept replies that the keeper would reject. Their source establishes
 what they accept, while the response or failure branch from any of the due
 attempts remains unknown. The first change (PR 1328) shipped diagnostics only.
-The 2026-12-28 change at the end of this document stops the keeper refusing what
-the clients accept; the production cause is still unproven.
+The 2026-12-28 change at the end of this document removes some of those refusals,
+for an HTTP 200 reply only. It does not make the keeper equal to the clients: it
+still refuses replies they accept, HTTP 201 among them. The production cause is
+still unproven.
 
 ## Outcome reporting
 
@@ -64,14 +66,15 @@ cannot replay an unresolved intent. The reason adds no permission to retry,
 resume or publish. Provider response text, headers, tokens, token lengths and
 account IDs stay out of observability.
 
-## 2026-12-28 change: accept the replies the client accepts
+## 2026-12-28 change: accept missing, repeated and extra reply members
 
 Six of six automatic refreshes failed, the last on 2026-12-27. The live keeper
 recorded no reason, and the production cause is still unproven. The change below
-removes three refusals that the pinned client does not make: an unknown member, a
-missing ID token, and a missing or repeated refresh token. The keeper stays
-stricter than the client elsewhere (see "Left alone, on purpose"). It is a fix for
-a known gap in the table, not a finding of the cause.
+removes four refusals that the pinned client does not make: an unknown member, a
+`token_type` or `scope` that is not text, a missing ID token, and a missing or
+repeated refresh token. The keeper stays stricter than the client elsewhere (see
+"Left alone, on purpose" and the list after it). It is a fix for a known gap in
+the table, not a finding of the cause.
 
 What the keeper does now, for an HTTP 200 reply:
 
@@ -162,6 +165,8 @@ Left alone, on purpose:
 
 Stricter than the client, and still erasing the login:
 
+- A 2xx status other than 200, such as HTTP 201. The client decodes any 2xx.
+- A kept refresh token without a later access expiry (the lifetime rule above).
 - Nesting deeper than 16 levels anywhere in the body.
 - A duplicate member, even inside a member the keeper ignores.
 - A body over 64 KiB (`codexauth.MaxBytes`). The client sets no such cap.
@@ -174,6 +179,6 @@ reads the payload inside a provider-signed token, still uses Go's name matching,
 as it did before this change; session pods and stored records use it too.
 
 Still unknown: which reply or failure the production attempts saw, whether the
-provider returns a shape beyond the three allowances, and whether the stored ID
-token's age matters to any client. A timeout or a rejected refresh token would
-not be fixed by this change.
+provider returns a shape beyond the five words in the table above, and whether
+the stored ID token's age matters to any client. A timeout or a rejected refresh
+token would not be fixed by this change.

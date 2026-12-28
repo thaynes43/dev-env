@@ -1,7 +1,13 @@
 # Keeper-owned Codex authentication
 
-**Status: keeper-only authentication deployed; first sign-in and real-client
-acceptance pending.** This is the authentication path for the first
+**Status: deployed and in use; automatic refresh is unproven.** Sign-in works:
+on 2026-12-28 Tom's sign-in published generation 9 and a new Codex task session
+started and ran on it. All six automatic refreshes up to 2026-12-27 failed, and
+their cause is unknown. A natural due refresh must succeed before automatic
+renewal counts as accepted. This page does not record the two-host acceptance
+below as passed.
+
+This is the authentication path for the first
 v2 owner test with two distinct Codex computer links and shared project files.
 It preserves each host's private enrollment and makes the keeper the sole owner
 of the rotating refresh token.
@@ -82,11 +88,13 @@ that named record; session/host pods receive no permission or mount for it.
 
 Refresh sends the pinned login helper's native JSON OAuth grant to the default
 provider endpoint. The keeper applies its own bounded deadline and requires an
-HTTP 200 with a non-empty `access_token`. It ignores members it does not read,
+HTTP 200 with a non-empty `access_token`; the pinned client decodes any 2xx, so
+the two are not equal. The keeper ignores members it does not read,
 as the pinned client does, with these limits: nesting deeper than 16 levels and
 a duplicate member (even inside an ignored one) are still refused. Names must
 match exactly: one that differs in case or by a Unicode fold is an ignored
-member and can neither supply nor clear a token. It keeps the stored ID
+member and can neither supply nor clear a token. `token_type`, `scope` and
+`expires_in` supply nothing and may have any type. It keeps the stored ID
 token when the reply has none (absent, null or empty), and the stored refresh
 token when the reply has none or repeats the one sent. The client keeps the
 stored value for absent and null only; the keeper is more lenient for an empty
