@@ -9,6 +9,7 @@ On 2026-12-28 the task session `dev-env-1228-211116` (size S, 4 GiB) was killed 
 | Time | Reading |
 | --- | --- |
 | 21:26:30 | Working set 1.67 GiB |
+| 21:26:45 | 2.82 GiB |
 | 21:27:00 | 3.58 GiB, the first sample above 85% |
 | 21:27:15 | 3.98 GiB, 99.5% of the limit. It stays there |
 | 21:27:15 to 21:30:10 | Resident memory is flat at 3.81 GiB and CPU use is about 0.09 cores. Disk reads rise to about 250 MiB/s |
@@ -38,7 +39,7 @@ The first number is the anonymous memory of all processes of the job, read once 
 
 **The tests are not the problem.** One full `make test` peaked at 1.35 GiB for all its processes together, envtest servers included, and 2.48 GiB for the whole session. It took 693 seconds. That run ended with exit code 2, because three tests in `internal/agentd` failed. The coordinator who measured puts this down to the measuring script, which did not clear up the finished processes it had adopted. The evidence is three short runs of only those tests, by the same coordinator: they failed again under that script, passed without it, and passed under a version whose only difference is the clearing up. The review did not repeat these runs. Section 3.2 uses that lesson.
 
-By addition, not by measurement: linting and testing at the same time needs about 6.7 GiB today and about 4.4 GiB with the limit. So they should not overlap at size S.
+By addition, not by measurement: the highest session peak of the linter plus the 1.35 GiB of the tests is about 6.7 GiB without the limit (5.35 + 1.35) and about 4.3 GiB with it (2.93 + 1.35). So they should not overlap at size S.
 
 In the 14 days before, at least ten other dev-env sessions and one haynes-ops session peaked between 4.4 and 5.9 GiB. All of them had more than 4 GiB. No size S session could have held those peaks.
 
@@ -54,7 +55,7 @@ So the decision has to be made inside the pod, within seconds, by something that
 
 ## 3. Proposal
 
-Prevent it first. That is one line, and for this repository it is enough by the numbers above. The rest of this section designs the second line of defense, so that it is ready when a job appears that cannot be capped. The recommendation is not to build it yet (section 7).
+Prevent it first. That is one line, and for this repository it is enough by the numbers above. The rest of this section designs the second line of defense, so that it is ready when a job appears that cannot be capped. The recommendation is not to build it yet (sections 5 and 8).
 
 ### 3.1 Give the linter a memory limit
 
@@ -164,3 +165,5 @@ Meatball, 2026-12-28, OP1475 notes 14669 and 14685. The notes are the record.
 | 3 and 4 | Deferred | The runner stays a design. This ruling does not approve building it later |
 
 One measurement goes with stages 1 and 2: a real `make lint` with cold caches in one disposable size S session. The node's free memory is checked first, nothing runs beside it, and it stops early if memory comes near the warning threshold. The value of the warning's own expression is read during the run. No test fills memory, causes a kill or sends a page. Its result is kept apart from the replay of the incident in the rule tests.
+
+**Result, 2026-12-28.** Stage 1 merged as dev-env 9b5d9b17 and stage 2 as haynes-ops b3e212e4. A disposable size S session then ran `make lint` once at 9b5d9b17, with cold caches and nothing beside it, from 23:40:50 to 23:48:07. It ended with exit code 0 and 0 issues. The linter peaked at 2.02 GiB and the whole session at 2.56 GiB, 64% of its limit, with no kill and no restart. Prometheus saw at most 62% in its 15 second readings, so the warning stayed silent. This shows that the linter fits. It does not show the warning firing: only the replay in the rule tests does that. File cache filled the limit 26 times during the run, and the kernel took it back each time.
