@@ -194,6 +194,7 @@ func TestInterruptedBootstrapInRunningHoldNeedsCurrentIdentity(t *testing.T) {
 			}
 			hold := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "hold-1", Labels: map[string]string{v1alpha1.LabelHold: "true"}},
+				Spec:       corev1.PodSpec{NodeName: "fixture-node"},
 				Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 			}
 			liveSession, livePod := s.DeepCopy(), hold.DeepCopy()
