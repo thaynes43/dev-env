@@ -1,6 +1,6 @@
 # DESIGN-078 | Keep heavy build and test jobs inside the session's memory
 
-**Status** Proposed, 2026-12-28. Nothing here is built, installed or approved. [OP1553](https://work.haynesnetwork.com/work_packages/1553), under OP1475. It adds to [DESIGN-076](076-session-memory-guard.md), whose guard is built and off.
+**Status** 2026-12-28: stages 0, 1 and 2 approved, the runner (stages 3 and 4) deferred and not built. See section 8. [OP1553](https://work.haynesnetwork.com/work_packages/1553), under OP1475. It adds to [DESIGN-076](076-session-memory-guard.md), whose guard is built and off.
 
 ## 1. What happened
 
@@ -44,7 +44,7 @@ In the 14 days before, at least ten other dev-env sessions and one haynes-ops se
 
 **The warning could not have helped as it stands.**
 
-1. It came 117 seconds before the kill. 60 of the seconds before it were spent on the rule's `for: 1m`. The rule already reads a 5 minute peak, so that wait filters nothing.
+1. It came 117 seconds before the kill. 60 of the seconds before it were spent on the rule's `for: 1m`. The rule already reads a 5 minute peak, so that wait drops no short peak.
 2. Nobody receives it. It pages nobody, by design, and no agent reads Alertmanager.
 3. The agent could not have acted. It was waiting for its own tool call, and a headless task cannot be interrupted by a message.
 
@@ -58,7 +58,7 @@ Prevent it first. That is one line, and for this repository it is enough by the 
 
 ### 3.1 Give the linter a memory limit
 
-`make lint` sets `GOMEMLIMIT=2GiB` for the linter only. It is one line in the Makefile, and CI runs the same target. In the measured session it kept the total at 2.9 GiB, which is 72% of a size S session.
+`make lint` sets `GOMEMLIMIT=2GiB` for the linter only, through `LINT_GOMEMLIMIT` in the Makefile. CI runs the same target. In the measured session it kept the total at 2.9 GiB, which is 72% of a size S session.
 
 It is a soft limit. As the code grows, the linter will need more than 2 GiB. It then slows down and passes the limit.
 
@@ -112,7 +112,7 @@ The report uses the routes that exist: `agent-run parent tell --kind blocker` wh
 ### 3.6 Two small changes beside it
 
 - **Start dev-env Go work at size M.** `--size M` exists today and is the default. The order for this kind of task should not ask for S.
-- **Remove `for: 1m` from `DevEnvSessionMemoryHigh`.** In this incident the warning would have fired at 21:27:13, a minute earlier. It stays a warning. It becomes a signal for the coordinator and not the thing that saves the session.
+- **Remove `for: 1m` from `DevEnvSessionMemoryHigh`.** In this incident the warning would have fired at 21:27:13, a minute earlier. It stays a warning. It becomes a signal for the coordinator and not the thing that saves the session. The price is one rare false warning: after a raise in place, the old limit can be reported for up to 60 seconds more.
 
 ## 4. What this does not cover
 
@@ -145,16 +145,18 @@ The report uses the routes that exist: `agent-run parent tell --kind blocker` wh
 | Stage | What | Approval |
 | --- | --- | --- |
 | 0 | Dev-env Go tasks start at size M | Meatball, as part of dispatch |
-| 1 | `GOMEMLIMIT=2GiB` for the linter, in the Makefile | An ordinary small pull request here. No image and no install |
+| 1 | `GOMEMLIMIT=2GiB` for the linter, in the Makefile | A small pull request here. The merge makes publish.yml build and sign new operator, portal, frontdoor and login helper images. Nothing installs them |
 | 2 | Remove `for: 1m` from the warning, in haynes-ops | Its own approval, because it changes the live cluster |
 | 3 | The runner, its tests and the `make` targets, in this repository | Not now. Review of this design, then a build story |
 | 4 | The disposable size S proof of the runner | Its own approval |
 
 Stage 1 is under an hour. Stage 3 is about 4 hours for one worker, size M. The runner ends processes, so a reviewer from another model family should check it. To undo any stage, revert its pull request.
 
-## 8. Decisions needed
+## 8. Rulings
 
-1. Stage 1 now? Recommended: yes. It removes the only job measured here that does not fit.
-2. Stage 2 as a small pull request of its own? Recommended: yes.
-3. Stage 3? Recommended: not yet. Build it when a job appears that cannot be capped, and start with the browser tests if the owner of that repository agrees.
-4. Is size M the rule for dev-env Go tasks (stage 0)? Recommended: yes.
+Meatball, 2026-12-28, OP1475 notes 14669 and 14685:
+
+1. Stage 1: yes, as a change to the Makefile only (OP1555, PR 1377).
+2. Stage 2: yes, as its own pull request. Threshold, severity, labels and routing stay (OP1556, haynes-ops PR 5574).
+3. Stage 0: yes. Dev-env Go tasks run at size M, lint and test one after the other. No running session is resized.
+4. Stages 3 and 4: deferred. The runner stays a design. This ruling does not approve building it later.

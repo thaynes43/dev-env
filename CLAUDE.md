@@ -73,6 +73,8 @@ These large files are references. Search them for the item you need:
   give every string, list and map a rule reads a `MaxLength` or `MaxItems`.
 - Every Makefile target caps Go at two CPUs and two packages and runs under
   `nice -n 19`. Keep `GO_PARALLELISM` at 2 in a shared pod.
+- `make lint` holds the linter near 2 GiB (`LINT_GOMEMLIMIT`). Without that it needs
+  4.5 GiB, more than a size S session has. Never lint and test at the same time (OP1553).
 - `make test` gives each package `-timeout $(GO_TEST_TIMEOUT)` (15m, not go's 10m; `ci.yml`'s whole Test job is capped at 30m) and
   points `GOTMPDIR` at a fresh `/tmp` directory it removes on exit (`GO_TEST_TMP_ROOT`;
   empty keeps your `GOTMPDIR`; `TMPDIR` is untouched). Under the image's HOME
