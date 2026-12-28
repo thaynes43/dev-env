@@ -44,11 +44,14 @@ const (
 
 // codexAllowance names one way an accepted refresh reply differed from what this
 // keeper used to require. The set is closed: the success log line carries these
-// words and nothing taken from the reply.
+// words and nothing taken from the reply. "none" means the old checks on the
+// reply's members would have passed too; it does not explain an earlier failure.
 type codexAllowance string
 
 const (
 	codexAllowUnknownField     codexAllowance = "unknown_field"
+	codexAllowTokenTypeNotText codexAllowance = "token_type_not_text"
+	codexAllowScopeNotText     codexAllowance = "scope_not_text"
 	codexAllowKeptIDToken      codexAllowance = "kept_id_token"
 	codexAllowKeptRefreshToken codexAllowance = "kept_refresh_token"
 	codexAllowancesNone                       = "none"
@@ -56,14 +59,21 @@ const (
 
 // codexMergeRefresh applies the pinned client's rule to an accepted reply: a
 // field the reply left out keeps its stored value, and a refresh token equal to
-// the one sent is no change. The client keeps the stored value for absent and null
-// only; for "" it aborts on an empty id_token and stores an empty refresh_token.
-// The keeper is deliberately more lenient and keeps the stored value for "" too. It returns the ID and refresh
-// token to store and the allowances used, in a fixed order.
+// the one sent is no change. The client keeps the stored value for absent and
+// null only; for "" it aborts on an empty id_token and stores an empty
+// refresh_token. The keeper is deliberately more lenient and keeps the stored
+// value for "" too. It returns the ID and refresh token to store and the
+// allowances used, in a fixed order.
 func codexMergeRefresh(old codexRecord, got codexRefreshTokens) (id, refresh secretValue, used []codexAllowance) {
 	id, refresh = got.ID, got.Refresh
 	if got.UnknownField {
 		used = append(used, codexAllowUnknownField)
+	}
+	if got.TokenTypeNotText {
+		used = append(used, codexAllowTokenTypeNotText)
+	}
+	if got.ScopeNotText {
+		used = append(used, codexAllowScopeNotText)
 	}
 	if id.Empty() {
 		id = newSecretValue(old.Access.IDToken)

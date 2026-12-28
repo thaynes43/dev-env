@@ -50,15 +50,22 @@ func codexReplyServer(t *testing.T, reply func(body string) (int, string)) (*htt
 func TestCodexHTTPRefreshAcceptsWhatTheClientAccepts(t *testing.T) {
 	const idToken, accessToken, nextRefresh = "synthetic-id", "synthetic-access", "synthetic-next-refresh"
 	for _, tc := range []struct {
-		name    string
-		body    string
-		reason  codexRefreshOutcome
-		id      string
-		refresh string
-		unknown bool
+		name     string
+		body     string
+		reason   codexRefreshOutcome
+		id       string
+		refresh  string
+		unknown  bool
+		oddType  bool
+		oddScope bool
 	}{
 		{name: "full", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh"}`, id: idToken, refresh: nextRefresh},
-		{name: "known-extras-any-type", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","token_type":7,"expires_in":"soon","scope":["a"]}`, id: idToken, refresh: nextRefresh},
+		{name: "known-extras-any-type", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","token_type":7,"expires_in":"soon","scope":["a"]}`, id: idToken, refresh: nextRefresh, oddType: true, oddScope: true},
+		{name: "token-type-object", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","token_type":{"a":1},"scope":"openid"}`, id: idToken, refresh: nextRefresh, oddType: true},
+		{name: "scope-array", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","token_type":"Bearer","scope":["a"]}`, id: idToken, refresh: nextRefresh, oddScope: true},
+		{name: "null-extras", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","token_type":null,"expires_in":null,"scope":null}`, id: idToken, refresh: nextRefresh},
+		{name: "escaped-name-is-the-exact-name", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refre\u0073h_token":"synthetic-next-refresh"}`, id: idToken, refresh: nextRefresh},
+		{name: "escaped-duplicate-member", body: `{"access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","refre\u0073h_token":""}`, reason: codexRefreshDecode},
 		{name: "unknown-field", body: `{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-next-refresh","new_field":{"n":[1]}}`, id: idToken, refresh: nextRefresh, unknown: true},
 		{name: "id-absent", body: `{"access_token":"synthetic-access","refresh_token":"synthetic-next-refresh"}`, refresh: nextRefresh},
 		{name: "id-null", body: `{"id_token":null,"access_token":"synthetic-access","refresh_token":"synthetic-next-refresh"}`, refresh: nextRefresh},
@@ -102,8 +109,9 @@ func TestCodexHTTPRefreshAcceptsWhatTheClientAccepts(t *testing.T) {
 				}
 				return
 			}
-			if got.Access.Reveal() != accessToken || got.ID.Reveal() != tc.id || got.Refresh.Reveal() != tc.refresh || got.UnknownField != tc.unknown {
-				t.Fatalf("reply decoded wrongly: unknown=%v", got.UnknownField)
+			if got.Access.Reveal() != accessToken || got.ID.Reveal() != tc.id || got.Refresh.Reveal() != tc.refresh || got.UnknownField != tc.unknown ||
+				got.TokenTypeNotText != tc.oddType || got.ScopeNotText != tc.oddScope {
+				t.Fatalf("reply decoded wrongly: unknown=%v token_type=%v scope=%v", got.UnknownField, got.TokenTypeNotText, got.ScopeNotText)
 			}
 		})
 	}
@@ -194,6 +202,12 @@ func TestCodexWorkerRefreshUsesAndLogsAllowances(t *testing.T) {
 		{name: "unknown-field", words: "unknown_field", members: func(n codexauth.Access, _ string) map[string]any {
 			return map[string]any{"id_token": n.IDToken, "access_token": n.AccessToken, "refresh_token": newRefresh, "synthetic_field_canary": map[string]any{"a": []int{1}}}
 		}},
+		{name: "token-type-not-text", words: "token_type_not_text", members: func(n codexauth.Access, _ string) map[string]any {
+			return map[string]any{"id_token": n.IDToken, "access_token": n.AccessToken, "refresh_token": newRefresh, "token_type": 7, "scope": "openid"}
+		}},
+		{name: "scope-not-text", words: "scope_not_text", members: func(n codexauth.Access, _ string) map[string]any {
+			return map[string]any{"id_token": n.IDToken, "access_token": n.AccessToken, "refresh_token": newRefresh, "token_type": "Bearer", "scope": []string{"synthetic-scope-canary"}}
+		}},
 		{name: "id-absent", words: "kept_id_token", keepsID: true, members: func(n codexauth.Access, _ string) map[string]any {
 			return map[string]any{"access_token": n.AccessToken, "refresh_token": newRefresh}
 		}},
@@ -215,8 +229,8 @@ func TestCodexWorkerRefreshUsesAndLogsAllowances(t *testing.T) {
 		{name: "refresh-same", words: "kept_refresh_token", keepsRefresh: true, members: func(n codexauth.Access, sent string) map[string]any {
 			return map[string]any{"id_token": n.IDToken, "access_token": n.AccessToken, "refresh_token": sent}
 		}},
-		{name: "all-three", words: "unknown_field,kept_id_token,kept_refresh_token", keepsID: true, keepsRefresh: true, members: func(n codexauth.Access, sent string) map[string]any {
-			return map[string]any{"access_token": n.AccessToken, "refresh_token": sent, "synthetic_field_canary": 1}
+		{name: "all-five", words: "unknown_field,token_type_not_text,scope_not_text,kept_id_token,kept_refresh_token", keepsID: true, keepsRefresh: true, members: func(n codexauth.Access, sent string) map[string]any {
+			return map[string]any{"access_token": n.AccessToken, "refresh_token": sent, "synthetic_field_canary": 1, "token_type": false, "scope": map[string]any{"a": 1}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,7 +315,7 @@ func assertCodexAcceptedLog(t *testing.T, lines, words string, n int) {
 	// The message and the allowance words are the allowed text; the rest of the
 	// line must hold nothing from a reply, a record or a field name.
 	rest := strings.ReplaceAll(strings.ReplaceAll(lines, want, ""), "\n", "")
-	for _, leak := range []string{"canary", "synthetic-account", "synthetic_field", "id_token", "access_token", "refresh_token", "eyJ", "new_field", "token_type", "expires_in"} {
+	for _, leak := range []string{"canary", "synthetic-account", "synthetic_field", "id_token", "access_token", "refresh_token", "eyJ", "new_field", "token_type", "scope", "expires_in"} {
 		if strings.Contains(rest, leak) {
 			t.Fatalf("log carries %q", leak)
 		}

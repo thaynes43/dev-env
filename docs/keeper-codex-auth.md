@@ -84,8 +84,9 @@ Refresh sends the pinned login helper's native JSON OAuth grant to the default
 provider endpoint. The keeper applies its own bounded deadline and requires an
 HTTP 200 with a non-empty `access_token`. It ignores members it does not read,
 as the pinned client does, with these limits: nesting deeper than 16 levels and
-a duplicate member (even inside an ignored one) are still refused, and Go reads a
-member name that differs only in case as the known one. It keeps the stored ID
+a duplicate member (even inside an ignored one) are still refused. Names must
+match exactly: one that differs in case or by a Unicode fold is an ignored
+member and can neither supply nor clear a token. It keeps the stored ID
 token when the reply has none (absent, null or empty), and the stored refresh
 token when the reply has none or repeats the one sent. The client keeps the
 stored value for absent and null only; the keeper is more lenient for an empty
@@ -104,9 +105,12 @@ before publishing access tokens. If publication fails, retry publication only.
 An unchanged refresh token takes the same steps. After each accepted refresh the
 keeper logs one INFO line, `Codex refresh accepted`, with an `allowances` field
 that holds fixed words only: `none`, or a list of `unknown_field`,
-`kept_id_token` and `kept_refresh_token`. `kept_refresh_token` does not say
-whether the token was absent, null, empty or repeated. The line names no reply
-field and carries no value or length. This is the evidence for which allowance the provider needs.
+`token_type_not_text`, `scope_not_text`, `kept_id_token` and
+`kept_refresh_token`. `kept_refresh_token` does not say whether the token was
+absent, null, empty or repeated. The line carries no value, length or unknown
+name. It shows which allowances that one reply needed. `none` means the older
+checks on the reply's members would have passed too; it does not explain an
+earlier failure.
 
 Replacement material is durably confirmed before a separate save makes it
 `Ready`. An unfinished intent cannot dispatch again. Only the same attempt that

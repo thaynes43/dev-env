@@ -78,7 +78,10 @@ What the keeper does now, for an HTTP 200 reply:
 - It decodes with the tolerant decoder, as the Claude transport does. Unknown
   members are ignored. Duplicate members, trailing documents, wrong types and
   oversize bodies are still refused (`decode`, `body`). `token_type`, `scope`
-  and `expires_in` are read by no one, so a value of any type is ignored.
+  and `expires_in` supply nothing, so a value of any type is accepted.
+- It reads members by exact name, as serde does in the client. A name that only
+  resembles one, by case or by a Unicode fold (`REFRESH_TOKEN`, `refreſh_token`),
+  is an unknown member: ignored and flagged. See "Exact member names" below.
 - An absent, null or empty `id_token` keeps the stored ID token. A supplied one
   must still pass the claims and account checks.
 - An absent, null, empty or repeated `refresh_token` keeps the stored refresh
@@ -105,14 +108,45 @@ the client. If the provider sent such a reply, the old strict checks would have
 erased a login the provider had just refreshed. That is a possible cause, not a
 finding.
 
-Evidence. After a refresh is confirmed Ready, the keeper logs one INFO line,
+### Exact member names
+
+The first version of this change decoded the reply into a Go struct. Go also
+matches a struct field to a name that differs in case or by a Unicode fold, and
+the last match wins, while the duplicate check compares exact names. An
+independent review (OP1154 note 14533) showed the result with synthetic replies:
+
+- A new `refresh_token` followed by an empty `REFRESH_TOKEN` read as "no refresh
+  token". The keeper kept the old, possibly spent token, published Ready, logged
+  no `unknown_field`, and sent the old token at the next due refresh.
+- An `id_token` for another account followed by an empty `ID_TOKEN` passed the
+  account check, because the stored ID token was used instead.
+
+The keeper now decodes the reply into its members by exact name, after the same
+bounded checks for size, nesting, duplicates and trailing documents. An alias in
+any position, with any value, can neither supply, replace nor clear a token. An
+escaped spelling of the exact name (`refre\u0073h_token`) is the exact name in
+JSON, so it is read, and beside the plain spelling it is a duplicate. A reply
+that has only an alias of `access_token` is `missing_token`; the keeper before
+this change read it as the access token, and the client does not.
+
+### Evidence
+
+After a refresh is confirmed Ready, the keeper logs one INFO line,
 `Codex refresh accepted`, with `allowances` set to `none` or a comma list from
-the closed set `unknown_field`, `kept_id_token`, `kept_refresh_token`. Acceptance
-is decided by the tolerant decode. A strict decode of the same bytes only sets
-the `unknown_field` flag. The line never carries a field name, value, length,
-account or provider text. The next natural due refresh will show which allowance,
-if any, the provider needs. If a refresh still fails, its `reason` names the
-branch.
+this closed set:
+
+| Word | The accepted reply |
+| --- | --- |
+| `unknown_field` | held a member other than the three tokens, `token_type`, `scope` and `expires_in`, aliases included |
+| `token_type_not_text`, `scope_not_text` | held that member with a value that is neither a string nor null |
+| `kept_id_token` | had no ID token, so the stored one stays |
+| `kept_refresh_token` | had no refresh token or repeated the one sent, so the stored one stays |
+
+The line never carries a field name, value, length, account or provider text.
+`none` means the keeper's old checks on the reply's members would have passed
+too. It is about that one reply. Neither `none` nor any word shows why an earlier
+refresh failed. The next natural due refresh will show which allowance, if any,
+that reply needed. If a refresh still fails, its `reason` names the branch.
 
 Left alone, on purpose:
 
@@ -132,10 +166,12 @@ Stricter than the client, and still erasing the login:
 - A duplicate member, even inside a member the keeper ignores.
 - A body over 64 KiB (`codexauth.MaxBytes`). The client sets no such cap.
 
-Two limits of the evidence line. Go matches member names without regard to case,
-so a name that differs only in case from a known one (`Access_Token`) is read as
-the known one and is not flagged `unknown_field`. And `kept_refresh_token` does
-not say whether the token was absent, null, empty or repeated.
+Three limits. `kept_refresh_token` does not say whether the token was absent,
+null, empty or repeated. The lifetime rule asks only for a later expiry, so it
+does not promise a full day of warning: a kept token with one more second of
+access passes. And exact names apply to the reply only. `codexauth.Claims`, which
+reads the payload inside a provider-signed token, still uses Go's name matching,
+as it did before this change; session pods and stored records use it too.
 
 Still unknown: which reply or failure the production attempts saw, whether the
 provider returns a shape beyond the three allowances, and whether the stored ID

@@ -34,24 +34,57 @@ type codexRefreshTransport interface {
 // the reply left them out (absent, null or ""): the worker keeps the stored
 // value. The pinned client does that for absent and null only; for "" it aborts
 // on an empty id_token and stores an empty refresh_token, so the keeper is
-// deliberately more lenient there. Access is never empty. UnknownField only
-// reports that the reply held a member this keeper does not read; it never
-// names it.
+// deliberately more lenient there. Access is never empty. The flags are evidence
+// only: the reply held a member this keeper does not read, or a token_type or
+// scope that was neither a string nor null. They never carry a name or a value.
 type codexRefreshTokens struct {
 	ID, Access, Refresh secretValue
 	UnknownField        bool
+	TokenTypeNotText    bool
+	ScopeNotText        bool
 }
 
-// codexRefreshReply is the 200 body. token_type, scope and expires_in are read
-// by no one; raw JSON lets a value of any type through, as the pinned client
-// ignores them.
-type codexRefreshReply struct {
-	ID      string          `json:"id_token"`
-	Access  string          `json:"access_token"`
-	Refresh string          `json:"refresh_token"`
-	Type    json.RawMessage `json:"token_type,omitempty"`
-	Expires json.RawMessage `json:"expires_in,omitempty"`
-	Scope   json.RawMessage `json:"scope,omitempty"`
+// decodeCodexReply reads a 200 body by exact member name, as the pinned client
+// does. Decoding into a struct would not: encoding/json also matches a name that
+// differs in case or by a Unicode fold (REFRESH_TOKEN, refre\u017fh_token), the
+// last match wins, and the duplicate check compares exact names. An empty alias
+// could then hide a new refresh token or an ID token for another account. Here
+// an alias is one more unknown member. DecodeTolerant still bounds size and
+// nesting and refuses a duplicate member or a trailing document.
+func decodeCodexReply(data []byte) (codexRefreshTokens, error) {
+	var members map[string]json.RawMessage
+	if codexauth.DecodeTolerant(data, &members) != nil {
+		return codexRefreshTokens{}, errCodexRefresh
+	}
+	var got codexRefreshTokens
+	for name := range members {
+		switch name {
+		case "id_token", "access_token", "refresh_token", "token_type", "expires_in", "scope":
+		default:
+			got.UnknownField = true
+		}
+	}
+	for name, token := range map[string]*secretValue{"id_token": &got.ID, "access_token": &got.Access, "refresh_token": &got.Refresh} {
+		text, ok := codexReplyText(members[name])
+		if !ok {
+			return codexRefreshTokens{}, errCodexRefresh
+		}
+		*token = newSecretValue(text)
+	}
+	_, typeOK := codexReplyText(members["token_type"])
+	_, scopeOK := codexReplyText(members["scope"])
+	got.TokenTypeNotText, got.ScopeNotText = !typeOK, !scopeOK
+	return got, nil
+}
+
+// codexReplyText reads a member as text. Absent and null read as empty; any
+// other type is not ok. No encoding/json error leaves here, as it can quote input.
+func codexReplyText(raw json.RawMessage) (text string, ok bool) {
+	if len(raw) == 0 {
+		return "", true
+	}
+	ok = json.Unmarshal(raw, &text) == nil
+	return text, ok
 }
 
 type codexHTTPRefresh struct {
@@ -99,22 +132,16 @@ func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (code
 	if len(data) > codexauth.MaxBytes {
 		return codexHTTPFailure(codexRefreshBody)
 	}
-	// The tolerant decode decides acceptance: it ignores unknown members, like
-	// the pinned client, and still refuses duplicates, trailing documents and
-	// wrong types. A strict decode of the same bytes only sets the evidence flag.
-	var tokens codexRefreshReply
-	if codexauth.DecodeTolerant(data, &tokens) != nil {
-		return codexHTTPFailure(codexRefreshDecode)
-	}
+	tokens, err := decodeCodexReply(data)
 	switch {
-	case tokens.Access == "":
+	case err != nil:
+		return codexHTTPFailure(codexRefreshDecode)
+	case tokens.Access.Empty():
 		return codexHTTPFailure(codexRefreshMissing)
-	case len(tokens.Refresh) > codexauth.MaxTokenBytes:
+	case len(tokens.Refresh.Reveal()) > codexauth.MaxTokenBytes:
 		return codexHTTPFailure(codexRefreshTokenSize)
 	}
-	var strict codexRefreshReply
-	unknown := codexauth.DecodeStrict(data, &strict) != nil
-	return codexRefreshTokens{ID: newSecretValue(tokens.ID), Access: newSecretValue(tokens.Access), Refresh: newSecretValue(tokens.Refresh), UnknownField: unknown}, nil
+	return tokens, nil
 }
 
 func codexHTTPFailure(reason codexRefreshOutcome) (codexRefreshTokens, error) {
