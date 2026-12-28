@@ -6,11 +6,11 @@ Draft for review, 2026-12-28. OP222 under epic 99. The proposals need independen
 
 A version 1 proof describes the declared repository. Agentd found zero entries, including hidden entries, under `~/repos` and `~/work`. It read a versioned bootstrap record in a recognized incomplete state. A listed repository must have a recognized state other than `Ready`. An unlisted repository needs a recognized catalog failure reason. A missing root counts as empty. An unreadable root or record leaves the proof unavailable.
 
-The controller also needs a stop report with no agent still running. The rescue must carry no discovered clones, bundle or empty-volume claim. A valid proof supports the diagnosis `BootstrapInterrupted`. The record stays `Failed`, `RescueFailed` stays True, and the reap keeps HOME. Legacy agentd sends no `noClone`; empty `repos` and `CleanAndPushed: true` alone produce `NotProven`.
+The controller also needs a stop report with no agent still running. The rescue must carry no discovered clones, bundle or empty-volume claim. A valid proof supports the diagnosis `BootstrapInterrupted`. The record stays `Failed`, `RescueFailed` stays True, and the reap keeps HOME. Agentd 2.45.0 sends no `noClone`. Empty `repos` and `CleanAndPushed: true` alone produce `NotProven`.
 
 This is evidence about the scanned roots and the recorded bootstrap. Git elsewhere on HOME, ignored files, transcripts and other HOME-only data stay unproved. The proof carries counts and codes. It gives no inventory of those files and no evidence that any of them are safe off the volume.
 
-Source: [agentd producer](../../../../internal/agentd/rescue_bootstrap.go), [proof format](../../../../internal/agentd/protocol/rescue_bootstrap.go), [verdict check](../../../../internal/controller/rescue_bootstrap.go) and [DESIGN-001, D-55](001-dev-env-v2.md).
+[Agentd producer](../../../../internal/agentd/rescue_bootstrap.go) · [Proof format](../../../../internal/agentd/protocol/rescue_bootstrap.go) · [Verdict check](../../../../internal/controller/rescue_bootstrap.go) · [DESIGN-001, D-55](001-dev-env-v2.md)
 
 ## 2. Getting a current agentd on the exact HOME
 
@@ -42,7 +42,7 @@ While the old pod remains, `DevEnvRescueFailed` continues firing with the curren
 
 **Recommendation for review.** Choose A with an explicit request. It uses the ordinary hold path and limits a change to one approved HOME. Tom must approve this choice before any build. Until then, keep C. The failure condition and Prometheus session grouping continue across a change of reason. `agent-run show` supplies the current diagnostic. Alertmanager determines repeat delivery.
 
-Source: [hold builder](../../../../internal/controller/pod.go), [hold and archive guards](../../../../internal/controller/guard.go), [private expiry](../../../../internal/controller/private_expiry.go), [lifecycle API](../../../../internal/apiserver/lifecycle.go), [DESIGN-001, D-55 and D-57](001-dev-env-v2.md), and [DESIGN-061](061-task-session-cleanup.md).
+[Hold builder](../../../../internal/controller/pod.go) · [Hold and archive guards](../../../../internal/controller/guard.go) · [Private expiry](../../../../internal/controller/private_expiry.go) · [Lifecycle API](../../../../internal/apiserver/lifecycle.go) · [DESIGN-001, D-55 and D-57](001-dev-env-v2.md) · [DESIGN-061](061-task-session-cleanup.md)
 
 ## 3. Hold HOME before rescue can succeed
 
@@ -67,20 +67,22 @@ Release only after a separate explicit Tom decision for the same hold ID and cla
 
 Test both archive and reap, an already due timer, a successful rescue with the hold active, stale reads, a concurrent acquisition and delete, restored state after a crash, a recreated claim, a replay or unauthorized release, and an API error between PVC deletion and finalizer release. `ArchiveHeld` never changes `RescueFailed`. The alert follows actual rescue outcomes, with its existing repeat frequency. A held HOME remains visible after a genuine success resolves the rescue alert.
 
-Source: [lifecycle schema](../../../../api/v1alpha1/agentsession_types.go), [archive code](../../../../internal/controller/reconciler.go), [PVC guard](../../../../internal/controller/guard.go), [original-HOME binding](../../../../internal/homeguard/binding.go), [DESIGN-001, D-62 and RBAC](001-dev-env-v2.md), and [DESIGN-025, section 9](025-private-home-expiry.md#9-owner-overrides-hold-and-release-now).
+[Lifecycle schema](../../../../api/v1alpha1/agentsession_types.go) · [Archive code](../../../../internal/controller/reconciler.go) · [PVC guard](../../../../internal/controller/guard.go) · [Original-HOME binding](../../../../internal/homeguard/binding.go) · [DESIGN-001, D-62 and RBAC](001-dev-env-v2.md) · [DESIGN-025, section 9](025-private-home-expiry.md#9-owner-overrides-hold-and-release-now)
 
 ## 4. OP222 disposition
 
-[DESIGN-001](001-dev-env-v2.md) asks:
-
 > (1) may a volume that carries a valid `noClone` proof count as rescued, and
 > so become archivable or deletable?
+
+[DESIGN-001, question 1 under D-55](001-dev-env-v2.md)
 
 A yes would need a separately approved disposition for this HOME. A clean clone list and an incomplete bootstrap establish only section 1. Require a live, current `NoCloneProof` from the compatible image on the exact stopped HOME. Bind the report to the Session UID, generation, rescue pod UID, original claim UID and PV identity. Check those identities before and after rescue, record the result before allowing a pod to leave, and reject any stale, superseded or contradictory proof. Check for Git elsewhere on the retained filesystem, including hidden paths and bare or nested repositories. Any Git the approved rescue cannot account for keeps HOME held.
 
 For HOME-only work, propose an operator-only entry on the protected history shelf, scoped to this disposition. Use the DESIGN-025 plan, stream and read-back pattern. This requires a separate implementation and a storage/access review for an ordinary retained HOME. Inventory the stopped filesystem, including hidden and ignored files, without crossing mounts or following links. Preserve all in-scope work and history. Account for every skipped item under an approved, explicit policy. Unknown or unreadable entries, credentials, unsupported links or metadata, or any unaccounted work keep HOME held. Copy bounds for review are 2 GiB total, 100,000 files and 512 MiB per file, using DESIGN-025's smaller 16 MiB operator plan cap as well. Exceeding a cap refuses the attempt. No partial copy qualifies. Commit an immutable manifest and read back every copied file and its digest from the shelf. Verify the intended reader can restore the data from the sealed entry. For an empty preservation set, require the same inventory and a verified zero-payload receipt. Store contents and inventory only on the protected shelf and retain the entry under the owner-approved retention policy independent of the Session's deletion.
 
 Persist a versioned disposition linked to the hold ID. Include the Session and HOME identities, proof and attempt identity, producer digest, coverage policy, preserved counts, shelf receipt and manifest digest. Keep the receipt and approval audit available after the Session is gone. At release require that evidence, the exact owner decision and an unchanged HOME with no writer. Recheck the receipt and archive contents at volume removal and again before lifting the claim finalizer. Check the fresh Session, hold release and claim identities, generation, no pod or other consumer, and no newer writer or superseding proof. A stale report, changed claim, missing archive, conflicting operation or uncertain check leaves the hold or finalizer in place. Let the existing reap finish through the controller when all checks pass. Keep a durable archive/removal receipt. The rescue failure resolves through normal evaluation only once the qualified disposition is accepted.
+
+Test a disposable HOME with work and history outside the scanned roots. Verify a restore from the shelf. Exercise refused Git, unknown files, all copy bounds, an incomplete transfer, a changed digest, a replaced HOME and a superseding writer. Check that each refusal blocks release and keeps the claim and finalizer. Then exercise an accepted receipt through ordinary reap and confirm the hold release is consumed for that claim only.
 
 Tom's options are to keep the volume as it is, to get the newer diagnosis and keep the volume, or to let the existing reap finish after the exact HOME and its saved work are verified. The first two preserve the retained slot. The third needs the separate release decision. This draft leaves all three open.
 
@@ -92,7 +94,7 @@ Deferred under OP950 #14711.
 
 OP222 uses one of profile `full`'s two retained ordinary Codex host slots. The owned hold pod supplies `full` for a legacy Session without an explicit profile. `RetainedInProfile` counts the ordinary unarchived row during deletion, even if account resolution is incomplete. The row cannot be reused. A new diagnosis or a replacement hold leaves the slot charged. Archive or Session object removal frees it. For this pending reap, confirm safe claim removal and normal finalizer release before recording the slot as free. Keep the hold out of the pool's reserved, workbench, protected and hands-off exclusions.
 
-Source: [capacity counter](../../../../internal/codexhostpool/select.go), [admission check](../../../../internal/apiserver/codexhost_capacity.go), and [DESIGN-070, G4](070-codex-host-capacity.md).
+[Capacity counter](../../../../internal/codexhostpool/select.go) · [Admission check](../../../../internal/apiserver/codexhost_capacity.go) · [DESIGN-070, G4](070-codex-host-capacity.md)
 
 ## 7. Order and owner decisions
 
