@@ -55,8 +55,10 @@ const (
 )
 
 // codexMergeRefresh applies the pinned client's rule to an accepted reply: a
-// field the reply left out (absent, null or empty) keeps its stored value, and a
-// refresh token equal to the one sent is no change. It returns the ID and refresh
+// field the reply left out keeps its stored value, and a refresh token equal to
+// the one sent is no change. The client keeps the stored value for absent and null
+// only; for "" it aborts on an empty id_token and stores an empty refresh_token.
+// The keeper is deliberately more lenient and keeps the stored value for "" too. It returns the ID and refresh
 // token to store and the allowances used, in a fixed order.
 func codexMergeRefresh(old codexRecord, got codexRefreshTokens) (id, refresh secretValue, used []codexAllowance) {
 	id, refresh = got.ID, got.Refresh

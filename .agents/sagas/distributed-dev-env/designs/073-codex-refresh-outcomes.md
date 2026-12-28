@@ -1,7 +1,8 @@
 # DESIGN-073 · Codex keeper refresh outcomes
 
 [OP1154](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1154)
-records five failed due refreshes. Each stopped the keeper about one day before
+recorded five failed due refreshes when PR 1328 was written, and six by
+2026-12-27. Each stopped the keeper about one day before
 the access credential expired. The existing error gives the same sign-in
 instruction for every failure. The installed keeper at `b113a50` and the source
 base at `bc83f456` have identical Codex transport, worker and auth decoding code.
@@ -21,7 +22,7 @@ Both commits are from `openai/codex`. The login helper pins `rust-v0.160.1`
 | Failure | Treats HTTP 401, HTTP 400 with invalid_grant and known expired, reused or invalidated codes as permanent. Other rejections and invalid reply decoding are transient. Transport errors are handled separately. [Auth manager](https://github.com/openai/codex/blob/d27764b82f7118f674371e6d6e76271d9d606edb/codex-rs/login/src/auth/manager.rs#L1649-L1706) | Same classifications. Its Auth Manager rejection diagnostics omit provider detail. [Auth manager](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/login/src/auth/manager.rs#L1872-L1925) | Requires fresh sign-in after a refusal or ambiguous dispatch. No provider error details are logged. |
 
 The clients accept replies that the keeper would reject. Their source establishes
-what they accept, while the response or failure branch from any of the five due
+what they accept, while the response or failure branch from any of the due
 attempts remains unknown. The first change (PR 1328) shipped diagnostics only.
 The 2026-12-28 change at the end of this document stops the keeper refusing what
 the clients accept; the production cause is still unproven.
@@ -81,16 +82,28 @@ What the keeper does now, for an HTTP 200 reply:
 - An absent, null or empty `id_token` keeps the stored ID token. A supplied one
   must still pass the claims and account checks.
 - An absent, null, empty or repeated `refresh_token` keeps the stored refresh
-  token. A supplied one must still fit `MaxTokenBytes`.
+  token. A supplied one must still fit `MaxTokenBytes`. The client keeps the
+  stored value for absent and null only. For an empty string it aborts on an
+  empty `id_token` and stores an empty `refresh_token`. The keeper is
+  deliberately more lenient for the empty string.
 - An absent or empty `access_token` is still `missing_token`. The access claims,
   same-account, validation and minimum-lifetime checks are unchanged.
+- New lifetime rule. When the refresh token is kept (absent, null, empty or
+  repeated) and the new access expiry is not later than the stored one, the
+  keeper refuses the reply as `lifetime`. Such a reply adds no lifetime, yet it
+  would be accepted, raise the generation and cut the refresh lead (a third of
+  the remaining life) each time, so a lapse would give about 17 minutes of
+  warning instead of about a day. The rule does not apply when the provider
+  issued a new refresh token: refusing that would discard a new credential, and
+  that case behaves as it did before this change.
 
 Why the client source supports it: in both pinned versions the three tokens are
 optional strings, serde ignores extra fields, and persistence keeps an absent
 field and assigns a supplied one without comparing it to the old value. See the
 "Reply fields and rotation" row. A repeated refresh token is therefore normal for
-the client, and the old strict checks erased a login the provider had just
-refreshed.
+the client. If the provider sent such a reply, the old strict checks would have
+erased a login the provider had just refreshed. That is a possible cause, not a
+finding.
 
 Evidence. After a refresh is confirmed Ready, the keeper logs one INFO line,
 `Codex refresh accepted`, with `allowances` set to `none` or a comma list from
@@ -112,6 +125,16 @@ Left alone, on purpose:
   kept refresh token passes through them unchanged, and an interrupted
   replacement is still an unresolved intent that needs a fresh login.
 - Erasing the refresh token after a real failure, halting and paging.
+
+Stricter than the client, and still erasing the login:
+
+- Nesting deeper than 16 levels anywhere in the body.
+- A duplicate member, even inside a member the keeper ignores.
+
+Two limits of the evidence line. Go matches member names without regard to case,
+so a name that differs only in case from a known one (`Access_Token`) is read as
+the known one and is not flagged `unknown_field`. And `kept_refresh_token` does
+not say whether the token was absent, null, empty or repeated.
 
 Still unknown: which reply or failure the production attempts saw, whether the
 provider returns a shape beyond the three allowances, and whether the stored ID

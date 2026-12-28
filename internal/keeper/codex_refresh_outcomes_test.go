@@ -366,9 +366,18 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 		status   int
 		reason   codexRefreshOutcome
 		explicit bool
+		// reply, when set, is a 200 reply built from the stored record.
+		reply func(codexRecord) string
 	}{
-		{"scheduled-bad-request", http.StatusBadRequest, codexRefreshHTTP400, false},
-		{"explicit-unauthorized", http.StatusUnauthorized, codexRefreshHTTP401, true},
+		{"scheduled-bad-request", http.StatusBadRequest, codexRefreshHTTP400, false, nil},
+		{"explicit-unauthorized", http.StatusUnauthorized, codexRefreshHTTP401, true, nil},
+		// A kept refresh token and the stored access token add no lifetime.
+		{"scheduled-no-new-lifetime", http.StatusOK, codexRefreshLifetime, false, func(r codexRecord) string {
+			return `{"access_token":"` + r.Access.AccessToken + `"}`
+		}},
+		{"explicit-no-new-lifetime", http.StatusOK, codexRefreshLifetime, true, func(r codexRecord) string {
+			return `{"access_token":"` + r.Access.AccessToken + `","refresh_token":"` + r.Refresh.Reveal() + `"}`
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _, publisher := codexFixture(t)
@@ -386,6 +395,10 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 				calls.Add(1)
 				out.Header().Set("X-Internal", "synthetic-header-canary")
 				out.WriteHeader(tc.status)
+				if tc.reply != nil {
+					_, _ = io.WriteString(out, tc.reply(record))
+					return
+				}
 				_, _ = io.WriteString(out, "synthetic-body-canary")
 			}))
 			defer server.Close()

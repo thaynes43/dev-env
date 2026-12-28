@@ -32,7 +32,9 @@ type codexRefreshTransport interface {
 
 // codexRefreshTokens is what a 200 reply supplied. ID and Refresh are empty when
 // the reply left them out (absent, null or ""): the worker keeps the stored
-// value, as the pinned client does. Access is never empty. UnknownField only
+// value. The pinned client does that for absent and null only; for "" it aborts
+// on an empty id_token and stores an empty refresh_token, so the keeper is
+// deliberately more lenient there. Access is never empty. UnknownField only
 // reports that the reply held a member this keeper does not read; it never
 // names it.
 type codexRefreshTokens struct {

@@ -82,12 +82,19 @@ that named record; session/host pods receive no permission or mount for it.
 
 Refresh sends the pinned login helper's native JSON OAuth grant to the default
 provider endpoint. The keeper applies its own bounded deadline and requires an
-HTTP 200 with a non-empty `access_token`. Like the pinned client, it ignores
-members it does not read. It keeps the stored ID token when the reply has none
-(absent, null or empty), and the stored refresh token when the reply has none or
-repeats the one sent. A supplied ID token must still pass the claims and account
-checks. A duplicate member, a trailing document, a wrong type or an oversize
-body is still refused. Before dispatch,
+HTTP 200 with a non-empty `access_token`. It ignores members it does not read,
+as the pinned client does, with these limits: nesting deeper than 16 levels and
+a duplicate member (even inside an ignored one) are still refused, and Go reads a
+member name that differs only in case as the known one. It keeps the stored ID
+token when the reply has none (absent, null or empty), and the stored refresh
+token when the reply has none or repeats the one sent. The client keeps the
+stored value for absent and null only; the keeper is more lenient for an empty
+string. A supplied ID token must still pass the claims and account checks. A
+duplicate member, a trailing document, a wrong type or an oversize body is
+refused. When the refresh token is kept and the new access expiry is not later
+than the stored one, the keeper refuses the reply as `lifetime`, because it adds
+no lifetime and would shrink the refresh lead each time. A newly issued refresh
+token is exempt. Before dispatch,
 persist a `RefreshIntent` and check uncached own-Lease identity with enough
 remaining lifetime for the complete HTTP deadline, durable save and safety
 margin. Cancel on leadership loss. There are no redirected requests or automatic
@@ -97,8 +104,9 @@ before publishing access tokens. If publication fails, retry publication only.
 An unchanged refresh token takes the same steps. After each accepted refresh the
 keeper logs one INFO line, `Codex refresh accepted`, with an `allowances` field
 that holds fixed words only: `none`, or a list of `unknown_field`,
-`kept_id_token` and `kept_refresh_token`. It names no reply field and carries no
-value or length. This is the evidence for which allowance the provider needs.
+`kept_id_token` and `kept_refresh_token`. `kept_refresh_token` does not say
+whether the token was absent, null, empty or repeated. The line names no reply
+field and carries no value or length. This is the evidence for which allowance the provider needs.
 
 Replacement material is durably confirmed before a separate save makes it
 `Ready`. An unfinished intent cannot dispatch again. Only the same attempt that

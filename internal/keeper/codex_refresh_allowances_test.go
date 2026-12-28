@@ -150,6 +150,9 @@ func newCodexAllowanceRun(t *testing.T, reply func(run *codexAllowanceRun, sent 
 	x.endpoint = s.URL
 	w.Transport = x
 	run.record = dueCodexRecord(t, w)
+	// The stored ID token differs from the stored access token, so a merge that
+	// kept the wrong one cannot pass.
+	run.record.Access.IDToken = syntheticCodexAccess(t, w.Clock.Now().Add(-9*24*time.Hour), 1, "synthetic-account", 12*24*time.Hour).IDToken
 	saveCodexFixture(t, w, run.record)
 	return run
 }
@@ -335,6 +338,12 @@ func TestCodexWorkerRefusedRepliesStillEndInNeedsLogin(t *testing.T) {
 		{name: "access-token-for-another-account", reason: codexRefreshAccount, body: func(t *testing.T, run *codexAllowanceRun) string {
 			return codexReplyJSON(t, map[string]any{"access_token": run.next(t, "other-synthetic-account").AccessToken})
 		}},
+		// Both tokens name the other account, so the ID token's own account check
+		// passes and only the comparison with the stored account refuses it.
+		{name: "access-and-id-for-another-account", reason: codexRefreshAccount, body: func(t *testing.T, run *codexAllowanceRun) string {
+			n := run.next(t, "other-synthetic-account")
+			return codexReplyJSON(t, map[string]any{"id_token": n.IDToken, "access_token": n.AccessToken, "refresh_token": "synthetic-new-canary"})
+		}},
 		{name: "unreadable-supplied-id-token", reason: codexRefreshClaims, body: func(t *testing.T, run *codexAllowanceRun) string {
 			return codexReplyJSON(t, map[string]any{"id_token": "synthetic-id-canary", "access_token": run.next(t, "synthetic-account").AccessToken})
 		}},
@@ -417,4 +426,107 @@ func TestCodexMergeRefreshOrderAndWords(t *testing.T) {
 	if id.Reveal() != "n-id" || refresh.Reveal() != "n-ref" || codexAllowanceWords(used) != "none" {
 		t.Fatal("supplied material was not taken")
 	}
+}
+
+// A reply that keeps the refresh token and adds no lifetime is refused as
+// lifetime: it would bump the generation and shrink the refresh lead each time.
+func TestCodexKeptRefreshTokenWithNoNewLifetimeIsRefused(t *testing.T) {
+	for _, refresh := range []struct {
+		name   string
+		member func(sent string) map[string]any
+	}{
+		{"absent", func(string) map[string]any { return map[string]any{} }},
+		{"null", func(string) map[string]any { return map[string]any{"refresh_token": nil} }},
+		{"empty", func(string) map[string]any { return map[string]any{"refresh_token": ""} }},
+		{"repeated", func(sent string) map[string]any { return map[string]any{"refresh_token": sent} }},
+	} {
+		for _, access := range []struct {
+			name  string
+			token func(t *testing.T, run *codexAllowanceRun) string
+		}{
+			{"same-access-token", func(_ *testing.T, run *codexAllowanceRun) string { return run.record.Access.AccessToken }},
+			{"equal-expiry", func(t *testing.T, run *codexAllowanceRun) string {
+				// Same expiry, so a different token needs a different signature.
+				return syntheticCodexAccess(t, run.w.Clock.Now(), 2, "synthetic-account", 24*time.Hour).AccessToken + "x"
+			}},
+			{"earlier-expiry", func(t *testing.T, run *codexAllowanceRun) string {
+				return syntheticCodexAccess(t, run.w.Clock.Now(), 2, "synthetic-account", 23*time.Hour).AccessToken
+			}},
+		} {
+			t.Run(refresh.name+"/"+access.name, func(t *testing.T) {
+				run := newCodexAllowanceRun(t, func(run *codexAllowanceRun, sent string) (int, string) {
+					members := refresh.member(sent)
+					members["access_token"] = access.token(t, run)
+					return http.StatusOK, codexReplyJSON(t, members)
+				})
+				if !run.record.Access.ExpiresAt.Equal(run.w.Clock.Now().Add(24 * time.Hour)) {
+					t.Fatal("fixture expiry changed; the equal-expiry case no longer is")
+				}
+				err := run.w.tick(context.Background())
+				if codexRefreshReason(err) != codexRefreshLifetime || *run.calls != 1 || run.p.Calls != 0 || !run.w.halted {
+					t.Fatalf("outcome = %q, calls = %d", codexRefreshReason(err), *run.calls)
+				}
+				d, err := run.w.load(context.Background())
+				if err != nil || d.Record.Stage != codexNeedsLogin || !d.Record.Refresh.Empty() {
+					t.Fatal("the refresh token was not erased")
+				}
+				if run.hub.Snapshot()[ProviderCodex].State != LoginNeedsLogin {
+					t.Fatal("the login state is not NeedsLogin")
+				}
+				if later := run.w.tick(context.Background()); codexRefreshReason(later) != "" || *run.calls != 1 {
+					t.Fatal("a later tick posted again")
+				}
+				assertCodexRefreshOutcome(t, run.w.Outcomes, codexRefreshLifetime)
+				if strings.Contains(run.log.String(), "accepted") {
+					t.Fatal("a refused reply logged success")
+				}
+			})
+		}
+	}
+}
+
+// A newly issued refresh token is never discarded for want of lifetime: the
+// reply with an equal expiry is accepted, as it was before this change.
+func TestCodexNewRefreshTokenWithEqualExpiryIsAccepted(t *testing.T) {
+	run := newCodexAllowanceRun(t, func(run *codexAllowanceRun, _ string) (int, string) {
+		same := syntheticCodexAccess(t, run.w.Clock.Now(), 2, "synthetic-account", 24*time.Hour).AccessToken + "x"
+		return http.StatusOK, codexReplyJSON(t, map[string]any{"access_token": same, "refresh_token": "synthetic-new-refresh-canary"})
+	})
+	if err := run.w.tick(context.Background()); err != nil || *run.calls != 1 || run.p.Calls != 1 {
+		t.Fatalf("a new refresh token was refused: %v", err)
+	}
+	d, err := run.w.load(context.Background())
+	if err != nil || d.Record.Stage != codexReady || d.Record.Access.Generation != 2 || d.Record.Refresh.Reveal() != "synthetic-new-refresh-canary" ||
+		!d.Record.Access.ExpiresAt.Equal(run.record.Access.ExpiresAt) {
+		t.Fatal("the new credential was not stored")
+	}
+}
+
+// Access.Validate reads only the account from an ID token, so a kept ID token
+// that has expired is accepted and published.
+func TestCodexKeptExpiredIDTokenIsAcceptedAndPublished(t *testing.T) {
+	run := newCodexAllowanceRun(t, func(run *codexAllowanceRun, _ string) (int, string) {
+		return http.StatusOK, codexReplyJSON(t, map[string]any{"access_token": run.next(t, "synthetic-account").AccessToken, "refresh_token": "synthetic-new-refresh-canary"})
+	})
+	expired := syntheticCodexAccess(t, run.w.Clock.Now(), 1, "synthetic-account", -48*time.Hour).IDToken
+	if _, exp, err := codexauth.Claims(expired); err != nil || !exp.Before(run.w.Clock.Now()) {
+		t.Fatal("fixture ID token is not expired")
+	}
+	run.record.Access.IDToken = expired
+	saveCodexFixture(t, run.w, run.record)
+	run.p.Run = func(a codexauth.Access) error {
+		raw, err := codexauth.Encode(a, run.w.Clock.Now())
+		if err != nil {
+			t.Error("the keeper cannot encode the projection")
+			return nil
+		}
+		if got, err := codexauth.Decode(raw, run.w.Clock.Now()); err != nil || got.IDToken != expired {
+			t.Error("agentd's decoder refused the projection or it lost the kept ID token")
+		}
+		return nil
+	}
+	if err := run.w.tick(context.Background()); err != nil || run.p.Calls != 1 || !run.w.ready.Load() {
+		t.Fatalf("an expired kept ID token was refused: %v", err)
+	}
+	assertCodexAcceptedLog(t, run.log.String(), "kept_id_token", 1)
 }

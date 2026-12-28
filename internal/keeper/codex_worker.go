@@ -301,6 +301,14 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if !exp.After(w.Clock.Now().Add(codexauth.MinLifetime)) {
 		return w.failRefresh(ctx, codexRefreshLifetime)
 	}
+	// A reply that keeps the refresh token and does not move the access expiry
+	// later adds no lifetime. Accepting it would bump the generation and cut the
+	// next refresh lead (a third of the remaining life) each time, until a login
+	// lapse gave about 17 minutes of warning instead of about a day. A newly
+	// issued refresh token is exempt: refusing it would discard a new credential.
+	if refresh.Reveal() == r.Refresh.Reveal() && !exp.After(r.Access.ExpiresAt) {
+		return w.failRefresh(ctx, codexRefreshLifetime)
+	}
 	if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
 		return w.failRefresh(ctx, codexRefreshFence)
 	}
