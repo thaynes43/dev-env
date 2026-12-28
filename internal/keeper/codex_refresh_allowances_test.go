@@ -19,9 +19,10 @@ import (
 	"github.com/thaynes43/dev-env/internal/codexauth"
 )
 
-// OP1154: for an HTTP 200 reply the keeper accepts missing, repeated and extra
-// members, as the pinned Codex client does. It is still stricter elsewhere. Every
-// token, account and field name below is synthetic.
+// OP1154: for an HTTP 200 reply the keeper allows omitted ID or refresh tokens, an
+// unchanged refresh token and extra fields, as the pinned Codex client does. The
+// access token stays required, and a member written twice is refused. Every token,
+// account and field name below is synthetic.
 
 const codexAllowanceInput = "synthetic-input-canary"
 

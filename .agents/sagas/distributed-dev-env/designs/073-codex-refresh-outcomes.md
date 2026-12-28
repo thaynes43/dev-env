@@ -66,13 +66,13 @@ cannot replay an unresolved intent. The reason adds no permission to retry,
 resume or publish. Provider response text, headers, tokens, token lengths and
 account IDs stay out of observability.
 
-## 2026-12-28 change: accept missing, repeated and extra reply members
+## 2026-12-28 change: allow omitted ID or refresh tokens, an unchanged refresh token and extra fields
 
 Six of six automatic refreshes failed, the last on 2026-12-27. The live keeper
 recorded no reason, and the production cause is still unproven. The change below
 removes four refusals that the pinned client does not make: an unknown member, a
 `token_type` or `scope` that is not text, a missing ID token, and a missing or
-repeated refresh token. The keeper stays stricter than the client elsewhere (see
+unchanged refresh token. A member written twice is still refused. The keeper stays stricter than the client elsewhere (see
 "Left alone, on purpose" and the list after it). It is a fix for a known gap in
 the table, not a finding of the cause.
 
@@ -163,7 +163,7 @@ Left alone, on purpose:
   replacement is still an unresolved intent that needs a fresh login.
 - Erasing the refresh token after a real failure, halting and paging.
 
-Stricter than the client, and still erasing the login:
+Stricter than the client, and still ending in a new sign-in:
 
 - A 2xx status other than 200, such as HTTP 201. The client decodes any 2xx.
 - A kept refresh token without a later access expiry (the lifetime rule above).
