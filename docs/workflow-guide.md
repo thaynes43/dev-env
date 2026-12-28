@@ -577,6 +577,12 @@ history retention before that deadline; suspend is not an indefinite backup.
 Archive/history retention is a remaining feature. Rescue does not back up ignored files or every home file; snapshots
 stay private and are never pushed.
 
+Under the proposed [DESIGN-079](../.agents/sagas/distributed-dev-env/designs/079-rescue-same-clone-worktrees.md)
+rule, rescue gives a nested worktree its own snapshot and 50 MiB untracked limit
+when Git proves that the worktree is registered to the same clone. Rescue refuses
+a foreign or unverifiable untracked nested repository. A refused child also
+blocks archive.
+
 V2 `--interactive` (Remote Control on a pod-owned Claude login, set up with
 `agent-run login`) is source-only until released and accepted, and its use is
 pending Tom's authorization of one isolated v2 login. V2 `--agent codex
