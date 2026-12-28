@@ -259,7 +259,7 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 		w.ready.Store(false)
 		return codexRecord{}, errors.New("codex refresh deferred for leadership budget")
 	}
-	id, access, refresh, err := w.Transport.refresh(ctx, r.Refresh)
+	got, err := w.Transport.refresh(ctx, r.Refresh)
 	if err != nil {
 		reason := codexRefreshReason(err)
 		if reason == "" {
@@ -270,6 +270,10 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if err := ctx.Err(); err != nil {
 		return w.failRefresh(ctx, codexRefreshIOReason(err, codexRefreshCanceled))
 	}
+	// A field the reply left out keeps its stored value. A supplied ID token
+	// still faces the claims and account checks below.
+	id, refresh, allowances := codexMergeRefresh(r, got)
+	access := got.Access
 	account, exp, err := codexauth.Claims(access.Reveal())
 	if err != nil {
 		return w.failRefresh(ctx, codexRefreshClaims)
@@ -320,6 +324,9 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if w.Journal.save(ctx, d.Secret, next) != nil {
 		return w.failRefresh(ctx, codexRefreshSave)
 	}
+	// Evidence for OP1154: which reply allowances this refresh used. Fixed words
+	// only; nothing from the reply is logged.
+	w.Log.Info("Codex refresh accepted", "allowances", codexAllowanceWords(allowances))
 	return next, nil
 }
 

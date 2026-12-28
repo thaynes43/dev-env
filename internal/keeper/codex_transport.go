@@ -27,7 +27,29 @@ const (
 var errCodexRefresh = errors.New("codex refresh requires a fresh login")
 
 type codexRefreshTransport interface {
-	refresh(context.Context, secretValue) (secretValue, secretValue, secretValue, error)
+	refresh(context.Context, secretValue) (codexRefreshTokens, error)
+}
+
+// codexRefreshTokens is what a 200 reply supplied. ID and Refresh are empty when
+// the reply left them out (absent, null or ""): the worker keeps the stored
+// value, as the pinned client does. Access is never empty. UnknownField only
+// reports that the reply held a member this keeper does not read; it never
+// names it.
+type codexRefreshTokens struct {
+	ID, Access, Refresh secretValue
+	UnknownField        bool
+}
+
+// codexRefreshReply is the 200 body. token_type, scope and expires_in are read
+// by no one; raw JSON lets a value of any type through, as the pinned client
+// ignores them.
+type codexRefreshReply struct {
+	ID      string          `json:"id_token"`
+	Access  string          `json:"access_token"`
+	Refresh string          `json:"refresh_token"`
+	Type    json.RawMessage `json:"token_type,omitempty"`
+	Expires json.RawMessage `json:"expires_in,omitempty"`
+	Scope   json.RawMessage `json:"scope,omitempty"`
 }
 
 type codexHTTPRefresh struct {
@@ -43,7 +65,7 @@ func newCodexHTTPRefresh() *codexHTTPRefresh {
 	}}
 }
 
-func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secretValue, secretValue, secretValue, error) {
+func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (codexRefreshTokens, error) {
 	var body struct {
 		Grant   string `json:"grant_type"`
 		Client  string `json:"client_id"`
@@ -75,29 +97,26 @@ func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secr
 	if len(data) > codexauth.MaxBytes {
 		return codexHTTPFailure(codexRefreshBody)
 	}
-	var tokens struct {
-		ID      string          `json:"id_token"`
-		Access  string          `json:"access_token"`
-		Refresh string          `json:"refresh_token"`
-		Type    string          `json:"token_type,omitempty"`
-		Expires json.RawMessage `json:"expires_in,omitempty"`
-		Scope   string          `json:"scope,omitempty"`
+	// The tolerant decode decides acceptance: it ignores unknown members, like
+	// the pinned client, and still refuses duplicates, trailing documents and
+	// wrong types. A strict decode of the same bytes only sets the evidence flag.
+	var tokens codexRefreshReply
+	if codexauth.DecodeTolerant(data, &tokens) != nil {
+		return codexHTTPFailure(codexRefreshDecode)
 	}
 	switch {
-	case codexauth.DecodeStrict(data, &tokens) != nil:
-		return codexHTTPFailure(codexRefreshDecode)
-	case tokens.ID == "" || tokens.Access == "" || tokens.Refresh == "":
+	case tokens.Access == "":
 		return codexHTTPFailure(codexRefreshMissing)
 	case len(tokens.Refresh) > codexauth.MaxTokenBytes:
 		return codexHTTPFailure(codexRefreshTokenSize)
-	case tokens.Refresh == token.Reveal():
-		return codexHTTPFailure(codexRefreshSameToken)
 	}
-	return newSecretValue(tokens.ID), newSecretValue(tokens.Access), newSecretValue(tokens.Refresh), nil
+	var strict codexRefreshReply
+	unknown := codexauth.DecodeStrict(data, &strict) != nil
+	return codexRefreshTokens{ID: newSecretValue(tokens.ID), Access: newSecretValue(tokens.Access), Refresh: newSecretValue(tokens.Refresh), UnknownField: unknown}, nil
 }
 
-func codexHTTPFailure(reason codexRefreshOutcome) (secretValue, secretValue, secretValue, error) {
-	return secretValue{}, secretValue{}, secretValue{}, codexRefreshAttemptError{reason, errCodexRefresh}
+func codexHTTPFailure(reason codexRefreshOutcome) (codexRefreshTokens, error) {
+	return codexRefreshTokens{}, codexRefreshAttemptError{reason, errCodexRefresh}
 }
 
 func codexRefreshIOReason(err error, fallback codexRefreshOutcome) codexRefreshOutcome {

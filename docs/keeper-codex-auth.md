@@ -82,13 +82,23 @@ that named record; session/host pods receive no permission or mount for it.
 
 Refresh sends the pinned login helper's native JSON OAuth grant to the default
 provider endpoint. The keeper applies its own bounded deadline and requires an
-HTTP 200 with all three tokens and a different refresh token. Before dispatch,
+HTTP 200 with a non-empty `access_token`. Like the pinned client, it ignores
+members it does not read. It keeps the stored ID token when the reply has none
+(absent, null or empty), and the stored refresh token when the reply has none or
+repeats the one sent. A supplied ID token must still pass the claims and account
+checks. A duplicate member, a trailing document, a wrong type or an oversize
+body is still refused. Before dispatch,
 persist a `RefreshIntent` and check uncached own-Lease identity with enough
 remaining lifetime for the complete HTTP deadline, durable save and safety
 margin. Cancel on leadership loss. There are no redirected requests or automatic
 retries after possible dispatch. A successful response must preserve account
 identity and supply valid replacement material; CAS-persist the replacement
 before publishing access tokens. If publication fails, retry publication only.
+An unchanged refresh token takes the same steps. After each accepted refresh the
+keeper logs one INFO line, `Codex refresh accepted`, with an `allowances` field
+that holds fixed words only: `none`, or a list of `unknown_field`,
+`kept_id_token` and `kept_refresh_token`. It names no reply field and carries no
+value or length. This is the evidence for which allowance the provider needs.
 
 Replacement material is durably confirmed before a separate save makes it
 `Ready`. An unfinished intent cannot dispatch again. Only the same attempt that
@@ -113,7 +123,8 @@ Reasons `fence`, `save`, and `journal` identify failures after it. HTTP 400,
 before writing intent, or one that allows a confirmed pre-POST rollback, defers
 refresh without incrementing the counter. See
 [DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
-for the labels and the comparison with both pinned CLI versions.
+for the labels and the comparison with both pinned CLI versions. The production
+cause of the earlier refresh failures is not proven.
 
 The access-only `dev-env-codex-live` projection contains `id_token`,
 `access_token`, `account_id`, `exp`, generation and refresh metadata. It contains

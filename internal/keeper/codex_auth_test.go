@@ -44,12 +44,18 @@ func syntheticCodexAccess(t *testing.T, now time.Time, generation uint64, accoun
 
 type codexTestTransport struct {
 	Calls int
-	Run   func(context.Context, secretValue) (secretValue, secretValue, secretValue, error)
+	// UnknownField makes the fake report an unknown member in its reply.
+	UnknownField bool
+	Run          func(context.Context, secretValue) (secretValue, secretValue, secretValue, error)
 }
 
-func (t *codexTestTransport) refresh(ctx context.Context, r secretValue) (secretValue, secretValue, secretValue, error) {
+func (t *codexTestTransport) refresh(ctx context.Context, r secretValue) (codexRefreshTokens, error) {
 	t.Calls++
-	return t.Run(ctx, r)
+	id, access, refresh, err := t.Run(ctx, r)
+	if err != nil {
+		return codexRefreshTokens{}, err
+	}
+	return codexRefreshTokens{ID: id, Access: access, Refresh: refresh, UnknownField: t.UnknownField}, nil
 }
 
 type codexTestPublisher struct {
@@ -130,7 +136,7 @@ func TestCodexRefreshIntentOrderingAndPublicationRetry(t *testing.T) {
 }
 
 func TestCodexRefreshBudgetAndAmbiguousResponse(t *testing.T) {
-	for _, kind := range []string{"no-budget", "lost-before-post", "response", "account", "expiry", "missing-refresh"} {
+	for _, kind := range []string{"no-budget", "lost-before-post", "response", "account", "expiry", "missing-access"} {
 		t.Run(kind, func(t *testing.T) {
 			w, x, p := codexFixture(t)
 			saveCodexFixture(t, w, dueCodexRecord(t, w))
@@ -154,11 +160,11 @@ func TestCodexRefreshBudgetAndAmbiguousResponse(t *testing.T) {
 					life = time.Minute
 				}
 				n := syntheticCodexAccess(t, w.Clock.Now(), 2, account, life)
-				refresh := newSecretValue("next-refresh-synthetic-canary")
-				if kind == "missing-refresh" {
-					refresh = secretValue{}
+				access := newSecretValue(n.AccessToken)
+				if kind == "missing-access" {
+					access = secretValue{}
 				}
-				return newSecretValue(n.IDToken), newSecretValue(n.AccessToken), refresh, nil
+				return newSecretValue(n.IDToken), access, newSecretValue("next-refresh-synthetic-canary"), nil
 			}
 			err := w.tick(context.Background())
 			if err == nil || strings.Contains(err.Error(), "canary") || p.Calls != 0 {
@@ -523,10 +529,10 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 		{name: "oversized", reason: codexRefreshBody},
 		{name: "read-error", reason: codexRefreshBody},
 		{name: "truncated-json", reason: codexRefreshDecode},
-		{name: "unknown-field", reason: codexRefreshDecode},
+		{name: "unknown-field"},
 		{name: "missing-field", reason: codexRefreshMissing},
 		{name: "long-refresh", reason: codexRefreshTokenSize},
-		{name: "nonrotating", reason: codexRefreshSameToken},
+		{name: "nonrotating"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -565,7 +571,7 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 					case "unknown-field":
 						tokens["new_field"] = "synthetic-field-canary"
 					case "missing-field":
-						delete(tokens, "refresh_token")
+						delete(tokens, "access_token")
 					case "long-refresh":
 						tokens["refresh_token"] = strings.Repeat("a", codexauth.MaxTokenBytes+1)
 					case "nonrotating":
@@ -577,7 +583,7 @@ func TestCodexHTTPRefreshIsBoundedOneShotAndRedacted(t *testing.T) {
 			defer s.Close()
 			x := newCodexHTTPRefresh()
 			x.endpoint = s.URL
-			_, _, _, err := x.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+			_, err := x.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
 			if calls.Load() != 1 || (err == nil) != (tc.reason == "") || (err != nil && !errors.Is(err, errCodexRefresh)) {
 				t.Fatal("transport retried or changed its refresh refusal")
 			}
@@ -670,7 +676,7 @@ func TestCodexHTTPRefreshCancellationIsNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, _, _, err := x.refresh(ctx, newSecretValue("synthetic-cancel-canary")); done <- err }()
+	go func() { _, err := x.refresh(ctx, newSecretValue("synthetic-cancel-canary")); done <- err }()
 	select {
 	case <-received:
 	case <-time.After(time.Second):
