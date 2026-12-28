@@ -49,7 +49,7 @@ func cancelledBootstrap() *PrivateProjectReport {
 
 func rescueNoClone(t *testing.T, s Settings) protocol.RescueReport {
 	t.Helper()
-	rep, err := Rescue(context.Background(), &fakeRunner{}, s, "demo-1006-170000", rescueNow, RescueOptions{})
+	rep, err := Rescue(context.Background(), &fakeRunner{}, s, "demo-1006-170000", rescueNow, RescueOptions{StopAgent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,8 @@ func TestRescueReportsAnInterruptedBootstrapWithoutAClone(t *testing.T) {
 	s := interruptedVolume(t, cancelledBootstrap())
 	rep := rescueNoClone(t, s)
 	p := rep.NoClone
-	if rep.VolumeEmpty || len(rep.Repos) != 0 || !rep.OK || p == nil || p.Version != 1 || p.Repo != "demo" || p.ReposEntries != 0 || p.WorkEntries != 0 ||
+	if rep.VolumeEmpty || len(rep.Repos) != 0 || !rep.OK || !rep.CleanAndPushed || rep.Bundle != nil || rep.Agent == nil || rep.Agent.Running ||
+		p == nil || p.Version != 1 || p.Repo != "demo" || p.ReposEntries != 0 || p.WorkEntries != 0 ||
 		p.BootstrapState != protocol.BootstrapFailed || p.BootstrapReason != protocol.ReasonCatalogUnconfirmed || p.RepositoryState != "" {
 		t.Fatalf("report %+v proof %+v", rep, p)
 	}
@@ -78,6 +79,28 @@ func TestRescueReportsAnInterruptedBootstrapWithoutAClone(t *testing.T) {
 	listed.Repositories = []PrivateProjectSource{{Repository: projectcatalog.Repository{Name: "demo"}, State: protocol.BootstrapPreserved, Step: protocol.StepClone, Reason: protocol.ReasonStopped}}
 	if p := rescueNoClone(t, interruptedVolume(t, listed)).NoClone; p == nil || p.RepositoryState != protocol.BootstrapPreserved || p.RepositoryStep != protocol.StepClone || p.RepositoryReason != protocol.ReasonStopped {
 		t.Fatalf("listed repository: %+v", p)
+	}
+}
+
+func TestRescueCountsNestedGitAndWorkStagingInNoCloneProof(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		root func(Settings) string
+		path string
+	}{
+		{"nested Git under repos", Settings.ReposDir, "scratch/nested/.git/HEAD"},
+		{"nested gitfile under work", Settings.WorkDir, "scratch/nested/.git"},
+		{"clone staging under work", Settings.WorkDir, ".demo.clone-123/partial"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := interruptedVolume(t, cancelledBootstrap())
+			writeFile(t, filepath.Join(tc.root(s), tc.path), "synthetic leftover")
+			rep := rescueNoClone(t, s)
+			p := rep.NoClone
+			if len(rep.Repos) != 0 || p == nil || p.ReposEntries+p.WorkEntries != 1 {
+				t.Fatalf("rescue did not report the occupied root: %+v, proof %+v", rep, p)
+			}
+		})
 	}
 }
 

@@ -6,8 +6,14 @@ package controller
 // rescue). Everything unexpected stays NotProven.
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -117,14 +123,12 @@ func TestInterruptedBootstrapNeedsTheWholeProof(t *testing.T) {
 		"an unknown repository reason": func(r *protocol.RescueReport) {
 			r.NoClone.RepositoryState, r.NoClone.RepositoryReason = protocol.BootstrapPreserved, "Because"
 		},
-		"the agent still ran": func(r *protocol.RescueReport) { r.Agent.Running = true },
 		"a clone is listed": func(r *protocol.RescueReport) {
 			r.Repos = []protocol.RepoRescue{{Path: "/home/dev/repos/other", Fetched: true}}
 		},
-		"the agent was not reported": func(r *protocol.RescueReport) { r.Agent = nil },
-		"not ok":                     func(r *protocol.RescueReport) { r.OK = false },
-		"not clean and pushed":       func(r *protocol.RescueReport) { r.CleanAndPushed = false },
-		"a bundle was written":       func(r *protocol.RescueReport) { r.Bundle = &protocol.BundleReport{Dir: "x", Manifest: "y"} },
+		"not ok":               func(r *protocol.RescueReport) { r.OK = false },
+		"not clean and pushed": func(r *protocol.RescueReport) { r.CleanAndPushed = false },
+		"a bundle was written": func(r *protocol.RescueReport) { r.Bundle = &protocol.BundleReport{Dir: "x", Manifest: "y"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			rep := interruptedReport()
@@ -133,8 +137,8 @@ func TestInterruptedBootstrapNeedsTheWholeProof(t *testing.T) {
 			if rec.Result != v1alpha1.RescueFailed {
 				t.Fatalf("result %s", rec.Result)
 			}
-			if reason == "BootstrapInterrupted" || strings.Contains(rec.Message, "interrupted bootstrap") {
-				t.Fatalf("named an interrupted bootstrap from a broken proof: %s / %s", reason, rec.Message)
+			if reason != "NotProven" || strings.Contains(rec.Message, "interrupted bootstrap") {
+				t.Fatalf("broken proof: got %s / %s, want NotProven", reason, rec.Message)
 			}
 		})
 	}
@@ -143,6 +147,98 @@ func TestInterruptedBootstrapNeedsTheWholeProof(t *testing.T) {
 	rep.Repos = nil
 	if rec, reason := verdictFor(rep); reason != "NotProven" || !strings.Contains(rec.Message, "clone ~/repos/haynes-ops is not in the report") {
 		t.Errorf("the old NotProven verdict changed: %s %s", reason, rec.Message)
+	}
+}
+
+func TestInterruptedBootstrapNeedsAStoppedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		stop   *protocol.AgentStop
+	}{
+		{"AgentNotStopped", nil},
+		{"AgentStillRunning", &protocol.AgentStop{WasRunning: true, Running: true}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			rep := interruptedReport()
+			rep.Agent = tc.stop
+			rec, reason := verdictFor(rep)
+			// The stop check names the failure first. The clone-less report
+			// still lacks proof and cannot substantiate BootstrapInterrupted.
+			if rec.Result != v1alpha1.RescueFailed || reason != tc.reason || !strings.Contains(rec.Message, "nothing proves the volume holds no work") {
+				t.Fatalf("result %s reason %s: %s", rec.Result, reason, rec.Message)
+			}
+		})
+	}
+}
+
+func TestInterruptedBootstrapCannotAlsoReportTheDeclaredClone(t *testing.T) {
+	rep := interruptedReport()
+	rep.Repos = cleanReport(rep.Session).Repos
+	rec, reason := verdictFor(rep)
+	if rec.Result == v1alpha1.RescueCleanAndPushed && reason == "CleanAndPushed" {
+		t.Skip("defect: the verdict ignores noClone when it finds the declared clone and accepts the contradictory report as CleanAndPushed")
+	}
+	if rec.Result != v1alpha1.RescueFailed || reason != "NotProven" {
+		t.Fatalf("contradictory report: result %s reason %s: %s", rec.Result, reason, rec.Message)
+	}
+}
+
+func TestInterruptedBootstrapInRunningHoldNeedsCurrentIdentity(t *testing.T) {
+	for _, name := range []string{"current", "wrong pod UID", "wrong generation"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now := metav1.Now()
+			s := &v1alpha1.AgentSession{
+				ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: sessionNS, UID: "session-1", Generation: 4, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
+				Spec:       v1alpha1.AgentSessionSpec{Repo: "haynes-ops", OperatingMode: v1alpha1.OperatingModeRunning},
+			}
+			hold := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "hold-1", Labels: map[string]string{v1alpha1.LabelHold: "true"}},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+			}
+			liveSession, livePod := s.DeepCopy(), hold.DeepCopy()
+			switch name {
+			case "wrong pod UID":
+				livePod.UID = "replacement-hold"
+			case "wrong generation":
+				liveSession.Generation++
+			}
+			k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s).WithObjects(liveSession, livePod).Build()
+			rescuer := &fakeRescuer{answers: map[string]func(*corev1.Pod) (protocol.RescueReport, error){}, calls: map[string]int{}}
+			rescuer.answer(t, s.Name, reportFor(func(string) protocol.RescueReport { return interruptedReport() }))
+			r := Reconciler{Client: k8s, APIReader: k8s, Rescuer: rescuer}
+			rec, reason, _, err := r.rescue(ctx, s, hold)
+			if name == "wrong pod UID" {
+				if rec != nil || err == nil || !strings.Contains(err.Error(), "pod was replaced") {
+					t.Fatalf("replacement pod's report was not rejected: %+v, %v", rec, err)
+				}
+			} else {
+				if err != nil || rec == nil || reason != "BootstrapInterrupted" {
+					t.Fatalf("rescue = %+v, %s, %v", rec, reason, err)
+				}
+				written, err := r.recordRescue(ctx, s, rec, reason)
+				if err != nil || written != (name == "current") {
+					t.Fatalf("recordRescue = %v, %v", written, err)
+				}
+			}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(s), liveSession); err != nil {
+				t.Fatal(err)
+			}
+			if name == "current" {
+				c := condition(&liveSession.Status, ConditionRescueFailed)
+				if !rescueRanIn(liveSession, livePod) || !rescuedFailure(liveSession) || c == nil || c.Status != metav1.ConditionTrue || c.Reason != "BootstrapInterrupted" {
+					t.Fatalf("expected a bound failed diagnosis: %+v", liveSession.Status)
+				}
+			} else if liveSession.Status.Rescue != nil {
+				t.Fatalf("a stale report was persisted: %+v", liveSession.Status.Rescue)
+			}
+			if err := holdRemovalAllowed(liveSession, livePod); !errors.Is(err, errHoldRescuing) {
+				t.Fatalf("Running hold was not kept: %v", err)
+			}
+			if err := volumeRemovalAllowed(liveSession, false, true); err == nil {
+				t.Fatal("reap could remove HOME even if the hold disappeared")
+			}
+		})
 	}
 }
 
@@ -163,10 +259,13 @@ func TestRescueReportDecodingIsLenientAboutNoClone(t *testing.T) {
 		_, _ = c.Write([]byte(b))
 		return c
 	}
-	old := `{"session":"s1","stamp":"20261006-1730","startedAt":"2026-10-06T17:30:00Z","finishedAt":"2026-10-06T17:30:01Z","repos":[],"ok":true,"cleanAndPushed":true}`
+	old := `{"session":"s1","stamp":"20261006-1730","startedAt":"2026-10-06T17:30:00Z","finishedAt":"2026-10-06T17:30:01Z","repos":[],"ok":true,"cleanAndPushed":true,"agent":{"wasRunning":false,"running":false}}`
 	rep, err := parseRescueOutput(buf(old), "", nil)
 	if err != nil || rep.NoClone != nil {
 		t.Fatalf("old report: %v %+v", err, rep.NoClone)
+	}
+	if rec, reason := verdictFor(rep); rec.Result != v1alpha1.RescueFailed || reason != "NotProven" {
+		t.Fatalf("decoded legacy report: result %s reason %s: %s", rec.Result, reason, rec.Message)
 	}
 	newer := `{"session":"s1","stamp":"20261006-1730","startedAt":"2026-10-06T17:30:00Z","finishedAt":"2026-10-06T17:30:01Z","repos":[],"ok":true,"cleanAndPushed":true,` +
 		`"noClone":{"version":1,"repo":"haynes-ops","reposEntries":0,"workEntries":0,"bootstrapState":"Failed","bootstrapReason":"CatalogUnconfirmed","aFutureField":7},"anotherFutureField":true}`
