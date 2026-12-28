@@ -130,6 +130,7 @@ Stricter than the client, and still erasing the login:
 
 - Nesting deeper than 16 levels anywhere in the body.
 - A duplicate member, even inside a member the keeper ignores.
+- A body over 64 KiB (`codexauth.MaxBytes`). The client sets no such cap.
 
 Two limits of the evidence line. Go matches member names without regard to case,
 so a name that differs only in case from a known one (`Access_Token`) is read as
