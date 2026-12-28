@@ -1,11 +1,14 @@
 package agentd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -286,6 +289,341 @@ func TestRescueAnchorsADetachedHead(t *testing.T) {
 	}
 }
 
+func (rig rescueRig) addNestedWorktree(t *testing.T, parent, name, branch string) string {
+	t.Helper()
+	child := filepath.Join(parent, ".claude", "worktrees", name)
+	gitRun(t, rig.g.env, rig.ws.Clone, "worktree", "add", "-q", "-b", branch, child)
+	return child
+}
+
+func (rig rescueRig) restoreNestedBundle(t *testing.T, rep protocol.RescueReport) string {
+	t.Helper()
+	if len(rep.Repos) != 1 || rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified {
+		t.Fatalf("no verified clone bundle in %+v", rep)
+	}
+	return rig.restore(t, filepath.Join(rig.s.SharedDir, rep.Repos[0].Bundle.File))
+}
+
+func rescueTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestRescueCleanNestedWorktrees(t *testing.T) {
+	rig := newRescueRig(t)
+	parent := rig.ws.Clone
+	child := rig.addNestedWorktree(t, parent, "child", "child")
+	grandchild := rig.addNestedWorktree(t, child, "grandchild", "grandchild")
+	gitRun(t, rig.g.env, parent, "push", "-q", "origin", "child", "grandchild")
+	// A malformed gitfile in an ignored directory is out of rescue's scope.
+	writeFile(t, filepath.Join(parent, ".claude", "node_modules", "ignored", ".git"), "gitdir: /missing\n")
+	rep := rig.rescue(t)
+	if !rep.OK || !rep.CleanAndPushed || len(rep.Repos) != 1 || len(rep.Repos[0].Worktrees) != 4 || rep.Bundle != nil {
+		t.Fatalf("report %+v", rep)
+	}
+	for _, path := range []string{parent, child, grandchild} {
+		if w := rig.worktree(t, rep, path); w.Dirty || w.Refused != "" || w.RescueBranch != "" {
+			t.Errorf("worktree %+v", w)
+		}
+	}
+}
+
+func TestRescueRestoresNestedWorktreeSnapshots(t *testing.T) {
+	rig := newRescueRig(t)
+	parent := rig.ws.Worktree
+	child := rig.addNestedWorktree(t, parent, ":(exclude)[child] \n ", "child-local")
+	env := rig.g.env
+	writeFile(t, filepath.Join(child, "committed.txt"), "local branch content\n")
+	gitRun(t, env, child, "add", "committed.txt")
+	gitRun(t, env, child, "commit", "-qm", "local work")
+	gitRun(t, env, rig.ws.Clone, "worktree", "lock", "--reason", "keep the worktree", child)
+	lockPath := filepath.Join(gitRun(t, env, child, "rev-parse", "--absolute-git-dir"), "locked")
+	lock := rescueTestFile(t, lockPath)
+
+	type snapshot struct {
+		path, indexPath, status, branch, head string
+		index                                 []byte
+		files                                 map[string]string
+	}
+	var snapshots []snapshot
+	for i, wt := range []string{parent, child} {
+		label := []string{"parent", "child"}[i]
+		files := map[string]string{
+			"README.md": "unstaged in " + label, "staged.txt": "staged in " + label,
+			"scratch/:(exclude)[literal]\n.txt": "untracked in " + label,
+		}
+		if wt == parent {
+			// An ordinary file sharing the child's ancestor must still be staged.
+			files[".claude/worktrees/sibling.txt"] = "parent sibling"
+		}
+		for name, content := range files {
+			writeFile(t, filepath.Join(wt, name), content)
+		}
+		gitRun(t, env, wt, "add", "--", "staged.txt")
+		status := gitRun(t, env, wt, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")
+		index := filepath.Join(gitRun(t, env, wt, "rev-parse", "--absolute-git-dir"), "index")
+		snapshots = append(snapshots, snapshot{
+			path: wt, indexPath: index, status: status, files: files, index: rescueTestFile(t, index),
+			head: gitRun(t, env, wt, "rev-parse", "HEAD"), branch: gitRun(t, env, wt, "symbolic-ref", "HEAD"),
+		})
+	}
+
+	rep := rig.rescue(t)
+	if !rep.OK || rep.CleanAndPushed || len(rep.Repos) != 1 || len(rep.Repos[0].Worktrees) != 3 {
+		t.Fatalf("report %+v", rep)
+	}
+	restored := rig.restoreNestedBundle(t, rep)
+	if !bytes.Equal(lock, rescueTestFile(t, lockPath)) {
+		t.Error("the child worktree lock changed")
+	}
+	wantRefs := []string{"refs/heads/child-local"}
+	for _, before := range snapshots {
+		w := rig.worktree(t, rep, before.path)
+		if !w.Dirty || w.Refused != "" || w.RescueBranch == "" {
+			t.Fatalf("worktree %+v", w)
+		}
+		wantRefs = append(wantRefs, "refs/heads/"+w.RescueBranch)
+		ref := "refs/rescued/heads/" + w.RescueBranch
+		if p := gitRun(t, env, restored, "rev-parse", ref+"^"); p != before.head {
+			t.Errorf("%s has restored parent %s, want %s", w.Path, p, before.head)
+		}
+		if tree := gitRun(t, env, restored, "ls-tree", "-r", ref); strings.HasPrefix(tree, "160000 ") || strings.Contains(tree, "\n160000 ") {
+			t.Errorf("%s contains a gitlink:\n%s", ref, tree)
+		}
+		for name, content := range before.files {
+			if got := gitRun(t, env, restored, "show", ref+":"+name); got != content {
+				t.Errorf("restored %q = %q, want %q", name, got, content)
+			}
+			if got := rescueTestFile(t, filepath.Join(before.path, name)); string(got) != content {
+				t.Errorf("source %q changed to %q", name, got)
+			}
+		}
+		if !bytes.Equal(rescueTestFile(t, before.indexPath), before.index) ||
+			gitRun(t, env, before.path, "rev-parse", "HEAD") != before.head ||
+			gitRun(t, env, before.path, "symbolic-ref", "HEAD") != before.branch ||
+			gitRun(t, env, before.path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all") != before.status {
+			t.Errorf("rescue changed the source checkout %q", before.path)
+		}
+	}
+	slices.Sort(wantRefs)
+	if got := refNames(rep.Repos[0].UnpushedRefs); got != strings.Join(wantRefs, " ") {
+		t.Errorf("unpushed refs %q, want %q", got, wantRefs)
+	}
+	if got := gitRun(t, env, restored, "show", "refs/rescued/heads/child-local:committed.txt"); got != "local branch content" {
+		t.Errorf("restored child branch has %q", got)
+	}
+}
+
+func TestRescueRestoresDetachedNestedHeads(t *testing.T) {
+	rig := newRescueRig(t)
+	env := rig.g.env
+	clean := rig.addNestedWorktree(t, rig.ws.Clone, "clean", "temp-clean")
+	dirty := rig.addNestedWorktree(t, rig.ws.Clone, "dirty", "temp-dirty")
+	heads := make(map[string]string)
+	for _, child := range []string{clean, dirty} {
+		gitRun(t, env, child, "switch", "-q", "--detach")
+		gitRun(t, env, child, "branch", "-D", "temp-"+filepath.Base(child))
+		writeFile(t, filepath.Join(child, "detached.txt"), filepath.Base(child))
+		gitRun(t, env, child, "add", "detached.txt")
+		gitRun(t, env, child, "commit", "-qm", "unreachable")
+		heads[child] = gitRun(t, env, child, "rev-parse", "HEAD")
+	}
+	writeFile(t, filepath.Join(dirty, "untracked.txt"), "dirty snapshot")
+	rep := rig.rescue(t)
+	if !rep.OK || rep.CleanAndPushed || len(rep.Repos[0].UnpushedRefs) != 2 {
+		t.Fatalf("report %+v", rep)
+	}
+	restored := rig.restoreNestedBundle(t, rep)
+	for _, child := range []string{clean, dirty} {
+		w := rig.worktree(t, rep, child)
+		if w.Head != heads[child] || w.Branch != "" || w.Dirty != (child == dirty) || w.RescueBranch == "" {
+			t.Fatalf("worktree %+v", w)
+		}
+		ref := "refs/rescued/heads/" + w.RescueBranch
+		if w.Dirty {
+			if got := gitRun(t, env, restored, "show", ref+":untracked.txt"); got != "dirty snapshot" {
+				t.Errorf("restored WIP file = %q", got)
+			}
+			ref += "^"
+		}
+		if got := gitRun(t, env, restored, "rev-parse", ref); got != heads[child] {
+			t.Errorf("restored detached HEAD = %s, want %s", got, heads[child])
+		}
+		if got := gitRun(t, env, restored, "show", ref+":detached.txt"); got != filepath.Base(child) {
+			t.Errorf("restored detached file = %q", got)
+		}
+	}
+}
+
+func TestRescueRefusesUnprovedNestedWorktrees(t *testing.T) {
+	for _, name := range []string{"foreign gitfile", "unregistered gitfile", "forged backlink", "symlinked backlink", "symlinked gitfile", "missing admin directory"} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRescueRig(t)
+			parent, env := rig.ws.Clone, rig.g.env
+			if name == "foreign gitfile" {
+				gitRun(t, env, parent, "init", "-q", "--separate-git-dir", filepath.Join(rig.g.root, "external"), "foreign")
+			} else {
+				child := rig.addNestedWorktree(t, parent, "child", "child")
+				admin := gitRun(t, env, child, "rev-parse", "--absolute-git-dir")
+				backlink := filepath.Join(admin, "gitdir")
+				switch name {
+				case "unregistered gitfile":
+					writeFile(t, filepath.Join(parent, "unregistered", ".git"), string(rescueTestFile(t, filepath.Join(child, ".git"))))
+				case "forged backlink":
+					writeFile(t, backlink, filepath.Join(rig.g.root, "missing", ".git")+"\n")
+				case "symlinked backlink", "symlinked gitfile":
+					link := backlink
+					if name == "symlinked gitfile" {
+						link = filepath.Join(child, ".git")
+					}
+					target := filepath.Join(rig.g.root, "link-target")
+					if err := os.Rename(link, target); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, link); err != nil {
+						t.Fatal(err)
+					}
+				case "missing admin directory":
+					if err := os.Rename(admin, filepath.Join(rig.g.root, "moved-admin")); err != nil {
+						t.Fatal(err)
+					}
+					// Even a stale boundary with no untracked files must refuse.
+					if err := os.Remove(filepath.Join(child, "README.md")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(child, ".gitignore")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rep := rig.rescue(t)
+			w := rig.worktree(t, rep, parent)
+			if rep.OK || rep.CleanAndPushed || !strings.Contains(w.Refused, "untracked nested git repo") || w.RescueBranch != "" {
+				t.Fatalf("parent %+v, report %+v", w, rep)
+			}
+		})
+	}
+}
+
+func TestRescueRefusesLockedNestedWorktreeWithUnreadableIndex(t *testing.T) {
+	rig := newRescueRig(t)
+	child := rig.addNestedWorktree(t, rig.ws.Clone, "child", "child")
+	env := rig.g.env
+	gitRun(t, env, rig.ws.Clone, "worktree", "lock", child)
+	admin := gitRun(t, env, child, "rev-parse", "--absolute-git-dir")
+	index := filepath.Join(admin, "index")
+	if err := os.Rename(index, filepath.Join(rig.g.root, "saved-index")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(index, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep := rig.rescue(t)
+	w := rig.worktree(t, rep, child)
+	if rep.OK || rep.CleanAndPushed || w.Refused == "" || w.RescueBranch != "" || !exists(filepath.Join(admin, "locked")) {
+		t.Fatalf("child %+v, report %+v", w, rep)
+	}
+}
+
+func TestRescueOmitsAnAbsentPrunableNestedWorktree(t *testing.T) {
+	rig := newRescueRig(t)
+	child := rig.addNestedWorktree(t, rig.ws.Clone, "child", "child")
+	gitRun(t, rig.g.env, child, "commit", "--allow-empty", "-qm", "local branch")
+	if err := os.Rename(child, filepath.Join(rig.g.root, "moved-child")); err != nil {
+		t.Fatal(err)
+	}
+	rep := rig.rescue(t)
+	if !rep.OK || rep.CleanAndPushed || len(rep.Repos[0].Worktrees) != 2 || refNames(rep.Repos[0].UnpushedRefs) != "refs/heads/child" {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+func TestRescueRefusesNestedWorktreeOverlappingTrackedPath(t *testing.T) {
+	rig := newRescueRig(t)
+	parent, env := rig.ws.Clone, rig.g.env
+	name := ".claude/worktrees/child/old.txt"
+	writeFile(t, filepath.Join(parent, name), "tracked in the parent")
+	gitRun(t, env, parent, "add", name)
+	gitRun(t, env, parent, "commit", "-qm", "track a path below the future child")
+	gitRun(t, env, parent, "rm", "-q", name)
+	// The path is absent from the index but still tracked in HEAD.
+	_ = rig.addNestedWorktree(t, parent, "child", "child")
+	rep := rig.rescue(t)
+	w := rig.worktree(t, rep, parent)
+	if rep.OK || rep.CleanAndPushed || !strings.Contains(w.Refused, "overlaps tracked path") || w.RescueBranch != "" {
+		t.Fatalf("parent %+v, report %+v", w, rep)
+	}
+}
+
+func TestRescueRefusesNestedRootReplacedAfterDiscovery(t *testing.T) {
+	rig := newRescueRig(t)
+	parent := rig.ws.Worktree
+	child := rig.addNestedWorktree(t, parent, "child", "child")
+	gitfile := rescueTestFile(t, filepath.Join(child, ".git"))
+	writeFile(t, filepath.Join(parent, "parent.txt"), "parent snapshot")
+	swapped := false
+	runner := &hookRunner{Runner: rig.r, hook: func(_ context.Context, cmd Cmd) (bool, error) {
+		if !swapped && len(cmd.Args) > 2 && cmd.Args[1] == parent && slices.Contains(cmd.Args, "status") {
+			swapped = true
+			if err := os.Rename(child, filepath.Join(rig.g.root, "original-child")); err != nil {
+				t.Fatal(err)
+			}
+			// The new inode has the same gitfile and admin backlink as before.
+			writeFile(t, filepath.Join(child, ".git"), string(gitfile))
+			writeFile(t, filepath.Join(child, "replacement.txt"), "replacement files")
+		}
+		return false, nil
+	}}
+	rep, err := Rescue(t.Context(), runner, rig.s, "demo-1006-170000", rescueNow, RescueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := rig.worktree(t, rep, child)
+	if !swapped || rep.OK || rep.CleanAndPushed || !strings.Contains(w.Refused, "changed during rescue") || w.RescueBranch != "" {
+		t.Fatalf("child %+v, report %+v", w, rep)
+	}
+	if p := rig.worktree(t, rep, parent); p.Refused != "" || p.RescueBranch == "" || rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified {
+		t.Fatalf("parent %+v, report %+v", p, rep)
+	}
+}
+
+func TestRescueCapsNestedWorktreeUntrackedBytes(t *testing.T) {
+	rig := newRescueRig(t)
+	parent := rig.ws.Clone
+	child := rig.addNestedWorktree(t, parent, "child", "child")
+	writeFile(t, filepath.Join(parent, "parent.txt"), "parent's own untracked bytes")
+	big := filepath.Join(child, "big.bin")
+	writeFile(t, big, "")
+	const limit = 50 << 20
+	if err := os.Truncate(big, limit); err != nil {
+		t.Fatal(err)
+	}
+	rep := rig.rescue(t)
+	w := rig.worktree(t, rep, child)
+	if !rep.OK || rep.CleanAndPushed || w.Refused != "" || w.RescueBranch == "" {
+		t.Fatalf("at the cap: child %+v, report %+v", w, rep)
+	}
+	restored := rig.restoreNestedBundle(t, rep)
+	if size := gitRun(t, rig.g.env, restored, "cat-file", "-s", "refs/rescued/heads/"+w.RescueBranch+":big.bin"); size != strconv.Itoa(limit) {
+		t.Errorf("restored blob size %s, want %d", size, limit)
+	}
+	if err := os.Truncate(big, limit+1); err != nil {
+		t.Fatal(err)
+	}
+	rep = rig.rescue(t)
+	w = rig.worktree(t, rep, child)
+	if rep.OK || rep.CleanAndPushed || !strings.Contains(w.Refused, "untracked files (cap 50 MiB)") || w.RescueBranch != "" {
+		t.Fatalf("over the cap: child %+v, report %+v", w, rep)
+	}
+	if p := rig.worktree(t, rep, parent); p.Refused != "" || p.RescueBranch == "" || rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified {
+		t.Fatalf("parent %+v, report %+v", p, rep)
+	}
+}
+
 func TestRescueRefusals(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -306,6 +644,10 @@ func TestRescueRefusals(t *testing.T) {
 			writeFile(t, filepath.Join(rig.ws.Worktree, "README.md"), "conflict\n")
 			gd := gitRun(t, rig.g.env, rig.ws.Worktree, "rev-parse", "--absolute-git-dir")
 			writeFile(t, filepath.Join(gd, "MERGE_HEAD"), gitRun(t, rig.g.env, rig.ws.Worktree, "rev-parse", "HEAD")+"\n")
+		}, "merge or rebase is in progress"},
+		{"rebase in progress", func(t *testing.T, rig rescueRig) {
+			gd := gitRun(t, rig.g.env, rig.ws.Worktree, "rev-parse", "--absolute-git-dir")
+			writeFile(t, filepath.Join(gd, "rebase-merge", "head-name"), rig.ws.Branch)
 		}, "merge or rebase is in progress"},
 	}
 	for _, tc := range cases {
