@@ -67,8 +67,10 @@ account IDs stay out of observability.
 
 Six of six automatic refreshes failed, the last on 2026-12-27. The live keeper
 recorded no reason, and the production cause is still unproven. The change below
-removes every refusal that the pinned client does not make. It is a fix for the
-known gap in the table, not a finding of the cause.
+removes three refusals that the pinned client does not make: an unknown member, a
+missing ID token, and a missing or repeated refresh token. The keeper stays
+stricter than the client elsewhere (see "Left alone, on purpose"). It is a fix for
+a known gap in the table, not a finding of the cause.
 
 What the keeper does now, for an HTTP 200 reply:
 
