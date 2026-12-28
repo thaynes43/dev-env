@@ -111,7 +111,8 @@ func TestCodexReplyReadsExactNamesOnly(t *testing.T) {
 }
 
 // The P2 case: a full rotation plus an alias of one token. The new refresh token
-// must be stored, published behind, and sent by the next due POST.
+// must be stored and sent by the next due POST, and each generation published
+// must be the one durably Ready.
 func TestCodexAliasNeverHidesARotation(t *testing.T) {
 	const newRefresh, oldRefresh = "synthetic-new-refresh-canary", "old-refresh-synthetic-canary"
 	for _, value := range []string{"empty", "null", "misleading"} {
@@ -129,10 +130,12 @@ func TestCodexAliasNeverHidesARotation(t *testing.T) {
 					}
 					return http.StatusOK, reply(alias, codexMember{"id_token", n.IDToken}, codexMember{"access_token", n.AccessToken}, codexMember{"refresh_token", newRefresh})
 				})
-				want := run.next(t, "synthetic-account")
+				// Generation 2, then 3. The third token pair is set before its tick.
+				want := []codexauth.Access{run.next(t, "synthetic-account")}
 				run.p.Run = func(a codexauth.Access) error {
-					if a.Generation == 2 && (a.IDToken != want.IDToken || a.AccessToken != want.AccessToken || a.AccountID != "synthetic-account") {
-						t.Error("published material did not come from the exact members")
+					run.assertPublication(t, a)
+					if n := run.p.Calls; n > len(want) || a.IDToken != want[n-1].IDToken || a.AccessToken != want[n-1].AccessToken || a.AccountID != "synthetic-account" {
+						t.Errorf("publication %d did not come from the exact members", n)
 					}
 					return nil
 				}
@@ -140,17 +143,22 @@ func TestCodexAliasNeverHidesARotation(t *testing.T) {
 					t.Fatalf("a full rotation was refused: %v", err)
 				}
 				d, err := run.w.load(context.Background())
-				if err != nil || d.Record.Stage != codexReady || d.Record.Access.Generation != 2 || d.Record.Refresh.Reveal() != newRefresh || d.Record.Access.IDToken != want.IDToken {
+				if err != nil || d.Record.Stage != codexReady || d.Record.Access.Generation != 2 || d.Record.Refresh.Reveal() != newRefresh || d.Record.Access.IDToken != want[0].IDToken {
 					t.Fatal("an alias hid the rotation")
 				}
 				assertCodexAcceptedLog(t, run.log.String(), "unknown_field", 1)
 
 				run.w.Clock.(*clocktesting.FakeClock).Step(9*24*time.Hour + time.Hour)
+				want = append(want, syntheticCodexAccess(t, run.w.Clock.Now(), 3, "synthetic-account", 10*24*time.Hour))
 				if err := run.w.tick(context.Background()); err != nil || *run.calls != 2 || run.p.Calls != 2 {
 					t.Fatalf("the next due refresh failed: %v", err)
 				}
 				if len(run.sent) != 2 || run.sent[0] != oldRefresh || run.sent[1] != newRefresh {
 					t.Fatal("the next due POST did not send the new refresh token")
+				}
+				d, err = run.w.load(context.Background())
+				if err != nil || d.Record.Stage != codexReady || d.Record.Access.Generation != 3 || d.Record.Refresh.Reveal() != "synthetic-third-refresh-canary" || !run.w.ready.Load() {
+					t.Fatal("the next due refresh did not reach a durable Ready generation 3")
 				}
 			})
 		})

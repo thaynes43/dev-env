@@ -19,7 +19,8 @@ import (
 	"github.com/thaynes43/dev-env/internal/codexauth"
 )
 
-// OP1154: the keeper accepts the replies the pinned Codex client accepts. Every
+// OP1154: for an HTTP 200 reply the keeper accepts missing, repeated and extra
+// members, as the pinned Codex client does. It is still stricter elsewhere. Every
 // token, account and field name below is synthetic.
 
 const codexAllowanceInput = "synthetic-input-canary"
@@ -162,7 +163,31 @@ func newCodexAllowanceRun(t *testing.T, reply func(run *codexAllowanceRun, sent 
 	// kept the wrong one cannot pass.
 	run.record.Access.IDToken = syntheticCodexAccess(t, w.Clock.Now().Add(-9*24*time.Hour), 1, "synthetic-account", 12*24*time.Hour).IDToken
 	saveCodexFixture(t, w, run.record)
+	p.Run = func(a codexauth.Access) error {
+		run.assertPublication(t, a)
+		return nil
+	}
 	return run
+}
+
+// assertPublication checks one publication while it happens. Each due refresh
+// publishes once, so publication n must carry generation n+1, and it must equal
+// the record that is durably Ready at that moment. The generation comes from the
+// call count, not from a: a stale publication cannot skip its own check. A test
+// that replaces p.Run calls this first.
+func (r *codexAllowanceRun) assertPublication(t *testing.T, a codexauth.Access) {
+	t.Helper()
+	if want := uint64(r.p.Calls) + 1; a.Generation != want {
+		t.Errorf("publication %d carries generation %d, want %d", r.p.Calls, a.Generation, want)
+	}
+	d, err := r.w.load(context.Background())
+	if err != nil || d.Record.Stage != codexReady || d.Record.AttemptUID != "" {
+		t.Errorf("publication %d preceded the durable Ready record", r.p.Calls)
+		return
+	}
+	if !sameCodexMaterial(codexRecord{Access: a, Refresh: d.Record.Refresh}, d.Record) {
+		t.Errorf("publication %d differs from the durable Ready record", r.p.Calls)
+	}
 }
 
 // next builds the replacement the server would issue now. Its ID token differs
@@ -250,7 +275,8 @@ func TestCodexWorkerRefreshUsesAndLogsAllowances(t *testing.T) {
 				wantRefresh = oldRefresh
 			}
 			run.p.Run = func(a codexauth.Access) error {
-				if a.Generation != 2 {
+				run.assertPublication(t, a)
+				if run.p.Calls != 1 {
 					return nil
 				}
 				// The journal is Ready with the kept or new refresh token before
@@ -529,6 +555,7 @@ func TestCodexKeptExpiredIDTokenIsAcceptedAndPublished(t *testing.T) {
 	run.record.Access.IDToken = expired
 	saveCodexFixture(t, run.w, run.record)
 	run.p.Run = func(a codexauth.Access) error {
+		run.assertPublication(t, a)
 		raw, err := codexauth.Encode(a, run.w.Clock.Now())
 		if err != nil {
 			t.Error("the keeper cannot encode the projection")
