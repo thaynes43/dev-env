@@ -90,12 +90,13 @@ Before the job starts, the runner writes `~/work/<session>.heavy.json`: the job'
 
 It never commits, stashes or pushes. An automatic commit could publish a secret. It prints one line when there are unpushed commits, so that the agent can push first. It runs no `git` once the job has started.
 
-### 3.4 Slow down once, then ask
+### 3.4 Retry only where it can help, then ask
 
 | Result | What the agent does |
 | --- | --- |
-| Stopped the first time | Runs the job once more with `GO_PARALLELISM=1` |
-| Stopped again, or refused at the start | Does not try a third time. It pushes its work, leaves that check to CI, and reports to its coordinator |
+| `go test` is stopped the first time | Runs it once more with `GO_PARALLELISM=1`. Fewer packages are then built and tested at the same time |
+| The linter is stopped | Does not retry. `GO_PARALLELISM` limits only its CPU use, and a memory limit below 2 GiB saves nothing (section 2) |
+| Any job is stopped with no retry left, or is refused at the start | Pushes its work, leaves that check to CI, and reports to its coordinator |
 
 The report uses the routes that exist: `agent-run parent tell --kind blocker` when a session started it, and a tracker note when a person or Meatball did. The runner itself sends nothing.
 
@@ -103,7 +104,7 @@ The report uses the routes that exist: `agent-run parent tell --kind blocker` wh
 
 | The coordinator sees | Safe decision | Never |
 | --- | --- | --- |
-| A report that a job was stopped twice | Accept CI for that check. Or let the task end, then start the follow-up at size M | Suspend or resize a running headless task: suspend ends it, and it does not resume |
+| A report that a job was stopped or refused | Accept CI for that check. Or let the task end, then start the follow-up at size M | Suspend or resize a running headless task: suspend ends it, and it does not resume |
 | The warning, but no report | A job is running outside the runner. Look at the session and wait | Stop a process in someone else's session |
 | A killed session | Check the pushed HEAD and the record, then start one new task from the pushed branch | Restart it blindly, or start a second worker on the same branch |
 | A need for more than 8 GiB | Ask first. Place no 24 GiB session on talosw03 until its real memory is settled (OP1543) | Raise a size automatically |
