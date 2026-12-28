@@ -25,7 +25,7 @@ The code was safe, because it had been pushed at about 21:29. HOME and the workt
 
 **One command needs more than the whole session has.** `make lint` of this repository, measured on 2026-12-28 at main 301e1104 in an 8 GiB session, alone, with two CPUs at low priority:
 
-| Run | Peak of the linter process | Peak of the whole session | Time |
+| Run | Peak of the job | Peak of the whole session | Time |
 | --- | --- | --- | --- |
 | No limit, all caches empty | 4.34 GiB | 5.14 GiB | 219 s |
 | No limit, Go cache filled | 4.30 GiB | 5.12 GiB | 80 s |
@@ -34,9 +34,9 @@ The code was safe, because it had been pushed at about 21:29. HOME and the workt
 | `GOMEMLIMIT=2GiB`, again | 2.08 GiB | 2.93 GiB | 82 s |
 | `GOMEMLIMIT=1500MiB` | 2.01 GiB | 2.88 GiB | 94 s |
 
-All runs found the same thing: 0 issues. The linter is one Go process. `--concurrency 2` limits its CPU use and not its memory. Go's own limit, `GOMEMLIMIT`, makes it clean up earlier. It can cost some time: 69 and 82 seconds with it, 80 and 44 without. The last row shows that the linter really needs about 2 GiB, so a lower limit saves nothing more. When nothing has changed since the last run, the linter answers from its cache in 2 seconds with 0.1 GiB. That is why the problem comes and goes.
+The first number is the anonymous memory of all processes of the job, read once a second. The second is the working set of the container. All runs found the same thing: 0 issues. The linter is one Go process. `--concurrency 2` limits its CPU use and not its memory. Go's own limit, `GOMEMLIMIT`, makes it clean up earlier. It can cost some time: 69 and 82 seconds with it, 80 and 44 without. In the one run with 1500 MiB the peak was the same, so a lower limit saved nothing there. When nothing has changed since the last run, the linter answers from its cache in 2 seconds with 0.1 GiB. That is why the problem comes and goes.
 
-**The tests are not the problem.** One full `make test` peaked at 1.35 GiB for all its processes together, envtest servers included, and 2.48 GiB for the whole session. It took 693 seconds. Three tests in `internal/agentd` failed in that run because of the measuring script, which did not clear up the finished processes it had adopted. They pass without the script, and with a version that does clear up. Section 3.2 uses that lesson.
+**The tests are not the problem.** One full `make test` peaked at 1.35 GiB for all its processes together, envtest servers included, and 2.48 GiB for the whole session. It took 693 seconds. That run ended with exit code 2, because three tests in `internal/agentd` failed. The measuring script was the cause: it did not clear up the finished processes it had adopted. The coordinator then ran those three tests alone, and they passed without the script and with a version that clears up. These short reruns are reported here; they are not in the saved results. Section 3.2 uses that lesson.
 
 By addition, not by measurement: linting and testing at the same time needs about 6.7 GiB today and about 4.4 GiB with the limit. So they should not overlap at size S.
 
@@ -44,8 +44,8 @@ In the 14 days before, at least ten other dev-env sessions and one haynes-ops se
 
 **The warning could not have helped as it stands.**
 
-1. It came 117 seconds before the kill. 60 of the seconds before it were spent on the rule's `for: 1m`. The rule already reads a 5 minute peak, so that wait drops no short peak.
-2. Nobody receives it. It pages nobody, by design, and no agent reads Alertmanager.
+1. It came 117 seconds before the kill. 60 of the seconds before it were spent on the rule's `for: 1m`. The rule already reads a 5 minute peak, so that wait mostly adds delay (section 3.6).
+2. Nobody receives it. It pages nobody, by design. The automated responder reads Alertmanager, but acts on critical alerts only. Homepage counts it among all firing alerts.
 3. The agent could not have acted. It was waiting for its own tool call, and a headless task cannot be interrupted by a message.
 
 **A rescue at that moment is dangerous.** The rescue runs `git`, and a small `git` allocation is what set off this kill. Anything that saves work must run before the job, not during the squeeze.
@@ -82,7 +82,7 @@ It stops its own descendants and nothing else. It never looks for processes by n
 
 It must also clear up each adopted process as soon as that process ends. Without that, three of this repository's own tests fail (section 2).
 
-The agent sees an ordinary failed command and stays alive. In this incident the job would have been stopped at 3.2 GiB, between 21:26:45 and 21:27:00, about three minutes before the kill.
+The agent sees an ordinary failed command. An estimate for this incident: memory passed 80%, 3.2 GiB, between the readings of 21:26:45 and 21:27:00, about three minutes before the kill. Whether the runner would have stopped the job in time, and the agent would have lived on, is for the trial to show (stage 4).
 
 ### 3.3 The checkpoint record
 
@@ -112,7 +112,7 @@ The report uses the routes that exist: `agent-run parent tell --kind blocker` wh
 ### 3.6 Two small changes beside it
 
 - **Start dev-env Go work at size M.** `--size M` exists today and is the default. The order for this kind of task should not ask for S.
-- **Remove `for: 1m` from `DevEnvSessionMemoryHigh`.** In this incident the warning would have fired at 21:27:13, a minute earlier. It stays a warning. It becomes a signal for the coordinator and not the thing that saves the session. The price is one rare false warning: after a raise in place, the old limit can be reported for up to 60 seconds more.
+- **Remove `for: 1m` from `DevEnvSessionMemoryHigh`.** In this incident the warning would have fired at about 21:27:13, a minute earlier. That is an estimate from the recorded alert. It stays a warning. It becomes a signal for the coordinator and not the thing that saves the session. Two cases then warn that the wait kept silent. One is a real peak just before a pod ends, and that warning also shows after a resume. The other is false: a jump in memory right after a raise in place, while the old limit is still reported.
 
 ## 4. What this does not cover
 
@@ -154,9 +154,13 @@ Stage 1 is under an hour. Stage 3 is about 4 hours for one worker, size M. The r
 
 ## 8. Rulings
 
-Meatball, 2026-12-28, OP1475 notes 14669 and 14685:
+Meatball, 2026-12-28, OP1475 notes 14669 and 14685. The notes are the record.
 
-1. Stage 1: yes, as a change to the Makefile only (OP1555, PR 1377).
-2. Stage 2: yes, as its own pull request. Threshold, severity, labels and routing stay (OP1556, haynes-ops PR 5574).
-3. Stage 0: yes. Dev-env Go tasks run at size M, lint and test one after the other. No running session is resized.
-4. Stages 3 and 4: deferred. The runner stays a design. This ruling does not approve building it later.
+| Stage | Ruling | Conditions |
+| --- | --- | --- |
+| 0 | Yes | Size M for dev-env Go tasks. Their orders ask for `GOMEMLIMIT=2GiB` and for lint and test one after the other. No running session is resized |
+| 1 | Yes, the Makefile only (OP1555, PR 1377) | Green CI and an independent review on the exact head. publish.yml may build and sign its four service images. The signatures are checked afterwards, and the deployed pins stay as they are. No release and no rollout |
+| 2 | Yes, as its own pull request (OP1556, haynes-ops PR 5574) | Threshold, severity, labels and no-page routing stay. Independent review and green CI. The live state is compared before and after. Any new notification, security effect or downtime stops it |
+| 3 and 4 | Deferred | The runner stays a design. This ruling does not approve building it later |
+
+One measurement goes with stages 1 and 2: a real `make lint` with cold caches in one disposable size S session. The node's free memory is checked first, nothing runs beside it, and it stops early if memory comes near the warning threshold. No test fills memory, causes a kill or sends a page. Its result is kept apart from the replay of the incident in the rule tests.
