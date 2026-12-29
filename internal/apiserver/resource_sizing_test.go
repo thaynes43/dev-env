@@ -185,3 +185,42 @@ func changeSampleTime(offset time.Duration) func(*v1alpha1.AgentSession, *corev1
 		s.Status.Agent.HomeHeadroom.ObservedAt = at
 	}
 }
+
+func TestPortalResourceSizingIsOptedInAndSelected(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	other := s.DeepCopy()
+	other.Name, other.UID = "other-fixture", "other-uid"
+	portal := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "portal-fixture", Namespace: sessionNS, UID: "portal-fixture-uid"},
+		Spec:       corev1.PodSpec{ServiceAccountName: portalReaderAccount},
+	}
+	f := newFixture(t, s, pod, claim, other, portal)
+	f.srv.Policy.PortalReaderEnabled = true
+	id := saIdentity(portalReaderRef)
+	id.PodName, id.PodUID = portal.Name, string(portal.UID)
+	f.auth["portal-token"] = id
+	const base = apiv1.SessionsPath + "?limit=50&view=activity"
+	for _, query := range []string{"", "&resize=v1&sessionUID=" + string(s.UID)} {
+		w := f.do(http.MethodGet, base+query, "portal-token", nil)
+		page := decode[apiv1.PortalSessionPage](t, w)
+		if w.Code != http.StatusOK || len(page.Sessions) != 2 {
+			t.Fatal("portal read failed", w.Code, w.Body.String())
+		}
+		for _, row := range page.Sessions {
+			if query != "" && row.UID == string(s.UID) {
+				if !reflect.DeepEqual(row.ResourceSizing, readSizing(t, f)) {
+					t.Fatalf("portal projects different evidence: %+v", row.ResourceSizing)
+				}
+			} else if row.ResourceSizing != nil {
+				t.Fatalf("unsolicited sizing for %s", row.Name)
+			}
+		}
+	}
+	for _, query := range []string{"&resize=v1", "&sessionUID=fixture", "&resize=v1&sessionUID=bad%2Fuid", "&resize=v2&sessionUID=fixture"} {
+		w := f.do(http.MethodGet, base+query, "portal-token", nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("unsupported sizing selector answered %d", w.Code)
+		}
+	}
+}

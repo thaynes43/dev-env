@@ -584,10 +584,16 @@ type PortalSessionSummary struct {
 	ObservedAt time.Time              `json:"observedAt"`
 	Freshness  string                 `json:"freshness"`
 	Activity   *PortalSessionActivity `json:"activity,omitempty"`
+	// ResourceSizing appears only for the selected UID on a resize view.
+	ResourceSizing *ResourceSizing `json:"resourceSizing,omitempty"`
 }
 
 // PortalViewActivity is the one value of the portal reader's view parameter.
 const PortalViewActivity = "activity"
+
+// PortalResourceSessionQuery selects the one session that gets sizing on an
+// opted-in portal inventory page.
+const PortalResourceSessionQuery = "sessionUID"
 
 // PortalSessionPageMaxBytes is the most the portal reads of one session page
 // of 50. A page with every activity field at its bound, task outcomes
