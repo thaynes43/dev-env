@@ -1,0 +1,254 @@
+package session
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/thaynes43/dev-env/web/portal"
+)
+
+const (
+	phoneLifetime      = 30 * 24 * time.Hour
+	phoneSessionTTL    = 10 * time.Minute
+	phoneSetupTTL      = 5 * time.Minute
+	phoneChallengeTTL  = 2 * time.Minute
+	phoneEnrollmentCap = 3
+)
+
+// phoneStore owns a dedicated key and generation. The same pool implementation
+// as the installed session store supplies bounded, durable transactions.
+type phoneStore struct {
+	db     *PostgresStore
+	person portal.Principal
+}
+
+type phoneRecord struct {
+	Credential json.RawMessage
+	Refresh    string
+	SetupAt    time.Time
+	Removed    bool
+	Revoked    bool
+}
+
+func (phoneRecord) String() string     { return "[sealed phone record]" }
+func (p phoneRecord) GoString() string { return p.String() }
+
+type phoneSession struct {
+	Phone   Handle
+	Created time.Time
+	CSRF    string
+	// Setup sessions have a refresh token but no phone. They are purpose-bound
+	// and are consumed by a successful registration, never by approval routes.
+	Refresh string
+}
+
+func (phoneSession) String() string     { return "[sealed phone session]" }
+func (s phoneSession) GoString() string { return s.String() }
+
+func (s phoneStore) row(purpose string, id, phone Handle, expiry time.Time, removed bool) rowContext {
+	scope, _ := json.Marshal(struct {
+		Person  portal.Principal
+		Phone   Handle
+		Removed bool
+	}{s.person, phone, removed})
+	return s.db.row(purpose, id, expiry, sha256.Sum256(scope))
+}
+
+func (s phoneStore) getPhone(ctx context.Context, tx pgx.Tx, id Handle, lock bool) (phoneRecord, error) {
+	query := "SELECT expires_at,removed,payload FROM portal.approval_phones WHERE phone_id=$1 AND generation=$2"
+	if lock {
+		query += " FOR UPDATE"
+	}
+	var expiry time.Time
+	var removed bool
+	var data []byte
+	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &removed, &data)
+	var record phoneRecord
+	if errors.Is(err, pgx.ErrNoRows) {
+		return record, portal.ErrDenied
+	}
+	if err != nil {
+		return record, portal.ErrUnavailable
+	}
+	if s.db.decrypt(s.row("approval_phones", id, id, expiry, removed), data, &record) != nil ||
+		!record.SetupAt.Add(phoneLifetime).Equal(expiry) || record.Removed != removed ||
+		len(record.Credential) == 0 || (!record.Revoked && !bearerText(record.Refresh)) ||
+		(record.Revoked && (!removed || record.Refresh != "")) {
+		return phoneRecord{}, portal.ErrDenied
+	}
+	return record, nil
+}
+
+func (s phoneStore) encodePhone(id Handle, record phoneRecord) (time.Time, []byte, error) {
+	expiry := record.SetupAt.Add(phoneLifetime)
+	data, err := s.db.encrypt(s.row("approval_phones", id, id, expiry, record.Removed), record)
+	return expiry, data, err
+}
+
+func (s phoneStore) updatePhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
+	_, data, err := s.encodePhone(id, record)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, "UPDATE portal.approval_phones SET removed=$3,payload=$4 WHERE phone_id=$1 AND generation=$2",
+		id[:], s.db.generation, record.Removed, data)
+	if err != nil || tag.RowsAffected() != 1 {
+		return portal.ErrUnavailable
+	}
+	return nil
+}
+
+// The token lock does not lock the phone row. Removal can mark it while a
+// provider call is in flight. Only transactions that can use the refresh token
+// acquire this lock, with a separate namespace from the installed portal.
+func lockPhoneToken(ctx context.Context, tx pgx.Tx, id Handle) error {
+	_, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(encode($1::bytea,'hex'),21904))", id[:])
+	if err != nil {
+		return portal.ErrUnavailable
+	}
+	return nil
+}
+
+func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle) error {
+	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		record, err := s.getPhone(ctx, tx, id, true)
+		if err != nil || record.Removed {
+			return err
+		}
+		record.Removed = true
+		return s.updatePhone(ctx, tx, id, record)
+	})
+}
+
+func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(219,4)"); err != nil {
+		return portal.ErrUnavailable
+	}
+	var count int
+	if tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM portal.approval_phones
+		WHERE generation=$1 AND NOT removed AND expires_at>$2 LIMIT 3) AS bounded`, s.db.generation, s.db.now()).Scan(&count) != nil {
+		return portal.ErrUnavailable
+	}
+	if count >= phoneEnrollmentCap {
+		return portal.ErrDenied
+	}
+	expiry, data, err := s.encodePhone(id, record)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "INSERT INTO portal.approval_phones (phone_id,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
+		id[:], s.db.generation, expiry, data)
+	return insertError(err)
+}
+
+func (s phoneStore) putSession(ctx context.Context, tx pgx.Tx, id Handle, session phoneSession, setup bool) error {
+	purpose, ttl := phoneSessionPurpose(setup)
+	expiry := session.Created.Add(ttl)
+	// The handle is already a digest of the cookie. Only the sealed payload
+	// contains the phone ID, so lookup need not trust a browser-provided ID.
+	data, err := s.db.encrypt(s.row(purpose, id, Handle{}, expiry, false), session)
+	if err != nil {
+		return err
+	}
+	if err = admitPortalInsert(ctx, tx, "sessions"); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "INSERT INTO portal.sessions (handle,generation,version,expires_at,payload) VALUES ($1,$2,1,$3,$4)",
+		id[:], s.db.generation, expiry, data)
+	return insertError(err)
+}
+
+func phoneSessionPurpose(setup bool) (string, time.Duration) {
+	if setup {
+		return "sessions/approval-setup", phoneSetupTTL
+	}
+	return "sessions/approval-phone", phoneSessionTTL
+}
+
+func (s phoneStore) session(ctx context.Context, tx pgx.Tx, id Handle, setup bool, consume bool) (phoneSession, error) {
+	purpose, ttl := phoneSessionPurpose(setup)
+	query := "SELECT expires_at,payload FROM portal.sessions WHERE handle=$1 AND generation=$2 AND version=1"
+	if consume {
+		query = "DELETE FROM portal.sessions WHERE handle=$1 AND generation=$2 AND version=1 RETURNING expires_at,payload"
+	}
+	var expiry time.Time
+	var data []byte
+	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &data)
+	var session phoneSession
+	if errors.Is(err, pgx.ErrNoRows) {
+		return session, portal.ErrDenied
+	}
+	if err != nil {
+		return session, portal.ErrUnavailable
+	}
+	if s.db.decrypt(s.row(purpose, id, Handle{}, expiry, false), data, &session) != nil ||
+		!session.valid(s.db.now(), ttl) || !session.Created.Add(ttl).Equal(expiry) ||
+		(setup && (session.Phone != (Handle{}) || !bearerText(session.Refresh))) ||
+		(!setup && (session.Phone == (Handle{}) || session.Refresh != "")) {
+		return phoneSession{}, portal.ErrDenied
+	}
+	return session, nil
+}
+
+func (s phoneSession) valid(now time.Time, ttl time.Duration) bool {
+	return !s.Created.After(now) && now.Before(s.Created.Add(ttl)) && len(s.CSRF) == 43
+}
+
+func (p phoneRecord) active(now time.Time) bool {
+	return !p.Removed && !p.SetupAt.After(now) && now.Before(p.SetupAt.Add(phoneLifetime))
+}
+
+// Only the winning transaction may open the one-time payload. Consumption
+// commits before invoking WebAuthn, so even a bad or late assertion is spent.
+// The opaque handle plus purpose, person and phone are authenticated by AEAD.
+func (s phoneStore) takeChallenge(ctx context.Context, kind string, id, phone Handle, out any) error {
+	var expiry time.Time
+	var data []byte
+	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, "DELETE FROM portal.approval_challenges WHERE handle=$1 AND generation=$2 RETURNING expires_at,payload",
+			id[:], s.db.generation).Scan(&expiry, &data)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return portal.ErrDenied
+		}
+		if err != nil {
+			return portal.ErrUnavailable
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !s.db.now().Before(expiry) || s.db.decrypt(s.row("approval_challenges/"+kind, id, phone, expiry, false), data, out) != nil {
+		return portal.ErrDenied
+	}
+	return nil
+}
+
+func (s phoneStore) putChallenge(ctx context.Context, kind string, id, phone Handle, payload any, expiry time.Time) error {
+	expiry = expiry.UTC().Truncate(time.Microsecond)
+	data, err := s.db.encrypt(s.row("approval_challenges/"+kind, id, phone, expiry, false), payload)
+	if err != nil {
+		return err
+	}
+	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(219,5)"); err != nil {
+			return portal.ErrUnavailable
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM portal.approval_challenges WHERE handle IN
+			(SELECT handle FROM portal.approval_challenges WHERE expires_at<=$1 LIMIT 32)`, s.db.now()); err != nil {
+			return portal.ErrUnavailable
+		}
+		var count int
+		if tx.QueryRow(ctx, "SELECT count(*) FROM (SELECT 1 FROM portal.approval_challenges LIMIT 256) AS bounded").Scan(&count) != nil || count >= 256 {
+			return portal.ErrUnavailable
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO portal.approval_challenges (handle,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
+			id[:], s.db.generation, expiry, data)
+		return insertError(err)
+	})
+}
