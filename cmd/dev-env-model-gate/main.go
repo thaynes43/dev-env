@@ -74,7 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: modelgate.CallTimeout + 10*time.Second, IdleTimeout: 45 * time.Second,
-		MaxHeaderBytes: 32 << 10,
+		MaxHeaderBytes: 32 << 10, DisableGeneralOptionsHandler: true,
 	}
 	finished := make(chan struct{})
 	drained := make(chan struct{})

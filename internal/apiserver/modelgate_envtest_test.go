@@ -358,7 +358,22 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 	}
 	ordinaryPod := modelProofPod(t, f, ordinary.Namespace, ordinary.Name, controller.ServiceAccountName, ordinary, false)
 	ordinaryToken := l.token(sa, []string{apiv1.TokenAudience}, ordinaryPod)
-	foreignToken := l.token(modelgate.ServiceAccount, []string{apiv1.TokenAudience}, nil)
+	foreignNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "model-proof-foreign-"}}
+	if err := f.c.Create(t.Context(), foreignNS); err != nil {
+		t.Fatal(err)
+	}
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: foreignNS.Name, Name: controller.ServiceAccountName}}
+	if err := f.c.Create(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	foreign := p.sessions[0].DeepCopy()
+	foreign.ObjectMeta = metav1.ObjectMeta{Name: foreign.Name, Namespace: foreignNS.Name,
+		Labels: foreign.Labels, Annotations: foreign.Annotations}
+	if err := f.c.Create(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	foreignPod := modelProofPod(t, f, foreign.Namespace, foreign.Name, account.Name, foreign, true)
+	foreignToken := l.token(foreign.Namespace+"/"+account.Name, []string{apiv1.TokenAudience}, foreignPod)
 	wrongAudience := l.token(sa, []string{"different-operator"}, p.pods[0])
 	for _, tc := range []struct {
 		token  string
