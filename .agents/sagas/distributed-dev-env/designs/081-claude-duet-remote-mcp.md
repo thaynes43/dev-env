@@ -157,7 +157,7 @@ other's account. Proposed values:
 | Coordinators at once | 2 | operator |
 | Hours each | 3 | operator |
 | Workers each | 2 | operator |
-| Starts a day | 6, counted from session records over 24 hours. Duet has no route that removes a record. If Tom or a coordinator reaps one of its sessions early, that start is free again | operator |
+| Starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
 | Board writes and messages | 60 an hour | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
 
@@ -192,7 +192,8 @@ API, so it never runs git on what an agent sends.
 It refuses, at any depth and in any spelling a file system would fold to it: `.github/`,
 `.claude/`, `.codex/`, `.agents/skills/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
 `AGENTS.override.md`, `.mcp.json` and `.gitmodules`. Those files steer CI or another agent.
-It defuses `@` mentions, because a mention by the bot starts the Claude workflow.
+A path that reaches one of them through a symlink is refused too, and so is any path the check
+cannot decide. It defuses `@` mentions, because a mention by the bot starts the Claude workflow.
 
 *Publish list.* It starts with **dev-env only**. Opening a pull request runs that branch's
 code in CI. In dev-env one of those jobs is not safe for this: the advisory Claude review
@@ -279,9 +280,10 @@ with `state: absent`. The CRD change is additive and stays.
 | A. Operator and CRD: second caller, own-session suspend, limits, notes per account | dev-env | review, CI. Inert until a policy object exists |
 | B. Front door: OAuth mode, Duet tool list, brief, audit, switch, and the private proof with a throwaway issuer | dev-env | review, CI. Inert until deployed |
 | C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
-| D. `agent-run publish` and the read-only GitHub token | dev-env | after C. Review, CI. Off by default |
+| D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C. Review, CI. Off by default. That workflow change is on `main` before the route is switched on |
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
-| F. Manifests: pod, policy, network, route, blueprint, profile | haynes-ops | held draft |
+| F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
+| F2. Manifests: pod, policy, start ledger, network, route, blueprint, profile | haynes-ops | held draft |
 | G. Tom's approval | | section 9 |
 | H. Install and live acceptance | haynes-ops | after G |
 
