@@ -55,6 +55,46 @@ func readyDuetFixture(t *testing.T, p *v1alpha1.CallerPolicy) *fixture {
 	return f
 }
 
+// Use the disposable kube-apiserver for the concurrency proof. The two
+// operator handlers share its storage, but each has its own create lock.
+func liveDuetFixture(t *testing.T, p *v1alpha1.CallerPolicy) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	f := meatballFixture(t)
+	c, err := client.NewWithWatch(envConfig(t), client.Options{Scheme: testScheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: callerPolicyNamespace}}
+	if err := c.Create(ctx, system); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	sessions := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "duet-admission-"}}
+	if err := c.Create(ctx, sessions); err != nil {
+		t.Fatal(err)
+	}
+	f.c, f.srv.Client, f.srv.Live = c, c, c
+	f.srv.Policy.SessionNamespace = sessions.Name
+	bindDuetFixture(t, f)
+	p.UID = ""
+	if err := c.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	installDuetLedger(t, f)
+	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	for _, obj := range []client.Object{sessions, p,
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: duetLedgerName}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}},
+	} {
+		t.Cleanup(func() {
+			if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+				t.Error(err)
+			}
+		})
+	}
+	return f
+}
+
 func secondDuetReplica(f *fixture) *fixture {
 	other := *f
 	other.srv = &Server{
@@ -118,7 +158,7 @@ func TestDuetDailyLedgerSurvivesReapsAndRestart(t *testing.T) {
 	setClock := func(now time.Time) {
 		f.now = now
 		f.srv.Now = func() time.Time { return f.now }
-		setDuetAllowance(t, f, "claude", "30", now.Add(-time.Minute), now.Add(time.Hour))
+		setDuetAllowance(t, f, "claude", "30", now.Add(-time.Minute).Truncate(time.Second), now.Add(time.Hour).Truncate(time.Second))
 	}
 	for _, now := range []time.Time{start.Add(-time.Minute), start.Add(24 * time.Hour)} {
 		setClock(now)
@@ -291,13 +331,20 @@ func TestDuetReplicasCompeteForLastPlace(t *testing.T) {
 	for _, limit := range []string{"daily", "concurrent", "same key", "resume"} {
 		t.Run(limit, func(t *testing.T) {
 			p := duetPolicy()
-			if limit == "daily" {
-				p.Spec.MaxStartsPerDay = ptr.To(int32(1))
-			}
 			if limit == "concurrent" || limit == "resume" {
 				p.Spec.MaxConcurrent = 1
 			}
-			f := readyDuetFixture(t, p)
+			var f *fixture
+			if limit == "concurrent" {
+				f = liveDuetFixture(t, p)
+			} else {
+				f = readyDuetFixture(t, p)
+			}
+			if limit == "daily" {
+				for range 5 {
+					retireDuetSession(t, f, createDuet(t, f, duetRequest()).Name)
+				}
+			}
 			var suspended string
 			if limit == "resume" {
 				suspended = createDuet(t, f, duetRequest()).Name
@@ -310,8 +357,22 @@ func TestDuetReplicasCompeteForLastPlace(t *testing.T) {
 			}
 			other := secondDuetReplica(f)
 			bothRead := make(chan struct{})
-			var attempts, conflicts atomic.Int32
+			release := make(chan struct{})
+			var attempts, conflicts, sessionWrites atomic.Int32
+			holdFirstSessionWrite := func() {
+				if sessionWrites.Add(1) == 1 {
+					<-release
+				}
+			}
 			writes := interceptor.NewClient(f.c, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					holdFirstSessionWrite()
+					return c.Create(ctx, obj, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					holdFirstSessionWrite()
+					return c.Patch(ctx, obj, patch, opts...)
+				},
 				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 					if obj.GetName() != duetLedgerName {
 						return c.Update(ctx, obj, opts...)
@@ -347,24 +408,36 @@ func TestDuetReplicasCompeteForLastPlace(t *testing.T) {
 					result <- other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
 				}
 			}()
-			a, b := <-result, <-result
-			if b.Code == http.StatusCreated || b.Code == http.StatusAccepted {
-				a, b = b, a
+			// The losing request must finish before the winner can change
+			// any Session. The ledger is the only evidence for that slot.
+			var refused *httptest.ResponseRecorder
+			select {
+			case refused = <-result:
+			case <-time.After(10 * time.Second):
 			}
-			if (a.Code != http.StatusCreated && a.Code != http.StatusAccepted) || conflicts.Load() == 0 {
-				t.Fatalf("no successful reservation and contested write: %d %s / %d %s", a.Code, a.Body, b.Code, b.Body)
+			close(release)
+			if refused == nil {
+				<-result
+				<-result
+				t.Fatal("neither request completed while the first Session write was pending")
+			}
+			accepted := <-result
+			if (accepted.Code != http.StatusCreated && accepted.Code != http.StatusAccepted) ||
+				conflicts.Load() == 0 || sessionWrites.Load() != 1 {
+				t.Fatalf("want one contested reservation and one Session write: %d %s / %d %s", accepted.Code, accepted.Body, refused.Code, refused.Body)
 			}
 			if limit == "same key" {
-				if b.Code != http.StatusOK && b.Code != http.StatusServiceUnavailable {
-					t.Fatalf("second request created or failed unexpectedly: %d %s", b.Code, b.Body)
-				}
+				wantError(t, refused, http.StatusServiceUnavailable, apiv1.CodeUnavailable)
 				wantStatus(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusOK)
 			} else {
-				wantError(t, b, http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+				wantError(t, refused, http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
 			}
 			_, state := currentDuetLedger(t, f)
 			wantCharges := 1
-			if limit == "resume" && a.Code == http.StatusCreated {
+			switch {
+			case limit == "daily":
+				wantCharges = 6
+			case limit == "resume" && accepted.Code == http.StatusCreated:
 				wantCharges = 2
 			}
 			if len(state.Charges) != wantCharges {
