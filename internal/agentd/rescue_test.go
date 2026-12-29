@@ -529,6 +529,26 @@ func TestRescueRefusesLockedNestedWorktreeWithUnreadableIndex(t *testing.T) {
 	}
 }
 
+func TestRescueRefusesAliasedNestedWorktreeRegistrations(t *testing.T) {
+	rig := newRescueRig(t)
+	child := rig.addNestedWorktree(t, rig.ws.Clone, "child", "child")
+	admin := gitRun(t, rig.g.env, child, "rev-parse", "--absolute-git-dir")
+	alias := filepath.Join(filepath.Dir(admin), "alias")
+	// Two list entries with different spellings of the same root cannot both
+	// correspond to the gitfile there.
+	aliasPath := filepath.Dir(child) + "/./" + filepath.Base(child)
+	writeFile(t, filepath.Join(alias, "gitdir"), aliasPath+"/.git\n")
+	for _, name := range []string{"HEAD", "commondir"} {
+		writeFile(t, filepath.Join(alias, name), string(rescueTestFile(t, filepath.Join(admin, name))))
+	}
+	writeFile(t, filepath.Join(child, "unsaved.txt"), "work")
+	rep := rig.rescue(t)
+	w := rig.worktree(t, rep, child)
+	if rep.OK || rep.CleanAndPushed || !strings.Contains(w.Refused, "multiple registrations") || w.RescueBranch != "" {
+		t.Fatalf("child %+v, report %+v", w, rep)
+	}
+}
+
 func TestRescueOmitsAnAbsentPrunableNestedWorktree(t *testing.T) {
 	rig := newRescueRig(t)
 	child := rig.addNestedWorktree(t, rig.ws.Clone, "child", "child")

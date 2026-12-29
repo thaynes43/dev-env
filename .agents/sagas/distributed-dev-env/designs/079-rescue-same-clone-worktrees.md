@@ -19,8 +19,8 @@ the worktree top level and the clone's canonical `.git` as the common directory.
 The gitfile and Git must name the same existing administrative directory, a
 direct child of the canonical `.git/worktrees` directory. The admin directory's
 regular `gitdir` file must point back to the child's `.git` file. The parent must
-have no overlapping path in HEAD or the index. If any check fails, rescue
-refuses the boundary.
+have no overlapping path in HEAD or the index. Multiple registrations for the
+same root also fail proof. If any check fails, rescue refuses the boundary.
 
 ## Snapshots and bundles
 
@@ -80,7 +80,8 @@ the archive hold in effect through acceptance.
 - Restore clean and dirty detached child commits. Check the local-only child
   branch inventory and rescue a locked child with its lock intact.
 - Refuse foreign Git directories and gitfiles, forged or symlinked backlinks,
-  missing admin directories, unreadable locked roots, overlaps and replaced
-  roots. Exercise unusual names and the 50 MiB limit and its next byte.
+  missing admin directories, duplicate registrations, unreadable locked roots,
+  overlaps and replaced roots. Exercise unusual names and the 50 MiB limit and
+  its next byte.
 - Keep the merge, rebase and submodule refusal cases. Check that a child
   refusal fails the overall report even when another ref is bundled.

@@ -341,14 +341,14 @@ func rescueCloneWorktrees(ctx context.Context, r Runner, s Settings, repo, stamp
 	refusals := make(map[string]string)
 	listed := make(map[string]int, len(entries))
 	for _, entry := range entries {
-		listed[entry.path]++
+		listed[filepath.Clean(entry.path)]++
 	}
 	for _, entry := range entries {
 		parent, rel := enclosingWorktree(entry.path, entries)
 		if parent == "" {
 			continue
 		}
-		if listed[entry.path] > 1 {
+		if listed[filepath.Clean(entry.path)] > 1 {
 			refusals[entry.path] = "the nested worktree has multiple registrations"
 			continue
 		}
