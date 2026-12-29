@@ -333,13 +333,13 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 			return "", err
 		}
 		if *item.Lock != lock {
-			return "", errors.New("the item changed since backlog_show; read it again before grooming")
+			return "", errors.New("the item changed since backlog_show. Please read it again before grooming")
 		}
 		argv = append(argv, item.lockArg())
 	}
 	text, err := h.work.call(ctx, argv...)
 	if h.oauth != nil && err != nil && strings.HasPrefix(text, "CONFLICT:") {
-		return "", errors.New("the item changed since backlog_show; read it again before grooming")
+		return "", errors.New("the item changed since backlog_show. Please read it again before grooming")
 	}
 	return text, err
 }

@@ -128,8 +128,12 @@ The item check and a board write use one reading. The write carries that reading
 
 `coordinator_start` claims the item for `claude-duet` first, with that `lockVersion`, and
 starts only when the claim succeeded. An item that is held, or that someone else took in
-between, is a refusal and starts nothing. If the start then fails, the item stays claimed by
-Duet, the answer says so, and a retry works.
+between, is a refusal and starts nothing. If the operator then refuses the start for certain,
+the front door puts the item's owner and status back, with the lock from its own claim. If
+the outcome is unknown, the item stays claimed and the answer says to look at
+`session_list` first. A retry is a new start: once the operator has charged one, it counts,
+even when it failed. Setting an item to `Ungroomed` with `backlog_status` also gives up
+Duet's own claim, and is refused while one of its coordinators is live on that item.
 
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
