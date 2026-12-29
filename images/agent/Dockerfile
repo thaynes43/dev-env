@@ -60,7 +60,7 @@ RUN mkdir -p /out/licenses/go-stdlib \
  && cp "$(go env GOROOT)/LICENSE" /out/licenses/go-stdlib/LICENSE
 
 # Pinned by digest, as every base image here is; Renovate (docker:pinDigests) keeps it fresh.
-FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # ╔══════════════════════════════════════════════════════════════════════════════╗
 # ║ DO NOT put a version number in a comment BETWEEN a `# renovate:` annotation  ║
@@ -99,7 +99,7 @@ ARG SOPS_VERSION=3.13.3
 # renovate: datasource=github-releases depName=FiloSottile/age extractVersion=^v(?<version>.+)$
 ARG AGE_VERSION=1.4.0
 # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v(?<version>.+)$
-ARG YQ_VERSION=4.54.1
+ARG YQ_VERSION=4.55.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
 ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
@@ -115,7 +115,7 @@ ARG TALOSCTL_VERSION=v1.14.2
 # which stay API-compatible with nearby omnictl versions. renovate: datasource=github-releases depName=siderolabs/omni
 ARG OMNICTL_VERSION=v1.12.4
 # renovate: datasource=github-releases depName=astral-sh/uv
-ARG UV_VERSION=0.13.6
+ARG UV_VERSION=0.14.0
 # tini is PID 1 in every session pod (D-07): it reaps, which v1's PID 1 (code-server)
 # never did (2,970 zombies on 2026-09-28). The static build needs no libc. Its release
 # publishes a .sha256sum per asset; the install step checks it.
@@ -227,7 +227,7 @@ ARG TSX_VERSION=4.23.15
 # renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=@playwright/mcp
-ARG PLAYWRIGHT_MCP_VERSION=0.0.83
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

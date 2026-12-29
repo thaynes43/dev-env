@@ -111,7 +111,7 @@ if (require.main === module) {
 function main() {
 const defaultModule = "/usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright";
 const modulePath = process.env.PORTAL_PLAYWRIGHT_MODULE || defaultModule;
-const chrome = process.env.CHROME_PATH || "/opt/dev-env/ms-playwright/chromium-1247/chrome-linux64/chrome";
+const chrome = process.env.CHROME_PATH || "/opt/dev-env/ms-playwright/chromium-1259/chrome-linux64/chrome";
 let playwright;
 try {
   playwright = require(modulePath);
