@@ -600,6 +600,8 @@ independently.
 [Pinned thread-list schema](../../../../internal/agentd/testdata/codex_thread_launch/ThreadListParams.json)
 
 `thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
+The operator requires `--enable-thread-titles` for explicit titles on thread
+start and for the rename route. It defaults to off.
 An omitted title defaults to the model label, repository and one-use tmux
 name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
 Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed

@@ -358,7 +358,8 @@ pair a phone with it once.
    for the reply and shows the provider's native name as `title`.
 5. To rename an existing chat on an updated host, run
    `agent-run thread title <host> <thread-id> --title "<text>"`. Use
-   `--coordinator` for the reserved host. Copy the exact `threadId` from the
+   `--coordinator` for the reserved host. Rename through the operator API
+   requires `--enable-thread-titles`. Copy the exact `threadId` from the
    launch or status receipt. The rename updates the thread's native title
    metadata. What the phone shows remains unverified until Tom looks.
    [Codex thread workflow](workflow-guide.md#start-an-owner-interactive-codex-task-on-a-paired-v2-host)

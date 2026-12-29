@@ -12,9 +12,55 @@ import (
 
 const testNativeThreadID = "0199a000-0000-7000-8000-000000000002"
 
+func TestThreadTitlesDefaultOff(t *testing.T) {
+	const host = "codex-host"
+	f := newFixture(t)
+	f.codexHostPod(host)
+	ex := &threadExec{out: hostThreadOutput(t, host, apiv1.ThreadResponded, "")}
+	f.srv.Exec = ex
+	startPath := apiv1.SessionThreadsPath(host)
+	titlePath := apiv1.SessionThreadTitlePath(host, testNativeThreadID)
+	req := apiv1.ThreadTitleRequest{Title: "A title"}
+	// The legacy catch-all answers before it authenticates a caller.
+	for _, token := range []string{"", tokHuman} {
+		e := wantError(t, f.do(http.MethodPut, titlePath, token, req), http.StatusNotFound, apiv1.CodeNotFound)
+		if e.Message != "no route PUT "+titlePath {
+			t.Fatalf("unknown route message %q", e.Message)
+		}
+	}
+
+	const legacyStart = `{"model":"gpt-6-astra","effort":"xhigh","name":"thread-1","repo":"dev-env","wait":"5m0s","handoff":"synthetic task"}`
+	for _, title := range []string{`"A title"`, `""`, "null", "42"} {
+		withTitle := strings.TrimSuffix(legacyStart, "}") + `,"title":` + title + "}"
+		e := wantError(t, f.do(http.MethodPost, startPath, tokHuman, withTitle), http.StatusBadRequest, apiv1.CodeBadRequest)
+		if e.Message != `the body is not a valid request: json: unknown field "title"` {
+			t.Fatalf("legacy title refusal %q", e.Message)
+		}
+	}
+	if ex.calls() != 0 {
+		t.Fatalf("disabled title reached the host: %q", ex.cmds)
+	}
+
+	withoutTitle := f.do(http.MethodPost, startPath, tokHuman, legacyStart)
+	threadAnswer(t, withoutTitle)
+	const legacyCommand = "dev-agents/codex-host/agent: agentd ctl thread-start --model gpt-6-astra --effort xhigh --name thread-1 --wait 5m0s --repo dev-env"
+	if ex.calls() != 1 || ex.cmds[0] != legacyCommand || ex.stdin[0] != "synthetic task" {
+		t.Fatalf("legacy host command %q, stdin %q", ex.cmds, ex.stdin)
+	}
+	f.srv.ThreadTitles = true
+	f.h = f.srv.Handler()
+	enabled := f.do(http.MethodPost, startPath, tokHuman, legacyStart)
+	threadAnswer(t, enabled)
+	if withoutTitle.Body.String() != enabled.Body.String() || ex.calls() != 2 || ex.cmds[1] != legacyCommand || ex.stdin[1] != ex.stdin[0] {
+		t.Fatalf("flag changed a legacy launch: off %s, on %s, exec %q", withoutTitle.Body, enabled.Body, ex.cmds)
+	}
+}
+
 func TestStartThreadTitleWireCompatibility(t *testing.T) {
 	const host = "codex-host"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
+	f.h = f.srv.Handler()
 	f.codexHostPod(host)
 	ex := &threadExec{out: hostThreadOutput(t, host, apiv1.ThreadResponded, "")}
 	f.srv.Exec = ex
@@ -48,6 +94,8 @@ func TestStartThreadTitleWireCompatibility(t *testing.T) {
 func TestThreadTitleAPIAuthorizationAndReceipt(t *testing.T) {
 	const host, title = "codex-host", "Project task title"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
+	f.h = f.srv.Handler()
 	f.codexHostPod(host)
 	path := apiv1.SessionThreadTitlePath(host, testNativeThreadID)
 	receipt := apiv1.ThreadTitleResult{Host: host, ThreadID: testNativeThreadID, Title: title}
@@ -109,6 +157,8 @@ func TestThreadTitleAPIAuthorizationAndReceipt(t *testing.T) {
 func TestThreadTitleAPICoordinatorGate(t *testing.T) {
 	const host = "reserved"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
+	f.h = f.srv.Handler()
 	ex := coordinatorHostFixture(t, f, host)
 	path := apiv1.SessionThreadTitlePath(host, testNativeThreadID)
 	req := apiv1.ThreadTitleRequest{Coordinator: true, Title: "Reserved task"}

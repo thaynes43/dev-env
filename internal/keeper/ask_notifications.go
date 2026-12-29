@@ -19,7 +19,8 @@ import (
 
 const (
 	DefaultAskNotificationConfigMap = "dev-env-keeper-ask-notifications"
-	askNoticeText                   = "An agent needs your answer"
+	askNoticeTitle                  = "An agent needs your answer"
+	askNoticeBody                   = "An agent needs your answer. The link opens on your home network."
 	askNoticeKind                   = "ask-new"
 	askNoticePath                   = "/portal/projects/dev-env/environments/internal/asks"
 	askNotifyEvery                  = 30 * time.Second
@@ -31,9 +32,8 @@ const (
 
 var errAskNotifications = errors.New("ask notifications unavailable")
 
-// AskNotificationOptions is independent of login notice windows. Empty
-// Window permits all hours; a configured window is the ALLOWED local
-// delivery window. Q-255-02 still holds activation, even with source present.
+// AskNotificationOptions is independent of login notice windows. An empty
+// Window permits all hours. A configured window limits delivery to those local hours.
 type AskNotificationOptions struct {
 	Enabled        bool
 	PortalOrigin   string
@@ -311,7 +311,7 @@ func askNotificationSecond(t time.Time) int64 {
 }
 
 func (n *askNotifier) send(ctx context.Context, id string) (pages.Outcome, int, bool) {
-	notice := Notice{Title: askNoticeText, Message: askNoticeText, Priority: 0,
+	notice := Notice{Title: askNoticeTitle, Message: askNoticeBody, Priority: 0,
 		URL: n.origin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
 	var rc Receipt
 	var err error

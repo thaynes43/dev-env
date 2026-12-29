@@ -324,10 +324,14 @@ func (s *PostgresStore) TakeLogin(ctx context.Context, h Handle, state string, n
 		return l, portal.ErrDenied
 	}
 	digest := sha256.Sum256([]byte(state))
+	var unexpired bool
 	err := s.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var data []byte
 		var expiry time.Time
-		err := tx.QueryRow(ctx, "DELETE FROM portal.pending_logins WHERE handle=$1 AND generation=$2 AND version=1 AND state_digest=$3 AND expires_at>GREATEST($4,clock_timestamp()) RETURNING expires_at,payload", h[:], s.generation, digest[:], now).Scan(&expiry, &data)
+		err := tx.QueryRow(ctx, `DELETE FROM portal.pending_logins
+			WHERE handle=$1 AND generation=$2 AND version=1 AND state_digest=$3
+			RETURNING expires_at,payload,expires_at>GREATEST($4,clock_timestamp())`,
+			h[:], s.generation, digest[:], now).Scan(&expiry, &data, &unexpired)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return portal.ErrDenied
 		}
@@ -337,13 +341,16 @@ func (s *PostgresStore) TakeLogin(ctx context.Context, h Handle, state string, n
 		if err = s.decrypt(s.row("pending_login", h, expiry, digest), data, &l); err != nil {
 			return err
 		}
-		if l.State != state || !l.ExpiresAt.Equal(expiry) || !now.Before(l.ExpiresAt) || len(l.Nonce) != 43 || len(l.Verifier) != 43 {
+		if l.State != state || !l.ExpiresAt.Equal(expiry) || len(l.Nonce) != 43 || len(l.Verifier) != 43 {
 			return portal.ErrDenied
 		}
 		return nil
 	})
 	if err != nil {
 		return Login{}, err
+	}
+	if !unexpired {
+		return Login{ReturnTarget: l.ReturnTarget}, portal.ErrDenied
 	}
 	return l, nil
 }

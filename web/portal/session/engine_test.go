@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,10 +56,13 @@ func (s *memoryStore) TakeLogin(_ context.Context, h Handle, state string, now t
 		return Login{}, portal.ErrUnavailable
 	}
 	v, ok := s.logins[h]
-	if !ok || !now.Before(v.ExpiresAt) || subtle.ConstantTimeCompare([]byte(v.State), []byte(state)) != 1 {
+	if !ok || subtle.ConstantTimeCompare([]byte(v.State), []byte(state)) != 1 {
 		return Login{}, portal.ErrDenied
 	}
 	delete(s.logins, h)
+	if !now.Before(v.ExpiresAt) {
+		return Login{ReturnTarget: v.ReturnTarget}, portal.ErrDenied
+	}
 	return v, nil
 }
 func (s *memoryStore) PutSession(_ context.Context, h Handle, v Record) error {
@@ -256,8 +260,46 @@ func TestConfidentialLoginCookieAndReplay(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	f.e.ServeHTTP(w, f.callback)
-	if w.Code != 403 || w.Header().Get("Location") != "" || f.exchanges != 1 || strings.Contains(w.Body.String(), "synthetic-subject") {
+	assertCallbackRetry(t, w, http.StatusForbidden, AsksPath, f.callback)
+	if f.exchanges != 1 || f.store.puts != 1 || strings.Contains(w.Body.String(), "synthetic-subject") {
 		t.Fatal("callback replay accepted or leaked")
+	}
+}
+
+func assertCallbackRetry(t *testing.T, w *httptest.ResponseRecorder, status int, target string, callback *http.Request) {
+	t.Helper()
+	body := w.Body.String()
+	if w.Code != status || w.Header().Get("Location") != "" || w.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("retry status %d or unexpected Location/Set-Cookie; want %d", w.Code, status)
+	}
+	if !strings.Contains(body, "Sign-in did not finish") || !strings.Contains(body, "Nothing was approved or changed.") ||
+		strings.Count(body, "<a ") != 1 || !strings.Contains(body, `href="`+html.EscapeString(target)+`" rel="noreferrer">Start again</a>`) ||
+		strings.Contains(body, "<script") {
+		t.Fatal("missing static retry page or incorrect retry link")
+	}
+	_, afterStyleTag, hasStyle := strings.Cut(body, "<style>")
+	style, _, closesStyle := strings.Cut(afterStyleTag, "</style>")
+	if !hasStyle || !closesStyle || style == "" || strings.Count(body, "<style") != 1 {
+		t.Fatal("retry page must contain exactly one stylesheet")
+	}
+	digest := sha256.Sum256([]byte(style))
+	styleHash := "'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+	for _, value := range []string{callback.URL.Query().Get("code"), callback.URL.Query().Get("state"), "SECRET-PROVIDER-CANARY", "unrelated.example"} {
+		if value != "" && strings.Contains(body, value) {
+			t.Fatal("retry page exposed callback input or internal data")
+		}
+	}
+	for name, value := range map[string]string{
+		"Content-Type":            "text/html; charset=utf-8",
+		"Cache-Control":           "no-store",
+		"Referrer-Policy":         "same-origin",
+		"X-Content-Type-Options":  "nosniff",
+		"X-Frame-Options":         "DENY",
+		"Content-Security-Policy": "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; style-src " + styleHash,
+	} {
+		if w.Header().Get(name) != value {
+			t.Fatalf("retry page had unexpected %s", name)
+		}
 	}
 }
 
@@ -355,55 +397,80 @@ func TestLoginCallbackRejectsUnvalidatedStoredReturnTarget(t *testing.T) {
 }
 
 func TestStateExpiryAndFailedExchangeDoNotReplay(t *testing.T) {
-	for _, mode := range []string{"wrong-state", "expired-state", "failed-exchange", "expired-during-exchange"} {
+	for _, mode := range []string{"wrong-state", "expired-state", "expired-and-cleaned-up", "expired-with-hostile-target", "failed-exchange", "expired-during-exchange"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupAuth(t)
-			f.beginAt(t, f.e, "/auth/login?"+url.Values{"return": {AsksPath}}.Encode())
+			target := AsksPath + "?cursor=page%2f%2b%2e&ask=ask-0123456789abcdef"
+			pending := f.beginAt(t, f.e, "/auth/login?"+url.Values{"return": {target}}.Encode())
+			if pending.MaxAge != 600 || !pending.Expires.Equal(f.now.Add(10*time.Minute)) {
+				t.Fatalf("pending cookie must last 10 minutes, got Max-Age %d and Expires %v", pending.MaxAge, pending.Expires)
+			}
+			loginKey := sha256.Sum256([]byte(pending.Value))
+			if expiry := f.store.logins[loginKey].ExpiresAt; !expiry.Equal(f.now.Add(time.Minute)) {
+				t.Fatalf("pending server record must expire after one minute, got ExpiresAt %v", expiry)
+			}
+			wantStatus, wantTarget, wantExchanges := http.StatusForbidden, target, 0
 			if mode == "wrong-state" {
 				q := f.callback.URL.Query()
 				q.Set("state", strings.Repeat("x", 43))
 				f.callback.URL.RawQuery = q.Encode()
+				wantTarget = AsksPath
 			}
-			if mode == "expired-state" {
+			if mode == "expired-state" || mode == "expired-and-cleaned-up" || mode == "expired-with-hostile-target" {
 				f.now = f.now.Add(time.Minute)
+			}
+			if mode == "expired-and-cleaned-up" {
+				delete(f.store.logins, loginKey)
+				wantTarget = AsksPath
+			}
+			if mode == "expired-with-hostile-target" {
+				for key, login := range f.store.logins {
+					login.ReturnTarget = `https://unrelated.example/?x="><script>`
+					f.store.logins[key] = login
+				}
+				wantTarget = AsksPath
 			}
 			if mode == "failed-exchange" {
 				f.exchangeFailure = true
+				wantStatus, wantExchanges = http.StatusServiceUnavailable, 1
 			}
 			if mode == "expired-during-exchange" {
 				f.exchangeAdvance = time.Minute
+				wantExchanges = 1
 			}
 			w := httptest.NewRecorder()
 			f.e.ServeHTTP(w, f.callback)
-			if w.Code == 303 || w.Header().Get("Location") != "" || w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), "CANARY") {
-				t.Fatal("failed transaction succeeded or leaked")
+			assertCallbackRetry(t, w, wantStatus, wantTarget, f.callback)
+			if f.store.puts != 0 || f.exchanges != wantExchanges {
+				t.Fatal("failed transaction created a session or unexpectedly reached the provider")
 			}
-			if mode == "failed-exchange" {
+			if mode != "wrong-state" {
 				f.exchangeFailure = false
 				w = httptest.NewRecorder()
 				f.e.ServeHTTP(w, f.callback)
-				if w.Code != 403 || w.Header().Get("Location") != "" || f.exchanges != 1 {
-					t.Fatal("exchange failure blindly replayed")
+				assertCallbackRetry(t, w, http.StatusForbidden, AsksPath, f.callback)
+				if f.store.puts != 0 || f.exchanges != wantExchanges {
+					t.Fatal("failed transaction replayed")
 				}
-			} else if mode == "expired-during-exchange" {
-				if f.exchanges != 1 || f.store.puts != 0 {
-					t.Fatal("expired transaction created session")
-				}
-			} else if f.exchanges != 0 {
-				t.Fatal("invalid state reached provider")
 			}
 		})
 	}
 }
 
 func TestCallbackRejectsMalformedParametersAndLoginCookies(t *testing.T) {
-	for _, mode := range []string{"missing-code", "missing-state", "duplicate-code", "duplicate-state", "extra-iss", "extra-session-state", "extra-return", "oversized-code", "malformed-query", "missing-cookie", "duplicate-cookie", "empty-duplicate-cookie"} {
+	for _, mode := range []string{"provider-denied", "missing-code", "missing-state", "duplicate-code", "duplicate-state", "extra-iss", "extra-session-state", "extra-return", "oversized-code", "malformed-query", "missing-cookie", "duplicate-cookie", "empty-duplicate-cookie"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupAuth(t)
-			pending := f.begin(t)
+			target := AsksPath + "?ask=ask-0123456789abcdef"
+			pending := f.beginAt(t, f.e, "/auth/login?"+url.Values{"return": {target}}.Encode())
 			r := f.callback
+			r.Header.Set("Referer", "https://unrelated.example/")
 			q := r.URL.Query()
 			switch mode {
+			case "provider-denied":
+				q.Del("code")
+				q.Set("error", "access_denied")
+				q.Set("error_description", "https://unrelated.example/")
 			case "missing-code":
 				q.Del("code")
 			case "missing-state":
@@ -417,7 +484,7 @@ func TestCallbackRejectsMalformedParametersAndLoginCookies(t *testing.T) {
 			case "extra-session-state":
 				q.Set("session_state", "synthetic")
 			case "extra-return":
-				q.Set("return", AsksPath)
+				q.Set("return", "https://unrelated.example/")
 			case "oversized-code":
 				q.Set("code", strings.Repeat("x", 4097))
 			case "missing-cookie":
@@ -433,7 +500,12 @@ func TestCallbackRejectsMalformedParametersAndLoginCookies(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			f.e.ServeHTTP(w, r)
-			if w.Code != 403 || w.Body.String() != "Portal authentication unavailable or denied.\n" || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Location") != "" || f.exchanges != 0 || f.store.puts != 0 {
+			switch mode {
+			case "missing-state", "duplicate-state", "malformed-query", "missing-cookie", "duplicate-cookie", "empty-duplicate-cookie":
+				target = AsksPath
+			}
+			assertCallbackRetry(t, w, http.StatusForbidden, target, r)
+			if f.exchanges != 0 || f.store.puts != 0 {
 				t.Fatal("invalid callback reached exchange or leaked success/data")
 			}
 		})

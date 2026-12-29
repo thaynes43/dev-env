@@ -205,12 +205,17 @@ func TestPostgresIntegration(t *testing.T) {
 		l := login
 		// Independent of how long earlier SQL subtests took on the hosted runner.
 		l.ExpiresAt = time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+		l.ReturnTarget = AsksPath + "?ask=ask-0123456789abcdef"
 		lh := handle("expired-login")
 		if a.PutLogin(ctx, lh, l) != nil {
 			t.Fatal("expiry fixture insert failed")
 		}
-		if _, err := b.TakeLogin(ctx, lh, l.State, l.ExpiresAt); !errors.Is(err, portal.ErrDenied) {
-			t.Fatal("expired transaction consumed")
+		want := Login{ReturnTarget: l.ReturnTarget}
+		if got, err := b.TakeLogin(ctx, lh, l.State, l.ExpiresAt); !errors.Is(err, portal.ErrDenied) || got != want {
+			t.Fatal("expired transaction did not return only its retry target")
+		}
+		if got, err := a.TakeLogin(ctx, lh, l.State, l.ExpiresAt); !errors.Is(err, portal.ErrDenied) || got != (Login{}) {
+			t.Fatal("another replica recovered a consumed transaction")
 		}
 	})
 
@@ -226,6 +231,16 @@ func TestPostgresIntegration(t *testing.T) {
 		defer func() { a.now = time.Now }()
 		if _, err := a.GetSession(ctx, h); !errors.Is(err, portal.ErrDenied) {
 			t.Fatal("lagging app clock bypassed database expiry")
+		}
+		l := login
+		l.ExpiresAt = now.Add(-time.Minute)
+		l.ReturnTarget = AsksPath
+		lh := handle("db-clock-login")
+		if err := a.PutLogin(ctx, lh, l); err != nil {
+			t.Fatal("clock fixture login insert failed")
+		}
+		if got, err := b.TakeLogin(ctx, lh, l.State, a.now()); !errors.Is(err, portal.ErrDenied) || got != (Login{ReturnTarget: AsksPath}) {
+			t.Fatal("database expiry did not restrict the matched login to recovery")
 		}
 	})
 
