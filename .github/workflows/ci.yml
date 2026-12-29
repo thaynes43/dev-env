@@ -602,7 +602,7 @@ jobs:
           nice -n 19 go test -p 2 -c -o "${RUNNER_TEMP}/model-gate.test" ./internal/modelgate
           docker run --rm --network none --cpus 2 \
             --mount "type=bind,source=${RUNNER_TEMP}/model-gate.test,target=/model-gate.test,readonly" \
-            -e DUET_CLAUDE_SMOKE=isolated --entrypoint /model-gate.test dev-env-agent:ci \
+            -e DUET_CLAUDE_SMOKE=isolated -e GOTMPDIR=/tmp --entrypoint /model-gate.test dev-env-agent:ci \
             -test.run '^TestClaudeCodeModelGate$' -test.timeout 1m
       - name: Qualify native control, retained hosts, projected auth and CODEX_HOME layout
         timeout-minutes: 8
