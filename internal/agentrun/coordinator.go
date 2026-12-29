@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -98,10 +97,6 @@ type SessionDoor interface {
 // PrepareCoordinatorStart checks a start and builds the create body.
 // It does no I/O. A missing or unknown model is refused here, and the body has no effort key.
 func PrepareCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionRequest, error) {
-	return prepareCoordinatorStart(in, false)
-}
-
-func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateSessionRequest, error) {
 	key, err := coordinatorKey(in.Item, in.Run)
 	if err != nil {
 		return apiv1.CreateSessionRequest{}, err
@@ -109,32 +104,18 @@ func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateS
 	if in.Model == "" {
 		return apiv1.CreateSessionRequest{}, usageError("--model is required; name the full model ID Tom chose")
 	}
-	agent, profile := "claude", "dev"
-	if duet {
-		profile = "duet"
-		switch in.Model {
-		case "claude-opus-5-6":
-		case "gpt-6.3-astra", "gpt-6.2-sol":
-			agent = "codex"
-		default:
-			return apiv1.CreateSessionRequest{}, usageError("--model must be claude-opus-5-6, gpt-6.3-astra or gpt-6.2-sol")
-		}
-	} else {
-		switch in.Model {
-		case "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2":
-		case protocol.CodexDriverModel:
-			agent = "codex"
-		default:
-			return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-opus-5-6, claude-fable-5-2 or %s", protocol.CodexDriverModel)
-		}
+	agent := "claude"
+	switch in.Model {
+	case "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2":
+	case protocol.CodexDriverModel:
+		agent = "codex"
+	default:
+		return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-opus-5-6, claude-fable-5-2 or %s", protocol.CodexDriverModel)
 	}
-	if duet && (in.Hours < 1 || in.Workers < 1 || int64(in.Workers) > math.MaxInt32) {
-		return apiv1.CreateSessionRequest{}, usageError("--hours and --workers must be positive whole numbers")
-	}
-	if !duet && (in.Hours < 1 || in.Hours > 4) {
+	if in.Hours < 1 || in.Hours > 4 {
 		return apiv1.CreateSessionRequest{}, usageError("--hours must be from 1 to 4 (whole hours)")
 	}
-	if !duet && (in.Workers < 1 || in.Workers > 4) {
+	if in.Workers < 1 || in.Workers > 4 {
 		return apiv1.CreateSessionRequest{}, usageError("--workers must be from 1 to 4")
 	}
 	if (in.Repo == "") == (in.Project == "") {
@@ -147,22 +128,19 @@ func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateS
 		return apiv1.CreateSessionRequest{}, usageError("--project must be a declared project name: lowercase letters, digits and hyphens, at most 63 characters")
 	}
 	if agent == "codex" && in.Project == "" {
-		return apiv1.CreateSessionRequest{}, usageError("%s needs --project: managed Codex tasks run in a declared project", in.Model)
+		return apiv1.CreateSessionRequest{}, usageError("%s needs --project: managed Codex tasks run in a declared project", protocol.CodexDriverModel)
 	}
 	title := strings.TrimSpace(in.Title)
 	if reason := sessiontitle.Validate(title); reason != "" {
 		return apiv1.CreateSessionRequest{}, usageError("title: %s", sessiontitle.Explain(reason))
 	}
 	workerCap := int32(in.Workers)
-	req := apiv1.CreateSessionRequest{
-		Repo: in.Repo, Project: in.Project, Agent: agent, Model: in.Model, Title: title, Mode: "task", Profile: profile, Size: "M",
+	return apiv1.CreateSessionRequest{
+		Repo: in.Repo, Project: in.Project, Agent: agent, Model: in.Model, Title: title, Mode: "task", Profile: "dev", Size: "M",
+		Prompt:         fmt.Sprintf(coordinatorBriefTemplate, strconv.FormatInt(in.Item, 10), strconv.Itoa(in.Hours), strconv.Itoa(in.Workers)),
 		Limits:         &apiv1.Limits{Timeout: fmt.Sprintf("%dh", in.Hours), MaxWorkers: &workerCap},
 		IdempotencyKey: key,
-	}
-	if !duet {
-		req.Prompt = fmt.Sprintf(coordinatorBriefTemplate, strconv.FormatInt(in.Item, 10), strconv.Itoa(in.Hours), strconv.Itoa(in.Workers))
-	}
-	return req, nil
+	}, nil
 }
 
 // ExecuteCoordinatorStart is the shared start: look up the caller's retained
@@ -172,31 +150,22 @@ func ExecuteCoordinatorStart(ctx context.Context, door SessionDoor, in Coordinat
 	if err != nil {
 		return CoordinatorOutcome{}, err
 	}
-	return executeCoordinatorStart(ctx, door, in.Item, req, nil)
-}
-
-func executeCoordinatorStart(ctx context.Context, door SessionDoor, item int64, req apiv1.CreateSessionRequest, check func(context.Context, *apiv1.CreateSessionRequest) error) (CoordinatorOutcome, error) {
 	existing, err := findCoordinator(ctx, door, req.IdempotencyKey)
 	if err != nil {
 		return CoordinatorOutcome{}, err
-	}
-	if check != nil {
-		if err := check(ctx, &req); err != nil {
-			return CoordinatorOutcome{}, err
-		}
 	}
 	if existing != nil {
 		sess, err := door.Get(ctx, existing.Name)
 		if err != nil {
 			return CoordinatorOutcome{}, err
 		}
-		return CoordinatorOutcome{Item: item, Session: sess}, nil
+		return CoordinatorOutcome{Item: in.Item, Session: sess}, nil
 	}
 	sess, err := door.Create(ctx, req)
 	if err != nil {
 		return CoordinatorOutcome{}, err
 	}
-	return CoordinatorOutcome{Item: item, Session: sess}, nil
+	return CoordinatorOutcome{Item: in.Item, Session: sess}, nil
 }
 
 // CoordinatorStatusInput selects one session by name or by tracker item.

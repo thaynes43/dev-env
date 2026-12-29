@@ -387,7 +387,7 @@ authorization code, PKCE and refresh handling.
 | `backlog_find`, `backlog_show` | Search the project or read an item with a bounded view of its comments. |
 | `backlog_comment`, `backlog_create` | Comment on an item or create a story under an epic after searching for it. |
 | `backlog_groom`, `backlog_order`, `backlog_status` | Update an editable item's scope, priority or working status. |
-| `coordinator_start` | Start a coordinator on an editable item. |
+| `coordinator_start` | Claim an editable item and start a coordinator. |
 | `session_list`, `session_status`, `session_stop` | List, inspect or request suspend for sessions Duet started. |
 | `parent_send`, `parent_waiting`, `parent_read`, `parent_answer` | Exchange notes with sessions Duet started. Match replies by the original note name and UID. |
 | `waiting_on_tom` | Read items that need Tom's approval or answer and any open Asks the operator can show. |
@@ -401,14 +401,24 @@ a session it started. `backlog_status` allows `Ungroomed`, `In progress` and
 `In review`, subject to the tracker's current status and workflow. The tracker
 edit uses the lock from the ownership and hold check. A race returns a conflict.
 
-`coordinator_start` checks the item immediately before creating the session.
-The coordinator's first action is to claim the item using the observed lock. If the
-claim fails, the coordinator stops without changing the item and tells its
-parent. A race can consume one start. The claim guard prevents two owners.
+`coordinator_start` refuses an item with a live coordinator. It reads the
+item and claims it as Claude Duet with the observed lock. The confirmed
+claim is required before the session create. If the operator refuses the
+create or its outcome is unknown, the claim stays with Duet. A retry checks
+again for a live session and uses a fresh item lock.
+
 Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The
-operator applies the start, hour, worker and usage limits. The brief instructs
-the coordinator to leave its PR open and ready and to deliver via
-`agent-run publish`, which is separate work.
+operator applies the start window and the weekly, daily, hour and worker
+limits. Its reason for a refusal is returned to Duet. The coordinator's
+brief carries the subject, description, acceptance, constraints and
+repositories as bounded JSON inside a marked data block. The parent
+maintains the tracker. The coordinator reports through parent notes and
+delivers through `agent-run publish`, which is separate work.
+
+`parent_waiting` has two lists. Unanswered notes use `continue`. Replies to
+Duet's messages use `reply_continue` and are checked against the original
+caller note's name, UID and recipient. `parent_read` includes the same
+correlation with the reply text.
 
 `session_stop` requests suspend and returns `stopping` after the operator
 acknowledges the request. It records one tracker comment and reports the

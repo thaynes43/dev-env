@@ -51,8 +51,8 @@ func buildDuetTools() []map[string]any {
 		hints(false, true, true, false), map[string]any{
 			"id": id, "status": map[string]any{"type": "string", "enum": duetWorkingStatuses},
 		}, []string{"id", "status"}))
-	add(tool("coordinator_start", "Start a coordinator on an editable item or return its existing session. The coordinator claims the item before working.",
-		hints(false, false, true, true), map[string]any{
+	add(tool("coordinator_start", "Claim an editable item and start a coordinator. Refuses an item with a live coordinator.",
+		hints(false, true, false, true), map[string]any{
 			"item": id, "repo": text, "project": text, "title": text,
 			"model":   map[string]any{"type": "string", "enum": []string{"claude-opus-5-6", "gpt-6.3-astra", "gpt-6.2-sol"}},
 			"hours":   map[string]any{"type": "integer", "minimum": 1, "maximum": 3},
@@ -64,8 +64,12 @@ func buildDuetTools() []map[string]any {
 	add(tool("session_stop", "Request suspension and rescue for one of your sessions and record the request on its item.",
 		hints(false, true, false, false), map[string]any{"name": text}, []string{"name"}))
 	reuse("parent_send")
-	add(tool("parent_waiting", "List incoming notes and replies from your sessions. Match a reply's inReplyTo to the original note name.",
-		hints(true, false, true, false), legacyProperties(legacy["parent_waiting"]), nil))
+	add(tool("parent_waiting", "List unanswered notes and a separate page of matched replies from your sessions.",
+		hints(true, false, true, false), map[string]any{
+			"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+			"continue":       map[string]any{"type": "string", "maxLength": parentContinuationMax},
+			"reply_continue": map[string]any{"type": "string", "maxLength": parentContinuationMax},
+		}, nil))
 	reuse("parent_read")
 	reuse("parent_answer")
 	reuse("waiting_on_tom")
@@ -77,17 +81,22 @@ func legacyProperties(entry map[string]any) map[string]any {
 }
 
 type duetItem struct {
-	ID       int64   `json:"id"`
-	Lock     *int64  `json:"lockVersion"`
-	Owner    *string `json:"owner"`
-	Status   string  `json:"status"`
-	Priority string  `json:"priority"`
-	Held     *bool   `json:"hold"`
-	Closed   *bool   `json:"closed"`
+	ID       int64                  `json:"id"`
+	Lock     *int64                 `json:"lockVersion"`
+	Owner    *string                `json:"owner"`
+	Status   string                 `json:"status"`
+	Priority string                 `json:"priority"`
+	Held     *bool                  `json:"hold"`
+	Closed   *bool                  `json:"closed"`
+	Context  *agentrun.DuetWorkItem `json:"context"`
 }
 
-func (h *handler) duetEditableItem(ctx context.Context, id int64) (duetItem, error) {
-	raw, err := h.work.callStdout(ctx, "show", strconv.FormatInt(id, 10), "--edit-state")
+func (h *handler) duetEditableItem(ctx context.Context, id int64, withContext bool) (duetItem, error) {
+	args := []string{"show", strconv.FormatInt(id, 10), "--edit-state"}
+	if withContext {
+		args = append(args, "--start-context")
+	}
+	raw, err := h.work.callStdout(ctx, args...)
 	var item duetItem
 	if err != nil || json.Unmarshal([]byte(raw), &item) != nil || item.ID != id ||
 		item.Lock == nil || *item.Lock < 0 || item.Owner == nil || item.Status == "" || item.Held == nil || item.Closed == nil {
@@ -151,7 +160,7 @@ func (h *handler) backlogStatus(ctx context.Context, args map[string]any) (strin
 	if err != nil || !ok || !slices.Contains(duetWorkingStatuses, status) {
 		return "", errors.New("status must be Ungroomed, In progress, or In review")
 	}
-	item, err := h.duetEditableItem(ctx, id)
+	item, err := h.duetEditableItem(ctx, id, false)
 	if err != nil {
 		return "", err
 	}

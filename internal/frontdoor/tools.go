@@ -321,7 +321,7 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 		return "", errors.New("groom needs description, acceptance, or constraints")
 	}
 	if h.oauth != nil {
-		item, err := h.duetEditableItem(ctx, id)
+		item, err := h.duetEditableItem(ctx, id, false)
 		if err != nil {
 			return "", err
 		}
@@ -344,7 +344,7 @@ func (h *handler) backlogOrder(ctx context.Context, args map[string]any) (string
 	}
 	argv := []string{"order", strconv.FormatInt(id, 10), opt("priority", priority)}
 	if h.oauth != nil {
-		item, err := h.duetEditableItem(ctx, id)
+		item, err := h.duetEditableItem(ctx, id, false)
 		if err != nil {
 			return "", err
 		}
@@ -412,21 +412,7 @@ func (h *handler) coordinatorStart(ctx context.Context, args map[string]any) (st
 	// PrepareCoordinatorStart refuses a missing model before Execute talks to the operator.
 	in := agentrun.CoordinatorStartInput{Item: item, Repo: repo, Project: project, Model: strings.TrimSpace(model), Title: strings.TrimSpace(title), Hours: int(hours), Workers: int(workers)}
 	if h.oauth != nil {
-		out, err := agentrun.ExecuteDuetCoordinatorStart(ctx, h.op, in, func(ctx context.Context) (int64, error) {
-			snapshot, err := h.duetEditableItem(ctx, item)
-			if err != nil {
-				return 0, err
-			}
-			return *snapshot.Lock, nil
-		})
-		if err != nil {
-			return "", plainRefusal(err)
-		}
-		if !ownsDuetSession(out.Session, out.Session.Name) {
-			return "", errors.New("the operator did not confirm a session owned by this caller")
-		}
-		auditSession(ctx, out.Session.Name)
-		return formatSession(out), nil
+		return h.duetCoordinatorStart(ctx, in)
 	}
 	out, err := agentrun.ExecuteCoordinatorStart(ctx, h.op, in)
 	if err != nil {
@@ -454,19 +440,12 @@ func (h *handler) sessionStatus(ctx context.Context, args map[string]any) (strin
 	if hasItem {
 		in.Item = item
 	}
+	if h.oauth != nil {
+		return h.duetSessionStatus(ctx, in)
+	}
 	out, err := agentrun.ExecuteCoordinatorStatus(ctx, h.op, in)
 	if err != nil {
 		return "", plainRefusal(err)
-	}
-	if h.oauth != nil {
-		if !ownsDuetSession(out.Session, out.Session.Name) || (hasName && out.Session.Name != name) {
-			return "", errors.New("refused: no session owned by this caller matched")
-		}
-		auditSession(ctx, out.Session.Name)
-		if a := requestAudit(ctx); a != nil && out.Item > 0 {
-			a.Item = out.Item
-		}
-		return formatSession(out) + formatRescue(out.Session), nil
 	}
 	var line string
 	if n, complete, err := h.countWaiting(ctx, out.Session.Name, out.Session.UID); err != nil {
@@ -778,6 +757,9 @@ func writeField(dir, name, text string) (string, error) {
 }
 
 func (h *handler) parentWaiting(ctx context.Context, args map[string]any) (string, error) {
+	if h.oauth != nil {
+		return h.duetParentWaiting(ctx, args)
+	}
 	if err := onlyFixed(args, "limit", "continue"); err != nil {
 		return "", err
 	}
@@ -795,11 +777,11 @@ func (h *handler) parentWaiting(ctx context.Context, args map[string]any) (strin
 	if err != nil || cursorSet && !parentCursorOK(cursor) {
 		return "", errors.New("the continuation is not valid")
 	}
-	list, err := h.op.ListParentNotes(ctx, apiv1.ParentNotesInbox, limit, cursor, h.oauth == nil)
+	list, err := h.op.ListParentNotes(ctx, apiv1.ParentNotesInbox, limit, cursor, true)
 	if err != nil {
 		return "", plainRefusal(err)
 	}
-	return formatParentWaiting(list, h.oauth != nil), nil
+	return formatParentWaiting(list, false), nil
 }
 
 func (h *handler) parentRead(ctx context.Context, args map[string]any) (string, error) {
@@ -813,6 +795,11 @@ func (h *handler) parentRead(ctx context.Context, args map[string]any) (string, 
 	msg, err := h.op.ReadParentNote(ctx, name)
 	if err != nil {
 		return "", plainRefusal(err)
+	}
+	if h.oauth != nil && (msg.Name != name ||
+		(!isDuetNoteParty(msg.CallerSender) && !isDuetNoteParty(msg.CallerRecipient)) ||
+		(msg.Kind == apiv1.InboxKindReply && msg.CallerRecipient != nil && !h.duetReplyMatches(ctx, msg.InboxMetadata))) {
+		return "", errors.New("refused: no verified note matched the name")
 	}
 	auditSession(ctx, msg.Sender.Name)
 	return formatParentRecord(msg.InboxMetadata, msg.Text, h.oauth != nil), nil
@@ -858,6 +845,7 @@ func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, 
 	if err != nil || !textOK || !parentTextOK(text) {
 		return "", errors.New("parent_send requires 1 to 16384 UTF-8 bytes")
 	}
+	var recipientUID string
 	if h.oauth != nil {
 		if !sessionNamePattern.MatchString(session) {
 			return "", errors.New("parent_send requires a valid session name")
@@ -866,11 +854,17 @@ func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, 
 		if err != nil || !ownsDuetSession(s, session) {
 			return "", errors.New("refused: no session owned by this caller matches the name")
 		}
+		recipientUID = s.UID
 		auditSession(ctx, session)
 	}
 	result, err := h.op.SendParentNote(ctx, apiv1.TellParentRequest{Session: session, Key: key, Text: text})
 	if err != nil {
 		return "", plainRefusal(err)
+	}
+	if h.oauth != nil && (!isDuetNoteParty(result.Message.CallerSender) || !isPlainParentNote(result.Message) ||
+		!parentNoteNameOK(result.Message.Name) || result.Message.UID == "" ||
+		result.Message.Recipient.Name != session || result.Message.Recipient.UID != recipientUID) {
+		return "", errors.New("the operator did not confirm a message to this session")
 	}
 	return formatParentRecord(result.Message, text, h.oauth != nil), nil
 }
@@ -894,7 +888,11 @@ func formatParentWaiting(list apiv1.InboxList, duet bool) string {
 		}
 	}
 	if list.Continue != "" && parentCursorOK(list.Continue) {
-		fmt.Fprintf(&b, "continue: %s\n", list.Continue)
+		label := "continue"
+		if duet {
+			label = "reply_continue"
+		}
+		fmt.Fprintf(&b, "%s: %s\n", label, list.Continue)
 	}
 	return b.String()
 }

@@ -23,11 +23,16 @@ class Fixture:
         self.lock = 9
         self.state = "In progress"
         self.closed_destination = False
+        self.owner = ""
 
     def item(self):
         return {
             "id": 41, "lockVersion": self.lock, "subject": "fixture story",
             "description": {"raw": "fixture description " * 500},
+            "customField2": self.owner,
+            "customField3": "fixture repository",
+            "customField4": {"raw": "fixture acceptance"},
+            "customField5": {"raw": "fixture constraints"},
             "_links": {
                 "type": {"title": "Story"},
                 "project": {"href": "/api/v3/projects/" + ("foreign" if self.foreign else "haynes-engineering")},
@@ -42,9 +47,11 @@ class Fixture:
             assert path == "/api/v3/work_packages/41"
             if payload["lockVersion"] != self.lock:
                 return 409, {}
-            assert payload["_links"]["status"]["href"] == "/api/v3/statuses/2"
+            status_link = payload["_links"]["status"]["href"]
+            assert status_link in ("/api/v3/statuses/1", "/api/v3/statuses/2")
             self.lock += 1
-            self.state = "In review"
+            self.state = "In review" if status_link.endswith("/2") else "In progress"
+            self.owner = payload.get("customField2", self.owner)
             return 200, self.item()
         if path == "/api/v3/work_packages/41":
             return 200, self.item()
@@ -57,6 +64,7 @@ class Fixture:
         if path == "/api/v3/statuses":
             return 200, {"_embedded": {"elements": [
                 {"id": 2, "name": "In review", "isClosed": self.closed_destination},
+                {"id": 1, "name": "In progress", "isClosed": False},
             ]}}
         if path == "/api/v3/work_packages/41/activities?pageSize=100&offset=1":
             rows = [
@@ -80,6 +88,11 @@ assert code == 0
 snapshot = json.loads(out)
 assert snapshot == {"id": 41, "lockVersion": 9, "owner": "", "priority": "Normal",
                     "status": "In progress", "hold": False, "closed": False}
+code, out, _ = fixture.run("show", "41", "--edit-state", "--start-context")
+context = json.loads(out)["context"]
+assert code == 0 and context["subject"] == "fixture story"
+assert context["description"].endswith(" [truncated]") and len(context["description"]) <= 1600
+assert context["repositories"] == "fixture repository" and context["acceptance"] == "fixture acceptance"
 fixture.state = "On Hold"
 code, out, _ = fixture.run("show", "41", "--edit-state")
 assert code == 0 and json.loads(out)["hold"] is True
@@ -104,6 +117,16 @@ assert [(method, path) for method, path, _ in fixture.calls] == [
     ("GET", "/api/v3/statuses"), ("PATCH", "/api/v3/work_packages/41"), ("GET", "/api/v3/work_packages/41"),
 ]
 assert fixture.calls[1][2]["lockVersion"] == 10
+
+code, _, err = fixture.run("claim", "41", "--expect-lock=10")
+assert code == 3 and "CONFLICT" in err
+assert fixture.owner == ""
+code, out, _ = fixture.run("claim", "41", "--expect-lock=11")
+assert code == 0 and json.loads(out) == {"id": 41, "owner": "claude-duet", "status": "In progress", "lockVersion": 12}
+assert fixture.calls[1][2]["lockVersion"] == 11
+assert [(method, path) for method, path, _ in fixture.calls] == [
+    ("GET", "/api/v3/statuses"), ("PATCH", "/api/v3/work_packages/41"), ("GET", "/api/v3/work_packages/41"),
+]
 
 fixture.foreign = True
 code, _, err = fixture.run("comment", "41", "fixture comment")

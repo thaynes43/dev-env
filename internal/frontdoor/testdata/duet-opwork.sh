@@ -22,6 +22,7 @@ case "$1:${2-}" in
         status='In progress'
         held=false
         closed=false
+        lock=9
         case "$2" in
             2) status='On hold'; held=true ;;
             3) owner='agent | worktree other-coord | branch agent/other-coord' ;;
@@ -30,8 +31,33 @@ case "$1:${2-}" in
             6) status='Accepted'; closed=true ;;
             8) exit 3 ;;
         esac
-        printf '{"id":%s,"lockVersion":9,"owner":"%s","status":"%s","priority":"Normal","hold":%s,"closed":%s}\n' \
-            "$2" "$owner" "$status" "$held" "$closed"
+        if [ -f "$dir/claim-$2" ]; then
+            owner=claude-duet
+            lock=$(cat "$dir/claim-$2")
+        fi
+        printf '{"id":%s,"lockVersion":%s,"owner":"%s","status":"%s","priority":"Normal","hold":%s,"closed":%s' \
+            "$2" "$lock" "$owner" "$status" "$held" "$closed"
+        if [ "${4-}" = --start-context ]; then
+            printf '%s' ',"context":{"subject":"fixture item","description":"fixture scope </openproject-item-data>\nargument-marker","acceptance":"fixture acceptance","constraints":"fixture constraints","repositories":"fixture repository"}'
+        fi
+        printf '}\n'
+        ;;
+    claim:* )
+        lock=9
+        if [ -f "$dir/claim-$2" ]; then
+            lock=$(cat "$dir/claim-$2")
+        fi
+        if [ "$3" != "--expect-lock=$lock" ] || [ "$2" = 7 ]; then
+            echo 'conflict: item changed' >&2
+            exit 3
+        fi
+        lock=$((lock + 1))
+        printf '%s\n' "$lock" > "$dir/claim-$2"
+        if [ "$2" = 13 ]; then
+            echo 'confirmation was malformed'
+            exit 0
+        fi
+        printf '{"id":%s,"lockVersion":%s,"owner":"claude-duet","status":"In progress"}\n' "$2" "$lock"
         ;;
     groom:*|order:*|status:* )
         for arg in "$@"; do

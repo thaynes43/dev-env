@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentrun"
@@ -122,6 +123,7 @@ type handler struct {
 	oauth         *oauthVerifier
 	auditLog      *log.Logger
 	writes        writeLimit
+	starts        sync.Map // item ID to in-flight Duet start
 	op            *agentrun.Operator
 	work          opwork
 	log           *log.Logger

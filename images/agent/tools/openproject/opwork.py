@@ -732,7 +732,7 @@ def cmd_show(t, a, session):
         return show_handoff(t, a)
     w = t.resolve_item(a.id)
     if a.edit_state:
-        return duet_edit_state(t, w)
+        return duet_edit_state(t, w, a.start_context)
     if a.comments:
         return duet_show_comments(t, w)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
@@ -749,7 +749,7 @@ def cmd_show(t, a, session):
     return "\n".join(out)
 
 
-def duet_edit_state(t, w):
+def duet_edit_state(t, w, start_context):
     link = w["_links"]["status"]
     status_id = href_id(link)
     if not positive_id(status_id):
@@ -757,9 +757,19 @@ def duet_edit_state(t, w):
     status = t.get("/api/v3/statuses/%d" % status_id)
     if status.get("id") != status_id or status.get("name") != link.get("title") or type(status.get("isClosed")) is not bool:
         raise Fail("Cannot verify the item's status.", 3)
-    return json.dumps({"id": w["id"], "lockVersion": w["lockVersion"], "owner": text_of(w.get(OWNER)),
-                       "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
-                       "priority": w["_links"].get("priority", {}).get("title", "")})
+    state = {"id": w["id"], "lockVersion": w["lockVersion"], "owner": text_of(w.get(OWNER)),
+             "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
+             "priority": w["_links"].get("priority", {}).get("title", "")}
+    if start_context:
+        fields = (("subject", "subject", 255), ("description", DESCRIPTION, 1600), ("acceptance", ACCEPT, 850),
+                  ("constraints", CONSTRAINTS, 850), ("repositories", REPOS, 300))
+        state["context"] = {name: clipped_context(text_of(w.get(field)), limit) for name, field, limit in fields}
+    return json.dumps(state, ensure_ascii=False)
+
+
+def clipped_context(value, limit):
+    suffix = " [truncated]"
+    return value if len(value) <= limit else value[:limit - len(suffix)] + suffix
 
 
 def duet_show_comments(t, w):
@@ -871,6 +881,10 @@ def guard(w, session, force):
 
 
 def cmd_claim(t, a, session):
+    if duet_write(session):
+        now = t.patch(duet_locked_item(a), {OWNER: session}, "In progress", a.expect_lock, working_status_only=True)
+        return json.dumps({"id": now["id"], "lockVersion": now["lockVersion"], "owner": text_of(now.get(OWNER)),
+                           "status": now["_links"]["status"]["title"]})
     w = t.wp(a.id)
     if w["_links"]["status"].get("title") == "Accepted":
         raise Fail("REFUSED: #%d is already Accepted (closed)" % w["id"], 3)
@@ -1342,6 +1356,7 @@ def build_parser():
         (("--full",), {"action": "store_true", "help": "no truncation of history text"}),
         (("--comments",), {"action": "store_true", "help": "include a bounded comment view"}),
         (("--edit-state",), {"action": "store_true", "help": "machine-readable scoped item state and lock"}),
+        (("--start-context",), {"action": "store_true", "help": "include bounded context with --edit-state"}),
         (("--handoff-json",), {"action": "store_true", "help": "bounded versioned handoff projection"}), help="read one item (read-only)")
     add("groom", cmd_groom, wp, (("--description",), {"help": "scope file path, or - for stdin"}), (("--acceptance",), {"help": "acceptance file path, or - for stdin"}),
         (("--constraints",), {"help": "constraints file path, or - for stdin"}), lock, help="edit scope, acceptance and constraints, then read the item back")
