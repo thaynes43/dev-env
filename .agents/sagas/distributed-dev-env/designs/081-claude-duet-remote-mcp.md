@@ -96,6 +96,9 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
+The disposable proof showed that both Authentik browser logout and administrator deletion
+of the login session leave the refresh token usable. The rotated token's new access token
+still works at the front door.
 
 ## 5. Tools
 

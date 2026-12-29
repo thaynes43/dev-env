@@ -32,7 +32,9 @@ configured 30 seconds of clock leeway.
 The proof uses a fresh grant for each session action. It drives the browser
 logout flow and separately calls the Authentik admin API to delete the
 owner's new login session. It verifies that both browser sessions ended
-and prints the OAuth refresh outcome for each action.
+and prints the OAuth refresh outcome for each action. In the disposable
+Authentik 2026.8.5 run, refresh still rotated the token after each action.
+The front door accepted both new access tokens.
 
 The proof also starts a front door with a different owner hash after the
 enabled owner signs in. A fresh access token from refresh keeps the full
