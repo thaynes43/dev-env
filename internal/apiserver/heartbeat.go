@@ -53,6 +53,8 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		Brief             json.RawMessage `json:"brief"`
 		ClaudeAuthHistory json.RawMessage `json:"claudeAuthHistory"`
 		ClaudeLoginState  json.RawMessage `json:"claudeLoginState"`
+		SessionMemory     json.RawMessage `json:"sessionMemory"`
+		HomeHeadroom      json.RawMessage `json:"homeHeadroom"`
 	}
 	if err := decodeJSON(w, r, maxHeartbeatBody, &body, false); err != nil {
 		return 0, nil, err
@@ -142,6 +144,10 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	// field of the body. A caller with no pod leaves it empty.
 	if c.pod != nil {
 		sess.Status.Agent.PodUID = string(c.pod.UID)
+		if c.pod.UID != "" {
+			sess.Status.Agent.SessionMemory = heartbeatSessionMemory(body.SessionMemory, s.now())
+			sess.Status.Agent.HomeHeadroom = heartbeatHomeHeadroom(body.HomeHeadroom, s.now())
+		}
 	}
 	if task := sess.Status.Agent.Task; task != nil && st.Agent.Task.ExitSource != nil {
 		source := st.Agent.Task.ExitSource
@@ -211,6 +217,10 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		!apiequality.Semantic.DeepEqual(base.Status.ClaudeLoginState, sess.Status.ClaudeLoginState) ||
 		!apiequality.Semantic.DeepEqual(base.Status.Outcome, sess.Status.Outcome) || (storedPod != "" && storedPod != callerPod) {
 		patch = client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	}
+	patch, err = withHeartbeatReadings(&sess, patch)
+	if err != nil {
+		return 0, nil, err
 	}
 	if err := s.Client.Status().Patch(ctx, &sess, patch); err != nil {
 		return 0, nil, fromKubeError(err, "session "+key.Name+" status")

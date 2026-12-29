@@ -1198,6 +1198,61 @@ spec:
                   head:
                     description: Head is the worktree's commit.
                     type: string
+                  homeHeadroom:
+                    description: HomeHeadroomStatus is one statfs reading. Each dimension
+                      is optional.
+                    properties:
+                      bytes:
+                        description: HomeHeadroomFigure measures total space and space
+                          available to the agent.
+                        properties:
+                          available:
+                            format: int64
+                            maximum: 1125899906842624
+                            minimum: 0
+                            type: integer
+                          total:
+                            format: int64
+                            maximum: 1125899906842624
+                            minimum: 1
+                            type: integer
+                        required:
+                        - available
+                        - total
+                        type: object
+                        x-kubernetes-validations:
+                        - message: available cannot exceed total
+                          rule: self.available <= self.total
+                      inodes:
+                        description: HomeHeadroomFigure measures total space and space
+                          available to the agent.
+                        properties:
+                          available:
+                            format: int64
+                            maximum: 1125899906842624
+                            minimum: 0
+                            type: integer
+                          total:
+                            format: int64
+                            maximum: 1125899906842624
+                            minimum: 1
+                            type: integer
+                        required:
+                        - available
+                        - total
+                        type: object
+                        x-kubernetes-validations:
+                        - message: available cannot exceed total
+                          rule: self.available <= self.total
+                      observedAt:
+                        format: date-time
+                        type: string
+                    required:
+                    - observedAt
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a HOME reading requires bytes or inodes
+                      rule: has(self.bytes) || has(self.inodes)
                   lastActivity:
                     description: LastActivity is the last time agentd saw the agent
                       or its worktree change.
@@ -1398,6 +1453,28 @@ spec:
                         type: string
                     required:
                     - state
+                    type: object
+                  sessionMemory:
+                    description: SessionMemory and HomeHeadroom are bound to PodUID
+                      from the same heartbeat.
+                    properties:
+                      currentBytes:
+                        format: int64
+                        maximum: 1125899906842624
+                        minimum: 0
+                        type: integer
+                      limitBytes:
+                        format: int64
+                        maximum: 1125899906842624
+                        minimum: 1
+                        type: integer
+                      observedAt:
+                        format: date-time
+                        type: string
+                    required:
+                    - currentBytes
+                    - limitBytes
+                    - observedAt
                     type: object
                   start:
                     description: |-
