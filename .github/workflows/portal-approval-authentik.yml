@@ -15,9 +15,18 @@ concurrency:
 
 jobs:
   approval-authentik:
-    name: Approval sign-in with Authentik 2026.8.5
+    name: Approval sign-in with Authentik 2026.8.5 (${{ matrix.build }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: upstream
+          - build: patched
+            image: ghcr.io/thaynes43/authentik-userinfo-redaction:2026.8.5@sha256:c99f42e656549a8f36020eb6d2237124216540066db9e119d91804dea9fad8a5
+    env:
+      APPROVAL_AUTHENTIK_IMAGE: ${{ matrix.image }}
     defaults:
       run:
         working-directory: web/portal/session/testdata/authentik-approval
