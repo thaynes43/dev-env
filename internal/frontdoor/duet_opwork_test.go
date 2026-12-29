@@ -2,16 +2,19 @@ package frontdoor
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/agentrun"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 func TestDuetOpworkUsesTheCheckedLockAndBoundsComments(t *testing.T) {
@@ -26,9 +29,9 @@ func TestDuetOpworkUsesTheCheckedLockAndBoundsComments(t *testing.T) {
 	}
 }
 
-func TestDuetBoardTextThroughMCP(t *testing.T) {
+func newDuetOpworkProof(t *testing.T) (*duetProof, string) {
+	t.Helper()
 	p := newDuetProof(t)
-	token := p.login().AccessToken
 	source, err := filepath.Abs("../../images/agent/tools/openproject/opwork.py")
 	if err != nil {
 		t.Fatal(err)
@@ -42,32 +45,42 @@ func TestDuetBoardTextThroughMCP(t *testing.T) {
 		strconv.Quote(fixture) + ", " + strconv.Quote(source) + ", " + strconv.Quote(path) +
 		"]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
 	writeFile(t, p.cfg.Opwork, script)
+	return p, path
+}
 
-	type board struct {
-		Item     map[string]any `json:"item"`
-		Comments []string       `json:"comments"`
-		Patches  int            `json:"patches"`
-		Race     bool           `json:"race"`
+type duetProofBoard struct {
+	Item       map[string]any `json:"item"`
+	Comments   []string       `json:"comments"`
+	Patches    int            `json:"patches"`
+	PatchLocks []int          `json:"patch_locks"`
+	Race       bool           `json:"race"`
+	Status     string         `json:"status"`
+}
+
+func readDuetProofBoard(t *testing.T, path string) duetProofBoard {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	store := func(state board) { writeFile(t, path, string(mustJSON(t, state))) }
-	load := func() board {
-		t.Helper()
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var state board
-		if err := json.Unmarshal(raw, &state); err != nil {
-			t.Fatal(err)
-		}
-		return state
+	var state duetProofBoard
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
 	}
+	return state
+}
+
+func TestDuetBoardTextThroughMCP(t *testing.T) {
+	p, path := newDuetOpworkProof(t)
+	token := p.login().AccessToken
+	store := func(state duetProofBoard) { writeFile(t, path, string(mustJSON(t, state))) }
+	load := func() duetProofBoard { return readDuetProofBoard(t, path) }
 
 	scope := strings.Repeat("Café scope mentions Meatball.\r\n", 90)
 	acceptance := strings.Repeat("A full acceptance sentence.\n", 70)
 	constraints := strings.Repeat("A full constraint sentence.\n", 75)
 	rawField := func(text string) map[string]string { return map[string]string{"raw": text} }
-	state := board{
+	state := duetProofBoard{
 		Item: map[string]any{
 			"lockVersion": 9, "subject": "A title about Meatball", "customField6": "meatball-fixture-key",
 			"description": rawField(scope), "customField4": rawField(acceptance), "customField5": rawField(constraints),
@@ -163,4 +176,139 @@ func TestDuetBoardTextThroughMCP(t *testing.T) {
 		item.Description != scope || item.Acceptance != acceptance || item.Constraints != constraints {
 		t.Fatal("the coordinator brief did not preserve the complete board text")
 	}
+}
+
+func TestDuetClaimRecoveryThroughMCP(t *testing.T) {
+	p, path := newDuetOpworkProof(t)
+	token := p.login().AccessToken
+	startArgs := map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": 2, "workers": 1}
+	releaseArgs := map[string]any{"id": 41, "status": "Ungroomed"}
+	store := func(owner, status string) {
+		writeFile(t, path, string(mustJSON(t, duetProofBoard{
+			Item: map[string]any{"customField2": owner, "lockVersion": 9}, Status: status, Comments: []string{},
+		})))
+	}
+	replyWith := func(reply func(http.ResponseWriter, apiv1.CreateSessionRequest)) {
+		p.operator.mu.Lock()
+		defer p.operator.mu.Unlock()
+		p.operator.createReply = reply
+	}
+	refusal := func(status int, reason string) func(http.ResponseWriter, apiv1.CreateSessionRequest) {
+		return func(w http.ResponseWriter, _ apiv1.CreateSessionRequest) {
+			writeJSON(w, status, apiv1.ErrorResponse{Error: apiv1.Error{
+				Code: "fixture_refusal", Reason: reason, Message: "fixture operator refusal",
+			}})
+		}
+	}
+	start := func(failure bool, want ...string) string {
+		return p.wantTool(token, "coordinator_start", startArgs, failure, want...)
+	}
+	check := func(owner, status string, locks ...int) {
+		t.Helper()
+		state := readDuetProofBoard(t, path)
+		if state.Item["customField2"] != owner || state.Status != status || !slices.Equal(state.PatchLocks, locks) {
+			t.Errorf("unexpected board owner, status or patch locks after the start or release")
+		}
+	}
+	const (
+		uncharged  = "No daily start was used"
+		charged    = "One of the day's starts was used"
+		unreported = "did not say whether a daily start was used"
+	)
+	for _, c := range []struct {
+		status   int
+		reason   string
+		restores bool
+		charge   string
+	}{
+		{503, apiv1.ReasonStartNotCharged, true, uncharged},
+		{503, apiv1.ReasonStartCharged, true, charged},
+		{503, apiv1.ReasonStartUnknown, false, charged},
+		{429, apiv1.ReasonStartNotCharged, true, uncharged},
+		{429, apiv1.ReasonStartCharged, true, charged},
+		{429, apiv1.ReasonStartUnknown, false, charged},
+		{503, "", false, unreported},
+		{429, "", true, unreported},
+		{503, "unlisted", false, unreported},
+		{429, "unlisted", true, unreported},
+		{409, "", false, unreported},
+		{408, "", false, unreported},
+		{422, "", true, unreported},
+	} {
+		store("", "Ready")
+		replyWith(refusal(c.status, c.reason))
+		if c.restores {
+			start(true, "fixture operator refusal", "is unclaimed again", c.charge)
+			check("", "Ready", 9, 10)
+		} else {
+			start(true, "fixture operator refusal", "remains claimed", c.charge, "Check session_list", "A retry can use another daily start")
+			check(duet, "In progress", 9)
+		}
+	}
+	for _, status := range []int{200, 429, 502} {
+		store("", "Ready")
+		replyWith(func(w http.ResponseWriter, _ apiv1.CreateSessionRequest) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("unreadable response"))
+		})
+		start(true, "remains claimed", "Check session_list")
+		check(duet, "In progress", 9)
+	}
+
+	owner := "agent | worktree duet-coord | branch agent/duet-coord"
+	store(owner, "In review")
+	replyWith(refusal(503, apiv1.ReasonStartNotCharged))
+	start(true, "returned to its previous coordinator", uncharged)
+	check(owner, "In review", 9, 10)
+	store(duet, "In review")
+	start(true, "remains claimed by Claude Duet, as before", uncharged)
+	check(duet, "In review", 9, 10)
+
+	store("", "Ready")
+	replyWith(func(w http.ResponseWriter, _ apiv1.CreateSessionRequest) {
+		// Simulate a board edit after the rollback reads its checked claim,
+		// immediately before OpenProject compares the PATCH lock.
+		board := duetProofBoard{
+			Item:   map[string]any{"customField2": duet, "lockVersion": 10},
+			Status: "In progress", PatchLocks: []int{9}, Patches: 1, Race: true, Comments: []string{},
+		}
+		raw, err := json.Marshal(board)
+		if err != nil || os.WriteFile(path, raw, 0o600) != nil {
+			t.Error("could not stage concurrent board edit")
+			w.WriteHeader(500)
+			return
+		}
+		refusal(429, apiv1.ReasonStartCharged)(w, apiv1.CreateSessionRequest{})
+	})
+	start(true, "changed after the claim", "Read it again", charged)
+	check(duet, "In progress", 9, 10)
+	raced := readDuetProofBoard(t, path)
+	if raced.Item["lockVersion"] != float64(11) || raced.Item["description"].(map[string]any)["raw"] != "edit made during the PATCH" {
+		t.Fatal("restore overwrote the concurrent board edit")
+	}
+
+	store("", "Ready")
+	replyWith(refusal(503, apiv1.ReasonStartNotCharged))
+	start(true, "is unclaimed again", uncharged)
+	replyWith(nil)
+	start(false, "duet-started-41")
+	check(duet, "In progress", 9, 10, 11)
+
+	p.operator.mu.Lock()
+	p.operator.liveItem = 41
+	p.operator.mu.Unlock()
+	p.wantTool(token, "backlog_status", releaseArgs, true, "still live", "claim was not released")
+	check(duet, "In progress", 9, 10, 11)
+	p.operator.mu.Lock()
+	p.operator.liveItem = 0
+	p.operator.mu.Unlock()
+	p.wantTool(token, "backlog_status", releaseArgs, false, "claim released")
+	check("", "Ungroomed", 9, 10, 11, 12)
+	store(owner, "Ungroomed")
+	p.wantTool(token, "backlog_status", releaseArgs, false, "claim released")
+	check("", "Ungroomed", 9)
+	foreign := "agent | worktree other-coord | branch agent/other-coord"
+	store(foreign, "In progress")
+	p.wantTool(token, "backlog_status", releaseArgs, true, "another owner")
+	check(foreign, "In progress")
 }

@@ -103,7 +103,7 @@ DUET_HOLDS = frozenset(name.casefold() for name in (*HOLDS, "On hold"))
 RELATIONS = ("relates", "follows", "precedes", "blocks", "blocked")
 REVERSE = {"follows": "precedes", "precedes": "follows", "blocks": "blocked", "blocked": "blocks", "relates": "relates"}
 PARENT_OF = {"Epic": "Saga", "Story": "Epic"}
-WRITE_CMDS = {"claim", "comment", "status", "complete", "relate", "create", "groom", "order", "checkpoint-update", "checkpoint", "flush"}
+WRITE_CMDS = {"claim", "restore-duet-claim", "comment", "status", "complete", "relate", "create", "groom", "order", "checkpoint-update", "checkpoint", "flush"}
 ORIGIN_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}\Z")
 MAX_FIELD = 200000
 # A scan (search by source key or owner, create's source-key and duplicate checks) reads the
@@ -637,6 +637,7 @@ def scan_limited():
 
 
 HANDOFF_OWNER = re.compile(r"agent \| worktree ([a-z0-9][a-z0-9-]{0,79}) \| branch agent/\1", re.ASCII)
+DUET_SESSION_OWNER = re.compile(r"[a-z][a-z0-9-]{0,30} \| worktree ([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?) \| branch agent/\1")
 HANDOFF_PROJECT = re.compile(r"[a-z0-9][a-z0-9-]{0,99}", re.ASCII)
 HANDOFF_STATES = {"Ungroomed", "Proposed", "Ready", "In progress", "In review",
                   "Accepted", "Rejected", "Closed", "Cancelled", "Blocked", *HOLDS}
@@ -925,6 +926,21 @@ def cmd_claim(t, a, session):
     return "claimed (read back): " + line(now)
 
 
+def cmd_restore_duet_claim(t, a, session):
+    if not duet_write(session):
+        raise Fail("REFUSED: this command is for Claude Duet.", 3)
+    duet_locked_item(a)
+    if a.owner not in ("", session) and not DUET_SESSION_OWNER.fullmatch(a.owner):
+        raise Fail("REFUSED: the previous execution owner is invalid.", 3)
+    w = t.resolve_item(a.id)
+    if w.get("lockVersion") != a.expect_lock:
+        raise Fail("CONFLICT: the item changed after the claim.", 3)
+    if text_of(w.get(OWNER)) != session or w["_links"]["status"]["title"] != "In progress":
+        raise Fail("REFUSED: the checked Claude Duet claim is no longer present.", 3)
+    t.patch(w, {OWNER: a.owner}, a.status, a.expect_lock, working_status_only=True)
+    return "previous owner and status restored (read back)"
+
+
 def cmd_comment(t, a, session):
     if duet_write(session):
         t.resolve_item(a.id)
@@ -943,7 +959,11 @@ def cmd_comment(t, a, session):
 
 def cmd_status(t, a, session):
     if duet_write(session):
-        now = t.patch(duet_locked_item(a), status=a.state, lock=a.expect_lock, working_status_only=True)
+        release = a.state == "Ungroomed"
+        fields = {OWNER: ""} if release else None
+        now = t.patch(duet_locked_item(a), fields, status=a.state, lock=a.expect_lock, working_status_only=True)
+        if release:
+            return "claim released (read back): " + line(now)
         return "status set (read back): " + line(now)
     w = t.wp(a.id)
     guard(w, session, a.force)
@@ -1388,6 +1408,8 @@ def build_parser():
         (("--constraints",), {"help": "constraints file path, or - for stdin"}), lock, help="edit scope, acceptance and constraints, then read the item back")
     add("order", cmd_order, wp, (("--priority",), {"required": True, "help": "priority name, for example High"}), lock, help="set what goes next, then read the item back")
     add("claim", cmd_claim, wp, (("--note",), {}), (("--assignee",), {"help": "also set the native assignee: me, or a user id available on the item"}), lock, force, help="set Execution owner to this session, In progress")
+    add("restore-duet-claim", cmd_restore_duet_claim, wp, (("--owner",), {"required": True}),
+        (("--status",), {"required": True}), lock, help="restore a checked Claude Duet claim after a refused start")
     add("comment", cmd_comment, wp, (("text",), {"help": "or - to read stdin"}), help="attributed progress note")
     add("status", cmd_status, wp, (("state",), {}), (("--note",), {}), lock, force, help="explicit status change")
     add("complete", cmd_complete, wp, (("--evidence",), {"required": True}), lock, force,

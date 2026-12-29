@@ -51,7 +51,7 @@ func buildDuetTools() []map[string]any {
 		}, []string{"id", "lock", "fields"}))
 	add(tool("backlog_order", "Set priority on an editable item.",
 		hints(false, true, true, false), legacyProperties(legacy["backlog_order"]), []string{"id", "priority"}))
-	add(tool("backlog_status", "Set one of the listed working statuses on an editable item.",
+	add(tool("backlog_status", "Set a working status on an editable item. Ungroomed releases your claim when there is no live coordinator.",
 		hints(false, true, true, false), map[string]any{
 			"id": id, "status": map[string]any{"type": "string", "enum": duetWorkingStatuses},
 		}, []string{"id", "status"}))
@@ -167,11 +167,28 @@ func (h *handler) backlogStatus(ctx context.Context, args map[string]any) (strin
 	if err != nil || !ok || !slices.Contains(duetWorkingStatuses, status) {
 		return "", errors.New("status must be Ungroomed, In progress, or In review")
 	}
+	release := status == "Ungroomed"
+	if release {
+		if _, busy := h.starts.LoadOrStore(id, struct{}{}); busy {
+			return "", errors.New("a coordinator start or claim release is in progress. Check session_list")
+		}
+		defer h.starts.Delete(id)
+	}
 	item, err := h.duetEditableItem(ctx, id, false)
 	if err != nil {
 		return "", err
 	}
-	if item.Status == status {
+	if release {
+		live, err := h.liveDuetCoordinator(ctx, "coordinator-"+strconv.FormatInt(id, 10))
+		if err != nil {
+			return "", fmt.Errorf("could not check for a live coordinator. The claim was not released: %w", plainRefusal(err))
+		}
+		if live != "" {
+			auditSession(ctx, live)
+			return "", fmt.Errorf("refused: coordinator %s is still live on this item. The claim was not released", live)
+		}
+	}
+	if item.Status == status && (!release || *item.Owner == "") {
 		return "status: " + status, nil
 	}
 	return h.work.call(ctx, "status", strconv.FormatInt(id, 10), status, item.lockArg())

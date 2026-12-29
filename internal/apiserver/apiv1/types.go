@@ -854,6 +854,12 @@ type Error struct {
 	Fields []FieldError `json:"fields,omitempty"`
 }
 
+const (
+	ReasonStartNotCharged = "start_not_charged"
+	ReasonStartCharged    = "start_charged"
+	ReasonStartUnknown    = "start_unknown"
+)
+
 // FieldError is one invalid field, named as in the request (limits.timeout).
 type FieldError struct {
 	Field   string `json:"field"`

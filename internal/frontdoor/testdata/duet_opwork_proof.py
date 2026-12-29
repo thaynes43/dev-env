@@ -84,6 +84,8 @@ class Fixture:
 
 
 class MCPFixture(Fixture):
+    statuses = ("In progress", "In review", "Ready", "Ungroomed", "On hold")
+
     def __init__(self, path):
         super().__init__()
         self.path = path
@@ -92,6 +94,8 @@ class MCPFixture(Fixture):
     def item(self):
         row = super().item()
         row.update(self.board["item"])
+        status = self.board.get("status") or "In progress"
+        row["_links"]["status"] = {"title": status, "href": "/api/v3/statuses/%d" % (self.statuses.index(status) + 1)}
         return row
 
     def request(self, method, path, payload=None):
@@ -99,6 +103,7 @@ class MCPFixture(Fixture):
         if method == "PATCH":
             assert path == "/api/v3/work_packages/41"
             self.board["patches"] += 1
+            self.board["patch_locks"] = (self.board.get("patch_locks") or []) + [payload["lockVersion"]]
             if self.board["race"]:
                 item["lockVersion"] += 1
                 item["description"] = {"raw": "edit made during the PATCH"}
@@ -107,8 +112,10 @@ class MCPFixture(Fixture):
                 return 409, {}
             item["lockVersion"] += 1
             item.update({key: value for key, value in payload.items() if key not in ("lockVersion", "_links")})
-            if "customField2" in payload:
-                assert payload["customField2"] == "claude-duet"
+            if "status" in payload.get("_links", {}):
+                status_id = int(payload["_links"]["status"]["href"].rsplit("/", 1)[-1])
+                self.board["status"] = self.statuses[status_id - 1]
+            if payload.get("customField2") == "claude-duet" and self.board["status"] == "In progress":
                 self.path.with_name("claim-41").write_text(str(item["lockVersion"]))
             return 200, self.item()
         if method == "POST":
@@ -122,6 +129,11 @@ class MCPFixture(Fixture):
             rows = [{"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": raw}}
                     for n, raw in enumerate(self.board["comments"], 1)]
             return 200, {"total": len(rows), "_embedded": {"elements": rows}}
+        statuses = [{"id": i, "name": name, "isClosed": False} for i, name in enumerate(self.statuses, 1)]
+        if path == "/api/v3/statuses":
+            return 200, {"_embedded": {"elements": statuses}}
+        if path.startswith("/api/v3/statuses/"):
+            return 200, statuses[int(path.rsplit("/", 1)[-1]) - 1]
         return super().request(method, path, payload)
 
 
