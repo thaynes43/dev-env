@@ -11,6 +11,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
+// ErrOperatorAnswerUnavailable is the remote tool's public transport error.
 var ErrOperatorAnswerUnavailable = errors.New("the operator did not give a usable answer")
 
 type operatorDiagnosticsKey struct{}

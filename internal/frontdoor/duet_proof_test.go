@@ -196,12 +196,12 @@ func (p *duetProof) wantTool(token, name string, args any, failure bool, want ..
 	}
 	if err := json.Unmarshal([]byte(got.body), &wire); err != nil || got.status != http.StatusOK ||
 		wire.Result.IsError == nil || *wire.Result.IsError != failure || len(wire.Result.Content) != 1 {
-		p.t.Fatalf("%s: unexpected MCP tool response, HTTP %d", name, got.status)
+		p.t.Fatalf("%s: unexpected MCP tool response, HTTP %d: %s", name, got.status, scrubDuet(got.body, token))
 	}
 	text := wire.Result.Content[0]["text"]
 	for _, marker := range want {
 		if !strings.Contains(text, marker) {
-			p.t.Errorf("%s: tool result missing %q", name, marker)
+			p.t.Errorf("%s: tool result missing %q: %s", name, marker, scrubDuet(text, token))
 		}
 	}
 	return text
@@ -271,12 +271,17 @@ func (p *duetProof) assertAudit(forbidden ...string) {
 		p.t.Fatalf("audit has %d JSON lines for %d requests", len(lines), p.requests)
 	}
 	outcomes := make(map[string]bool)
+	ids := make(map[string]bool)
 	authenticated := false
 	for _, line := range lines {
 		var a auditEntry
 		if err := json.Unmarshal([]byte(line), &a); err != nil || a.Caller != duet || a.Time.IsZero() || a.Outcome == "" || a.DurationMS < 0 {
 			p.t.Fatal("malformed audit record")
 		}
+		if len(a.ID) != 32 || ids[a.ID] {
+			p.t.Fatal("the audit line has a missing or duplicate request ID")
+		}
+		ids[a.ID] = true
 		outcomes[a.Outcome] = true
 		if a.SubjectSHA256 != "" {
 			authenticated = true

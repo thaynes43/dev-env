@@ -31,18 +31,24 @@ func stripDuetZeroWidth(text string) string {
 }
 
 func scrubDuet(text, bearer string) string {
-	text = stripDuetZeroWidth(scrub(text, bearer))
-	text = scrub(text, bearer)
-	for _, pattern := range duetCredentialPatterns {
-		text = pattern.ReplaceAllString(text, "[redacted]")
+	if bearer != "" {
+		text = strings.ReplaceAll(text, bearer, "[redacted]")
 	}
-	return text
+	normalized := stripDuetZeroWidth(text)
+	redacted := scrub(normalized, bearer)
+	for _, pattern := range duetCredentialPatterns {
+		redacted = pattern.ReplaceAllString(redacted, "[redacted]")
+	}
+	if redacted == normalized {
+		return text
+	}
+	return redacted
 }
 
 func safeDuetID(raw json.RawMessage, bearer string) bool {
 	var id string
 	if json.Unmarshal(raw, &id) == nil {
-		return !otherCallerPattern.MatchString(id) && scrubDuet(id, bearer) == id
+		return !otherCallerPattern.MatchString(stripDuetZeroWidth(id)) && scrubDuet(id, bearer) == id
 	}
 	return json.Unmarshal(raw, new(int64)) == nil
 }

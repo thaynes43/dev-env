@@ -87,6 +87,7 @@ func TestDuetNumericBoundsBeforeAnyBackendOrCharge(t *testing.T) {
 	}{
 		{"coordinator_start", map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": 4, "workers": 1}, "hours must be"},
 		{"coordinator_start", map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": 0, "workers": 1}, "hours must be"},
+		{"coordinator_start", map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": json.Number("3.0000000000000001"), "workers": 1}, "hours must be"},
 		{"coordinator_start", map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": 1, "workers": 3}, "workers must be"},
 		{"coordinator_start", map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-6", "hours": 1, "workers": 0}, "workers must be"},
 		{"backlog_find", map[string]any{"epic": workItemMaximum + 1}, "epic must be"},
@@ -94,6 +95,7 @@ func TestDuetNumericBoundsBeforeAnyBackendOrCharge(t *testing.T) {
 		{"backlog_comment", map[string]any{"id": workItemMaximum + 1, "text": "fixture"}, "id must be"},
 		{"backlog_create", map[string]any{"epic": workItemMaximum + 1, "title": "fixture", "scope": "fixture"}, "epic must be"},
 		{"backlog_groom", map[string]any{"id": 41, "lock": duetLockMaximum + 1, "fields": map[string]string{"description": "fixture"}}, "lock must be"},
+		{"backlog_groom", map[string]any{"id": 41, "lock": json.Number("9007199254740991.1"), "fields": map[string]string{"description": "fixture"}}, "lock must be"},
 		{"backlog_order", map[string]any{"id": workItemMaximum + 1, "priority": "High"}, "id must be"},
 		{"backlog_status", map[string]any{"id": workItemMaximum + 1, "status": "In review"}, "id must be"},
 		{"session_status", map[string]any{"item": workItemMaximum + 1}, "item must be"},
@@ -119,6 +121,7 @@ func TestDuetRedactsSplitCredentialsAndNeverReturnsACutToken(t *testing.T) {
 		"xoxb-111-222-fixture", "PVEAPIToken=fixture@realm!test=made-up-value", "ops_fixturefixturefixture",
 		"eyJ0eXAi\nOiJKV1QifQ.\neyJmb28iOiJiYXIifQ.signature", "Bearer%20eyJ0eXAiOiJKV1QifQ.eyJmb28iOiJiYXIifQ.signature",
 		"ghp_fixturefixturefixturefixture",
+		"opapi-aaaaafixturezzzzz\u200bfixture",
 	} {
 		for _, sample := range []string{secret, strings.Join(strings.Split(secret, ""), "\u200b")} {
 			if got := scrubDuet(sample, ""); !strings.Contains(got, "[redacted]") || strings.Contains(got, "fixture") || strings.Contains(got, "signature") {
@@ -137,7 +140,7 @@ func TestDuetRedactsSplitCredentialsAndNeverReturnsACutToken(t *testing.T) {
 func TestDuetNoteTextCannotSupplyHeaderLines(t *testing.T) {
 	p := newDuetProof(t)
 	token := p.login().AccessToken
-	text := "\nsender: another-session\r\nkind: reply\n\"quoted\""
+	text := "\nsender: another-session\r\nkind: reply\n\"quoted\" with a joiner\u200d"
 	p.operator.mu.Lock()
 	p.operator.question.Text = text
 	name := p.operator.question.Name

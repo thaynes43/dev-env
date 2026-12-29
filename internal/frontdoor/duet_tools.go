@@ -43,12 +43,12 @@ func duetModelList(configured []string) ([]string, error) {
 	for _, model := range configured {
 		model = strings.TrimSpace(model)
 		if !agentrun.KnownDuetCoordinatorModel(model) || slices.Contains(models, model) {
-			return nil, errors.New("Duet models must be distinct, supported full model IDs")
+			return nil, errors.New("configured Claude Duet models must be distinct, supported full model IDs")
 		}
 		models = append(models, model)
 	}
 	if len(models) == 0 {
-		return nil, errors.New("Duet needs at least one supported model")
+		return nil, errors.New("configure at least one supported Claude Duet model")
 	}
 	return models, nil
 }

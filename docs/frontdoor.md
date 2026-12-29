@@ -631,7 +631,9 @@ waiting lists display metadata only.
 `session_stop` requests suspend and returns `stopping` after the operator
 acknowledges the request. It records one tracker comment and reports the
 suspend and comment outcomes separately. Check `session_status` for
-`Suspended` and the reported rescue result.
+`Suspended` and the reported rescue result. After policy removal, the operator
+can still acknowledge a stop for Duet's own sessions. The front door reports
+that it could not read the session state back.
 
 The process admits four simultaneous tool calls for up to 90 seconds each.
 The rolling limit is 60 write calls per hour, including the board, start,

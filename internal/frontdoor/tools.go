@@ -1,6 +1,7 @@
 package frontdoor
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -138,7 +139,7 @@ func tool(name, description string, annotations, properties map[string]any, requ
 }
 
 func (h *handler) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	args, err := decodeArgs(raw)
+	args, err := decodeArgs(raw, h.oauth != nil)
 	if err != nil {
 		return "", err
 	}
@@ -294,11 +295,12 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 	var lock int64
 	if h.oauth != nil {
 		root = os.Getenv("XDG_RUNTIME_DIR")
-		n, ok := args["lock"].(float64)
-		if !ok || n != math.Trunc(n) || n < 0 || n > duetLockMaximum {
+		n, ok := args["lock"].(json.Number)
+		value, parseErr := n.Int64()
+		if !ok || parseErr != nil || value < 0 || value > duetLockMaximum {
 			return "", errors.New("lock must be a nonnegative whole number from backlog_show")
 		}
-		lock = int64(n)
+		lock = value
 	}
 	dir, err := os.MkdirTemp(root, "frontdoor-")
 	if err != nil {
@@ -698,12 +700,16 @@ func need(err error, name string) error {
 	return fmt.Errorf("%s is required", name)
 }
 
-func decodeArgs(raw json.RawMessage) (map[string]any, error) {
+func decodeArgs(raw json.RawMessage, exactNumbers bool) (map[string]any, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return map[string]any{}, nil
 	}
 	var args map[string]any
-	if err := json.Unmarshal(raw, &args); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if exactNumbers {
+		decoder.UseNumber()
+	}
+	if err := decoder.Decode(&args); err != nil {
 		return nil, errors.New("arguments must be an object")
 	}
 	if args == nil {
@@ -768,6 +774,13 @@ func intArg(args map[string]any, key string) (int64, bool, error) {
 	value, ok := args[key]
 	if !ok || value == nil {
 		return 0, false, nil
+	}
+	if number, ok := value.(json.Number); ok {
+		parsed, err := number.Int64()
+		if err != nil || parsed < positiveMinimum || parsed > workItemMaximum {
+			return 0, true, fmt.Errorf("%s must be a positive whole number", key)
+		}
+		return parsed, true, nil
 	}
 	number, ok := value.(float64)
 	if !ok || number != math.Trunc(number) || number < positiveMinimum || number > workItemMaximum {
