@@ -148,8 +148,20 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 			return confinedDenied()
 		}
 	}
-	_, err := s.requireDuetPolicy(ctx)
-	return err
+	if _, err := s.requireDuetPolicy(ctx); err != nil {
+		return err
+	}
+	sh, ok := s.Shelf.(interface {
+		CheckConfinedRescueMount(context.Context) error
+	})
+	if !ok {
+		return confinedRescueUnavailable()
+	}
+	if err := sh.CheckConfinedRescueMount(ctx); err != nil {
+		s.Log.Error(err, "check Claude Duet rescue mount", "session", sess.Name)
+		return confinedRescueUnavailable()
+	}
+	return nil
 }
 
 func (s *Server) checkConfinedProfile(ctx context.Context) error {
@@ -207,10 +219,15 @@ func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string
 	created, err := shelf.ReserveRescueDirectory(ctx, name)
 	if err != nil {
 		s.Log.Error(err, "reserve Claude Duet rescue directory", "session", name)
-		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet needs a writable %s claim mounted in the shelf", protocol.ConfinedRescueClaim)
+		return confinedRescueUnavailable()
 	}
 	if !created {
 		return newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet rescue directory already exists")
 	}
 	return nil
+}
+
+func confinedRescueUnavailable() *apiError {
+	return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable,
+		"Claude Duet needs a writable %s claim mounted in the shelf", protocol.ConfinedRescueClaim)
 }

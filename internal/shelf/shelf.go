@@ -181,6 +181,17 @@ func (s *Shelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, 
 	return result.Created && err == nil, err
 }
 
+// CheckConfinedRescueMount proves the ready shelf still sees the claim before
+// a resume reuses a reserved directory.
+func (s *Shelf) CheckConfinedRescueMount(ctx context.Context) error {
+	var result protocol.RescueVerifyResult
+	err := s.runOn(ctx, s.ConfinedPod, []string{"agentd", "ctl", "rescue-verify", "--confined"}, nil, &result)
+	if err != nil {
+		return err
+	}
+	return checkVerifyResult(result, "", false)
+}
+
 // Prune is `agentd ctl prune` in the shelf, with the request on stdin.
 func (s *Shelf) Prune(ctx context.Context, req protocol.PruneRequest) (protocol.PruneReport, error) {
 	body, err := json.Marshal(req)

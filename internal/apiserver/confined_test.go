@@ -287,6 +287,21 @@ func TestReservedConfinedNamesRefusedAtCreate(t *testing.T) {
 	}
 }
 
+func (*duetFixtureShelf) CheckConfinedRescueMount(context.Context) error { return nil }
+
+func TestConfinedResumeNeedsTheDedicatedShelfMount(t *testing.T) {
+	f, root, _ := confinedFixture(t)
+	sess := f.session(root.Name)
+	if err := f.srv.checkConfinedResume(t.Context(), sess); err != nil {
+		t.Fatalf("resume admission should pass with the fixture mount: %v", err)
+	}
+	f.srv.Shelf = &fakeShelf{}
+	if err := f.srv.checkConfinedResume(t.Context(), sess); err == nil ||
+		!strings.Contains(err.Error(), protocol.ConfinedRescueClaim) {
+		t.Fatalf("resume should require the confined rescue mount: %v", err)
+	}
+}
+
 type recordingAPIMux struct {
 	*http.ServeMux
 	patterns []string

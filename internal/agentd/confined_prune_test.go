@@ -230,7 +230,8 @@ func TestOrdinaryShelfAndRescueIgnoreUnavailableConfinedClaim(t *testing.T) {
 				gitRun(t, rig.g.env, rig.ws.Worktree, "add", "notes.txt")
 				gitRun(t, rig.g.env, rig.ws.Worktree, "commit", "-q", "-m", "fixture work")
 				writeBundles(t.Context(), rig.r, pod, &report, shelfNow)
-				if report.OK || report.Bundle == nil || !strings.Contains(report.Bundle.Error, "no space left") {
+				if report.OK || report.Bundle == nil || !strings.Contains(report.Bundle.Error, "no space left") ||
+					report.Repos[0].Bundle == nil || !strings.Contains(report.Repos[0].Bundle.Error, "no space left") {
 					t.Fatalf("confined rescue did not report its full claim: %+v repos: %+v", report, report.Repos)
 				}
 				requirePresent(t, dir)
@@ -284,20 +285,29 @@ func TestConfinedPruneRejectsAnotherMount(t *testing.T) {
 func TestConfinedPruneKeepsWorkingAfterBadDirectory(t *testing.T) {
 	s := shelfDir(t)
 	fakeConfinedClaim(t, &s)
-	bad, badDir := reserveTestConfined(t, s, 1)
+	_, badDir := reserveTestConfined(t, s, 1)
 	good, goodDir := reserveTestConfined(t, s, 2)
 	confinedPrunePass(t, s, shelfNow, nil, nil, false)
-	// A broken shelf record keeps that directory for a person to inspect.
-	writeFile(t, filepath.Join(s.SharedDir, confinedPruneState, bad), "malformed fixture")
+	// Replace one reserved directory after the shelf records its absence.
+	// The other directory remains eligible, and the replacement stays put.
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "keep"), "outside")
+	if err := os.Remove(badDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, badDir); err != nil {
+		t.Fatal(err)
+	}
 	now := shelfNow.Add(24 * time.Hour)
 	checked := confinedPrunePass(t, s, now, nil, nil, false)
 	if len(checked.Errors) != 1 || len(checked.Candidates) != 1 || checked.Candidates[0].Session != good {
-		t.Fatalf("failed to isolate the bad record: %+v", checked)
+		t.Fatalf("failed to isolate the bad directory: %+v", checked)
 	}
 	pruned := confinedPrunePass(t, s, now, nil, checked.Candidates, false)
 	if len(pruned.Removed) != 1 {
 		t.Fatalf("failed to remove the good directory: %+v", pruned)
 	}
 	requirePresent(t, badDir)
+	requirePresent(t, filepath.Join(outside, "keep"))
 	requireAbsent(t, goodDir)
 }

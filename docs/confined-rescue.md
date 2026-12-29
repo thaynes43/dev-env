@@ -40,5 +40,6 @@ in the session namespace. Mount it read-write at `/var/lib/dev-env/duet-rescue`
 and set `AGENTD_CONFINED_RESCUE_DIR` to that path. Roll out the compatible
 operator and shelf images with confined admission disabled. Create the
 claim before applying the shelf mount and setting. Enable confined
-admission after the shelf can see the claim. This applies before the first
-confined start under DESIGN-081.
+admission after the shelf can see the claim. Confined creates and resumes
+require the mount. This applies before the first confined start under
+DESIGN-081.
