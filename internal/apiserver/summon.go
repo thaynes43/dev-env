@@ -574,6 +574,9 @@ func (s *Server) buildSummonSession(ctx context.Context, c *caller, req summonWi
 	if req.Name == "" || len(req.Name) > summonNameMaxLen || len(validation.IsDNS1123Label(req.Name)) > 0 {
 		return nil, nil, nil, invalid(fieldError("name", "a summoning session name is a DNS label of at most %d characters", summonNameMaxLen))
 	}
+	if err := refuseConfinedSessionName(req.Name); err != nil {
+		return nil, nil, nil, err
+	}
 	if err := refuseReservedSessionName(req.Name); err != nil {
 		return nil, nil, nil, err
 	}

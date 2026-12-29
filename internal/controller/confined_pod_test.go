@@ -53,7 +53,7 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 				t.Fatal("confined tmp is not a bounded emptyDir")
 			}
 		case "rescue":
-			if volume.PersistentVolumeClaim == nil || volume.PersistentVolumeClaim.ClaimName != "dev-env-shared" {
+			if volume.PersistentVolumeClaim == nil || volume.PersistentVolumeClaim.ClaimName != "dev-env-duet-rescue" {
 				t.Fatal("rescue does not use the existing shelf")
 			}
 		case "api-token":

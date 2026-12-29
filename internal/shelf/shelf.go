@@ -103,6 +103,13 @@ func (s *Shelf) List(ctx context.Context, session string) (protocol.RescueList, 
 	return list, err
 }
 
+// ListConfined reads one confined session without involving the ordinary list.
+func (s *Shelf) ListConfined(ctx context.Context, session string) (protocol.RescueList, error) {
+	var list protocol.RescueList
+	err := s.run(ctx, []string{"agentd", "ctl", "rescues", "--confined", "--session", session}, nil, &list)
+	return list, err
+}
+
 // Hold is `agentd ctl hold-rescue <id>` in the shelf: a restore's check,
 // which also keeps the rescue from the next prune (D-67).
 func (s *Shelf) Hold(ctx context.Context, id string) (protocol.HoldResult, error) {
@@ -121,7 +128,7 @@ func (s *Shelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, 
 		return false, errors.New("invalid confined rescue session name")
 	}
 	var result protocol.RescueDirectoryReservation
-	err := s.run(ctx, []string{"agentd", "ctl", "reserve-rescue-dir", name}, nil, &result)
+	err := s.run(ctx, []string{"agentd", "ctl", "reserve-confined-rescue-dir", name}, nil, &result)
 	if err == nil && result.Session != name {
 		err = errors.New("the shelf answered for a different rescue directory")
 	}
@@ -136,6 +143,17 @@ func (s *Shelf) Prune(ctx context.Context, req protocol.PruneRequest) (protocol.
 	}
 	var rep protocol.PruneReport
 	err = s.run(ctx, []string{"agentd", "ctl", "prune"}, bytes.NewReader(body), &rep)
+	return rep, err
+}
+
+// PruneConfined uses a separate exec and result for the dedicated claim.
+func (s *Shelf) PruneConfined(ctx context.Context, req protocol.ConfinedPruneRequest) (protocol.ConfinedPruneReport, error) {
+	var rep protocol.ConfinedPruneReport
+	body, err := json.Marshal(req)
+	if err != nil {
+		return rep, err
+	}
+	err = s.run(ctx, []string{"agentd", "ctl", "prune-confined-rescues"}, bytes.NewReader(body), &rep)
 	return rep, err
 }
 

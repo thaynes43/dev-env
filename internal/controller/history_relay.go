@@ -74,6 +74,8 @@ type HistoryExportArgs struct {
 	// Rescue is <session>/<stamp> of a Verified rescue's bundle directory;
 	// empty for CleanAndPushed.
 	Rescue string
+	// Confined selects the claim in the shelf. The hold uses its local subPath.
+	Confined bool
 }
 
 func (a HistoryExportArgs) flags() []string {
@@ -202,6 +204,9 @@ func (e *ExecHistoryRelay) Archive(ctx context.Context, hold *corev1.Pod, args H
 		streamDone <- err
 	}()
 	putCmd := []string{"agentd", "ctl", "history-archive", "put", "--archived-by", HistoryArchivedBy}
+	if args.Confined {
+		putCmd = append(putCmd, "--confined")
+	}
 	stdin := io.MultiReader(bytes.NewReader(data), strings.NewReader("\n"), pr)
 	putOut, putErrOut := &cappedBuffer{max: historySmallOutputMax}, &cappedBuffer{max: historySmallOutputMax}
 	putErr := e.Exec.Run(ctx, e.Shelf.Namespace, shelfPod, shelf.Container, putCmd, stdin, putOut, putErrOut)

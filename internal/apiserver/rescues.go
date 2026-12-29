@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -59,8 +62,39 @@ func (s *Server) rescues(ctx context.Context, session string) (protocol.RescueLi
 	if s.Shelf == nil {
 		return protocol.RescueList{}, noShelf()
 	}
+	confined, err := s.confinedRescueSource(ctx, session)
+	if err != nil {
+		return protocol.RescueList{}, err
+	}
+	if confined {
+		sh, ok := s.Shelf.(interface {
+			ListConfined(context.Context, string) (protocol.RescueList, error)
+		})
+		if !ok {
+			return protocol.RescueList{}, noShelf()
+		}
+		list, err := sh.ListConfined(ctx, session)
+		return list, shelfError(err)
+	}
 	list, err := s.Shelf.List(ctx, session)
 	return list, shelfError(err)
+}
+
+// A pre-fence session with a reserved-looking name keeps its ordinary
+// storage while the Session exists. New names of this form are server-owned.
+func (s *Server) confinedRescueSource(ctx context.Context, name string) (bool, error) {
+	if !protocol.IsConfinedSessionName(name) {
+		return false, nil
+	}
+	var source v1alpha1.AgentSession
+	err := s.Live.Get(ctx, types.NamespacedName{Namespace: s.Policy.SessionNamespace, Name: name}, &source)
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fromKubeError(err, "read rescue source session")
+	}
+	return source.Spec.Confined, nil
 }
 
 func noShelf() error {
@@ -113,6 +147,13 @@ func (s *Server) checkRestore(ctx context.Context, req apiv1.CreateSessionReques
 	from, _, err := protocol.ParseRescueID(req.Restore)
 	if err != nil {
 		return invalid(fieldError("restore", "%v", err))
+	}
+	confined, err := s.confinedRescueSource(ctx, from)
+	if err != nil {
+		return err
+	}
+	if confined {
+		return invalid(fieldError("restore", "a confined rescue needs manual recovery from the shelf; see the confined rescue runbook"))
 	}
 	if s.Shelf == nil {
 		return noShelf()

@@ -866,7 +866,7 @@ func (r *Reconciler) expiryRescue(ctx context.Context, v *expiryView, obs *obser
 // refuse layout_unknown rather than read a default (6.3).
 func historyExportArgs(s *v1alpha1.AgentSession) (HistoryExportArgs, error) {
 	t, rec := s.Status.PrivateHistory.ExecutorTerminal, s.Status.Rescue
-	args := HistoryExportArgs{Session: s.Name, ClaudeConfigDir: t.ClaudeConfigDir, CodexHome: t.CodexHome}
+	args := HistoryExportArgs{Session: s.Name, ClaudeConfigDir: t.ClaudeConfigDir, CodexHome: t.CodexHome, Confined: s.Spec.Confined}
 	if rec.Result != v1alpha1.RescueVerified {
 		return args, nil
 	}

@@ -327,6 +327,9 @@ func (s *Server) listParentNotes(ctx context.Context, _ http.ResponseWriter, r *
 	}
 	if c.kind == kindConfined {
 		items = slices.DeleteFunc(items, func(m coord.InboxMessage) bool { return !s.confinedParentNote(ctx, c, &m) })
+		if len(items) == 0 {
+			next = ""
+		}
 	}
 	s.logParentNoteList(q.box, len(items), false)
 	return http.StatusOK, apiv1.InboxList{Items: parentNoteViews(items), Continue: next, Box: q.box}, nil

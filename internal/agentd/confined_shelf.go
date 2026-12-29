@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -41,6 +40,40 @@ func copyConfinedRescueFile(ctx context.Context, shared, abs string, limit int64
 		return nil, "", errors.New("confined rescue file changed while it was read")
 	}
 	return info, hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// ListConfinedRescues reads one session on the dedicated claim. The ordinary
+// shelf list stays independent of this mount.
+func ListConfinedRescues(s Settings, session string) (protocol.RescueList, error) {
+	list := protocol.RescueList{Rescues: []protocol.RescueEntry{}}
+	s, err := confinedShelfSettings(s, session)
+	if err != nil {
+		return list, err
+	}
+	entries, err := confinedRescueEntries(s, session)
+	if errors.Is(err, fs.ErrNotExist) {
+		return list, nil
+	}
+	if err != nil {
+		return list, err
+	}
+	list.Rescues = append(list.Rescues, entries...)
+	sortRescues(list.Rescues)
+	return list, nil
+}
+
+// HoldConfinedRescue inspects one rescue without changing the shelf's record of
+// when its Session disappeared. Automatic restores use the ordinary shelf.
+func HoldConfinedRescue(s Settings, id string) (protocol.HoldResult, error) {
+	session, stamp, err := protocol.ParseRescueID(id)
+	if err != nil {
+		return protocol.HoldResult{}, err
+	}
+	s, err = confinedShelfSettings(s, session)
+	if err != nil {
+		return protocol.HoldResult{}, err
+	}
+	return holdConfinedRescue(s, session, stamp)
 }
 
 func confinedRescueEntries(s Settings, session string) ([]protocol.RescueEntry, error) {
@@ -105,7 +138,7 @@ func inspectConfinedRescue(s Settings, dir *os.File, e protocol.RescueEntry) pro
 	return e
 }
 
-func holdConfinedRescue(s Settings, session, stamp string, now time.Time) (protocol.HoldResult, error) {
+func holdConfinedRescue(s Settings, session, stamp string) (protocol.HoldResult, error) {
 	e := protocol.RescueEntry{ID: protocol.RescueID(session, stamp), Session: session, Name: stamp, Dir: protocol.RescueDir(session, stamp)}
 	d, err := openBeneath(s.SharedDir, filepath.Join(s.SharedDir, e.Dir), historyDirFlags)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -119,65 +152,7 @@ func holdConfinedRescue(s Settings, session, stamp string, now time.Time) (proto
 	if !e.Finished || e.Error != "" || e.Manifest == nil || !e.Manifest.Complete {
 		return protocol.HoldResult{}, errors.New("confined rescue is incomplete or unreadable")
 	}
-	tv := unix.NsecToTimeval(now.UnixNano())
-	if err := unix.Futimes(int(d.Fd()), []unix.Timeval{tv, tv}); err != nil {
-		return protocol.HoldResult{}, err
-	}
-	e.ModifiedAt = now.UTC()
 	return protocol.HoldResult{Found: true, Rescue: &e}, nil
-}
-
-// removeConfinedRescue never recurses. The rescue writer produces only flat
-// directories, and an untrusted directory may contain any other layout.
-func removeConfinedRescue(s Settings, e protocol.RescueEntry) error {
-	parent, err := openBeneath(s.SharedDir, filepath.Join(s.SharedDir, protocol.RescueRoot, e.Session), historyDirFlags)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = parent.Close() }()
-	pfd := int(parent.Fd())
-	fd, err := unix.Openat(pfd, e.Name, historyDirFlags, 0)
-	if err != nil {
-		return err
-	}
-	dir := os.NewFile(uintptr(fd), e.Name)
-	defer func() { _ = dir.Close() }()
-	names, err := boundedRescueNames(dir, protocol.MaxHistoryGitFiles)
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		// Unlink an entry itself, even if it is a link or pipe. A nested
-		// directory is refused by unlinkat; it is never walked.
-		if err := unix.Unlinkat(fd, name, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return unix.Unlinkat(pfd, e.Name, unix.AT_REMOVEDIR)
-}
-
-func stageConfinedRestore(ctx context.Context, s Settings, b protocol.RepoBundle) (string, func(), error) {
-	dir, err := os.MkdirTemp(s.StateDir, "confined-restore-")
-	if err != nil {
-		return "", nil, err
-	}
-	clean := func() { _ = os.RemoveAll(dir) }
-	file := filepath.Join(dir, "restore.bundle")
-	out, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		clean()
-		return "", nil, err
-	}
-	info, sum, err := copyConfinedRescueFile(ctx, s.SharedDir, filepath.Join(s.SharedDir, filepath.FromSlash(b.File)), b.Size, out)
-	err = errors.Join(err, out.Close())
-	if err != nil || info.Size() != b.Size || sum != b.SHA256 {
-		clean()
-		if err == nil {
-			err = errors.New("the confined bundle differs from its saved size or digest")
-		}
-		return "", nil, err
-	}
-	return file, clean, nil
 }
 
 // writeConfinedRescueFile uses an already opened directory for the temporary

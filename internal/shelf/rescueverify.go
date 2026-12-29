@@ -33,6 +33,15 @@ type RescueVerifier struct {
 // (ErrSlotsBusy), no shelf (ErrNoShelf), a failed exec, or an answer that is
 // not the document asked for.
 func (v *RescueVerifier) Verify(ctx context.Context, id string) (protocol.RescueVerifyResult, error) {
+	return v.verify(ctx, id, false)
+}
+
+// VerifyConfined verifies a rescue from the confined claim.
+func (v *RescueVerifier) VerifyConfined(ctx context.Context, id string) (protocol.RescueVerifyResult, error) {
+	return v.verify(ctx, id, true)
+}
+
+func (v *RescueVerifier) verify(ctx context.Context, id string, confined bool) (protocol.RescueVerifyResult, error) {
 	var res protocol.RescueVerifyResult
 	s := v.Shelf
 	if s == nil || s.Exec == nil || s.Reader == nil {
@@ -62,6 +71,9 @@ func (v *RescueVerifier) Verify(ctx context.Context, id string) (protocol.Rescue
 	cmd := []string{"agentd", "ctl", "rescue-verify"}
 	if id != "" {
 		cmd = append(cmd, "--id", id)
+	}
+	if confined {
+		cmd = append(cmd, "--confined")
 	}
 	cmd = append(cmd, "--timeout", agentdDeadline(timeout).String())
 	ctx, cancel := context.WithTimeout(ctx, timeout)

@@ -36,8 +36,10 @@ type HistoryArchive struct {
 	Root string
 	// Home and SharedDir locate the shared volume the Git rescue is copied
 	// from.
-	Home      string
-	SharedDir string
+	Home              string
+	SharedDir         string
+	ConfinedRescueDir string
+	Confined          bool
 	// Now is the clock: archivedAt, and the age of debris in .incoming.
 	Now func() time.Time
 	// Nil uses syncArchiveDir. A per-instance hook permits finite publication
@@ -47,7 +49,7 @@ type HistoryArchive struct {
 
 // NewHistoryArchive is the archive of the shelf's settings.
 func NewHistoryArchive(s Settings) HistoryArchive {
-	return HistoryArchive{Root: filepath.Join(s.Home, protocol.HistoryArchiveDirName), Home: s.Home, SharedDir: s.SharedDir, Now: time.Now}
+	return HistoryArchive{Root: filepath.Join(s.Home, protocol.HistoryArchiveDirName), Home: s.Home, SharedDir: s.SharedDir, ConfinedRescueDir: s.ConfinedRescueDir, Now: time.Now}
 }
 
 // historyArchiveIsMounted checks that the archive is a filesystem of its own,
@@ -411,13 +413,21 @@ func (a HistoryArchive) incomingEntry(tmp string, c protocol.HistoryContent, lin
 	if c.Git == nil {
 		return nil
 	}
-	if err := sharedIsMounted(a.SharedDir, a.Home); err != nil {
+	session, stamp, _ := protocol.ParseRescueID(c.Git.Rescue)
+	settings := Settings{Home: a.Home, SharedDir: a.SharedDir, ConfinedRescueDir: a.ConfinedRescueDir}
+	var err error
+	if a.Confined {
+		settings, err = confinedShelfSettings(settings, session)
+	}
+	if !a.Confined {
+		err = sharedIsMounted(settings.SharedDir, settings.Home)
+	}
+	if err != nil {
 		return protocol.HistoryErrorf(protocol.HistoryErrNoArchive, "", "the Git rescue: %v", err)
 	}
-	session, stamp, _ := protocol.ParseRescueID(c.Git.Rescue)
-	src := filepath.Join(a.SharedDir, protocol.RescueRoot, session, stamp)
+	src := filepath.Join(settings.SharedDir, protocol.RescueRoot, session, stamp)
 	for _, g := range c.Git.Files {
-		in, fi, err := openHistoryFile(a.SharedDir, filepath.Join(src, g.Name))
+		in, fi, err := openHistoryFile(settings.SharedDir, filepath.Join(src, g.Name))
 		if err != nil {
 			return protocol.HistoryErrorf(protocol.HistoryErrInvalid, path.Join(protocol.HistoryGitDir, g.Name), "the rescue file: %v", err)
 		}

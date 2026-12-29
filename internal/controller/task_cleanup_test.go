@@ -788,7 +788,7 @@ func TestTaskCleanupPausesItself(t *testing.T) {
 	t.Run("rescue failures", func(t *testing.T) {
 		f := newTaskFixture(t, nil)
 		for range taskBreakerTrips {
-			f.r.taskBreaker(true, *f.clock)
+			f.r.taskRescueBreaker(true, *f.clock, false)
 		}
 		f.run(t, 4)
 		if e := f.expiry(t); e.Phase != v1alpha1.HomeExpiryWaiting {
@@ -802,7 +802,7 @@ func TestTaskCleanupPausesItself(t *testing.T) {
 		if e := f.expiry(t); e.Phase != v1alpha1.HomeExpiryRescuing {
 			t.Fatalf("still paused an hour later: %+v", e)
 		}
-		f.r.taskBreaker(false, *f.clock)
+		f.r.taskRescueBreaker(false, *f.clock, false)
 		if f.r.TaskCleanupPaused(*f.clock)[taskPauseRescueFailures] {
 			t.Fatal("a valid rescue does not reset the breaker")
 		}

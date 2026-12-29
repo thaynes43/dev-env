@@ -39,6 +39,7 @@ func historyCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		o           agentd.HistoryExportOptions
 		planSHA     string
 		archivedBy  string
+		confined    bool
 		sessionUID  string
 		contentSHA  string
 		project     string
@@ -61,6 +62,7 @@ func historyCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		}
 	case "history-archive put":
 		fs.StringVar(&archivedBy, "archived-by", "", "")
+		fs.BoolVar(&confined, "confined", false, "")
 	case "history-archive verify", "history-archive get", "history-archive read":
 		fs.StringVar(&sessionUID, "session-uid", "", "")
 		fs.StringVar(&contentSHA, "content-sha256", "", "")
@@ -115,6 +117,7 @@ func historyCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		}
 		return exitOK
 	case "put":
+		a.Confined = confined
 		out, err = a.Put(stdin, archivedBy)
 	case "verify":
 		out, err = a.Verify(sessionUID, contentSHA)

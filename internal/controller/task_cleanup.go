@@ -191,12 +191,25 @@ type taskCleanupState struct {
 	// that cannot store a refusal, and when. The warning is once per reason.
 	// A successful delete drops the entry; prune ages out the rest.
 	removalNoted map[types.UID]expiredRemovalNote
-	failures     int
-	lastFailure  time.Time
-	freeAt       time.Time
-	free         protocol.RescueVerifyResult
-	freeErr      error
-	snap         *taskQueueSnapshot
+	taskCleanupHealth
+	confinedHealth taskCleanupHealth
+	snap           *taskQueueSnapshot
+}
+
+type taskCleanupHealth struct {
+	failures    int
+	lastFailure time.Time
+	freeAt      time.Time
+	free        protocol.RescueVerifyResult
+	freeErr     error
+}
+
+// health is called with st.mu held.
+func (st *taskCleanupState) health(confined bool) *taskCleanupHealth {
+	if confined {
+		return &st.confinedHealth
+	}
+	return &st.taskCleanupHealth
 }
 
 func (st *taskCleanupState) init() {
@@ -496,7 +509,7 @@ func (r *Reconciler) taskCleanupNotAdmitted(ctx context.Context, s *v1alpha1.Age
 	if !taskCleanupPurged(s) && r.taskChildrenBlocked(s.UID, now) {
 		return taskChildrenNote(), taskChildrenRetry, true
 	}
-	pause, known := r.taskCleanupPause(ctx, now, cacheOnly)
+	pause, known := r.taskCleanupPause(ctx, now, cacheOnly, s.Spec.Confined)
 	if !known {
 		// No cached free-space answer. Nothing is paused. A record that would
 		// not start says queued and stays on the cache, so a cold cache does
@@ -824,7 +837,7 @@ func (r *Reconciler) taskCleanupRescue(ctx context.Context, v *expiryView, obs *
 	if podEnded(hold) {
 		if r.taskHoldEnded(v.s.UID, hold.UID) >= taskHoldsEndedMax {
 			r.taskEndAttempt(v.s.UID, hold.UID)
-			r.taskBreaker(true, v.now)
+			r.taskRescueBreaker(true, v.now, v.s.Spec.Confined)
 			return r.refuseHomeExpiry(ctx, v, obs, refusal(expiryAttemptStuck, "%d hold pods ended without a rescue; the last is %s", taskHoldsEndedMax, hold.Name))
 		}
 		return r.removeExpiryHold(ctx, v, obs, hold, holdReleaseEnded)
@@ -863,7 +876,7 @@ func (r *Reconciler) taskCleanupRescue(ctx context.Context, v *expiryView, obs *
 func (r *Reconciler) taskRefuseStuckAttempt(ctx context.Context, v *expiryView, obs *observation) (ctrl.Result, bool, error) {
 	r.taskEndAttempt(v.s.UID, types.UID(v.record().HoldPodUID))
 	v.now = r.clock()
-	r.taskBreaker(true, v.now)
+	r.taskRescueBreaker(true, v.now, v.s.Spec.Confined)
 	return r.refuseHomeExpiry(ctx, v, obs, refusal(expiryAttemptStuck, "the clean-up attempt reached %s; the HOME stays", taskAttemptDeadline))
 }
 
@@ -1061,9 +1074,9 @@ func (r *Reconciler) taskRescue(ctx context.Context, v *expiryView, obs *observa
 	r.taskMarkGraded(hold.UID, rec.Stamp)
 	switch {
 	case rec.Result != v1alpha1.RescueFailed:
-		r.taskBreaker(false, v.now)
+		r.taskRescueBreaker(false, v.now, v.s.Spec.Confined)
 	case taskBreakerReason(reason):
-		r.taskBreaker(true, v.now)
+		r.taskRescueBreaker(true, v.now, v.s.Spec.Confined)
 	}
 	r.event(v.s, eventType(rec), "Rescue", reason, rec.Message)
 	return ctrl.Result{RequeueAfter: time.Second}, true, nil
@@ -1118,10 +1131,11 @@ func taskRescueID(s *v1alpha1.AgentSession, manifest, stamp string) (string, err
 // step's answer: busy waits a minute, an error is shelf_unavailable, and a
 // refusal is bundle_missing or bundle_mismatch, the HOME kept.
 func (r *Reconciler) verifyTaskBundle(ctx context.Context, v *expiryView, obs *observation, id, manifest string) (protocol.RescueVerifyResult, *expiryRefusal, bool) {
-	if r.RescueVerifier == nil {
+	verify := r.taskRescueVerifier(v.s.Spec.Confined)
+	if verify == nil {
 		return protocol.RescueVerifyResult{}, refusal(expiryShelfUnavailable, "this operator has no rescue verifier"), false
 	}
-	res, err := r.RescueVerifier.Verify(ctx, id)
+	res, err := verify(ctx, id)
 	switch {
 	case errors.Is(err, shelf.ErrSlotsBusy):
 		obs.homeExpiry = &homeExpiryNote{reason: taskReasonSaving, message: "no shelf exec slot is free for the bundle's verify; trying again in a minute", pending: true}
@@ -1595,21 +1609,38 @@ func formatBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
+func (r *Reconciler) taskRescueVerifier(confined bool) func(context.Context, string) (protocol.RescueVerifyResult, error) {
+	if r.RescueVerifier == nil {
+		return nil
+	}
+	if !confined {
+		return r.RescueVerifier.Verify
+	}
+	v, ok := r.RescueVerifier.(interface {
+		VerifyConfined(context.Context, string) (protocol.RescueVerifyResult, error)
+	})
+	if !ok {
+		return nil
+	}
+	return v.VerifyConfined
+}
+
 // taskCleanupPause is the first of section 4's pause reasons that holds, or
 // "": the manual pause, the breaker, then the shelf's free space (checked
 // before each start, cached a minute). known is false only when cacheOnly and
 // the free-space answer is not cached. That is not a pause: the caller says
 // the record is queued, or asks the shelf when the record might start.
-func (r *Reconciler) taskCleanupPause(ctx context.Context, now time.Time, cacheOnly bool) (reason string, known bool) {
+func (r *Reconciler) taskCleanupPause(ctx context.Context, now time.Time, cacheOnly, confined bool) (reason string, known bool) {
 	if r.TaskCleanupMaxActive <= 0 {
 		return taskPauseMaxActiveZero, true
 	}
 	st := &r.taskCleanup
 	st.mu.Lock()
 	st.init()
-	tripped := st.failures >= taskBreakerTrips && now.Before(st.lastFailure.Add(taskBreakerPause))
-	fresh := !st.freeAt.IsZero() && now.Sub(st.freeAt) < taskFreeCacheTTL && !now.Before(st.freeAt)
-	free, freeErr := st.free, st.freeErr
+	health := st.health(confined)
+	tripped := health.failures >= taskBreakerTrips && now.Before(health.lastFailure.Add(taskBreakerPause))
+	fresh := !health.freeAt.IsZero() && now.Sub(health.freeAt) < taskFreeCacheTTL && !now.Before(health.freeAt)
+	free, freeErr := health.free, health.freeErr
 	st.mu.Unlock()
 	if tripped {
 		return taskPauseRescueFailures, true
@@ -1618,16 +1649,15 @@ func (r *Reconciler) taskCleanupPause(ctx context.Context, now time.Time, cacheO
 		if cacheOnly {
 			return "", false
 		}
-		if r.RescueVerifier == nil {
+		verify := r.taskRescueVerifier(confined)
+		if verify == nil {
 			free, freeErr = protocol.RescueVerifyResult{}, errors.New("this operator has no rescue verifier")
 		} else {
-			// A busy shelf is no answer either; it is kept for the minute too,
-			// so a busy shelf does not send every queued Session to the
-			// uncached reads.
-			free, freeErr = r.RescueVerifier.Verify(ctx, "")
+			// Cache failures for a minute too, including a busy shelf.
+			free, freeErr = verify(ctx, "")
 		}
 		st.mu.Lock()
-		st.freeAt, st.free, st.freeErr = now, free, freeErr
+		health.freeAt, health.free, health.freeErr = now, free, freeErr
 		st.mu.Unlock()
 	}
 	switch {
@@ -1666,22 +1696,23 @@ func (r *Reconciler) TaskCleanupPaused(now time.Time) map[string]bool {
 	return out
 }
 
-// taskBreaker counts a failed rescue in a row, or resets the count after a
+// taskRescueBreaker counts a failed rescue in a row, or resets the count after a
 // valid one.
-func (r *Reconciler) taskBreaker(failed bool, now time.Time) {
+func (r *Reconciler) taskRescueBreaker(failed bool, now time.Time, confined bool) {
 	st := &r.taskCleanup
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	health := st.health(confined)
 	if !failed {
-		st.failures = 0
+		health.failures = 0
 		return
 	}
-	if st.failures >= taskBreakerTrips && !now.Before(st.lastFailure.Add(taskBreakerPause)) {
+	if health.failures >= taskBreakerTrips && !now.Before(health.lastFailure.Add(taskBreakerPause)) {
 		// The pause is over: three more in a row pause it again.
-		st.failures = 0
+		health.failures = 0
 	}
-	st.failures++
-	st.lastFailure = now
+	health.failures++
+	health.lastFailure = now
 }
 
 // taskDeleteReleaseRemembered is the delete step's start, if this leader

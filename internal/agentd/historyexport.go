@@ -870,7 +870,7 @@ func planRescue(s Settings, o HistoryExportOptions) (*protocol.HistoryGit, error
 			return nil, protocol.HistoryErrorf(protocol.HistoryErrUnexpectedEntry, p, "not a directory")
 		}
 	}
-	confined := protocol.IsConfinedSessionName(session)
+	confined := s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true"
 	var m protocol.RescueManifest
 	if confined {
 		m, _, err = readConfinedManifest(s.SharedDir, session, stamp)

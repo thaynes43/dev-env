@@ -16,6 +16,12 @@ import (
 // logs/<session>.log.
 const LogsRoot = "logs"
 
+// ConfinedRescueClaim is the only claim used by the confined pod's rescue mount.
+const ConfinedRescueClaim = "dev-env-duet-rescue"
+
+// ConfinedRescueDirEnv is set only in the shelf, to the root of its dedicated mount.
+const ConfinedRescueDirEnv = "AGENTD_CONFINED_RESCUE_DIR"
+
 // ShelfLockFile is the lock on the shared volume's root that a prune and a
 // restore's hold take, so neither runs halfway through the other (D-67).
 const ShelfLockFile = ".shelf.lock"
@@ -238,4 +244,24 @@ type DropLogResult struct {
 type RescueDirectoryReservation struct {
 	Session string `json:"session"`
 	Created bool   `json:"created"`
+}
+
+// ConfinedPruneRequest is the shelf's two-pass prune. A nil Candidates
+// observes and records absences. A non-nil slice allows removal after the
+// operator has taken a fresh Keep list.
+type ConfinedPruneRequest struct {
+	PruneRequest
+	Candidates []ConfinedPruneCandidate `json:"candidates"`
+}
+
+// ConfinedPruneCandidate identifies the directory and the shelf's own record.
+type ConfinedPruneCandidate struct {
+	Session string    `json:"session"`
+	Inode   uint64    `json:"inode"`
+	GoneAt  time.Time `json:"goneAt"`
+}
+
+type ConfinedPruneReport struct {
+	PruneReport
+	Candidates []ConfinedPruneCandidate `json:"candidates,omitempty"`
 }

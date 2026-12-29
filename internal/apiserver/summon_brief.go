@@ -3,6 +3,8 @@ package apiserver
 import (
 	"strings"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+
 	"github.com/thaynes43/dev-env/internal/summonbrief"
 	"github.com/thaynes43/dev-env/internal/summonledger"
 )
@@ -40,6 +42,14 @@ const (
 // sanitized.
 func renderSummonBrief(name, policy, lane, template string, fields []string, data map[string]string, boundary string) string {
 	return summonbrief.Render(name, policy, lane, template, fields, data, boundary)
+}
+
+// refuseConfinedSessionName keeps caller-chosen names outside the rescue namespace.
+func refuseConfinedSessionName(name string) error {
+	if protocol.IsConfinedSessionName(name) {
+		return forbidden("session names of the form duet- plus 32 hex digits are reserved for Claude Duet")
+	}
+	return nil
 }
 
 // refuseReservedSessionName refuses a final session name in the platform's

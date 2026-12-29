@@ -56,14 +56,53 @@ func (p *Pruner) Start(ctx context.Context) error {
 			p.Log.Error(err, "prune the shelf; the next try is in "+every.String())
 			continue
 		}
-		for _, r := range rep.Removed {
-			p.Log.Info("pruned", "path", r.Path, "session", r.Session, "age", r.Age, "bytes", r.Bytes)
+		p.logReport(rep)
+		confined, err := p.PruneConfined(ctx, false)
+		if err != nil {
+			p.Log.Error(err, "prune confined rescues; the next try is in "+every.String())
 		}
-		for _, e := range rep.Errors {
-			p.Log.Info("could not prune", "error", e)
+		if len(confined.Removed) != 0 || len(confined.Errors) != 0 {
+			p.logReport(confined)
 		}
-		p.Log.Info("shelf pruned", "retention", rep.OlderThan, "removed", len(rep.Removed), "kept", rep.Kept, "errors", len(rep.Errors))
 	}
+}
+
+func (p *Pruner) logReport(rep protocol.PruneReport) {
+	for _, r := range rep.Removed {
+		p.Log.Info("pruned", "path", r.Path, "session", r.Session, "age", r.Age, "bytes", r.Bytes)
+	}
+	for _, e := range rep.Errors {
+		p.Log.Info("could not prune", "error", e)
+	}
+	p.Log.Info("shelf pruned", "retention", rep.OlderThan, "removed", len(rep.Removed), "kept", rep.Kept, "errors", len(rep.Errors))
+}
+
+// PruneConfined records absences in the shelf before taking a fresh live
+// list for the removal pass. A failure of either list leaves the data alone.
+func (p *Pruner) PruneConfined(ctx context.Context, dryRun bool) (protocol.PruneReport, error) {
+	t, err := p.Templates(ctx)
+	if err != nil {
+		return protocol.PruneReport{}, err
+	}
+	keep, err := Keep(ctx, p.Reader, p.Namespace)
+	if err != nil {
+		return protocol.PruneReport{}, err
+	}
+	req := protocol.ConfinedPruneRequest{PruneRequest: protocol.PruneRequest{
+		OlderThan: t.BundleRetention().String(), Keep: keep, DryRun: dryRun,
+	}}
+	first, err := p.Shelf.PruneConfined(ctx, req)
+	if err != nil || len(first.Candidates) == 0 {
+		return first.PruneReport, err
+	}
+	req.Keep, err = Keep(ctx, p.Reader, p.Namespace)
+	if err != nil {
+		return first.PruneReport, err
+	}
+	req.Candidates = first.Candidates
+	second, err := p.Shelf.PruneConfined(ctx, req)
+	second.Errors = append(first.Errors, second.Errors...)
+	return second.PruneReport, err
 }
 
 // Prune runs one prune: the retention from the templates, and every session
