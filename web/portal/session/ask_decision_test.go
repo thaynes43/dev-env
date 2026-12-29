@@ -212,6 +212,63 @@ func TestAskDecisionSignInReturnsToExactRequest(t *testing.T) {
 	}
 }
 
+func TestAskDecisionReceiptAddress(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			f, c, o := asksSetup(t)
+			h := NewAssembly(c)
+			detail := AsksPath + "/" + o.items[0].ID
+			receipt := detail + "/answer"
+			login := "/auth/login?" + url.Values{"return": {detail}}.Encode()
+			assertRedirect := func(method, from, to string) {
+				t.Helper()
+				w := decisionRequest(f, h, method, from, nil)
+				if w.Code != http.StatusSeeOther || w.Header().Get("Location") != to || w.Body.Len() != 0 {
+					t.Fatalf("%s %s returned %d to %q or a body", method, from, w.Code, w.Header().Get("Location"))
+				}
+			}
+			assertRedirect(method, receipt, detail)
+			assertRedirect(method, detail, login)
+			if o.reads != 0 || len(o.answers) != 0 {
+				t.Fatal("signed-out redirect read or decided an Ask")
+			}
+			f.beginAt(t, h, login)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, f.callback)
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != detail {
+				t.Fatal("sign-in did not return to the exact detail URL")
+			}
+			f.session = findCookie(t, w, sessionCookie)
+			assertRedirect(method, receipt, detail)
+			for _, invalid := range []string{
+				AsksPath + "/bad-id/answer",
+				receipt + "/extra",
+				receipt + "?ask=" + o.items[0].ID,
+				receipt + "?",
+				detail + "%2fanswer",
+				detail + "/%61nswer",
+			} {
+				w := decisionRequest(f, h, method, invalid, nil)
+				if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" {
+					t.Errorf("%s %s should be refused, got %d", method, invalid, w.Code)
+				}
+			}
+			w = decisionRequest(f, h, http.MethodPut, receipt, nil)
+			if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" {
+				t.Errorf("PUT to receipt address should be refused, got %d", w.Code)
+			}
+			if o.reads != 0 || len(o.answers) != 0 {
+				t.Fatal("receipt redirect or refused address read or decided an Ask")
+			}
+			w = decisionRequest(f, h, http.MethodGet, detail, nil)
+			assertDecisionCopy(t, w, http.StatusOK, o.items[0].Question)
+			if len(o.answers) != 0 {
+				t.Fatal("opening the detail URL decided an Ask")
+			}
+		})
+	}
+}
+
 func TestAskDecisionHostileRoutesAndForms(t *testing.T) {
 	f, c, o, _ := asksFixture(t)
 	h := NewAssembly(c)
@@ -226,7 +283,7 @@ func TestAskDecisionHostileRoutesAndForms(t *testing.T) {
 		if validLoginReturn(target) {
 			t.Errorf("hostile sign-in target accepted %q", target)
 		}
-		if strings.HasPrefix(target, AsksPath+"/") && !strings.Contains(target, "#") {
+		if strings.HasPrefix(target, AsksPath+"/") && target != path+"/answer" && !strings.Contains(target, "#") {
 			if w := decisionRequest(f, h, http.MethodGet, target, nil); w.Code != http.StatusForbidden {
 				t.Errorf("hostile route status %d for %q", w.Code, target)
 			}
@@ -375,7 +432,7 @@ func TestAskDecisionReceiptRefusedAfterOperatorSave(t *testing.T) {
 			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
 			form.Set("decision", "deny")
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-			assertDecisionCopy(t, w, http.StatusForbidden, "Your answer may have been saved.")
+			assertDecisionCopy(t, w, http.StatusForbidden, "Your answer was saved.")
 			body := w.Body.String()
 			if name == "ended session" {
 				login := "/auth/login?" + url.Values{"return": {path}}.Encode()
@@ -387,8 +444,38 @@ func TestAskDecisionReceiptRefusedAfterOperatorSave(t *testing.T) {
 				}
 			}
 			if len(o.answers) != 1 || o.items[0].State != apiv1.AskStateAnswered || strings.Contains(body, o.items[0].Question) ||
-				strings.Contains(body, "Nothing was sent.") || strings.Contains(body, "<form") {
+				strings.Contains(body, "may have been saved") || strings.Contains(body, "Nothing was sent.") ||
+				strings.Contains(body, "Denied") || strings.Contains(body, "<form") {
 				t.Fatal("receipt refusal leaked request details or misrepresented the outcome")
+			}
+		})
+	}
+}
+
+func TestAskDecisionOperatorRefusesAnswer(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			o.items[0] = decisionApproval(f.now)
+			path := AsksPath + "/" + o.items[0].ID
+			sends := 0
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					sends++
+					return askResponse(status, "private upstream refusal"), nil
+				}
+				return o.trip(r)
+			})}
+			h := NewAssembly(c)
+			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+			form.Set("decision", "deny")
+			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			assertDecisionCopy(t, w, http.StatusForbidden, "Your answer was not accepted.", `href="`+path+`">Open the request again`)
+			body := w.Body.String()
+			if sends != 1 || len(o.answers) != 0 || strings.Contains(body, "no longer allowed") ||
+				strings.Contains(body, "private upstream refusal") || strings.Contains(body, "Nothing was sent.") ||
+				strings.Contains(body, "<form") {
+				t.Fatal("operator refusal suggested a personal access problem, exposed private text or offered a decision")
 			}
 		})
 	}
@@ -418,13 +505,14 @@ func TestAskDecisionConfirmationControlsFollowScope(t *testing.T) {
 			w = decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 			assertDecisionCopy(t, w, http.StatusOK, `class="layout layout-confirm"`, "<bdi>خادم 123</bdi>", ">"+tc.button+"</button>")
 			main, footer, hasFooter := strings.Cut(w.Body.String(), `<footer class="footer">`)
+			guide := strings.Index(main, "<bdi>Confirm approval</bdi></h1>\n<p class=\"confirm-guide\">Check the details below. The button to approve is at the end.</p>")
 			button := strings.Index(main, `class="button flow-submit"`)
 			lastFact := "20 minutes</dd>"
 			if tc.grantType == apiv1.GrantTypePodExec {
 				lastFact = "the shell can open in the replacement pod."
 			}
 			fact := strings.Index(main, lastFact)
-			if !hasFooter || fact < 0 || button <= fact || button >= strings.Index(main, "</main>") ||
+			if !hasFooter || guide < 0 || guide < strings.Index(main, "<main") || guide >= fact || button <= fact || button >= strings.Index(main, "</main>") ||
 				!strings.Contains(footer, ">Cancel</a>") || strings.Contains(footer, "<button") || len(o.answers) != 0 {
 				t.Fatal("confirmation belongs after the scope and safety text, with Cancel alone in the footer")
 			}
@@ -433,7 +521,7 @@ func TestAskDecisionConfirmationControlsFollowScope(t *testing.T) {
 }
 
 func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
-	for _, name := range []string{"identical", "different answer", "different person"} {
+	for _, name := range []string{"identical", "different answer", "different person", "still open"} {
 		t.Run(name, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			o.items[0] = decisionApproval(f.now)
@@ -452,7 +540,7 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 				}
 				if replaying && r.URL.Path == apiv1.PortalAskPath(ask.ID) {
 					detailReads++
-					if detailReads == 2 {
+					if detailReads == 2 && name != "still open" {
 						answer := apiv1.AskAnswer{Approved: firstRequest.Approved, Text: firstRequest.Text, AnsweredBy: firstRequest.Actor, AnsweredAt: f.now}
 						switch name {
 						case "different answer":
@@ -474,15 +562,19 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 			assertDecisionCopy(t, unclear, http.StatusServiceUnavailable, "Send Approve again")
 			replaying = true
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-			if name == "identical" {
+			reopen := `href="` + path + `">Open the request again`
+			switch name {
+			case "identical":
 				assertDecisionCopy(t, w, http.StatusOK, "Already answered", "Approved", "Exact synthetic answer")
-			} else {
-				assertDecisionCopy(t, w, http.StatusConflict, "Your first answer may have been saved.")
-				if strings.Contains(w.Body.String(), "Approved") || strings.Contains(w.Body.String(), "synthetic answer") || strings.Contains(w.Body.String(), "other answer") {
-					t.Fatal("replay showed a different recorded answer")
-				}
+			case "different answer":
+				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Some other answer", reopen)
+			case "different person":
+				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Exact synthetic answer", reopen)
+			case "still open":
+				assertDecisionCopy(t, w, http.StatusConflict, "This request is still open.", ask.Question, ask.Scope.Target, reopen)
 			}
-			if sends != 1 || detailReads != 2 || strings.Contains(w.Body.String(), "<form") || strings.Contains(w.Body.String(), "Saved. The agent sees it") {
+			if sends != 1 || detailReads != 2 || strings.Contains(w.Body.String(), "<form") ||
+				strings.Contains(w.Body.String(), "may have been saved") || strings.Contains(w.Body.String(), "Saved. The agent sees it") {
 				t.Fatalf("replay read %d details and sent %d times", detailReads, sends)
 			}
 		})
@@ -607,7 +699,8 @@ func TestAskDecisionRejectsChangedDigest(t *testing.T) {
 				changed.Type, changed.Scope = apiv1.AskTypeInfo, nil
 			}
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-			assertDecisionCopy(t, w, http.StatusConflict, "This request changed. Look at it again.", changed.Question)
+			assertDecisionCopy(t, w, http.StatusConflict, "This request changed. Look at it again.", changed.Question,
+				`href="`+path+`">Open the request again`)
 			if len(o.answers) != 0 || decisionForm(t, w).Get("digest") == form.Get("digest") || strings.Contains(w.Body.String(), "Confirm approval") {
 				t.Fatal("mismatched view did not provide a fresh review")
 			}
@@ -661,7 +754,7 @@ func TestAskDecisionLostResponse(t *testing.T) {
 			form.Set("decision", "deny")
 			form.Set("text", "Synthetic note")
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-			assertDecisionCopy(t, w, http.StatusServiceUnavailable, "couldn’t confirm", "Send Deny again")
+			assertDecisionCopy(t, w, http.StatusServiceUnavailable, "couldn’t confirm", "Send Deny again", `href="`+path+`">Open the request again`)
 			if calls != 1 || strings.Contains(w.Body.String(), "PRIVATE-") || strings.Contains(w.Body.String(), ">Approve</button>") || strings.Contains(w.Body.String(), ">Deny</button>") {
 				t.Fatal("ambiguous response offered a different decision or leaked private data")
 			}
@@ -746,6 +839,36 @@ func TestAskDecisionConcurrentAnswers(t *testing.T) {
 	if len(o.answers) != 1 || statuses[http.StatusOK] == nil || statuses[http.StatusConflict] == nil ||
 		strings.Contains(statuses[http.StatusConflict].Body.String(), "<button") {
 		t.Fatalf("concurrent outcomes %d and %d, saved=%d", one.Code, two.Code, len(o.answers))
+	}
+	label := "Denied"
+	if *o.items[0].Answer.Approved {
+		label = "Approved"
+	}
+	assertDecisionCopy(t, statuses[http.StatusConflict], http.StatusConflict, "Already answered", label, `href="`+path+`">Open the request again`)
+}
+
+func TestAskDecisionConflictLinksBackWhenFreshReadFails(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	o.items[0] = decisionApproval(f.now)
+	path := AsksPath + "/" + o.items[0].ID
+	sends := 0
+	c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			sends++
+			return askResponse(http.StatusConflict, "{}"), nil
+		}
+		if sends > 0 {
+			return askResponse(http.StatusServiceUnavailable, "{}"), nil
+		}
+		return o.trip(r)
+	})}
+	h := NewAssembly(c)
+	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	form.Set("decision", "deny")
+	w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+	assertDecisionCopy(t, w, http.StatusConflict, `href="`+path+`">Open the request again`)
+	if sends != 1 || strings.Contains(w.Body.String(), o.items[0].Question) || strings.Contains(w.Body.String(), "<form") {
+		t.Fatal("conflict rendered a stale request or an answer form")
 	}
 }
 

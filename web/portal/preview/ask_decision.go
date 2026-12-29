@@ -59,6 +59,10 @@ func writeAskDecisions(dir string, now time.Time) error {
 		{"access-removed", portal.AskDecisionPage{FailureTitle: "You’re no longer allowed to answer this request.", Notice: "Nothing was sent."}},
 		{"form-refused", portal.AskDecisionPage{FailureTitle: "This form could not be accepted.", Notice: "Nothing was sent.", RecoveryHref: "ask-decision-approval.html", RecoveryLabel: "Open the request again"}},
 		{"reservation-conflict", portal.AskDecisionPage{FailureTitle: "Your first answer may have been saved."}},
+		{"replay-open", portal.AskDecisionPage{Ask: &approval, ReadOnly: true, Notice: "This request is still open."}},
+		{"replay-answered", portal.AskDecisionPage{Ask: &answered, ReadOnly: true}},
+		{"operator-refused", portal.AskDecisionPage{FailureTitle: "Your answer was not accepted.", RecoveryHref: "ask-decision-approval.html", RecoveryLabel: "Open the request again"}},
+		{"receipt-refused", portal.AskDecisionPage{FailureTitle: "You’re no longer allowed to answer this request.", Notice: "Your answer was saved."}},
 	}
 	for _, f := range fixtures {
 		f.page.Preview, f.page.Now, f.page.OpenHref = true, now, "asks.html"
@@ -68,6 +72,10 @@ func writeAskDecisions(dir string, now time.Time) error {
 		f.page.DetailHref = "ask-decision-approval.html"
 		if f.name == "confirm-grant" {
 			f.page.DetailHref = "ask-decision-grant.html"
+		}
+		switch f.name {
+		case "unavailable", "changed", "unclear", "unclear-deny", "replay-open", "replay-answered":
+			f.page.RecoveryHref, f.page.RecoveryLabel = "ask-decision-approval.html", "Open the request again"
 		}
 		body, _, err := portal.RenderAskDecision(f.page, 896<<10)
 		if err != nil {

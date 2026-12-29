@@ -363,6 +363,14 @@ func asksQuery(u *url.URL, method string) (id, cursor string, ok bool) {
 
 func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	authHeaders(w)
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if id := askDecisionID(r.URL, true); id != "" {
+			// The detail URL handles sign-in and authorization on arrival.
+			w.Header().Set("Location", AsksPath+"/"+id)
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 19*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -554,7 +562,6 @@ var (
 	errAskReadOnlyOption = errors.New("approval option is read only")
 	errAskNotRecorded    = errors.New("earlier ask answer not recorded")
 	errAskUnconfirmed    = errors.New("ask answer unconfirmed")
-	errAskReplayClosed   = errors.New("reserved ask answer could not be confirmed for the open request")
 	errAskReservation    = fmt.Errorf("ask answer reservation refused: %w", portal.ErrDenied)
 	errAskAuthorization  = fmt.Errorf("ask answer authorization refused: %w", portal.ErrDenied)
 )

@@ -66,6 +66,7 @@ body {
 h1, h2, p { margin: 0; }
 h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.125rem; line-height: 1.3; }
+.confirm-guide { margin-block-start: .5rem; }
 .content > * + *, .outcome > * + *, .safety > * + * { margin-block-start: 1rem; }
 .preview, .kind, .attribution, .relative, dt, .choice-description, small { color: var(--muted); }
 .preview, .kind, .attribution { font-size: .875rem; }
