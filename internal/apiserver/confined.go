@@ -13,6 +13,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
@@ -165,7 +166,7 @@ func (s *Server) confinedExecutionPolicy(ctx context.Context, c *caller) (*v1alp
 }
 
 func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSession) error {
-	if err := s.checkConfinedProfile(ctx, sess.Spec.Agent); err != nil {
+	if err := s.checkConfinedProfile(ctx, sess.Spec.Agent, sess.Spec.Model); err != nil {
 		return err
 	}
 	if !s.now().Before(sess.ConfinedDeadline()) {
@@ -203,8 +204,9 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 
 // The replacement model gate must affirm readiness before a start can
 // charge. The production model gate handles Claude only.
-func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKind) error {
-	if agent == v1alpha1.AgentClaude && s.ModelGate.enabled() {
+func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKind, model string) error {
+	_, priced := modelgate.ModelPrice(model)
+	if agent == v1alpha1.AgentClaude && priced && s.ModelGate.enabled() {
 		return nil
 	}
 	if s.ConfinedModelReady != nil && s.ConfinedModelReady(ctx, agent) {
@@ -213,14 +215,14 @@ func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKin
 	return forbidden("Claude Duet cannot start %s: the model gate is not ready", agent)
 }
 
-func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind) error {
+func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind, model string) error {
 	if s.Templates != nil {
 		if t, err := s.Templates(ctx); err == nil && t != nil {
 			if _, p, err := t.Profile(duetProfile); err == nil && p.KubernetesAccess == templates.KubernetesAccessNone && p.ServiceAccount == "" {
 				if err := controller.CheckConfinedCredentials(p); err != nil {
 					return forbidden("%v", err)
 				}
-				return s.checkConfinedModel(ctx, agent)
+				return s.checkConfinedModel(ctx, agent, model)
 			}
 		}
 	}
@@ -273,7 +275,7 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 	if timeout, err := time.ParseDuration(req.Limits.Timeout); err != nil || timeout <= 0 || timeout > limit {
 		return invalid(fieldError("limits.timeout", "the worker timeout must be positive and at most %s", p.Spec.MaxTimeout))
 	}
-	return s.checkConfinedProfile(ctx, v1alpha1.AgentKind(req.Agent))
+	return s.checkConfinedProfile(ctx, v1alpha1.AgentKind(req.Agent), req.Model)
 }
 
 func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string) error {

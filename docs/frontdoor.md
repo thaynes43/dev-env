@@ -477,7 +477,7 @@ parent notes to send back.
 
 Only a confined coordinator can start workers. Workers use the coordinator's
 repository and run as tasks on `duet`. The operator checks the live policy,
-model allowance and worker cap. The ledger reserves slots across operator
+model spend budget and worker cap. The ledger reserves slots across operator
 replicas. A heartbeat cannot release a slot. The operator checks whether
 the executor pod is gone or every container in a terminal pod has stopped.
 A running Session that can still get a pod continues to hold a slot.
@@ -509,10 +509,11 @@ rescue paths. Session pods never serve as shelf executors. Logs are local
 to the pod. After it goes, `agent-run log` reports that the log was local
 to the pod.
 
-Confined starts are refused before charging until the replacement model
-gate is ready. The temporary confined Claude pod template names
-`dev-env-duet-claude-secret`. The follow-up model gate replaces that
-projection. The `duet` profile must omit `codex-access` and `gh-token`.
+Confined Claude starts require the configured model gate, an enabled Duet
+switch and available daily and weekly model spend. A refusal leaves the
+start uncharged. Agent pods hold only the projected operator token for
+model calls. The [model gate](duet-model-gate.md) adds the Console key
+outside those pods. The `duet` profile must omit `codex-access` and `gh-token`.
 Confined sessions clone public repositories over anonymous HTTPS and use
 the operator to publish.
 
@@ -620,8 +621,8 @@ claim.
 Duet can request a model advertised in `coordinator_start`. It offers
 Claude Opus and Claude Sonnet by default. The front door accepts 1 to 3
 hours and 1 to 2 workers. The operator applies the model preset, including
-high effort for Sonnet. It also applies the
-start window and the weekly, daily, hour and worker limits. Its structured
+high effort for Sonnet. It also applies the start window, daily start cap,
+daily and weekly model spend caps, time limits and worker limits. Its structured
 refusal message is returned to Duet. The coordinator's
 brief carries the subject, full scope, acceptance, constraints and
 repositories as JSON inside a marked data block. If a field would exceed the

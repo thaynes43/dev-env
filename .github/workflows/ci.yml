@@ -479,9 +479,10 @@ jobs:
             COMMIT=${{ github.event.pull_request.head.sha }}
           cache-from: type=gha,scope=dev-env-frontdoor
           cache-to: type=gha,mode=max,scope=dev-env-frontdoor
-      - name: Check the front door, opwork and the license files
+      - name: Check the front door, model gate, opwork and the license files
         run: |
           test "$(docker run --rm --entrypoint /usr/local/bin/dev-env-frontdoor dev-env-frontdoor:ci version | awk '{print $1}')" = dev-env-frontdoor
+          test "$(docker run --rm --entrypoint /usr/local/bin/dev-env-model-gate dev-env-frontdoor:ci version | awk '{print $1}')" = dev-env-model-gate
           docker run --rm --entrypoint opwork dev-env-frontdoor:ci --help >/dev/null
           set +e
           docker run --rm dev-env-frontdoor:ci > "${RUNNER_TEMP}/frontdoor-out" 2> "${RUNNER_TEMP}/frontdoor-err"
@@ -492,7 +493,7 @@ jobs:
           id="$(docker create dev-env-frontdoor:ci)"
           docker export "${id}" | tar -t > "${RUNNER_TEMP}/frontdoor-files"
           docker rm "${id}" > /dev/null
-          for f in usr/local/bin/dev-env-frontdoor usr/local/bin/opwork \
+          for f in usr/local/bin/dev-env-frontdoor usr/local/bin/dev-env-model-gate usr/local/bin/opwork \
                    usr/local/lib/opwork/opwork.py usr/local/lib/opwork/agent-api.py \
                    usr/share/doc/dev-env/LICENSE usr/share/doc/dev-env/THIRD_PARTY.md \
                    usr/share/licenses/dev-env/go-stdlib/LICENSE; do
@@ -592,6 +593,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Qualify Claude Code against the model gate with loopback only
+        timeout-minutes: 3
+        env:
+          GOMAXPROCS: "2"
+          CGO_ENABLED: "0"
+        run: |
+          nice -n 19 go test -p 2 -c -o "${RUNNER_TEMP}/model-gate.test" ./internal/modelgate
+          docker run --rm --network none --cpus 2 \
+            --mount "type=bind,source=${RUNNER_TEMP}/model-gate.test,target=/model-gate.test,readonly" \
+            -e DUET_CLAUDE_SMOKE=isolated --entrypoint /model-gate.test dev-env-agent:ci \
+            -test.run '^TestClaudeCodeModelGate$' -test.timeout 1m
       - name: Qualify native control, retained hosts, projected auth and CODEX_HOME layout
         timeout-minutes: 8
         env:

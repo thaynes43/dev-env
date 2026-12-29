@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	kjson "sigs.k8s.io/json"
+
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
 
@@ -74,24 +76,17 @@ func (o operatorClient) call(ctx context.Context, request OperatorRequest) (Auth
 	switch res.StatusCode {
 	case http.StatusNoContent:
 		return Authorization{}, res.StatusCode
-	case http.StatusOK, http.StatusForbidden:
+	case http.StatusOK:
 		body, err := readBounded(res.Body, 8192)
 		if err != nil {
 			return Authorization{}, http.StatusServiceUnavailable
 		}
-		obj, ok := decodeObject(body)
-		if !ok {
-			return Authorization{}, http.StatusServiceUnavailable
-		}
-		if res.StatusCode == http.StatusForbidden && obj["session"] == nil {
-			return Authorization{}, http.StatusForbidden
-		}
 		var auth Authorization
-		if err := json.Unmarshal(body, &auth); err != nil || !validAuthorization(auth) {
+		if strict, err := kjson.UnmarshalStrict(body, &auth); err != nil || len(strict) != 0 || !validAuthorization(auth) {
 			return Authorization{}, http.StatusServiceUnavailable
 		}
 		return auth, res.StatusCode
-	case http.StatusTooManyRequests, http.StatusUnauthorized:
+	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden:
 		return Authorization{}, res.StatusCode
 	default:
 		return Authorization{}, http.StatusServiceUnavailable

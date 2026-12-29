@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,13 +28,15 @@ type Config struct {
 }
 
 type gate struct {
-	cfg      Config
-	operator operatorClient
-	upstream http.RoundTripper
-	audit    *log.Logger
-	incoming chan struct{}
-	tripped  atomic.Bool
-	poll     time.Duration
+	cfg       Config
+	operator  operatorClient
+	upstream  http.RoundTripper
+	audit     *log.Logger
+	incoming  chan struct{}
+	mu        sync.Mutex
+	bySession map[string]int
+	tripped   atomic.Bool
+	poll      time.Duration
 }
 
 type auditCall struct {
@@ -70,7 +73,7 @@ func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, au
 	}
 	return &gate{
 		cfg: cfg, operator: operator, upstream: upstream, audit: log.New(audit, "", 0),
-		incoming: make(chan struct{}, 32), poll: 5 * time.Second,
+		incoming: make(chan struct{}, 32), bySession: make(map[string]int), poll: 5 * time.Second,
 	}, nil
 }
 
@@ -148,6 +151,19 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), CallTimeout)
 	defer cancel()
+	check := OperatorRequest{Operation: OpAuthorize, PodToken: token}
+	auth, status := g.operator.call(ctx, check)
+	if status != http.StatusOK {
+		fail(status, "model authorization refused")
+		return
+	}
+	audit.Session = auth.Session
+	release := g.acquire(auth.SessionUID)
+	if release == nil {
+		fail(http.StatusTooManyRequests, "model gate session is busy")
+		return
+	}
+	defer release()
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Encoding")) != 0 {
 		fail(http.StatusBadRequest, "model requests require uncompressed JSON")
@@ -166,16 +182,11 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := ModelPrice(opts.model); ok {
 		audit.Model = opts.model
 	}
-	check := OperatorRequest{Operation: OpAuthorize, PodToken: token, Model: opts.model}
-	auth, status := g.operator.call(ctx, check)
-	audit.Session = auth.Session
-	if status != http.StatusOK || !slices.Contains(auth.Models, opts.model) {
-		if status == http.StatusOK {
-			status = http.StatusForbidden
-		}
-		fail(status, "model authorization refused")
+	if !slices.Contains(auth.Models, opts.model) {
+		fail(http.StatusForbidden, "model authorization refused")
 		return
 	}
+	check.Model = opts.model
 	key, err := readAPIKey(g.cfg.APIKeyFile)
 	if err != nil || !g.enabled() {
 		fail(http.StatusServiceUnavailable, "model gate unavailable")
@@ -194,9 +205,10 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var usage *Usage
 	defer func() {
 		if usage != nil {
-			audit.Input, audit.Output = usage.TotalInput(), usage.Output
-			audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
-			if _, ok := ActualCost(opts.model, opts.maxOutput, opts.count, *usage); !ok {
+			if _, ok := ActualCost(opts.model, opts.maxOutput, opts.count, *usage); ok {
+				audit.Input, audit.Output = usage.TotalInput(), usage.Output
+				audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
+			} else {
 				usage = nil
 			}
 		}
@@ -270,13 +282,32 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	audit.Status, usage = plainResponse(w, res, opts, secrets)
 }
 
+// acquire also bounds unread request bodies on this replica. The operator's
+// durable reservation independently limits in-flight upstream work across replicas.
+func (g *gate) acquire(uid string) func() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.bySession[uid] >= MaxInFlight {
+		return nil
+	}
+	g.bySession[uid]++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.bySession[uid]--
+		if g.bySession[uid] == 0 {
+			delete(g.bySession, uid)
+		}
+	}
+}
+
 func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
 	ids := res.Header.Values("Anthropic-Workspace-Id")
 	if len(ids) == 1 && ids[0] == g.cfg.WorkspaceID {
 		return true
 	}
-	// Anthropic omits the workspace header if authentication fails before
-	// it can resolve an account. Keep the reservation and return no body.
+	// Anthropic can omit the workspace header on failures that occur before
+	// the request resolves to an account. Keep the reservation and return no body.
 	if len(ids) == 0 && res.StatusCode >= http.StatusBadRequest {
 		return false
 	}

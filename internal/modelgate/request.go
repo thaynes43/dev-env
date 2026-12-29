@@ -3,6 +3,7 @@ package modelgate
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -64,8 +65,12 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	}
 	for key, value := range obj {
 		switch key {
-		case "model", "system", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice", "cache_control", "metadata":
+		case "model", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice", "cache_control", "metadata":
 			// These do not enable new upstream services or change pricing.
+		case "system":
+			if !validSystem(value) {
+				return requestOptions{}, invalidRequest
+			}
 		case "max_tokens":
 			tokens, ok := value.(int64)
 			if !ok || tokens <= 0 || tokens > MaxOutputTokens || opts.count {
@@ -111,9 +116,9 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	return opts, nil
 }
 
-func onlyKeys(obj map[string]any, allowed string) bool {
+func onlyKeys(obj map[string]any, allowed ...string) bool {
 	for key := range obj {
-		if key != allowed {
+		if !slices.Contains(allowed, key) {
 			return false
 		}
 	}
@@ -127,7 +132,7 @@ func clientTools(value any) bool {
 	}
 	for _, raw := range tools {
 		tool, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || !onlyKeys(tool, "type", "name", "description", "input_schema", "cache_control") {
 			return false
 		}
 		if kind, present := tool["type"]; present {
@@ -137,6 +142,23 @@ func clientTools(value any) bool {
 		}
 	}
 	return true
+}
+
+func validSystem(value any) bool {
+	switch blocks := value.(type) {
+	case string:
+		return true
+	case []any:
+		for _, raw := range blocks {
+			block, ok := raw.(map[string]any)
+			if !ok || block["type"] != "text" || !onlyKeys(block, "type", "text", "cache_control") {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func validMessages(value any) bool {

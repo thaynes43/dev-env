@@ -314,3 +314,38 @@ func TestConfinedRescueReportCannotClaimAnotherSessionsStorage(t *testing.T) {
 		t.Fatalf("an accepted report bypassed the HOME owner guard: %v", err)
 	}
 }
+
+func TestConfinedModelGateURLIsExecutorOnly(t *testing.T) {
+	tmpl := exampleTemplates(t)
+	sess := taskSession()
+	bindConfinedPodFixture(sess, "00000000-0000-4000-8000-000000000001")
+	sess.Spec.Profile = "dev"
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess = templates.KubernetesAccessNone
+	profile.Mounts = nil
+	tmpl.Profiles["dev"] = profile
+	const url = "https://model-gate.example.invalid"
+	r := &Reconciler{ModelGateURL: url}
+	pod, err := r.sessionPod(sess, tmpl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertConfinedPod(t, pod)
+	if e := envOf(pod.Spec.Containers[0], "ANTHROPIC_BASE_URL"); e == nil || e.Value != url {
+		t.Fatal("confined executor did not receive the operator's gate URL")
+	}
+	hold, err := buildHoldPod(sess, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envOf(hold.Spec.Containers[0], "ANTHROPIC_BASE_URL") != nil {
+		t.Fatal("a hold pod received a model gate URL")
+	}
+	ordinary, err := r.sessionPod(taskSession(), exampleTemplates(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envOf(ordinary.Spec.Containers[0], "ANTHROPIC_BASE_URL") != nil || envOf(ordinary.Spec.Containers[0], "CLAUDE_CODE_OAUTH_TOKEN") == nil {
+		t.Fatal("model-gate configuration changed ordinary model credentials")
+	}
+}

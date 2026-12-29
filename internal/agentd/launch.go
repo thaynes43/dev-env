@@ -270,6 +270,9 @@ func BuildLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, bootI
 }
 
 func buildFirstLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, bootID string, now time.Time) (Launch, error) {
+	if s.Confined && sess.Agent != protocol.AgentClaude {
+		return Launch{}, errors.New("confined agent requires a supported model gate")
+	}
 	switch sess.Agent {
 	case protocol.AgentCodex:
 		return buildCodexLaunch(s, sess, ws, nil, bootID, now)
@@ -377,6 +380,9 @@ func buildFirstLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, 
 // and only after a separate request proves the original owner has stopped.
 // The model and effort remain fixed at create (D-39).
 func BuildResume(s Settings, sess protocol.Session, ws protocol.Workspace, first Launch, bootID string, now time.Time) (Launch, error) {
+	if s.Confined && sess.Agent != protocol.AgentClaude {
+		return Launch{}, errors.New("confined agent requires a supported model gate")
+	}
 	if retainedPrivateTask(s, sess) {
 		return Launch{}, errors.New("a terminal private task cannot automatically resume its provider")
 	}
@@ -511,7 +517,8 @@ func claudeCredentialCheck(s Settings, sess protocol.Session) error {
 		return err
 	}
 	if s.Confined {
-		if _, err := modelgate.ParseBaseURL(s.Getenv(modelgate.AnthropicBaseURL)); err != nil ||
+		_, priced := modelgate.ModelPrice(sess.Model)
+		if _, err := modelgate.ParseBaseURL(s.Getenv(modelgate.AnthropicBaseURL)); err != nil || !priced ||
 			s.APITokenFile == "" || s.APICAFile == "" || sess.Mode != protocol.ModeTask || sess.Caller != "" {
 			return errors.New("confined Claude task requires the model gate and projected operator token settings")
 		}

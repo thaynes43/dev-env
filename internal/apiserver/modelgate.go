@@ -81,9 +81,8 @@ func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorR
 	if err != nil {
 		return 0, nil, err
 	}
-	if !slices.Contains(auth.Models, req.Model) {
-		// Only the dedicated gate learns the actual identity on a model refusal.
-		return http.StatusForbidden, auth, nil
+	if (req.Operation == modelgate.OpReserve || req.Model != "") && !slices.Contains(auth.Models, req.Model) {
+		return 0, nil, forbidden("the model is not allowed by CallerPolicy")
 	}
 	if req.Operation == modelgate.OpReserve {
 		auth.Reservation, err = s.reserveModelCall(ctx, auth, req)

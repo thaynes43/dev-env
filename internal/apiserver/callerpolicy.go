@@ -172,7 +172,7 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 		if err := controller.CheckConfinedCredentials(profile); err != nil {
 			return req, forbidden("%v", err)
 		}
-		if err := s.checkConfinedModel(ctx, v1alpha1.AgentKind(agent)); err != nil {
+		if err := s.checkConfinedModel(ctx, v1alpha1.AgentKind(agent), req.Model); err != nil {
 			return req, err
 		}
 	}
