@@ -31,12 +31,38 @@ Both control runs exit with an authentication error.
 | Helper crash status | The fixture returned status 2 from the helper. The shell returned 0 and the tool result reached the provider. |
 | Owner interrupt | The turn stayed cancelled after release, the draft stayed in the composer and the tool ran once. No request continued the turn or sent the draft. Two requests with title prompts carried no tool state. The first received a 401 during the hold and the second succeeded on the new login. |
 
+## New prompts and new subagents
+
+`hold_entry.py` refuses the old login for 15 s from just before the request under test.
+A guarded launch has the hold on all three events. A control has it on `PostToolBatch` only.
+
+```sh
+env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 nice -n 19 python3 -B .agents/sagas/distributed-dev-env/verification/claude-401/hold_entry.py --agentd bin/agentd
+```
+
+| Case | Observed result |
+| --- | --- |
+| New prompt | No refusal. The first request used the new login and carried the prompt once. |
+| Two prompts in one hold | No refusal. Each prompt arrived once. |
+| New background subagent | No refusal. The parent's next request had none either, through the `PostToolBatch` hold. |
+| Escape during the hold | The wait ended before the release. No request was sent and the typed text went back to the input line. |
+| Controls: prompt, subagent | Each got two refusals on the old login. |
+
+Three single probes with the same offline provider, on December 29. They are not cases of
+the script.
+
+| Probe | Observed result |
+| --- | --- |
+| Prompt of 300 KB, with the exact command of the launch file, which does not read its input | It arrived whole, once, at once without a hold and at the end of a 12 s hold |
+| Background command that ends while the session is idle | `UserPromptSubmit` ran for its notice, before the request |
+| Transcript entry of a wake's notice | Type `user`, with its own time. This run used the script's own wake hook, not agentd |
+
 ## Measurements
 
 With a 3 s fixture gap, `UserPromptSubmit` delayed the first request by 3.042 s.
 `SubagentStart` delayed the subagent's first request by 3.032 s. Both requests
-used the new login and carried the exact prompt. The launch settings continue to
-use only `PostToolBatch` for the hold.
+used the new login and carried the exact prompt. The launch settings use both
+events since OP1583.
 
 Fifty measurements per command included starting and reaping the shell. With no
 hold file, the helper never starts. These timings came from the source fixture.
