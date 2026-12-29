@@ -130,7 +130,7 @@ What it costs: a new long-lived secret on the server. This service is its only o
 
 **The simpler fallback:** sign in to Authentik itself with a passkey, through a sign-in flow used only by this app. It takes the same number of Face ID checks, needs no token on the server and has no 30-day limit. But each visit goes through Authentik's pages, where the OP945 stall happened, and each visit starts an ordinary Authentik session in that browser, as signing in does today. It also needs a passkey on Tom's Authentik account. The test with a real Authentik should try both before either is built for real.
 
-**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and adding or replacing a passkey must notify Tom, because whoever adds a passkey can approve. B and C go live together.
+**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. A phone's record is never edited: replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
 
 **D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
 
@@ -140,7 +140,7 @@ Each stage records source, tested, installed and accepted separately.
 
 - **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
 - **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
-- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, a removed phone's old record put back in the database, a changed or added record, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, the old record of a removed phone or a replaced passkey put back in the database, a changed or added record, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
 - **Installed:** the running image digest and a read of the live page.
 - **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
 
