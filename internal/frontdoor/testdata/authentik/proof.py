@@ -17,7 +17,7 @@ import ssl
 import subprocess
 import sys
 from threading import Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import (
@@ -59,18 +59,19 @@ class NoRedirect(HTTPRedirectHandler):
 class Browser:
     def __init__(self, origin, context):
         self.origin = origin
+        self.context = context
         self.cookies = CookieJar()
         self.opener = build_opener(
             ProxyHandler({}), NoRedirect(), HTTPCookieProcessor(self.cookies),
             HTTPSHandler(context=context),
         )
 
-    def request(self, target, data=None, headers=None):
+    def request(self, target, data=None, headers=None, *, method=None):
         url = urljoin(self.origin, target)
         parsed = urlsplit(url)
         require(f"{parsed.scheme}://{parsed.netloc}" == self.origin,
                 "refused to contact an address outside the fixture")
-        req = Request(url, data=data, headers=headers or {})
+        req = Request(url, data=data, headers=headers or {}, method=method)
         try:
             response = self.opener.open(req, timeout=10)
         except HTTPError as error:
@@ -125,6 +126,7 @@ class Browser:
             require(interface_status == 200, f"flow interface returned HTTP {interface_status}")
             slug = url.path.removeprefix("/if/flow/").strip("/")
             require(slug in ("default-authentication-flow",
+                             "default-invalidation-flow",
                              "default-provider-authorization-explicit-consent"),
                     "unexpected Authentik flow")
             executor = f"/api/v3/flows/executor/{slug}/?" + urlencode({"query": url.query})
@@ -160,6 +162,17 @@ class Browser:
         require(status == 200, f"current user returned HTTP {status}")
         require(json_object(body)["user"]["username"] == username, "wrong signed-in fixture user")
 
+    def logout(self):
+        start = "/flows/-/default/invalidation/?" + urlencode({"next": "/api/v3/core/users/me/"})
+        self.follow_flow(self.request(start))
+        self.check_logged_out()
+
+    def check_logged_out(self):
+        status, _, body = self.request("/api/v3/core/users/me/")
+        require(status in (401, 403) or (
+            status == 200 and json_object(body)["user"]["username"] != "duet-proof-owner"
+        ), "owner browser session remained signed in")
+
 
 class QuietHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -191,6 +204,7 @@ def proxy_handler(upstream):
                 conn.close()
 
         do_POST = do_GET
+        do_DELETE = do_GET
 
     return Proxy
 
@@ -329,6 +343,7 @@ class SignIn:
         self.issuer = issuer
         self.owner = owner
         self.second = second
+        self.client = Browser(owner.origin, owner.context)
         self.client_secret = setup["client_secret"]
         self.subject = setup["subject"]
         self.authorize_url = discovery["authorization_endpoint"]
@@ -371,15 +386,17 @@ class SignIn:
             require(status == 400 and b"Redirect URI Error" in body and "Location" not in headers,
                     f"expected Authentik's redirect-URI error, got HTTP {status}")
 
-    def token(self, params, secret=None, error=None):
+    def token(self, params, secret=None, error=None, *, observe_invalid_grant=False):
         form = {
             "client_id": CLIENT,
             "client_secret": self.client_secret if secret is None else secret,
             **params,
         }
-        status, _, raw = self.owner.request(self.token_url, urlencode(form).encode(), {
+        status, _, raw = self.client.request(self.token_url, urlencode(form).encode(), {
             "Content-Type": "application/x-www-form-urlencoded",
         })
+        if observe_invalid_grant and status == 400:
+            error = "invalid_grant"
         if status != (400 if error else 200):
             outcome = json_object(raw).get("error") if status == 400 else None
             reason = f" ({outcome})" if outcome in (
@@ -391,6 +408,8 @@ class SignIn:
             require(result.get("error") == error, f"expected OAuth error {error}")
             require(not ({"access_token", "refresh_token", "id_token"} & result.keys()),
                     "OAuth error response contained a token")
+            if observe_invalid_grant:
+                return None
         else:
             require(result.get("token_type") == "Bearer", "expected a Bearer token response")
             require(set(result.get("scope", "").split()) == set(SCOPES), "token response scope changed")
@@ -406,8 +425,9 @@ class SignIn:
             "code_verifier": self.verifier if verifier is None else verifier,
         }, secret, error)
 
-    def refresh(self, token, *, secret=None, error=None):
-        return self.token({"grant_type": "refresh_token", "refresh_token": token}, secret, error)
+    def refresh(self, token, *, secret=None, error=None, observe_invalid_grant=False):
+        return self.token({"grant_type": "refresh_token", "refresh_token": token}, secret, error,
+                          observe_invalid_grant=observe_invalid_grant)
 
 
 def mcp_call(mcp, token=None, tool="backlog_find"):
@@ -480,7 +500,7 @@ def protected_metadata(mcp, issuer):
     }, "protected resource metadata did not match")
 
 
-def run_cases(signin, mcp, jwks, scratch, compose):
+def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
     failures = []
 
     def case(label, check):
@@ -504,6 +524,9 @@ def run_cases(signin, mcp, jwks, scratch, compose):
         require(claims.get("azp") == CLIENT, "access token azp changed")
         require(claims.get("sub") == signin.subject, "access token subject changed")
         require(set(claims.get("scope", "").split()) == set(SCOPES), "access token scope changed")
+        issued, expires = claims.get("iat"), claims.get("exp")
+        require(type(issued) is int and type(expires) is int and 0 < expires - issued <= 300,
+                "signed access token lifetime was outside 1 to 300 seconds")
         return claims
 
     def initial_sign_in():
@@ -527,15 +550,66 @@ def run_cases(signin, mcp, jwks, scratch, compose):
         verify_tool(mcp, grant["access_token"], "session_list", "sessions: none")
         return grant["refresh_token"]
 
-    def disabled(token):
+    def disabled(grant):
+        token = grant["refresh_token"]
+        access = grant["access_token"]
+        claims = access_claims(access, [CLIENT, RESOURCE])
         require(worker(compose, "disable")["active"] is False, "fixture user is still active")
         try:
-            grant = signin.refresh(token)
-            access_claims(grant["access_token"], CLIENT)
-            rejected_by_frontdoor(mcp, grant["access_token"])
-            return grant["refresh_token"]
+            signin.refresh(token, error="invalid_grant")
+            require(time() < claims["exp"], "pre-disable access token already expired during the test")
+            verify_tool(mcp, access, "session_list", "sessions: none")
         finally:
             require(worker(compose, "enable")["active"] is True, "fixture user was not re-enabled")
+        return access, claims["exp"]
+
+    def fresh_grant():
+        signin.owner.login("duet-proof-owner")
+        return signin.exchange(signin.code()[0])
+
+    def observe_session_refresh(token, action):
+        grant = signin.refresh(token, observe_invalid_grant=True)
+        if grant is None:
+            print(f"OBSERVED {action}: refresh returned HTTP 400 invalid_grant with no token", flush=True)
+            return
+        require(grant["refresh_token"] != token, "refresh token was not rotated")
+        access = grant["access_token"]
+        access_claims(access, [CLIENT, RESOURCE])
+        verify_tool(mcp, access, "session_list", "sessions: none")
+        print(f"OBSERVED {action}: refresh rotated the token and the front door accepted the new access token",
+              flush=True)
+
+    def after_logout():
+        grant = fresh_grant()
+        require(worker(compose, "owner-sessions")["count"] == 1, "expected one signed-in owner session")
+        signin.owner.logout()
+        require(worker(compose, "owner-sessions")["count"] == 0, "logout did not delete the owner session")
+        observe_session_refresh(grant["refresh_token"], "owner logout")
+
+    def after_admin_delete():
+        grant = fresh_grant()
+        admin = worker(compose, "admin-session")
+        path = f"/api/v3/core/authenticated_sessions/{admin['session']}/"
+        status, _, _ = signin.client.request(path, headers={"Authorization": "Bearer " + admin["token"]},
+                                             method="DELETE")
+        require(status == 204, f"administrator session deletion returned HTTP {status}")
+        signin.owner.check_logged_out()
+        require(worker(compose, "owner-sessions")["count"] == 0, "admin did not delete the owner session")
+        observe_session_refresh(grant["refresh_token"], "administrator session deletion")
+
+    def different_owner(grant):
+        with door_with_different_owner() as different_door:
+            refreshed_grant = signin.refresh(grant["refresh_token"])
+            access = refreshed_grant["access_token"]
+            access_claims(access, [CLIENT, RESOURCE])
+            verify_tool(mcp, access, "session_list", "sessions: none")
+            rejected_by_frontdoor(different_door, access)
+        return refreshed_grant["refresh_token"]
+
+    def expired(access, expires):
+        # The front door deliberately allows 30 seconds of clock skew for exp.
+        sleep(max(0, expires + 31 - time()))
+        rejected_by_frontdoor(mcp, access)
 
     def raised(token):
         errors_before = worker(compose, "raise")["errors"]
@@ -544,12 +618,6 @@ def run_cases(signin, mcp, jwks, scratch, compose):
         rejected_by_frontdoor(mcp, grant["access_token"])
         require(worker(compose, "mapping-errors")["errors"] > errors_before,
                 "Authentik logged no mapping evaluation error")
-
-    def mapping_control():
-        # Authentik clears the browser session on deactivation. Establish an
-        # active sign-in before testing the independent mapping failure.
-        signin.owner.login("duet-proof-owner")
-        return refreshed(signin.exchange(signin.code()[0])["refresh_token"])
 
     case("Claude protected resource metadata", lambda: protected_metadata(mcp, signin.issuer))
     case("missing PKCE refused", lambda: signin.denied(signin.owner, None))
@@ -582,15 +650,23 @@ def run_cases(signin, mcp, jwks, scratch, compose):
             case("replayed refresh returns invalid_grant",
                  lambda: signin.refresh(original_refresh, error="invalid_grant"))
             current = case("newest refresh remains usable after replay", lambda: refreshed(current))
+        before_disable = case("fresh owner grant before disable", fresh_grant)
+        expiry_check = None
+        if before_disable:
+            expiry_check = case("disabled owner refresh returns HTTP 400 invalid_grant with no token and old access still works",
+                                lambda: disabled(before_disable))
+            case("re-enabled owner still gets HTTP 400 invalid_grant for the deleted refresh token",
+                 lambda: signin.refresh(before_disable["refresh_token"], error="invalid_grant"))
+        case("observe refresh after owner logs out of Authentik", after_logout)
+        case("observe refresh after administrator deletes the login session", after_admin_delete)
+        control = case("fresh enabled owner grant for the front-door pin and mapping tests", fresh_grant)
+        if control:
+            current = case("front door with a changed owner pin refuses a valid refreshed token",
+                           lambda: different_owner(control))
             if current:
-                case("disabled user refresh yields no resource audience and front door refuses it",
-                     lambda: disabled(current))
-                # Use a fresh authenticated grant so a failure in the disabled case
-                # cannot masquerade as the mapping-error refusal.
-                control = case("active user works before injecting a mapping error", mapping_control)
-                if control:
-                    case("mapping error yields no resource audience and front door refuses it",
-                         lambda: raised(control))
+                case("mapping error yields no resource audience and front door refuses it", lambda: raised(current))
+        if expiry_check and not failures:
+            case("pre-disable access token gets 401 after expiry and clock leeway", lambda: expired(*expiry_check))
     require(not failures, f"{len(failures)} Authentik proof case(s) failed")
 
 
@@ -624,7 +700,8 @@ def main():
         print("PASS both synthetic users authenticated to Authentik", flush=True)
         operator = stack.enter_context(tls_server(StubOperator, scratch))
         mcp = stack.enter_context(frontdoor(binary, scratch, operator, issuer, setup["subject"]))
-        run_cases(SignIn(issuer, browser, other, setup, discovery), mcp, jwks, scratch, compose)
+        run_cases(SignIn(issuer, browser, other, setup, discovery), mcp, jwks, scratch, compose,
+                  lambda: frontdoor(binary, scratch, operator, issuer, "different-synthetic-owner"))
 
 
 if __name__ == "__main__":

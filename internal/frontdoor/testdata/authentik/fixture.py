@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from authentik.blueprints.v1.importer import Importer
-from authentik.core.models import User
+from authentik.core.models import AuthenticatedSession, Group, Token, TokenIntents, User
 from authentik.crypto.builder import CertificateBuilder, PrivateKeyAlg
 from authentik.events.models import Event, EventAction
 from authentik.flows.models import Flow
@@ -21,6 +21,7 @@ def emit(**data):
 def seed():
     flows = (
         "default-authentication-flow",
+        "default-invalidation-flow",
         "default-provider-authorization-explicit-consent",
         "default-provider-invalidation-flow",
     )
@@ -73,6 +74,14 @@ def run():
             owner.save(update_fields=["is_active"])
             owner.refresh_from_db()
             return {"active": owner.is_active}
+        if mode in ("owner-sessions", "admin-session"):
+            sessions = AuthenticatedSession.objects.filter(user__username="duet-proof-owner")
+            if mode == "owner-sessions":
+                return {"count": sessions.count()}
+            admin = User.objects.create(username="duet-proof-admin", name="Proof administrator")
+            admin.groups.add(Group.objects.create(name="duet-proof-admins", is_superuser=True))
+            token = Token.objects.create(identifier="duet-proof-admin", intent=TokenIntents.INTENT_API, user=admin)
+            return {"session": str(sessions.get().uuid), "token": token.key}
         if mode == "raise":
             # After the unmodified mapping has run, inject a fault in this throwaway
             # database so the refresh exercises Authentik's mapping error path.

@@ -22,8 +22,20 @@ The OIDC document advertises the S256 method and code and refresh grants.
 Authentik also advertises built-in methods and grants at discovery. The proof
 checks the actual application policy and token endpoints for refusals.
 
-The disabled-account case requires a fresh JWT without the MCP audience, then
-a 401 from the front door, as specified in DESIGN-081. Authentik 2026.8.5
-deletes the account's refresh grants on ordinary user deactivation. Its
-refusal at the token endpoint leaves this case red because the front door
-never receives the expected JWT.
+Disabling the owner must make the token endpoint return HTTP 400
+`invalid_grant` without any tokens. Re-enabling the owner must leave the old
+refresh token refused. The front door still accepts the signed access token
+issued before the disable. The proof checks that its signed lifetime is at
+most five minutes and that the front door refuses it after expiry and the
+configured 30 seconds of clock leeway.
+
+The proof uses a fresh grant for each session action. It drives the browser
+logout flow and separately calls the Authentik admin API to delete the
+owner's new login session. It verifies that both browser sessions ended
+and prints the OAuth refresh outcome for each action.
+
+The proof also starts a front door with a different owner hash after the
+enabled owner signs in. A fresh access token from refresh keeps the full
+audience and works with the original pin. The changed pin gives 401. The
+mapping-error case separately confirms that a refreshed token without the
+resource audience also gives 401.

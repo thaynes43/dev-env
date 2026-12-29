@@ -45,7 +45,7 @@ Read at dev-env d10baac9, haynes-ops 5116febe and Authentik 2026.8.5, the deploy
 | The front door accepts one static bearer | Duet gets a separate OAuth mode. A process runs one mode, never both |
 | Authentik 2026.8.5 ignores the `resource` parameter and sets `aud` to the client ID | The exact resource audience comes from a scope mapping (section 4) |
 | Authentik accepts a sign-in with no PKCE challenge, and accepts `plain` | An authorize-time policy requires S256 (section 4) |
-| Authentik does not re-run application policies on a refresh, and does not check that the account is still active. It does evaluate the scope mappings for every token it issues | The mapping re-checks the account each time and withholds the audience (section 4) |
+| Authentik does not re-run application policies on a refresh. Disabling an account deletes its refresh tokens, so its next refresh answers `invalid_grant` (measured in CI, PR 1386). Scope mappings run for every token it issues | A disabled account is refused by Authentik. The mapping also re-checks the account each time and withholds the audience, so the server refuses if that deletion ever does not happen (section 4) |
 | Through the operator API, any ordinary session can message, suspend, reap or read any other session | A coordinator of Duet's would hold every power Duet lacks. Its sessions become a fenced class (section 6) |
 | A session's GitHub token has `contents: write`, which is also the right to merge | Duet's sessions get a read-only token and publish through the operator (section 6) |
 
@@ -80,7 +80,7 @@ registration. One pre-registered confidential client exists for this server alon
 | Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An error in it denies |
 | Consent | explicit, so a silent redirect cannot approve anything |
 | Subject | `user_uuid` |
-| Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh, so a disabled account is out within 5 minutes |
+| Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh. A disabled account cannot refresh at all, and its last access token ends within 5 minutes |
 | Lifetimes | code 1 minute, access token 5 minutes, refresh 30 days, rotated on every use |
 | Signing | the existing RS256 key |
 
@@ -289,7 +289,10 @@ with `state: absent`. The CRD change is additive and stays.
 
 Step E has to show, against Authentik itself: no PKCE and `plain` refused, a wrong verifier
 refused, the second account refused, exact `aud`, `iss` and `sub`, `state` returned
-unchanged, a replayed refresh refused, and a disabled account locked out after one refresh.
+unchanged, a replayed refresh refused, a disabled account refused at its next refresh, and an
+enabled account whose mapping withholds the audience refused by the server. The proof also
+checks re-enable, the access token's signed lifetime, and the server's independent owner pin.
+It records what browser logout and administrator session deletion do to refresh for section 9.
 If one of these fails, the design changes. The requirement does not.
 
 The new profile and the agent image that carries the new `agent-run` go in **one** templates
