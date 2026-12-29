@@ -178,8 +178,8 @@ func TestInterruptedBootstrapCannotAlsoReportTheDeclaredClone(t *testing.T) {
 	if rec.Result == v1alpha1.RescueCleanAndPushed && reason == "CleanAndPushed" {
 		t.Skip("defect: the verdict ignores noClone when it finds the declared clone and accepts the contradictory report as CleanAndPushed")
 	}
-	if rec.Result != v1alpha1.RescueFailed || reason != "NotProven" {
-		t.Fatalf("contradictory report: result %s reason %s: %s", rec.Result, reason, rec.Message)
+	if rec.Result != v1alpha1.RescueFailed || reason != "ReportMismatch" {
+		t.Fatalf("contradictory report: result %s reason %s: %s, want Failed/ReportMismatch", rec.Result, reason, rec.Message)
 	}
 }
 
