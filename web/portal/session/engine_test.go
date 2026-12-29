@@ -277,6 +277,13 @@ func assertCallbackRetry(t *testing.T, w *httptest.ResponseRecorder, status int,
 		strings.Contains(body, "<script") {
 		t.Fatal("missing static retry page or incorrect retry link")
 	}
+	_, afterStyleTag, hasStyle := strings.Cut(body, "<style>")
+	style, _, closesStyle := strings.Cut(afterStyleTag, "</style>")
+	if !hasStyle || !closesStyle || style == "" || strings.Count(body, "<style") != 1 {
+		t.Fatal("retry page must contain exactly one stylesheet")
+	}
+	digest := sha256.Sum256([]byte(style))
+	styleHash := "'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
 	for _, value := range []string{callback.URL.Query().Get("code"), callback.URL.Query().Get("state"), "SECRET-PROVIDER-CANARY", "unrelated.example"} {
 		if value != "" && strings.Contains(body, value) {
 			t.Fatal("retry page exposed callback input or internal data")
@@ -288,7 +295,7 @@ func assertCallbackRetry(t *testing.T, w *httptest.ResponseRecorder, status int,
 		"Referrer-Policy":         "same-origin",
 		"X-Content-Type-Options":  "nosniff",
 		"X-Frame-Options":         "DENY",
-		"Content-Security-Policy": "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+		"Content-Security-Policy": "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; style-src " + styleHash,
 	} {
 		if w.Header().Get(name) != value {
 			t.Fatalf("retry page had unexpected %s", name)
@@ -390,11 +397,18 @@ func TestLoginCallbackRejectsUnvalidatedStoredReturnTarget(t *testing.T) {
 }
 
 func TestStateExpiryAndFailedExchangeDoNotReplay(t *testing.T) {
-	for _, mode := range []string{"wrong-state", "expired-state", "expired-with-hostile-target", "failed-exchange", "expired-during-exchange"} {
+	for _, mode := range []string{"wrong-state", "expired-state", "expired-and-cleaned-up", "expired-with-hostile-target", "failed-exchange", "expired-during-exchange"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupAuth(t)
 			target := AsksPath + "?cursor=page%2f%2b%2e&ask=ask-0123456789abcdef"
-			f.beginAt(t, f.e, "/auth/login?"+url.Values{"return": {target}}.Encode())
+			pending := f.beginAt(t, f.e, "/auth/login?"+url.Values{"return": {target}}.Encode())
+			if pending.MaxAge != 600 || !pending.Expires.Equal(f.now.Add(10*time.Minute)) {
+				t.Fatalf("pending cookie must last 10 minutes, got Max-Age %d and Expires %v", pending.MaxAge, pending.Expires)
+			}
+			loginKey := sha256.Sum256([]byte(pending.Value))
+			if expiry := f.store.logins[loginKey].ExpiresAt; !expiry.Equal(f.now.Add(time.Minute)) {
+				t.Fatalf("pending server record must expire after one minute, got ExpiresAt %v", expiry)
+			}
 			wantStatus, wantTarget, wantExchanges := http.StatusForbidden, target, 0
 			if mode == "wrong-state" {
 				q := f.callback.URL.Query()
@@ -402,8 +416,12 @@ func TestStateExpiryAndFailedExchangeDoNotReplay(t *testing.T) {
 				f.callback.URL.RawQuery = q.Encode()
 				wantTarget = AsksPath
 			}
-			if mode == "expired-state" || mode == "expired-with-hostile-target" {
+			if mode == "expired-state" || mode == "expired-and-cleaned-up" || mode == "expired-with-hostile-target" {
 				f.now = f.now.Add(time.Minute)
+			}
+			if mode == "expired-and-cleaned-up" {
+				delete(f.store.logins, loginKey)
+				wantTarget = AsksPath
 			}
 			if mode == "expired-with-hostile-target" {
 				for key, login := range f.store.logins {
