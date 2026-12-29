@@ -117,7 +117,9 @@ func (w *confinedTree) removeEntry(parent int, name string, depth int) (bool, er
 	}
 	if depth+1 == confinedWalkDepth {
 		var suffix [16]byte
-		rand.Read(suffix[:])
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return false, err
+		}
 		nameAtRoot := fmt.Sprintf(".shelf-prune-%x", suffix)
 		if err := samePruneEntry(parent, name, st); err != nil {
 			return false, err
