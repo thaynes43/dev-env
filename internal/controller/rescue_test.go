@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,10 +212,57 @@ func TestParseRescueOutput(t *testing.T) {
 	}
 }
 
-// The command matches agentd's CLI (cmd/agentd: ctl rescue [--stop-agent]).
-func TestRescueCommand(t *testing.T) {
-	if strings.Join(RescueCommand, " ") != "agentd ctl rescue --stop-agent" {
-		t.Errorf("command %q", RescueCommand)
+func TestRescueCommandsUseImageAgentd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		args []string
+	}{
+		{"rescue", RescueCommand, []string{"ctl", "rescue", "--stop-agent"}},
+		{"strict HOME", StrictRescueCommand, []string{"ctl", "rescue", "--stop-agent", "--strict-home"}},
+		{"drop log", DropLogCommand, []string{"ctl", "drop-log"}},
+		{"read restart", ReadRestartCommand, []string{"ctl", "prepare-restart", "--dry-run"}},
+		{"prepare restart", PrepareRestartCommand, []string{"ctl", "prepare-restart"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := append([]string{"/usr/local/bin/agentd"}, tc.args...)
+			if !slices.Equal(tc.argv, want) {
+				t.Errorf("command %q, want %q", tc.argv, want)
+			}
+		})
+	}
+}
+
+func TestWorkspaceCommandsUseImageAgentd(t *testing.T) {
+	pod := &corev1.Pod{}
+	for _, tc := range []struct {
+		name string
+		args []string
+		run  func(*ExecRescuer) error
+	}{
+		{"rescue", []string{"ctl", "rescue", "--stop-agent", "--workspace-stop-proof-stdin"}, func(e *ExecRescuer) error {
+			_, err := e.RescueWorkspace(t.Context(), pod, &protocol.WorkspaceStopProof{})
+			return err
+		}},
+		{"stop", []string{"ctl", "stop-workspace"}, func(e *ExecRescuer) error {
+			return e.StopWorkspace(t.Context(), pod)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			e := &ExecRescuer{timeout: time.Second, exec: codexStopExecFunc(func(_ context.Context, _, _, _ string, argv []string, _ io.Reader, out, _ io.Writer) error {
+				got = argv
+				_, err := io.WriteString(out, `{"session":"fixture","stamp":"20261006-1730"}`)
+				return err
+			})}
+			if err := tc.run(e); err != nil {
+				t.Fatal(err)
+			}
+			want := append([]string{"/usr/local/bin/agentd"}, tc.args...)
+			if !slices.Equal(got, want) {
+				t.Errorf("command %q, want %q", got, want)
+			}
+		})
 	}
 }
 

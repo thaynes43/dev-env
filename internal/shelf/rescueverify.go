@@ -11,6 +11,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // ErrSlotsBusy is RescueVerifier's answer when every shelf exec slot of this
@@ -59,7 +60,7 @@ func (v *RescueVerifier) Verify(ctx context.Context, id string) (protocol.Rescue
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	cmd := []string{"agentd", "ctl", "rescue-verify"}
+	cmd := []string{podexec.AgentdPath, "ctl", "rescue-verify"}
 	if id != "" {
 		cmd = append(cmd, "--id", id)
 	}

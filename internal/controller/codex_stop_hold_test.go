@@ -755,7 +755,7 @@ func TestCodexStopLegacyOrdinaryHoldsStillArchive(t *testing.T) {
 				return report, nil
 			}
 			f.reconcile()
-			want := [][]string{{"agentd", "ctl", "rescue", "--stop-agent"}}
+			want := [][]string{{"/usr/local/bin/agentd", "ctl", "rescue", "--stop-agent"}}
 			annotation, annotated := f.pod.Annotations[codexStopHomeUIDAnnotation]
 			if named {
 				want = [][]string{

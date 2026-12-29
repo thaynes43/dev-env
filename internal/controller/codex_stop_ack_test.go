@@ -15,6 +15,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/codexworkbench"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 const codexStopTestActor = "codex-stop-envtest-acknowledger"
@@ -373,7 +374,7 @@ func TestCodexStopRecoveryHoldCapabilitySurvivesFlagRemoval(t *testing.T) {
 	f.reconcile()
 	commands := f.commands[len(f.commands)-2:]
 	if len(f.bound) != 2 || f.bound[1].PodUID != string(hold.UID) ||
-		strings.Join(commands[0], " ") != codexStopAgentd+" version --format=json" ||
+		strings.Join(commands[0], " ") != podexec.AgentdPath+" version --format=json" ||
 		session(t, s.Name).Status.CodexRemoteStop.Phase != v1alpha1.CodexRemoteStopRemovalCommitted {
 		t.Fatalf("recovery did not independently qualify and rescue the saved image: %v, %v", commands, f.bound)
 	}

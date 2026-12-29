@@ -829,6 +829,20 @@ tmux session `agent`.**
 **D-43 (2026-10-06, plan 01 step 4). `agentd ctl rescue` commits through a copy of
 the index and prints the refs origin lacks.**
 
+The operator calls the image's `/usr/local/bin/agentd` by absolute path when it
+asks for a rescue report to decide whether the volume can be deleted. The new
+agentd calls the image's `/usr/bin/git` by absolute path and disables fsmonitor
+and hooks. Older hold pods and running sessions keep using their own agentd,
+which finds Git through `PATH` until the pod uses an image with the new agentd.
+
+Full Git isolation for ordinary rescue needs a follow-up design. Git still reads
+system, user and repository configuration and can start programs from the
+session volume through filters, credential helpers and transport. The bound
+Codex stop rescue is the precedent for a restricted environment. Clearing that
+configuration and narrowing `PATH` for ordinary rescue can lose commit identity,
+fetch credentials, `insteadOf` rewrites, `safe.directory`, and LFS filters. Losing
+a global excludes file can put a repository over the 50 MiB untracked limit.
+
 - It keeps v1's rules (D-10 step 1). In every clone under `~/repos`, each worktree's
   tracked edits and untracked files go to `rescue/<worktree>-<stamp>` (UTC
   `YYYYMMDD-HHMM`; a second rescue in the same minute adds `-2`), gitignored files

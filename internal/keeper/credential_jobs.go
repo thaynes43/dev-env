@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // ProxmoxGrantOptions enables only the ratified PVE backend. General hardware
@@ -598,11 +599,11 @@ func (i *credentialExecInstaller) Install(ctx context.Context, pod *corev1.Pod, 
 		TokenID     string `json:"tokenID"`
 		TokenSecret string `json:"tokenSecret"`
 	}{1, "proxmox", e.TokenID, e.TokenSecret.Reveal()})
-	cmd := []string{"agentd", "ctl", "credential-install", "--name", e.Spec.Grant.Name, "--grant-uid", string(e.Spec.Grant.UID), "--pod-uid", string(pod.UID), "--expires", e.Spec.ExpiresAt.UTC().Format(time.RFC3339)}
+	cmd := []string{podexec.AgentdPath, "ctl", "credential-install", "--name", e.Spec.Grant.Name, "--grant-uid", string(e.Spec.Grant.UID), "--pod-uid", string(pod.UID), "--expires", e.Spec.ExpiresAt.UTC().Format(time.RFC3339)}
 	return i.run(ctx, pod, cmd, strings.NewReader(string(payload)))
 }
 func (i *credentialExecInstaller) Remove(ctx context.Context, pod *corev1.Pod, e credentialEntry) error {
-	return i.run(ctx, pod, []string{"agentd", "ctl", "credential-remove", "--name", e.Spec.Grant.Name, "--grant-uid", string(e.Spec.Grant.UID), "--pod-uid", string(pod.UID)}, nil)
+	return i.run(ctx, pod, []string{podexec.AgentdPath, "ctl", "credential-remove", "--name", e.Spec.Grant.Name, "--grant-uid", string(e.Spec.Grant.UID), "--pod-uid", string(pod.UID)}, nil)
 }
 func (i *credentialExecInstaller) run(ctx context.Context, pod *corev1.Pod, cmd []string, stdin io.Reader) error {
 	if pod.UID == "" {

@@ -12,6 +12,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 func (s *Server) renameThreadTitle(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
@@ -63,7 +64,7 @@ func (s *Server) renameThreadTitle(ctx context.Context, w http.ResponseWriter, r
 	}
 	ctx, cancel := context.WithTimeout(ctx, podCmdTimeout)
 	defer cancel()
-	argv := []string{"agentd", "ctl", "thread-title", "--host", host.Name, "--thread", id, "--title", title,
+	argv := []string{podexec.AgentdPath, "ctl", "thread-title", "--host", host.Name, "--thread", id, "--title", title,
 		"--expected-session-uid", string(host.UID), "--expected-pod-uid", string(pod.UID)}
 	if req.Coordinator {
 		argv = append(argv, "--coordinator")

@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // A decision route is available only to the live configured direct parent.
@@ -100,7 +101,7 @@ func (s *Server) execChildDecision(ctx context.Context, sess *v1alpha1.AgentSess
 			return result, err
 		}
 	}
-	cmd := []string{"agentd", "ctl", "decision-read"}
+	cmd := []string{podexec.AgentdPath, "ctl", "decision-read"}
 	var stdin io.Reader
 	if input != nil {
 		cmd[2] = "decision-answer"

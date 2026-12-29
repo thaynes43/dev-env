@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -278,6 +279,9 @@ type scriptedExec struct {
 }
 
 func (s *scriptedExec) Run(ctx context.Context, _, _, _ string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(cmd) < 4 || cmd[0] != "/usr/local/bin/agentd" {
+		return fmt.Errorf("unexpected history command %q", cmd)
+	}
 	if a := s.withContext[cmd[3]]; a != nil {
 		return a(ctx, stdin, stdout, stderr)
 	}

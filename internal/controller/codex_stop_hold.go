@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 	codexStopHoldRepairWait   = codexStopHoldRepairBase + " This build cannot repair it yet."
 )
 
-var codexStopHoldCommand = []string{codexStopTini, "--", codexStopAgentd}
+var codexStopHoldCommand = []string{codexStopTini, "--", podexec.AgentdPath}
 
 func codexStopHoldAdmitted(op *v1alpha1.CodexRemoteStopStatus) bool {
 	return op.RecoveryHoldRescueAttempted != nil && *op.RecoveryHoldRescueAttempted

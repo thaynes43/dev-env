@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,6 +85,70 @@ func TestRescueCleanAndPushed(t *testing.T) {
 	}
 	if w := rig.worktree(t, rep, rig.ws.Worktree); w.Dirty || w.RescueBranch != "" || w.Branch != rig.ws.Branch {
 		t.Errorf("worktree %+v", w)
+	}
+}
+
+func TestRescueUsesImageGitWithSessionToolsOnPath(t *testing.T) {
+	if _, err := os.Stat(imageGitPath); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("image Git is unavailable at %s", imageGitPath)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	rig := newRescueRig(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nprintf invoked > \"$0.invoked\"\nexit 125\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	rig.r.BaseEnv = gitTestEnv(rig.s.Home)
+
+	clean := rig.strictRescue(t)
+	if !clean.OK || !clean.CleanAndPushed || clean.Bundle != nil || clean.StrictHome == nil || clean.StrictHome.Refused != "" {
+		t.Fatalf("clean rescue: %+v", clean)
+	}
+	writeFile(t, filepath.Join(rig.ws.Worktree, "notes.md"), "unsaved work\n")
+	dirty := rig.strictRescue(t)
+	if !dirty.OK || dirty.CleanAndPushed || dirty.Bundle == nil || len(dirty.Repos) != 1 {
+		t.Fatalf("dirty rescue: %+v", dirty)
+	}
+	if b := dirty.Repos[0].Bundle; b == nil || !b.Verified || len(b.Refs) != 1 {
+		t.Fatalf("rescue bundle: %+v", b)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "git.invoked")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("PATH fixture git was invoked or could not be checked: %v", err)
+	}
+}
+
+func TestRescueIgnoresConfiguredFSMonitorAndHooks(t *testing.T) {
+	rig := newRescueRig(t)
+	wt, env := rig.ws.Worktree, rig.g.env
+	fixture := t.TempDir()
+	monitor := filepath.Join(fixture, "fsmonitor")
+	// This monitor claims there have been no changes since its last token.
+	if err := os.WriteFile(monitor, []byte("#!/bin/sh\nprintf 'fixture-token\\000'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, env, wt, "config", "--local", "core.fsmonitor", monitor)
+	gitRun(t, env, wt, "config", "--local", "core.fsmonitorHookVersion", "2")
+	gitRun(t, env, wt, "status", "--porcelain=v1") // Prime the clean index.
+
+	hook := filepath.Join(fixture, "reference-transaction")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf invoked > \"$0.invoked\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, env, wt, "config", "--local", "core.hooksPath", fixture)
+	writeFile(t, filepath.Join(wt, "README.md"), "edited despite fsmonitor\n")
+
+	rep := rig.rescue(t)
+	if _, err := os.Stat(hook + ".invoked"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("reference-transaction hook was invoked or could not be checked: %v", err)
+	}
+	w := rig.worktree(t, rep, wt)
+	if !rep.OK || rep.CleanAndPushed || !w.Dirty || w.RescueBranch == "" {
+		t.Fatalf("rescue did not capture the tracked edit: report %+v, worktree %+v", rep, w)
+	}
+	if got := gitRun(t, env, wt, "show", "refs/heads/"+w.RescueBranch+":README.md"); got != "edited despite fsmonitor" {
+		t.Errorf("rescued README.md = %q", got)
 	}
 }
 

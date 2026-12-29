@@ -124,7 +124,7 @@ func TestThreadTitleAPIAuthorizationAndReceipt(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	pod := sessionPodObject(t, f, host)
-	expected := "dev-agents/" + host + "/agent: agentd ctl thread-title --host " + host + " --thread " + testNativeThreadID +
+	expected := "dev-agents/" + host + "/agent: /usr/local/bin/agentd ctl thread-title --host " + host + " --thread " + testNativeThreadID +
 		" --title " + title + " --expected-session-uid " + string(f.session(host).UID) + " --expected-pod-uid " + string(pod.UID)
 	if ex.calls() != 1 || ex.cmds[0] != expected || ex.stdin[0] != "" {
 		t.Fatalf("exec %q, stdin %q", ex.cmds, ex.stdin)

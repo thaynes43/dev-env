@@ -75,7 +75,7 @@ func TestSessionLog(t *testing.T) {
 	if l := decode[apiv1.SessionLog](t, w); l.Text != "line one\nline two\n" || l.Tail != 50 {
 		t.Errorf("log %+v", l)
 	}
-	if len(ex.cmds) != 1 || ex.cmds[0] != "dev-agents/s-log/agent: agentd ctl log --tail 50" {
+	if len(ex.cmds) != 1 || ex.cmds[0] != "dev-agents/s-log/agent: /usr/local/bin/agentd ctl log --tail 50" {
 		t.Errorf("commands %q", ex.cmds)
 	}
 	wantError(t, f.do(http.MethodGet, apiv1.SessionLogPath("s-log")+"?tail=0", tokHuman, nil), http.StatusBadRequest, apiv1.CodeBadRequest)
@@ -98,7 +98,7 @@ func TestSendMessage(t *testing.T) {
 	if r := decode[apiv1.MessageResult](t, w); !r.Delivered || r.From != "session/s-from" {
 		t.Errorf("result %+v", r)
 	}
-	if len(ex.cmds) != 1 || ex.cmds[0] != "dev-agents/s-to/agent: agentd ctl deliver --from session/s-from" || ex.stdin[0] != "please rebase" {
+	if len(ex.cmds) != 1 || ex.cmds[0] != "dev-agents/s-to/agent: /usr/local/bin/agentd ctl deliver --from session/s-from" || ex.stdin[0] != "please rebase" {
 		t.Errorf("commands %q, stdin %q", ex.cmds, ex.stdin)
 	}
 

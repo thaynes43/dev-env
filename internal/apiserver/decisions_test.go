@@ -162,6 +162,9 @@ func TestDecisionAPIRoutesBindDirectChildAndTargetUIDs(t *testing.T) {
 				if w.Code != want || last < 0 || (method == http.MethodGet && len(ex.cmds) != 1) || (method == http.MethodPost && len(ex.cmds) != 2) || !strings.Contains(ex.cmds[last], command) || !strings.HasSuffix(ex.cmds[last], "--expected-pod-uid "+string(pod.UID)+" --expected-session-uid "+string(sess.UID)) {
 					t.Fatal("exact decision route omitted its direct-child target UID fence", w.Code)
 				}
+				if !strings.Contains(ex.cmds[0], ": /usr/local/bin/agentd ctl decision-read ") || !strings.Contains(ex.cmds[last], ": /usr/local/bin/agentd ctl "+command+" ") {
+					t.Fatalf("decision route did not run the image's agentd: %v", ex.cmds)
+				}
 				result := decode[protocol.DecisionResult](t, w)
 				if result.Decision.Question.Context != "SYNTHETIC-PRIVATE-CONTEXT" {
 					t.Fatal("bounded decision read changed context")

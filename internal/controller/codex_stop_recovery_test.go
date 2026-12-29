@@ -20,6 +20,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/codexworkbench"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 const codexStopCapableAnswer = `{"binary":"agentd","version":"dev","codexStopRecovery":1}`
@@ -228,7 +229,7 @@ func (f *codexStopFixture) exec(_ context.Context, ns, pod, container string, ar
 	if ns != f.s.Namespace || pod != f.s.Name || container != ContainerName {
 		f.t.Fatalf("unexpected exec destination %s/%s/%s", ns, pod, container)
 	}
-	if slices.Equal(argv, []string{codexStopAgentd, "version", "--format=json"}) {
+	if slices.Equal(argv, []string{podexec.AgentdPath, "version", "--format=json"}) {
 		if f.onProbe != nil {
 			f.onProbe()
 		}
@@ -240,8 +241,8 @@ func (f *codexStopFixture) exec(_ context.Context, ns, pod, container string, ar
 	}
 	var request *protocol.CodexStopBinding
 	switch {
-	case slices.Equal(argv, RescueCommand), slices.Equal(argv, []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}):
-	case len(argv) == 10 && slices.Equal(argv[:5], []string{codexStopAgentd, "ctl", "rescue", "--stop-agent", "--codex-stop-operation"}) &&
+	case slices.Equal(argv, RescueCommand):
+	case len(argv) == 10 && slices.Equal(argv[:5], []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent", "--codex-stop-operation"}) &&
 		argv[6] == "--expected-session-uid" && argv[8] == "--expected-pod-uid":
 		request = &protocol.CodexStopBinding{OperationID: argv[5], SessionUID: argv[7], PodUID: argv[9]}
 		s := session(f.t, f.s.Name)
@@ -713,7 +714,7 @@ func TestCodexStopUnboundRequestCannotFreezeUnrecordedPod(t *testing.T) {
 		t.Fatalf("refusal retry = %s", result.RequeueAfter)
 	}
 	s := f.retained()
-	if len(f.commands) != 2 || !slices.Equal(f.commands[1], []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}) ||
+	if len(f.commands) != 2 || !slices.Equal(f.commands[1], []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}) ||
 		s.Status.CodexRemoteStop != nil || s.Status.CodexRemoteStopCapability != nil || s.Status.Rescue != nil ||
 		condition(&s.Status, ConditionRemovalBlocked) == nil {
 		t.Fatalf("unbound refusal did not retain the unrecorded pod: %q", f.commands)
@@ -734,7 +735,7 @@ func TestCodexStopUnrecordedUnknownVersionAttemptsLegacyStop(t *testing.T) {
 			}
 			f.suspend()
 			f.reconcile()
-			f.legacySuspended([]string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}, 2)
+			f.legacySuspended([]string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}, 2)
 		})
 	}
 }
@@ -827,7 +828,7 @@ func TestCodexStopExplicitCapabilityDoesNotDependOnVersionStamp(t *testing.T) {
 			f.suspend()
 			f.reconcile()
 			if !tc.capable {
-				f.legacySuspended([]string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}, 2)
+				f.legacySuspended([]string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}, 2)
 				return
 			}
 			f.committed(session(t, f.s.Name).Generation)
@@ -947,7 +948,7 @@ func TestCodexStopUnresolvedCapableImageDigestShowsRepairExit(t *testing.T) {
 		c.Message != repairMessage || s.Status.PendingReason != repairMessage ||
 		s.Status.Phase != v1alpha1.PhasePending || s.Status.Rescue != nil || s.Status.CodexRemoteStop != nil ||
 		s.Status.CodexRemoteStopCapability != nil || len(f.commands) != 2 ||
-		!slices.Equal(f.commands[1], []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}) {
+		!slices.Equal(f.commands[1], []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}) {
 		t.Fatalf("unrecordable image committed a stop or lost its diagnostic: %+v %q", s.Status, f.commands)
 	}
 	f.resume()
@@ -1014,7 +1015,7 @@ func TestCodexStopLegacyExecutorLifecycleWithEmptyListAndOlderImage(t *testing.T
 			f.reply = nil
 			f.reconcile()
 			if named {
-				f.legacySuspended([]string{codexStopAgentd, "ctl", "rescue", "--stop-agent"}, 4)
+				f.legacySuspended([]string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}, 4)
 			} else {
 				f.legacySuspended(RescueCommand, 2)
 			}
