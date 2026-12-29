@@ -288,10 +288,17 @@ func (e *confinedPruneExec) Run(_ context.Context, _, _, _ string, cmd []string,
 
 func TestConfinedPruneListsLiveSessionsAfterShelfRecordsAbsence(t *testing.T) {
 	const name = "duet-0123456789abcdef0123456789abcdef"
+	const orphan = "duet-0123456789abcdef0123456789abcdee"
 	c := newClient(t, withConfinedClaim(shelfPod("shelf-1", time.Now(), corev1.PodRunning, true), protocol.ConfinedRescueClaim))
 	exec := &confinedPruneExec{t: t, create: func() error {
-		return c.Create(t.Context(), &v1alpha1.AgentSession{
+		if err := c.Create(t.Context(), &v1alpha1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		}); err != nil {
+			return err
+		}
+		return c.Create(t.Context(), &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: orphan, Namespace: ns},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 		})
 	}}
 	p := &Pruner{Shelf: &Shelf{Reader: c, Namespace: ns, Exec: exec}, Reader: c, Namespace: ns,
@@ -300,7 +307,7 @@ func TestConfinedPruneListsLiveSessionsAfterShelfRecordsAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(exec.request) != 2 || len(exec.request[0].Keep) != 0 ||
-		len(exec.request[1].Candidates) != 1 || len(exec.request[1].Keep) != 1 || exec.request[1].Keep[0] != name {
+		len(exec.request[1].Candidates) != 1 || len(exec.request[1].Keep) != 2 || exec.request[1].Keep[0] != name || exec.request[1].Keep[1] != orphan {
 		t.Fatalf("prune did not refresh the keep list after the shelf's first pass: %+v", exec.request)
 	}
 }

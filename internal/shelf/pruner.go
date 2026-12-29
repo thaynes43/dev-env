@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
@@ -85,7 +86,7 @@ func (p *Pruner) PruneConfined(ctx context.Context, dryRun bool) (protocol.Prune
 	if err != nil {
 		return protocol.PruneReport{}, err
 	}
-	keep, err := Keep(ctx, p.Reader, p.Namespace)
+	keep, err := p.keepConfined(ctx)
 	if err != nil {
 		return protocol.PruneReport{}, err
 	}
@@ -99,7 +100,7 @@ func (p *Pruner) PruneConfined(ctx context.Context, dryRun bool) (protocol.Prune
 	if err != nil || len(first.Candidates) == 0 {
 		return first.PruneReport, err
 	}
-	req.Keep, err = Keep(ctx, p.Reader, p.Namespace)
+	req.Keep, err = p.keepConfined(ctx)
 	if err != nil {
 		return first.PruneReport, err
 	}
@@ -107,6 +108,24 @@ func (p *Pruner) PruneConfined(ctx context.Context, dryRun bool) (protocol.Prune
 	second, err := p.Shelf.PruneConfined(ctx, req)
 	second.Errors = append(first.Errors, second.Errors...)
 	return second.PruneReport, err
+}
+
+// A lingering executor can still hold its subPath after its Session is gone.
+func (p *Pruner) keepConfined(ctx context.Context) ([]string, error) {
+	keep, err := Keep(ctx, p.Reader, p.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	var pods corev1.PodList
+	if err := p.Reader.List(ctx, &pods, client.InNamespace(p.Namespace)); err != nil {
+		return nil, err
+	}
+	for _, pod := range pods.Items {
+		if protocol.IsConfinedSessionName(pod.Name) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			keep = append(keep, pod.Name)
+		}
+	}
+	return keep, nil
 }
 
 // Prune runs one prune: the retention from the templates, and every session

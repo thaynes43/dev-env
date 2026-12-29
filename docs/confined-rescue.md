@@ -31,8 +31,8 @@ HOME. Keep the HOME when a rescue fails. A shelf read does not extend the
 confined retention period.
 
 The confined prune counts from the first shelf record of the Session's
-absence and refreshes the live list before removal. It can take multiple
-runs to clear a large directory. Ordinary rescue retention still counts
+absence. It checks Sessions and running pods again before removal. It can
+take multiple runs to clear a large directory. Ordinary rescue retention still counts
 from the rescue's own dates.
 
 The shelf needs a fixed-size ReadWriteMany claim named `dev-env-duet-rescue`

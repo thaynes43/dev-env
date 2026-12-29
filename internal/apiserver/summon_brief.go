@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
-
 	"github.com/thaynes43/dev-env/internal/summonbrief"
 	"github.com/thaynes43/dev-env/internal/summonledger"
 )

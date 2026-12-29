@@ -360,6 +360,9 @@ func restoreRescue(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 	}
 	abs := filepath.Join(s.SharedDir, filepath.FromSlash(dir))
 	m, err := readManifest(filepath.Join(abs, protocol.ManifestFile))
+	if errors.Is(err, fs.ErrNotExist) && protocol.IsConfinedSessionName(source) {
+		return "", fmt.Errorf("restore %s: a confined rescue needs manual recovery from the shelf", sess.Restore)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("restore %s: no manifest at %s: the rescue is gone or never finished", sess.Restore, path.Join(dir, protocol.ManifestFile))
 	}
