@@ -222,7 +222,7 @@ func TestCodexStopGitRefusesSymlinkParentInCommonDir(t *testing.T) {
 	// The lexically cleaned path also has valid config, so merely checking
 	// that path under HOME would let the protected runner dispatch Git.
 	out, err := (ExecRunner{}).Run(t.Context(), Cmd{
-		Name: codexStopGit, Args: []string{"-C", worktree, "config", "--local", "--get", "fixture.location"},
+		Name: imageGitPath, Args: []string{"-C", worktree, "config", "--local", "--get", "fixture.location"},
 		Env: gitTestEnv(r.s.Home), ReplaceEnv: true,
 	})
 	if err != nil || string(out.Stdout) != "outside-home\n" {
