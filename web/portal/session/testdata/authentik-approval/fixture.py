@@ -7,15 +7,17 @@ from secrets import token_urlsafe
 from django.db import transaction
 
 from authentik.core.models import Application, AuthenticatedSession, Group, Token, TokenIntents, User
-from authentik.flows.models import Flow
+from authentik.flows.models import Flow, FlowStageBinding
 from authentik.policies.expression.models import ExpressionPolicy
 from authentik.policies.models import PolicyBinding
 from authentik.providers.oauth2.models import OAuth2Provider, RefreshToken, ScopeMapping
+from authentik.stages.authenticator_validate.models import AuthenticatorValidateStage
+from authentik.stages.authenticator_webauthn.models import AuthenticatorWebAuthnStage, WebAuthnDevice
 from authentik.stages.user_login.models import UserLoginStage
 from authentik.tenants.models import Tenant
 
 USERS = ("close", "logout", "delete", "separation", "lifetime", "expiry", "boundary",
-         "rotate", "group", "revoke", "disable", "binding")
+         "rotate", "group", "revoke", "disable", "binding", "passkey")
 ALLOWED_GROUP = "approval-operators"
 DEFAULT_AUTHENTICATION = "default-authentication-flow"
 AUTHORIZATION = "default-provider-authorization-explicit-consent"
@@ -104,12 +106,55 @@ def apply(op, args):
         if op == "setup":
             return setup(args["origin"])
         provider = OAuth2Provider.objects.get(client_id="approval")
+        if op == "passkey-enrollment":
+            flow = Flow.objects.create(
+                slug="approval-fixture-enroll", name="Enroll fixture passkey",
+                title="Enroll fixture passkey", designation="stage_configuration",
+                authentication="require_authenticated",
+            )
+            stage = AuthenticatorWebAuthnStage.objects.create(
+                name="approval-fixture-enroll", authenticator_attachment="platform",
+                user_verification="required", resident_key_requirement="required",
+                configure_flow=flow,
+            )
+            FlowStageBinding.objects.create(target=flow, stage=stage, order=0)
+            return {}
+        if op == "passkey-approval":
+            with transaction.atomic():
+                flow = Flow.objects.create(
+                    slug="approval-fixture-passkey", name="Approval passkey",
+                    title="Approval passkey", designation="authentication",
+                )
+                validator = AuthenticatorValidateStage.objects.create(
+                    name="approval-fixture-passkey", device_classes=["webauthn"],
+                    not_configured_action="deny", webauthn_user_verification="required",
+                )
+                login = UserLoginStage.objects.create(
+                    name="approval-fixture-login", session_duration="seconds=0",
+                )
+                FlowStageBinding.objects.create(target=flow, stage=validator, order=0)
+                FlowStageBinding.objects.create(target=flow, stage=login, order=1)
+                provider.authentication_flow = flow
+                provider.save(update_fields=["authentication_flow"])
+            return {}
+        if op == "default-flow":
+            other_flow = OAuth2Provider.objects.get(client_id="other").authentication_flow
+            default = Flow.objects.get(slug=DEFAULT_AUTHENTICATION)
+            return {
+                "other": other_flow.slug,
+                "approval": provider.authentication_flow.slug,
+                "stages": list(FlowStageBinding.objects.filter(target=default)
+                               .order_by("order").values_list("order", "stage__name")),
+                "session": UserLoginStage.objects.get(name="default-authentication-login").session_duration,
+            }
         if op == "lifetime":
             provider.refresh_token_validity = args["validity"]
             provider.refresh_token_threshold = args["threshold"]
             provider.save(update_fields=["refresh_token_validity", "refresh_token_threshold"])
             return {}
         user = User.objects.get(username=f"proof-{args['user']}")
+        if op == "passkey-device":
+            return {"devices": WebAuthnDevice.objects.filter(user=user, rp_id="localhost").count()}
         if op == "sessions":
             return {"sessions": list(AuthenticatedSession.objects.filter(user=user)
                                      .order_by("uuid").values_list("uuid", "session__expires"))}

@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  attempt, authorize, browserLogout, describe, issued, observedGrant, ProofFailure, requireProof,
+  attempt, authorize, browserLogout, browserStep, describe, issued, observedGrant, ProofFailure, requireProof,
   secret, sessionCookieIsTransient, signedIn, withBrowser, withFixture,
 } from './harness.mjs';
 
@@ -111,7 +111,9 @@ async function run({ origin, request, fixture, setup }) {
 
   await record('1a · Refresh after closing Chrome', async () => {
     const grant = await fresh('close');
-    await withBrowser(origin, page => authorize(page, attempt(origin, 'approval'), { expectPrompt: true }));
+    const code = await withBrowser(origin, page =>
+      authorize(page, attempt(origin, 'approval'), { observePrompt: true }));
+    requireProof(code === null, 'the new browser already had a login');
     const rows = await sessions('close');
     return `new browser asked for sign-in; ${rows.length} server-side authenticated row(s) remained; refresh ${await observe(grant)}`;
   });
@@ -147,9 +149,10 @@ async function run({ origin, request, fixture, setup }) {
       await deleteSession('separation');
       const afterDelete = await refresh(grant.refresh_token);
       const newSessions = (await sessions('separation')).length;
-      // The installed login remains untouched until the browser itself approaches the second app.
-      await authorize(page, attempt(origin, 'other'), { expectPrompt: true });
-      return `other used SSO before deletion and asked for sign-in afterward; live refresh ${observedGrant(liveRefresh)}, session identity and expiry ${extended ? 'changed' : 'unchanged'}; refresh after deletion ${observedGrant(afterDelete)}, ${newSessions} authenticated row(s); session Set-Cookie on live/deleted refresh ${liveRefresh.sessionCookie}/${afterDelete.sessionCookie}`;
+      const after = attempt(origin, 'other');
+      const code = await authorize(page, after, { observePrompt: true });
+      const browserResult = code === null ? 'asked for sign-in' : observedGrant(await exchange(after, code));
+      return `other used SSO before deletion and afterward ${browserResult}; live refresh ${observedGrant(liveRefresh)}, session identity and expiry ${extended ? 'changed' : 'unchanged'}; refresh after deletion ${observedGrant(afterDelete)}, ${newSessions} authenticated row(s); session Set-Cookie on live/deleted refresh ${liveRefresh.sessionCookie}/${afterDelete.sessionCookie}`;
     }));
 
   await record('3a · One-second threshold with a 30-day grant', async () => {
@@ -175,6 +178,8 @@ async function run({ origin, request, fixture, setup }) {
       const headroom = edge - Date.now();
       requireProof(headroom > 1_000, 'the boundary setup exhausted its time before the one-second window');
       await sleep(headroom - 750);
+      const remaining = edge - Date.now();
+      requireProof(remaining > 0 && remaining < 1_000, 'missed the dispatch window for the final-second refresh');
       const inside = await refresh(boundary.refresh_token);
       const { expiries: renewed } = await fixture('expiry', { user: 'boundary' });
       const expiry = await fresh('expiry');
@@ -271,6 +276,63 @@ async function run({ origin, request, fixture, setup }) {
     const approvalControl = await refresh(grant.refresh_token);
     return `approval refresh with other credentials ${observedGrant(crossRefresh)}; with other client ID and approval secret ${observedGrant(crossSecret)}; other authorization code with approval credentials ${observedGrant(crossCode)}; other credentials for own code ${otherControl}; approval credentials for own refresh ${observedGrant(approvalControl)}`;
   }));
+
+  await record('8 · Approval-only Authentik passkey flow and shared SSO', () =>
+    withBrowser(origin, async page => {
+      const before = await fixture('default-flow');
+      await fixture('passkey-enrollment');
+      await signIn(page, 'passkey');
+
+      await browserStep('enroll a resident passkey in the virtual authenticator', async () => {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('WebAuthn.enable');
+        await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+          protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+          hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+        } });
+        await page.goto(origin + '/if/flow/approval-fixture-enroll/?next=%2Fproof%2Fenrolled',
+          { waitUntil: 'commit' });
+        await page.waitForURL(url => url.pathname === '/proof/enrolled');
+      });
+      requireProof((await fixture('passkey-device', { user: 'passkey' })).devices === 1,
+        'Authentik did not store the enrolled passkey');
+      await browserLogout(page);
+      requireProof((await sessions('passkey')).length === 0, 'enrollment left a browser session');
+      await page.context().clearCookies();
+
+      await fixture('passkey-approval');
+      const after = await fixture('default-flow');
+      requireProof(after.approval === 'approval-fixture-passkey', 'approval did not select the passkey flow');
+      const defaultUnchanged = JSON.stringify({ ...after, approval: before.approval }) === JSON.stringify(before);
+      const anonymousOther = await authorize(page, attempt(origin, 'other'), { observePrompt: true });
+      requireProof(anonymousOther === null, 'other signed in before the passkey ceremony');
+
+      const flow = attempt(origin, 'approval');
+      const executor = '/api/v3/flows/executor/approval-fixture-passkey/';
+      const [challenge, assertion] = await browserStep('complete the approval-only WebAuthn challenge', () =>
+        Promise.all([
+          page.waitForResponse(response => new URL(response.url()).pathname === executor &&
+            response.request().method() === 'GET' && response.status() === 200),
+          page.waitForRequest(request => new URL(request.url()).pathname === executor &&
+            request.method() === 'POST' && Boolean(request.postDataJSON()?.webauthn)),
+          page.goto(flow.url, { waitUntil: 'commit' }),
+        ]));
+      const options = (await challenge.json()).device_challenges?.[0]?.challenge;
+      const data = assertion.postDataJSON().webauthn.response.authenticatorData;
+      const uv = Boolean(Buffer.from(data, 'base64url')[32] & 0x04);
+      requireProof(options?.userVerification === 'required' && uv,
+        'the challenge or assertion did not show required user verification');
+      const code = await authorize(page, flow, { opened: true });
+      const result = await exchange(flow, code);
+      issued(result, { refresh: true });
+      requireProof(await signedIn(page, 'passkey'), 'passkey did not create the expected Authentik login');
+
+      const other = attempt(origin, 'other');
+      const otherCode = await authorize(page, other, { observePrompt: true });
+      const otherResult = otherCode === null ? 'asked for sign-in'
+        : `opened without sign-in (${observedGrant(await exchange(other, otherCode))})`;
+      return `approval signed in without a password (${describe(result)}, WebAuthn required and reported user verification); default flow ${defaultUnchanged ? 'unchanged' : 'changed'}; other ${otherResult} in that browser`;
+    }));
 
   requireProof(failures === 0, `${failures} case(s) lacked interpretable evidence`);
 }

@@ -40,7 +40,7 @@ export APPROVAL_AUTHENTIK_KEY APPROVAL_DATABASE_PASSWORD
 APPROVAL_AUTHENTIK_KEY=$(openssl rand -hex 32)
 APPROVAL_DATABASE_PASSWORD=$(openssl rand -hex 32)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Approval fixture' \
-  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/tls.key" \
+  -addext 'subjectAltName=DNS:localhost' -keyout "$scratch/tls.key" \
   -out "$scratch/tls.crt" >/dev/null 2>&1
 
 echo 'Starting the pinned Authentik and PostgreSQL containers'

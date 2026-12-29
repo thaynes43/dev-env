@@ -83,7 +83,7 @@ function relay(upstream, incoming, outgoing) {
   incoming.pipe(request);
 }
 
-async function browserStep(label, run) {
+export async function browserStep(label, run) {
   try {
     return await run();
   } catch (error) {
@@ -103,7 +103,7 @@ export async function withFixture(scratch, upstream, project, run) {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const origin = `https://127.0.0.1:${server.address().port}`;
+  const origin = `https://localhost:${server.address().port}`;
   const agent = new Agent({ ca: cert, keepAlive: true });
 
   async function request(path, { form, bearer, method } = {}) {
@@ -117,7 +117,9 @@ export async function withFixture(scratch, upstream, project, run) {
     }
     if (bearer) headers.Authorization = `Bearer ${bearer}`;
     return await new Promise((resolve, reject) => {
-      const req = httpsRequest(origin + path, { agent, method: method ?? (form ? 'POST' : 'GET'), headers },
+      const req = httpsRequest(origin + path, {
+        agent, family: 4, method: method ?? (form ? 'POST' : 'GET'), headers,
+      },
         async res => {
           try {
             const chunks = [];
@@ -188,7 +190,7 @@ export async function withFixture(scratch, upstream, project, run) {
 export async function withBrowser(origin, run) {
   const browser = await browserStep('start runner Chrome', () => chromium.launch({ channel: 'chrome' }));
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block' });
+    const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, serviceWorkers: 'block' });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const page = await context.newPage();
@@ -215,15 +217,14 @@ const identify = page => page.locator('ak-stage-identification');
 const usernameField = page => identify(page).locator('input[name="uidField"]');
 const callbackURL = redirect => url => url.origin + url.pathname === redirect;
 
-export async function authorize(page, flow, { user, password, expectPrompt = false } = {}) {
-  await browserStep('open Authentik authorization', () => page.goto(flow.url));
-  if (expectPrompt || user) {
+export async function authorize(page, flow, { user, password, observePrompt = false, opened = false } = {}) {
+  if (!opened) await browserStep('open Authentik authorization', () => page.goto(flow.url));
+  if (user) {
     await browserStep('wait for the default identification prompt', async () => {
       await usernameField(page).waitFor({ state: 'visible' });
       requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
         'identification prompt was outside the default authentication flow');
     });
-    if (expectPrompt) return;
     await browserStep('submit username', async () => {
       await usernameField(page).fill(`proof-${user}`);
       await identify(page).locator('button[type="submit"]').click();
@@ -235,12 +236,25 @@ export async function authorize(page, flow, { user, password, expectPrompt = fal
     });
   }
 
-  await browserStep('accept the authorization consent', async () => {
+  const next = await browserStep('observe the Authentik authorization flow', async () => {
     const consent = page.locator('ak-stage-consent button[type="submit"]');
-    await consent.click();
+    const screens = [
+      consent.waitFor({ state: 'visible' }).then(() => 'consent'),
+      page.waitForURL(callbackURL(flow.redirect)).then(() => 'callback'),
+    ];
+    if (observePrompt) screens.push(usernameField(page).waitFor({ state: 'visible' }).then(() => 'login'));
+    const screen = await Promise.race(screens);
+    if (screen === 'consent') {
+      await consent.click();
+      await page.waitForURL(callbackURL(flow.redirect));
+    }
+    return screen;
   });
-  await browserStep('receive the loopback authorization callback', () =>
-    page.waitForURL(callbackURL(flow.redirect)));
+  if (next === 'login') {
+    requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
+      'identification prompt was outside the default authentication flow');
+    return null;
+  }
   const params = new URL(page.url()).searchParams;
   requireProof(params.get('state') === flow.state && params.has('code') && !params.has('error'),
     'callback lacked a code or the original state');
@@ -267,8 +281,8 @@ export async function sessionCookieIsTransient(page) {
 export async function browserLogout(page) {
   await browserStep('complete the Authentik browser logout flow', async () => {
     const query = new URLSearchParams({ next: '/proof/logged-out' });
-    await page.goto('/if/flow/default-invalidation-flow/?' + query);
+    await page.goto('/if/flow/default-invalidation-flow/?' + query, { waitUntil: 'commit' });
     // The default logout flow redirects after removing the authenticated session.
-    await page.waitForURL(url => !url.pathname.startsWith('/if/flow/default-invalidation-flow/'));
+    await page.waitForURL(url => url.pathname === '/proof/logged-out');
   });
 }
