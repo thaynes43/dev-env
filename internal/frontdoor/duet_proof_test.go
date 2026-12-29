@@ -1132,6 +1132,20 @@ func (p *duetProof) assertWriteLimitAndSwitch(token string) {
 	if p.workCalls() != before {
 		p.t.Fatal("a rate-limited write reached opwork")
 	}
+	suspends := func() (n int) {
+		calls, _ := p.operator.snapshot()
+		for _, call := range calls {
+			if strings.HasSuffix(call, "duet-coord/suspend") {
+				n++
+			}
+		}
+		return n
+	}
+	stops := suspends()
+	p.wantTool(token, "session_stop", map[string]any{"name": "duet-coord"}, false, "state: stopping", "tracker comment: skipped")
+	if suspends() != stops+1 || p.workCalls() != before {
+		p.t.Fatal("a stop past the write limit did not reach the operator, or its comment was written")
+	}
 	p.wantTool(token, "backlog_find", nil, false, proofResult)
 	for _, content := range []string{"false", "true\n\n", " true", "true\r\n", "TRUE", ""} {
 		writeFile(p.t, p.cfg.EnabledFile, content)

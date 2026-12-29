@@ -636,8 +636,9 @@ can still acknowledge a stop for Duet's own sessions. The front door reports
 that it could not read the session state back.
 
 The process admits four simultaneous tool calls for up to 90 seconds each.
-The rolling limit is 60 write calls per hour, including the board, start,
-stop and messaging tools. Argument validation comes before the limit check.
+The rolling limit is 60 write calls per hour, for the board, start and
+messaging tools. A stop is never refused for the limit; past it, only the stop's
+tracker comment is skipped, and the answer says so. Argument validation comes before the limit check.
 A refusal includes the earliest retry time. A process restart resets this limit.
 
 Each Duet HTTP request has one JSON audit line. It records its audit ID, caller, time,

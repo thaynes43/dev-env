@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/agentrun"
@@ -293,9 +294,6 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 	if !duetSessionNameOK(name) {
 		return "", errors.New("refused: no session owned by this caller matches the name")
 	}
-	if err := h.admitDuetWrite(ctx); err != nil {
-		return "", err
-	}
 	out, err := agentrun.ExecuteCoordinatorStatus(ctx, h.op, agentrun.CoordinatorStatusInput{Name: name})
 	var suspendErr error
 	var refusal *agentrun.OperatorRefusal
@@ -335,9 +333,12 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 		state = "suspend unconfirmed"
 		note = "Suspend and rescue for session " + name + " was requested but the operator did not confirm it."
 	}
-	_, commentErr := h.duetComment(ctx, out.Item, note)
+	// The write limit never holds back a stop. It only skips the comment.
 	comment := "recorded"
-	if commentErr != nil {
+	var commentErr error
+	if h.oauth != nil && !h.writes.take(time.Now()).IsZero() {
+		comment = "skipped, the hourly write limit is reached"
+	} else if _, commentErr = h.duetComment(ctx, out.Item, note); commentErr != nil {
 		comment = "not confirmed"
 	}
 	text := fmt.Sprintf("name: %s\nstate: %s\ntracker comment: %s", name, state, comment)
