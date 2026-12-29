@@ -75,8 +75,7 @@ registration. One pre-registered confidential client exists for this server alon
 | --- | --- |
 | Client type, grants | confidential; `authorization_code` and `refresh_token` only |
 | Redirect | the one URL above, strict match |
-| Access | a policy binding to Tom's user only, engine mode `all` |
-| PKCE | an expression policy passes only when a challenge is present and its method is `S256` |
+| Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An error in it denies |
 | Consent | explicit, so a silent redirect cannot approve anything |
 | Subject | `user_uuid` |
 | Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]` |
@@ -149,22 +148,31 @@ other's account. Proposed values:
 | Coordinators at once | 2 | operator |
 | Hours each | 3 | operator |
 | Workers each | 2 | operator |
-| Starts a day | 6, counted from session records over 24 hours | operator |
+| Starts a day | 6, counted from session records over 24 hours. Duet has no route that removes a record. If Tom or a coordinator reaps one of its sessions early, that start is free again | operator |
 | Board writes and messages | 60 an hour | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
 
-**What a coordinator can do that Duet cannot.** This is the main residual risk. A
-coordinator is an agent with a shell and a GitHub token. Duet picks its item, can edit that
-item and can message it. So power that Duet's tools lack could be reached through one.
+**What a coordinator can do that Duet cannot.** A coordinator is an agent with a shell. Duet
+picks its item, can edit that item and can message it. So power that Duet's own tools lack
+could be reached through one. On profile `dev` that power is large: the GitHub token, the
+household MCP tokens, and a Kubernetes account that can exec into ordinary pods and delete
+pods. Profile `duet` removes what can be removed, and its workers inherit it:
 
-- Profile `duet` is `dev` without the household MCP tokens (Home Assistant, UniFi, Outline,
-  Vexa, cigar-journal). It matches no standing grant policy.
-- Duet's coordinators get their own brief: leave pull requests open and ready for review; do
+| Power | On `duet` | Kind of limit |
+| --- | --- | --- |
+| `kubectl`, `flux`, exec, pod delete | the pod gets no Kubernetes API token (new profile field) | enforced |
+| Household and in-cluster MCP servers (Home Assistant, UniFi, Grafana, Plex and others) | no tokens, and its network tier does not reach them | enforced |
+| Access grants | no standing policy names the profile; any other grant needs Tom | enforced |
+| Board | its own mounted copy of the shared agent token, which `dev` reads through exec | same as today |
+| Push a branch, open a pull request | yes, it needs this to deliver | intended |
+| **Merge a pull request** | the same GitHub token can do it | **instruction only** |
+
+- The brief for Duet's coordinators says: leave pull requests open and ready for review; do
   not merge, deploy, request grants, read Secrets or delete data. A message from the parent
   steers work inside the item and never authorises those.
-- **The brief is an instruction, not a lock.** The GitHub App token that can push a branch
-  can also merge one. A hard stop needs a second GitHub App or a review rule on the
-  repositories, which is a separate access change. Section 9 tells Tom this in plain words.
+- **For merging, the brief is not a lock.** GitHub gives push and merge one permission. A lock
+  needs a second GitHub App, plus a rule on each repository's `main` that this App may not
+  update it. That is a separate access change. Section 9 tells Tom this in plain words.
 
 ## 7. Audit, redaction and the off switch
 
@@ -192,7 +200,8 @@ item and can message it. So power that Duet's tools lack could be reached throug
 - Non-root, no privilege, all capabilities dropped, read-only root, no escalation,
   RuntimeDefault seccomp, no Kubernetes token except the operator-audience one, one replica,
   CPU and memory limits.
-- The new account joins the Kyverno exec guard's list of protected callers.
+- No session can exec into this pod: the identity guard already refuses every session in
+  `dev-env-system`, so the exec guard's list needs no new entry.
 
 ### Threats
 
@@ -233,6 +242,14 @@ with `state: absent`. The CRD change is additive and stays.
 | D. Manifests: pod, policy, network, route, blueprint, profile | haynes-ops | held draft |
 | E. Tom's approval | | section 9 |
 | F. Install and live acceptance | haynes-ops | after E |
+
+Between B and C sits one more source step, **B2**: the profile field that withholds the
+Kubernetes token.
+
+The new profile and the agent image that carries the new `agent-run` go in **one** templates
+change. The template revision is a hash of the whole file, so any change to it marks running
+sessions outdated and moves idle, unattached ones to a new pod on the same volume. One change
+means one such move, and it is the same effect as an ordinary image pin.
 
 A and B change shared code, so Meatball's behaviour is pinned by its existing tests, which
 must pass unmodified.
