@@ -21,11 +21,11 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
 4. The server pins the signing keys, issuer, resource audience, client, scope and Tom's
    subject, and checks them on every request.
 5. Stopping a session suspends it. This caller has no route that deletes.
-6. The operator holds the limits that matter (models, concurrency, hours, workers, starts a
-   day). The front door's own limits are additional.
+6. The operator holds the limits in DESIGN-081 section 6 that it is named for, start hours
+   and the weekly allowance included. The front door's own limits are additional.
 7. Coordinators this caller starts, and their workers, are `confined`: a server-set mark that
-   the operator enforces with a positive route list. They hold no Kubernetes token, no
-   GitHub write token and no OpenProject token.
+   the operator enforces with a positive route list. They hold no Kubernetes API
+   token, no GitHub write token and no OpenProject token.
 8. A confined session delivers code only through the operator, which can add commits to that
    session's own branch and open its pull request, and has no code that merges.
 
