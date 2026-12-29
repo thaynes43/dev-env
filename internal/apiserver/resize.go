@@ -324,6 +324,7 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
 	tmpl, _ := s.codexHostTemplates(readCtx)
 	sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
+	sizing.ResizeAdvice = s.resourceResizeAdvice(readCtx, sess, sizing, claim)
 	v.ResourceSizing = sizing
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
 	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {

@@ -1195,6 +1195,8 @@ Text shows requested, configured and actual CPU, memory and HOME, with the
 configured /tmp cap. /tmp shares node disk. Missing or stale measurements
 show as Unknown. Use --resources -o json for the resourceSizing view in JSON.
 --resources and --once cannot be combined.
+Text suggests a bounded resize or an inspection command when a current reading
+is near its limit.
 The text view shows the session's level and whether it may start sessions based
 on that level and any effective dispatch raise. An older operator reports Unknown.
 

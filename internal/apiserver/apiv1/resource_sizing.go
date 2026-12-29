@@ -9,12 +9,25 @@ import (
 // ResourceSizing is the opt-in projection used by show, fleet and the portal.
 // Missing values are unknown. A measured zero is carried by a present reading.
 type ResourceSizing struct {
-	Unavailable bool                 `json:"unavailable,omitempty"`
-	Requested   *RequestedResources  `json:"requested,omitempty"`
-	PendingHome string               `json:"pendingHome,omitempty"`
-	Configured  *ConfiguredResources `json:"configured,omitempty"`
-	HomeClaim   *HomeClaimResources  `json:"homeClaim,omitempty"`
-	Actual      *ActualResources     `json:"actual,omitempty"`
+	Unavailable  bool                  `json:"unavailable,omitempty"`
+	Requested    *RequestedResources   `json:"requested,omitempty"`
+	PendingHome  string                `json:"pendingHome,omitempty"`
+	Configured   *ConfiguredResources  `json:"configured,omitempty"`
+	HomeClaim    *HomeClaimResources   `json:"homeClaim,omitempty"`
+	Actual       *ActualResources      `json:"actual,omitempty"`
+	ResizeAdvice *ResourceResizeAdvice `json:"resizeAdvice,omitempty"`
+}
+
+// ResourceResizeAdvice is attached to a single-session view with pressure.
+// The target is bounded by the enabled ceiling at the time of the read.
+type ResourceResizeAdvice struct {
+	Memory    *ResourceGrowthAdvice `json:"memory,omitempty"`
+	HomeBytes *ResourceGrowthAdvice `json:"homeBytes,omitempty"`
+}
+
+type ResourceGrowthAdvice struct {
+	Target string `json:"target,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type ComputeResources struct {

@@ -473,6 +473,7 @@ func (a *app) printSession(s apiv1.Session) {
 	}
 	_ = tw.Flush()
 	a.printResourceSizing(s.ResourceSizing)
+	a.printResourceResizeAdvice(s.Name, s.ResourceSizing)
 	if s.Prompt != "" {
 		a.outf("prompt:\n")
 		for _, line := range strings.Split(strings.TrimRight(s.Prompt, "\n"), "\n") {

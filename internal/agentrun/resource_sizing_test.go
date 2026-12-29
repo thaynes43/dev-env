@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -71,5 +72,39 @@ func TestShowResourceSizingOldOperator(t *testing.T) {
 	var s apiv1.Session
 	if err := json.Unmarshal(h.stdout.Bytes(), &s); err != nil || s.ResourceSizing == nil || !s.ResourceSizing.Unavailable {
 		t.Fatalf("old show didn't show unavailable: %s", h.stdout.String())
+	}
+}
+
+func TestShowResourceResizeAdviceUsesTheSessionName(t *testing.T) {
+	h := newHarness(t)
+	s := showOnceSession()
+	s.ResourceSizing = &apiv1.ResourceSizing{
+		Actual: &apiv1.ActualResources{
+			Memory: &apiv1.MemoryReading{NearLimit: true},
+			Home: &apiv1.HomeReading{
+				Bytes:  &apiv1.HomeFigure{Total: 100, Available: 9, Pressure: apiv1.HomePressureLow},
+				Inodes: &apiv1.HomeFigure{Total: 100, Available: 1, Pressure: apiv1.HomePressureCritical},
+			},
+		},
+		ResizeAdvice: &apiv1.ResourceResizeAdvice{
+			Memory:    &apiv1.ResourceGrowthAdvice{Target: "20Gi"},
+			HomeBytes: &apiv1.ResourceGrowthAdvice{Reason: "HOME growth is disabled."},
+		},
+	}
+	serveSession(h, s)
+	h.mustRun(ExitOK, "show", s.Name)
+	contains(t, "resource hint", h.stdout.String(), "agent-run suspend "+s.Name, "confirm suspension",
+		"agent-run resize "+s.Name+" --memory 20Gi", "agent-run resume "+s.Name, "HOME growth is disabled.",
+		`df -h "$HOME"`, `df -i "$HOME"`)
+	if strings.Count(h.stdout.String(), "agent-run resize ") != 1 || strings.Contains(h.stdout.String(), "--home") {
+		t.Fatal("show printed an irrelevant resize")
+	}
+	s.ResourceSizing.Actual.Memory = nil
+	s.ResourceSizing.ResizeAdvice.HomeBytes = &apiv1.ResourceGrowthAdvice{Target: "32Gi"}
+	serveSession(h, s)
+	h.mustRun(ExitOK, "show", s.Name)
+	contains(t, "HOME hint", h.stdout.String(), "agent-run resize "+s.Name+" --home 32Gi", "Wait for any pending HOME claim write")
+	if strings.Count(h.stdout.String(), "agent-run resize ") != 1 || strings.Contains(h.stdout.String(), "--memory") {
+		t.Fatal("show printed an irrelevant resize")
 	}
 }

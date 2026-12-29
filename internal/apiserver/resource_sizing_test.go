@@ -78,6 +78,7 @@ func TestResourceSizingShowAndFleetAgree(t *testing.T) {
 		t.Fatalf("actual = %+v", show.Actual)
 	}
 	fleet := decode[apiv1.Fleet](t, f.do(http.MethodGet, apiv1.FleetPath+"?resize=v1", tokHuman, nil))
+	show.ResizeAdvice = nil
 	if len(fleet.Sessions) != 1 || !reflect.DeepEqual(fleet.Sessions[0].ResourceSizing, show) || fleet.Sessions[0].Resources != nil {
 		t.Fatalf("fleet sizing differs: %+v", fleet.Sessions)
 	}
@@ -209,7 +210,9 @@ func TestPortalResourceSizingIsOptedInAndSelected(t *testing.T) {
 		}
 		for _, row := range page.Sessions {
 			if query != "" && row.UID == string(s.UID) {
-				if !reflect.DeepEqual(row.ResourceSizing, readSizing(t, f)) {
+				show := readSizing(t, f)
+				show.ResizeAdvice = nil
+				if !reflect.DeepEqual(row.ResourceSizing, show) {
 					t.Fatalf("portal projects different evidence: %+v", row.ResourceSizing)
 				}
 			} else if row.ResourceSizing != nil {
@@ -222,5 +225,25 @@ func TestPortalResourceSizingIsOptedInAndSelected(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("unsupported sizing selector answered %d", w.Code)
 		}
+	}
+}
+
+func TestShowResourceResizeAdviceUsesEnabledCeilings(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	class := "fixture-expandable"
+	claim.Spec.StorageClassName = &class
+	f := newFixture(t, s, pod, claim)
+	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "20Gi"}
+	advice := readSizing(t, f).ResizeAdvice
+	if advice == nil || advice.Memory == nil || advice.Memory.Target != "20Gi" ||
+		advice.HomeBytes == nil || advice.HomeBytes.Target != "" || advice.HomeBytes.Reason != "HOME growth is disabled." {
+		t.Fatalf("capped memory / disabled HOME = %+v", advice)
+	}
+	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "12Gi", Home: "32Gi"}
+	advice = readSizing(t, f).ResizeAdvice
+	if advice == nil || advice.Memory == nil || advice.Memory.Target != "" || advice.Memory.Reason == "" ||
+		advice.HomeBytes == nil || advice.HomeBytes.Target != "32Gi" {
+		t.Fatalf("at memory ceiling / capped HOME = %+v", advice)
 	}
 }
