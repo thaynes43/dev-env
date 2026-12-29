@@ -21,12 +21,13 @@ import (
 // template revision and the sessions behind it. It reports; it gates nothing
 // (D-21). Dev-Env-Fleet: resources-v1 adds the bound Pod spec. The sizing query
 // adds resource observations. Only these opt-ins list Pods.
-func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Request, _ *caller) (int, any, error) {
+func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	q := r.URL.Query()
 	sizing := len(q) == 1 && len(q[apiv1.SessionResizeQuery]) == 1 && q.Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
 	if len(q) > 0 && !sizing {
 		return 0, nil, badRequest("GET /v1/fleet takes no query parameters")
 	}
+	sizing = sizing && mayReadResourceSizing(c.kind)
 	var list v1alpha1.AgentSessionList
 	if err := s.Client.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
 		return 0, nil, fromKubeError(err, "list sessions")

@@ -990,6 +990,8 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --title           native Codex display title. Defaults to MODEL-LABEL | REPO NAME,
                   where NAME is the tmux --name and the label is Astra, Sol or GPT.
+                  Explicit titles through the API require --enable-thread-titles
+                  on the operator.
                   Supply 1 to 80 Unicode characters after trimming. Control characters,
                   line breaks and characters above U+FFFF are refused. A supplied title
                   that case-insensitively matches another thread is refused before launch.
@@ -1118,8 +1120,9 @@ Tom's kubeconfig. --agent claude is refused (its first response is not
 observable; see agent-run rc status); cursor and grok are not qualified.
 
 thread title updates the native display name of an existing thread by exact ID.
-Use --coordinator for the reserved host. Session pods use the operator's host
-profile or ancestry checks. Workbench, v1 and machine clients can use direct
+Use --coordinator for the reserved host. The API route requires
+--enable-thread-titles and checks the caller's host profile or ancestry.
+Workbench, v1 and machine clients can use direct
 exec on ordinary hosts. The host requires the ID in its listing, checks for a
 duplicate title and confirms the exact ID and new name with the Codex daemon.
 The command changes only native title metadata and prints a JSON receipt with

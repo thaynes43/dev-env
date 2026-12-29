@@ -15,6 +15,7 @@ const testNativeThreadID = "0199a000-0000-7000-8000-000000000002"
 func TestStartThreadTitleWireCompatibility(t *testing.T) {
 	const host = "codex-host"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
 	f.codexHostPod(host)
 	ex := &threadExec{out: hostThreadOutput(t, host, apiv1.ThreadResponded, "")}
 	f.srv.Exec = ex
@@ -48,6 +49,7 @@ func TestStartThreadTitleWireCompatibility(t *testing.T) {
 func TestThreadTitleAPIAuthorizationAndReceipt(t *testing.T) {
 	const host, title = "codex-host", "Project task title"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
 	f.codexHostPod(host)
 	path := apiv1.SessionThreadTitlePath(host, testNativeThreadID)
 	receipt := apiv1.ThreadTitleResult{Host: host, ThreadID: testNativeThreadID, Title: title}
@@ -109,6 +111,7 @@ func TestThreadTitleAPIAuthorizationAndReceipt(t *testing.T) {
 func TestThreadTitleAPICoordinatorGate(t *testing.T) {
 	const host = "reserved"
 	f := newFixture(t)
+	f.srv.ThreadTitles = true
 	ex := coordinatorHostFixture(t, f, host)
 	path := apiv1.SessionThreadTitlePath(host, testNativeThreadID)
 	req := apiv1.ThreadTitleRequest{Coordinator: true, Title: "Reserved task"}
