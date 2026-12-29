@@ -15,6 +15,7 @@ import (
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/sessiontitle"
 )
 
@@ -298,6 +299,7 @@ func buildFirstLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, 
 		BootID:         bootID,
 		CreatedAt:      now.UTC(),
 	}
+	argv = applyConfinedClaudeSettings(s, sess, &l, argv)
 	// A first interactive conversation is bound only when both immutable
 	// identities were supplied by the operator and downward API. Legacy
 	// launches lacking either value keep their existing behavior.
@@ -438,6 +440,7 @@ func BuildResume(s Settings, sess protocol.Session, ws protocol.Workspace, first
 		TUI:            true,
 		Resume:         true,
 	}
+	resume.Argv = applyConfinedClaudeSettings(s, sess, &resume, resume.Argv)
 	// Do not retrobind legacy or replaced-session launch records. The resume
 	// itself still runs as before; only its optional history binding is absent.
 	if first.Provider == protocol.AgentClaude && first.Session == sess.Name && first.SessionUID == sess.SessionUID && first.PodUID != "" && first.Dir == ws.Worktree && apiv1.ValidContextUID(sess.SessionUID) && apiv1.ValidContextUID(s.PodUID) {
@@ -506,6 +509,13 @@ func claudeCredentialCheck(s Settings, sess protocol.Session) error {
 	}
 	if err := protocol.ValidateClaudeModel(sess.Model); err != nil {
 		return err
+	}
+	if s.Confined {
+		if _, err := modelgate.ParseBaseURL(s.Getenv(modelgate.AnthropicBaseURL)); err != nil ||
+			s.APITokenFile == "" || s.APICAFile == "" || sess.Mode != protocol.ModeTask || sess.Caller != "" {
+			return errors.New("confined Claude task requires the model gate and projected operator token settings")
+		}
+		return nil
 	}
 	if sess.Mode == protocol.ModeRemote {
 		return nil

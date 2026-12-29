@@ -25,13 +25,15 @@ import (
 	"github.com/thaynes43/dev-env/internal/controller"
 )
 
+const emptyModelLedger = `{"schema":"dev-env.duet-models.v1","clock":"1970-01-01T00:00:00Z","spend":{"daily":0,"weekly":0},"calls":[]}`
+
 const emptyDuetLedger = `{"schema":"dev-env.duet-starts.v1","clock":"1970-01-01T00:00:00Z","charges":[],"resumes":[]}`
 
 func installDuetLedger(t *testing.T, f *fixture) {
 	t.Helper()
 	if err := f.c.Create(context.Background(), &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: duetLedgerName},
-		Data:       map[string]string{duetLedgerKey: emptyDuetLedger},
+		Data:       map[string]string{duetLedgerKey: emptyDuetLedger, modelLedgerKey: emptyModelLedger},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,7 @@ func secondDuetReplica(f *fixture) *fixture {
 	other := *f
 	other.srv = &Server{
 		Client: f.srv.Client, Live: f.srv.Live, Auth: f.srv.Auth, Policy: f.srv.Policy,
-		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log, Shelf: f.srv.Shelf, ConfinedModelReady: f.srv.ConfinedModelReady,
+		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log, Shelf: f.srv.Shelf, ModelGate: f.srv.ModelGate, ConfinedModelReady: f.srv.ConfinedModelReady,
 	}
 	other.h = other.srv.Handler()
 	return &other
@@ -525,7 +527,7 @@ func TestDuetReplicasCompeteForLastPlace(t *testing.T) {
 }
 
 func TestDuetGateRefusalsDoNotWriteTheLedger(t *testing.T) {
-	for _, gate := range []string{"policy", "window", "allowance", "concurrency"} {
+	for _, gate := range []string{"policy", "window", "model budget", "concurrency"} {
 		t.Run(gate, func(t *testing.T) {
 			p := duetPolicy()
 			p.Spec.MaxConcurrent = 1
@@ -538,8 +540,8 @@ func TestDuetGateRefusalsDoNotWriteTheLedger(t *testing.T) {
 				status = http.StatusUnprocessableEntity
 			case "window":
 				f.now = time.Date(2026, 10, 6, 6, 0, 0, 0, time.UTC)
-			case "allowance":
-				setDuetAllowance(t, f, "claude", "70", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+			case "model budget":
+				spendDuetBudget(t, f, f.srv.ModelGate.Daily, f.srv.ModelGate.Daily)
 			case "concurrency":
 				createDuet(t, f, duetRequest())
 			}
@@ -553,22 +555,22 @@ func TestDuetGateRefusalsDoNotWriteTheLedger(t *testing.T) {
 	}
 }
 
-func TestDuetCASLossRechecksLiveAllowance(t *testing.T) {
+func TestDuetCASLossRechecksLiveModelBudget(t *testing.T) {
 	f := readyDuetFixture(t, duetPolicy())
-	before, _ := currentDuetLedger(t, f)
+	_, startBefore := currentDuetLedger(t, f)
 	f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if obj.GetName() == duetLedgerName {
-				setDuetAllowance(t, f, "claude", "70", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+				spendDuetBudget(t, f, 0, f.srv.ModelGate.Weekly)
 				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("fixture conflict"))
 			}
 			return c.Update(ctx, obj, opts...)
 		},
 	})
 	e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
-	after, _ := currentDuetLedger(t, f)
-	if !strings.Contains(e.Message, "weekly allowance") || before.ResourceVersion != after.ResourceVersion {
-		t.Fatal("stale allowance survived the retry")
+	_, startAfter := currentDuetLedger(t, f)
+	if !strings.Contains(e.Message, "weekly model budget") || len(startBefore.Charges) != len(startAfter.Charges) {
+		t.Fatal("a stale model budget survived the retry")
 	}
 }
 

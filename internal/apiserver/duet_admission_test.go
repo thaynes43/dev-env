@@ -46,38 +46,10 @@ func setDuetAllowance(t *testing.T, f *fixture, agent, used string, readAt, rese
 	}
 }
 
-func TestDuetWeeklyAllowance(t *testing.T) {
-	for _, tc := range []struct {
-		name, used, reason string
-		age, reset         time.Duration
-		status             int
-	}{
-		{"below cutoff", "69.999999", "", time.Hour, time.Hour, http.StatusCreated},
-		{"at cutoff", "70", "reached the 70 percent cutoff", time.Hour, time.Hour, http.StatusTooManyRequests},
-		{"above cutoff", "100", "reached the 70 percent cutoff", time.Hour, time.Hour, http.StatusTooManyRequests},
-		{"reset passed", "100", "", time.Hour, -time.Minute, http.StatusCreated},
-		{"reset now", "100", "", time.Hour, 0, http.StatusCreated},
-		{"last day boundary", "30", "", 24 * time.Hour, time.Hour, http.StatusCreated},
-		{"stale even after reset", "100", "older than 24 hours", 25 * time.Hour, -time.Hour, http.StatusServiceUnavailable},
-		{"only the other provider has a reading", "", "no claude weekly allowance reading", time.Hour, time.Hour, http.StatusServiceUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := meatballFixture(t, duetPolicy())
-			bindDuetFixture(t, f)
-			installDuetLedger(t, f)
-			setDuetAllowance(t, f, "codex", "100", f.now.Add(-time.Hour), f.now.Add(time.Hour))
-			if tc.used != "" {
-				setDuetAllowance(t, f, "claude", tc.used, f.now.Add(-tc.age), f.now.Add(tc.reset))
-			}
-			w := f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest())
-			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.reason) {
-				t.Fatalf("allowance gate: %d %s", w.Code, w.Body.String())
-			}
-			if tc.status != http.StatusCreated {
-				wantDuetStartReason(t, w, tc.status, apiv1.ReasonStartNotCharged)
-			}
-		})
-	}
+func TestDuetGatedClaudeIgnoresPlanAllowance(t *testing.T) {
+	f := readyDuetFixture(t, duetPolicy())
+	setDuetAllowance(t, f, "claude", "100", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	createDuet(t, f, duetRequest())
 }
 
 func TestDuetWindowUsesEasternTimeAndReportsNextOpening(t *testing.T) {

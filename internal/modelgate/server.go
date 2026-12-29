@@ -1,0 +1,311 @@
+package modelgate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/tokenfile"
+)
+
+const upstreamURL = "https://api.anthropic.com"
+
+type Config struct {
+	EnabledFile, APIKeyFile, WorkspaceID           string
+	OperatorURL, OperatorCAFile, OperatorTokenFile string
+	// Tests can intercept the fixed upstream request without using the public API.
+	UpstreamTransport http.RoundTripper
+}
+
+type gate struct {
+	cfg      Config
+	operator operatorClient
+	upstream http.RoundTripper
+	audit    *log.Logger
+	incoming chan struct{}
+	tripped  atomic.Bool
+	poll     time.Duration
+}
+
+type auditCall struct {
+	Session    string `json:"session,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Status     int    `json:"status"`
+	Input      int64  `json:"inputTokens"`
+	Output     int64  `json:"outputTokens"`
+	CacheWrite int64  `json:"cacheWriteTokens"`
+	CacheRead  int64  `json:"cacheReadTokens"`
+	Duration   int64  `json:"durationMs"`
+	Outcome    string `json:"outcome"`
+}
+
+func New(cfg Config, audit io.Writer) (http.Handler, error) {
+	operator, err := newOperatorClient(cfg.OperatorURL, cfg.OperatorCAFile, cfg.OperatorTokenFile)
+	if err != nil {
+		return nil, err
+	}
+	upstream := cfg.UpstreamTransport
+	if upstream == nil {
+		upstream = directTransport(nil)
+	}
+	return newGate(cfg, operator, upstream, audit)
+}
+
+func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, audit io.Writer) (*gate, error) {
+	if cfg.EnabledFile == "" || cfg.APIKeyFile == "" || !strings.HasPrefix(cfg.WorkspaceID, "wrkspc_") ||
+		!validCredential(cfg.WorkspaceID, 128) || cfg.WorkspaceID == "wrkspc_" {
+		return nil, errors.New("model gate requires the enable switch, Console key file, and workspace ID")
+	}
+	if _, err := readAPIKey(cfg.APIKeyFile); err != nil {
+		return nil, err
+	}
+	return &gate{
+		cfg: cfg, operator: operator, upstream: upstream, audit: log.New(audit, "", 0),
+		incoming: make(chan struct{}, 32), poll: 5 * time.Second,
+	}, nil
+}
+
+func readAPIKey(path string) (string, error) {
+	raw, err := tokenfile.Read(path, 512)
+	key := strings.TrimSpace(string(raw))
+	if err != nil || !strings.HasPrefix(key, "sk-ant-api") || !validCredential(key, 512) {
+		return "", errors.New("Claude Console API key unavailable")
+	}
+	return key, nil
+}
+
+func (g *gate) enabled() bool {
+	return !g.tripped.Load() && Enabled(g.cfg.EnabledFile)
+}
+
+func proxyError(w http.ResponseWriter, status int, message string) {
+	kind := "api_error"
+	switch status {
+	case http.StatusUnauthorized:
+		kind = "authentication_error"
+	case http.StatusForbidden:
+		kind = "permission_error"
+	case http.StatusTooManyRequests:
+		kind = "rate_limit_error"
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusMethodNotAllowed, http.StatusNotFound:
+		kind = "invalid_request_error"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Should-Retry", "false")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type": "error", "error": map[string]string{"type": kind, "message": message},
+	})
+}
+
+func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	audit := auditCall{Status: http.StatusServiceUnavailable, Outcome: "refused"}
+	defer func() {
+		audit.Duration = time.Since(start).Milliseconds()
+		data, _ := json.Marshal(audit)
+		g.audit.Print(string(data))
+	}()
+	fail := func(status int, message string) {
+		audit.Status = status
+		proxyError(w, status, message)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !g.enabled() {
+		fail(http.StatusServiceUnavailable, "Claude Duet model gate is disabled")
+		return
+	}
+	path, ok := modelPath(r)
+	if !ok {
+		fail(http.StatusNotFound, "model route is unavailable")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		fail(http.StatusMethodNotAllowed, "model requests require POST")
+		return
+	}
+	token := podBearer(r)
+	if token == "" {
+		fail(http.StatusUnauthorized, "a pod bearer token is required")
+		return
+	}
+	select {
+	case g.incoming <- struct{}{}:
+		defer func() { <-g.incoming }()
+	default:
+		fail(http.StatusTooManyRequests, "model gate is busy")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), CallTimeout)
+	defer cancel()
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(r.Header.Values("Content-Encoding")) != 0 {
+		fail(http.StatusBadRequest, "model requests require uncompressed JSON")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		fail(http.StatusRequestEntityTooLarge, "model request body exceeds its size or time bound")
+		return
+	}
+	opts, err := requestBody(raw, path, r.Header)
+	if err != nil {
+		fail(http.StatusBadRequest, "invalid or unsupported Claude Messages request")
+		return
+	}
+	if _, ok := ModelPrice(opts.model); ok {
+		audit.Model = opts.model
+	}
+	check := OperatorRequest{Operation: OpAuthorize, PodToken: token, Model: opts.model}
+	auth, status := g.operator.call(ctx, check)
+	audit.Session = auth.Session
+	if status != http.StatusOK || !slices.Contains(auth.Models, opts.model) {
+		if status == http.StatusOK {
+			status = http.StatusForbidden
+		}
+		fail(status, "model authorization refused")
+		return
+	}
+	key, err := readAPIKey(g.cfg.APIKeyFile)
+	if err != nil || !g.enabled() {
+		fail(http.StatusServiceUnavailable, "model gate unavailable")
+		return
+	}
+	hold := check
+	hold.Operation, hold.Count, hold.MaxOutput = OpReserve, opts.count, opts.maxOutput
+	held, status := g.operator.call(ctx, hold)
+	if status != http.StatusOK || !sameAuthorization(auth, held, opts.model) || !validCredential(held.Reservation, 64) {
+		if status == http.StatusOK {
+			status = http.StatusServiceUnavailable
+		}
+		fail(status, "model reservation refused")
+		return
+	}
+	var usage *Usage
+	defer func() {
+		if usage != nil {
+			audit.Input, audit.Output = usage.TotalInput(), usage.Output
+			audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
+			if _, ok := ActualCost(opts.model, opts.maxOutput, opts.count, *usage); !ok {
+				usage = nil
+			}
+		}
+		_, status := g.operator.call(context.WithoutCancel(ctx), OperatorRequest{Operation: OpSettle, Reservation: held.Reservation, Usage: usage})
+		switch {
+		case status != http.StatusNoContent:
+			audit.Outcome = "settlement_unconfirmed"
+		case usage != nil:
+			audit.Outcome = "settled"
+		default:
+			audit.Outcome = "reservation_retained"
+		}
+	}()
+
+	ctx, stop := context.WithDeadline(ctx, held.Deadline)
+	defer stop()
+	if ctx.Err() != nil || !g.enabled() {
+		fail(http.StatusServiceUnavailable, "model authorization ended")
+		return
+	}
+	go g.watch(ctx, stop, held, check)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL+path, bytes.NewReader(raw))
+	if err != nil {
+		fail(http.StatusBadGateway, "model provider unavailable")
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if opts.stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	req.Header.Set("Anthropic-Version", "2023-06-01")
+	if opts.betas != "" {
+		req.Header.Set("Anthropic-Beta", opts.betas)
+	}
+	req.Header.Set("X-Api-Key", key)
+	res, err := g.upstream.RoundTrip(req)
+	if err != nil {
+		fail(http.StatusBadGateway, "model provider unavailable")
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK && (res.StatusCode < http.StatusBadRequest || res.StatusCode >= 600) {
+		fail(http.StatusBadGateway, "invalid model provider response status")
+		return
+	}
+	if !g.workspaceAllowed(ctx, res) {
+		fail(http.StatusBadGateway, "model provider workspace could not be verified")
+		return
+	}
+	if ctx.Err() != nil || !g.enabled() {
+		fail(http.StatusServiceUnavailable, "model authorization ended")
+		return
+	}
+	// The gate's projected token travels only to the operator. Read it
+	// defensively here so neither a provider error nor a successful frame
+	// can echo it, even while a projected volume is rotating.
+	serviceToken, _ := tokenfile.Read(g.cfg.OperatorTokenFile, 8192)
+	secrets := []string{key, token, strings.TrimSpace(string(serviceToken)), r.Header.Get("X-Api-Key")}
+	if opts.stream && res.StatusCode == http.StatusOK {
+		mimeType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if mimeType != "text/event-stream" {
+			fail(http.StatusBadGateway, "model provider did not return an event stream")
+			return
+		}
+		audit.Status = http.StatusOK
+		usage = streamResponse(ctx, w, res, secrets)
+		return
+	}
+	audit.Status, usage = plainResponse(w, res, opts, secrets)
+}
+
+func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
+	ids := res.Header.Values("Anthropic-Workspace-Id")
+	if len(ids) == 1 && ids[0] == g.cfg.WorkspaceID {
+		return true
+	}
+	// Anthropic omits the workspace header if authentication fails before
+	// it can resolve an account. Keep the reservation and return no body.
+	if len(ids) == 0 && res.StatusCode >= http.StatusBadRequest {
+		return false
+	}
+	g.tripped.Store(true)
+	_, _ = g.operator.call(context.WithoutCancel(ctx), OperatorRequest{Operation: OpTrip})
+	return false
+}
+
+func sameAuthorization(first, next Authorization, model string) bool {
+	return first.SessionUID == next.SessionUID && first.Session == next.Session && slices.Contains(next.Models, model)
+}
+
+func (g *gate) watch(ctx context.Context, stop context.CancelFunc, held Authorization, req OperatorRequest) {
+	ticker := time.NewTicker(g.poll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !g.enabled() {
+				stop()
+				return
+			}
+			next, status := g.operator.call(ctx, req)
+			if status != http.StatusOK || !sameAuthorization(held, next, req.Model) {
+				stop()
+				return
+			}
+		}
+	}
+}

@@ -1,4 +1,4 @@
-# Meatball's front door. Build and publish in GitHub Actions, never in the
+# The MCP front door and Duet model gate. Build and publish in GitHub Actions, never in the
 # shared dev-env pod. The tag is sha-<short> from publish.yml. This file does
 # not assign a digest.
 #
@@ -19,7 +19,7 @@ ARG COMMIT=
 ARG VERSION=
 RUN make build-frontdoor COMMIT="${COMMIT}" VERSION="${VERSION}"
 RUN mkdir -p /out/licenses/go-stdlib \
- && CGO_ENABLED=0 go-licenses save ./cmd/dev-env-frontdoor \
+ && CGO_ENABLED=0 go-licenses save ./cmd/dev-env-frontdoor ./cmd/dev-env-model-gate \
       --ignore github.com/thaynes43/dev-env --save_path=/out/licenses/go-modules \
  && mkdir -p /out/licenses/go-modules \
  && cp "$(go env GOROOT)/LICENSE" /out/licenses/go-stdlib/LICENSE
@@ -28,10 +28,10 @@ RUN mkdir -p /out/licenses/go-stdlib \
 FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
 RUN groupadd --system --gid 65532 nonroot \
  && useradd --system --uid 65532 --gid 65532 --create-home --home-dir /home/nonroot --shell /usr/sbin/nologin nonroot
-COPY --from=build /src/bin/dev-env-frontdoor /usr/local/bin/dev-env-frontdoor
+COPY --from=build /src/bin/dev-env-frontdoor /src/bin/dev-env-model-gate /usr/local/bin/
 COPY images/agent/tools/openproject/opwork.py images/agent/tools/openproject/agent-api.py /usr/local/lib/opwork/
 COPY images/agent/tools/opwork.sh /usr/local/bin/opwork
-RUN chmod 0755 /usr/local/bin/dev-env-frontdoor /usr/local/bin/opwork \
+RUN chmod 0755 /usr/local/bin/dev-env-frontdoor /usr/local/bin/dev-env-model-gate /usr/local/bin/opwork \
  && chmod 0644 /usr/local/lib/opwork/*.py
 COPY LICENSE images/THIRD_PARTY.md /usr/share/doc/dev-env/
 COPY --from=build /out/licenses/ /usr/share/licenses/dev-env/

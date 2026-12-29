@@ -62,6 +62,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/grantexpiry"
 	"github.com/thaynes43/dev-env/internal/homeguard"
 	"github.com/thaynes43/dev-env/internal/inbox"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/scheduledwork/executor"
@@ -104,6 +105,7 @@ func main() {
 }
 
 type options struct {
+	modelGate                        apiserver.ModelGateConfig
 	sessionPublisher                 *sessionpublish.Publisher
 	rescueIncidentOwners             *controller.RescueIncidentOwners
 	coordinatorInstructionAgentImage string
@@ -272,6 +274,10 @@ func parseFlags(args []string) (options, error) {
 	fs.Float64Var(&o.kubeAPIQPS, "kube-api-qps", defaultKubeAPIQPS, "most Kubernetes API requests a second for each resource kind, separately for controller-runtime's clients and its informers (one client-go token bucket per kind and client); pod exec streams (rescue, log, message) take no token; 0, the default, or less leaves the client-side limit off, as controller-runtime does")
 	fs.IntVar(&o.kubeAPIBurst, "kube-api-burst", defaultKubeAPIBurst, "most requests sent at once before --kube-api-qps paces them (the token bucket's size); used only while the limit is on, and then at least 1")
 	fs.StringVar(&o.apiURL, "api-url", "", "base URL of the operator's /v1 API that session pods report to (AGENTD_API_URL, D-41); empty turns their heartbeat off")
+	fs.StringVar(&o.modelGate.URL, "model-gate-url", "", "HTTPS model gate base URL for confined Claude tasks; empty refuses their starts")
+	fs.StringVar(&o.modelGate.EnabledFile, "model-gate-enabled-file", "", "shared Duet front-door enable file")
+	modelDaily := fs.String("model-budget-daily-dollars", "", "Duet daily model spend cap in dollars (required with --model-gate-url)")
+	modelWeekly := fs.String("model-budget-weekly-dollars", "", "Duet weekly model spend cap in dollars (required with --model-gate-url)")
 	fs.StringVar(&o.apiAddr, "api-bind-address", ":8443", "address of the /v1 API (HTTPS, D-46); 0 turns it off")
 	fs.StringVar(&o.apiTLSDir, "api-tls-dir", "/etc/dev-env-operator/api-tls", "directory holding the /v1 API's tls.crt and tls.key, the cert-manager Secret's mount")
 	fs.StringVar(&o.humanSA, "human-service-account", ownNamespace+"/dev-env-human", "Tom's ServiceAccount, <namespace>/<name>, whose token his laptop mints (D-05)")
@@ -447,6 +453,23 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.sessionRaiseKeySecret, "session-raise-operator-key-secret", sessionraise.OperatorSecretName, "Secret holding the operator raise signing key; a missing Secret is logged and skipped")
 	if err := fs.Parse(args); err != nil {
 		return o, err
+	}
+	if o.modelGate.URL != "" {
+		url, err := modelgate.ParseBaseURL(o.modelGate.URL)
+		if err != nil || !filepath.IsAbs(o.modelGate.EnabledFile) || o.apiAddr == "0" {
+			return o, errors.New("model gate requires an HTTPS base URL, absolute enable-file path and the operator API")
+		}
+		o.modelGate.URL = url.String()
+		o.modelGate.Daily, err = modelgate.ParseDollars(*modelDaily)
+		if err != nil {
+			return o, fmt.Errorf("--model-budget-daily-dollars: %w", err)
+		}
+		o.modelGate.Weekly, err = modelgate.ParseDollars(*modelWeekly)
+		if err != nil {
+			return o, fmt.Errorf("--model-budget-weekly-dollars: %w", err)
+		}
+	} else if o.modelGate.EnabledFile != "" || *modelDaily != "" || *modelWeekly != "" {
+		return o, errors.New("model budget and enable-file flags require --model-gate-url")
 	}
 	parsedTitleRename, parseErr := apiserver.ParseTitleRenameSessions(*titleRename)
 	if parseErr != nil {
@@ -928,6 +951,7 @@ func reconcilerForOptions(o options) *controller.Reconciler {
 		CodexRCAgent:                o.codexRCAgent,
 		Templates:                   types.NamespacedName{Namespace: o.templatesNamespace, Name: o.templatesName},
 		APIURL:                      o.apiURL,
+		ModelGateURL:                o.modelGate.URL,
 		ManagedCodexTasks:           o.managedCodexTasks,
 		RetainedCommonRules:         o.retainedCommonRules,
 		PrivateHistoryRetention:     o.privateHistoryRetention,
@@ -1245,6 +1269,7 @@ func run(args []string) error {
 			}
 		}
 		api := &apiserver.Server{
+			ModelGate:           o.modelGate,
 			CodexWorkbenchHosts: o.codexWorkbenchHosts,
 			TitleRename:         o.titleRename,
 			Raise: &apiserver.RaiseConfig{

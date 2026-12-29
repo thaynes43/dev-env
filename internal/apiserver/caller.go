@@ -14,6 +14,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -34,7 +35,8 @@ const (
 	kindCoordinator callerKind = "coordinator"
 	// kindPolicy is a front-door CallerPolicy caller (DESIGN-060, DESIGN-081).
 	// It is never a client or a session and has its own positive route list.
-	kindPolicy callerKind = "policy"
+	kindPolicy    callerKind = "policy"
+	kindModelGate callerKind = "model-gate"
 	// kindSummon is a summoning CallerPolicy caller (DESIGN-064 6.4). It is
 	// not kindPolicy: Meatball's route list, read path and tests stay theirs.
 	kindSummon callerKind = "summon"
@@ -142,6 +144,9 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 			return nil, forbidden("the portal reader is disabled")
 		}
 		return s.resolvePortalReader(ctx, id)
+	}
+	if ref == modelgate.ServiceAccount {
+		return &caller{kind: kindModelGate, identity: id, parent: ref}, nil
 	}
 	if ref == duetAccount {
 		// This reserved account only enters through its own policy.

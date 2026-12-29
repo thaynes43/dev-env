@@ -26,8 +26,8 @@ import (
 
 func TestConfinedModelGateAndForbiddenMountsRefuseBeforeCharging(t *testing.T) {
 	f := readyDuetFixture(t, duetPolicy())
-	noGate := f.srv.ConfinedModelReady
-	f.srv.ConfinedModelReady = nil
+	ready, gate := f.srv.ConfinedModelReady, f.srv.ModelGate
+	f.srv.ConfinedModelReady, f.srv.ModelGate = nil, ModelGateConfig{}
 	req := duetRequest()
 	for _, provider := range []string{"claude", "codex"} {
 		if provider == "codex" {
@@ -39,7 +39,7 @@ func TestConfinedModelGateAndForbiddenMountsRefuseBeforeCharging(t *testing.T) {
 			t.Fatalf("wrong model gate refusal: %+v", want)
 		}
 	}
-	f.srv.ConfinedModelReady = noGate
+	f.srv.ConfinedModelReady, f.srv.ModelGate = ready, gate
 	profile := f.tmpl.Profiles[duetProfile]
 	for _, name := range []string{"gh-token", "codex-access"} {
 		profile.Mounts = []templates.Mount{{Name: name, Path: "/creds", Secret: "fixture"}}

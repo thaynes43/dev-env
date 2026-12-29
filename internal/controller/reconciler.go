@@ -141,6 +141,8 @@ type Reconciler struct {
 	// APIURL is the operator API's base URL, given to agentd for its heartbeat
 	// (D-41). Empty until the API is served (plan 01 step 3).
 	APIURL string
+	// ModelGateURL is set only on confined Claude executor pods.
+	ModelGateURL string
 	// PrivateHistoryRetention opts new/observed private lifecycles into a durable
 	// fail-closed preservation boundary. Existing Pods are never restarted.
 	PrivateHistoryRetention bool

@@ -141,23 +141,27 @@ func (s *Server) confinedWorkerAdmission(ctx context.Context, parent *v1alpha1.A
 // AuthorizeConfinedPublish is the gate for code publishing. Check it at the
 // write boundary using the caller resolved by the operator's authentication.
 func (s *Server) AuthorizeConfinedPublish(ctx context.Context, c *caller) error {
+	_, err := s.confinedExecutionPolicy(ctx, c)
+	return err
+}
+
+func (s *Server) confinedExecutionPolicy(ctx context.Context, c *caller) (*v1alpha1.CallerPolicy, error) {
 	if c == nil || c.kind != kindConfined || c.session == nil {
-		return confinedDenied()
+		return nil, confinedDenied()
 	}
 	own, err := s.confinedSession(ctx, types.NamespacedName{Namespace: c.session.Namespace, Name: c.session.Name}, c, true)
 	if err != nil || !confinedOwn(c, own) || own.Spec.OperatingMode == v1alpha1.OperatingModeSuspended ||
 		!own.DeletionTimestamp.IsZero() || own.Spec.Profile != duetProfile || own.Status.ArchivedAt != nil || !s.now().Before(own.ConfinedDeadline()) {
-		return confinedDenied()
+		return nil, confinedDenied()
 	}
 	if !own.IsConfinedCoordinator() {
 		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: own.Namespace, Name: own.Spec.Parent}, types.UID(own.Annotations[callerParentUID]))
 		if err != nil || !root.OwnsConfinedWorker(own) || root.Annotations[v1alpha1.AnnotationDuetRun] != own.Annotations[v1alpha1.AnnotationDuetRun] ||
 			!s.now().Before(root.ConfinedDeadline()) {
-			return confinedDenied()
+			return nil, confinedDenied()
 		}
 	}
-	_, err = s.requireDuetPolicy(ctx)
-	return err
+	return s.requireDuetPolicy(ctx)
 }
 
 func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSession) error {
@@ -198,12 +202,15 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 }
 
 // The replacement model gate must affirm readiness before a start can
-// charge. No production path in this revision enables confined model use.
+// charge. The production model gate handles Claude only.
 func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKind) error {
-	if s.ConfinedModelReady == nil || !s.ConfinedModelReady(ctx, agent) {
-		return forbidden("Claude Duet cannot start %s: the replacement model gate is not ready", agent)
+	if agent == v1alpha1.AgentClaude && s.ModelGate.enabled() {
+		return nil
 	}
-	return nil
+	if s.ConfinedModelReady != nil && s.ConfinedModelReady(ctx, agent) {
+		return nil
+	}
+	return forbidden("Claude Duet cannot start %s: the model gate is not ready", agent)
 }
 
 func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind) error {

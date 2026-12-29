@@ -72,6 +72,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/contextpublication"
 	"github.com/thaynes43/dev-env/internal/homeguard"
 	"github.com/thaynes43/dev-env/internal/inbox"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/sessiondirectory"
 	"github.com/thaynes43/dev-env/internal/shelf"
@@ -138,7 +139,8 @@ type Server struct {
 	// Every API replica mounts the same operator-only TLS key.
 	ConfinedPageTLSKeyFile string
 	confinedPageCursors    confinedPageCursors
-	// A nil backend refuses all confined starts before charging.
+	ModelGate              ModelGateConfig
+	// Tests can stub provider readiness. Production uses ModelGate.
 	ConfinedModelReady func(context.Context, v1alpha1.AgentKind) bool
 	// Tests may expire the held wait without sleeping. Connection deadlines
 	// still use holdResponse's wall clock.
@@ -368,6 +370,7 @@ func (m apiServeMux) Handle(pattern string, route protectedRoute) {
 }
 
 func (s *Server) registerRoutes(mux routeMux) {
+	s.registerModelGate(mux)
 	if len(s.PortalConversationTargets) > 0 {
 		mux.Handle(apiv1.PortalConversationPrefix+"{uid}/conversation", s.serve(route{methods: map[string]handler{http.MethodGet: s.portalConversation}}))
 	}
@@ -582,6 +585,9 @@ func (s *Server) serve(rt route) protectedRoute {
 					return 0, historyHidden()
 				}
 				return 0, err
+			}
+			if c.kind == kindModelGate && r.Pattern != modelgate.OperatorPath {
+				return 0, forbidden("the model gate has no other operator access")
 			}
 			duetStart = duetStart || create && c.kind == kindConfined
 			if create {

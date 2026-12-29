@@ -193,9 +193,10 @@ build-portal: ## Build only the portal BFF. The agent and operator images do not
 	$(NICE) $(GO) build -p $(GO_PARALLELISM) -tags= -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/dev-env-portal ./cmd/dev-env-portal
 
 .PHONY: build-frontdoor
-build-frontdoor: ## Build only the front-door server. The agent and operator images do not run this target.
+build-frontdoor: ## Build the front-door server and model gate.
 	@mkdir -p $(BIN_DIR)
 	$(NICE) $(GO) build -p $(GO_PARALLELISM) -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/dev-env-frontdoor ./cmd/dev-env-frontdoor
+	$(NICE) $(GO) build -p $(GO_PARALLELISM) -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/dev-env-model-gate ./cmd/dev-env-model-gate
 
 # The CLI also ships as release assets (publish-agent.yml, the cli-assets job): a
 # named linux/amd64 binary beside the macOS one. Static like the bin/agent-run

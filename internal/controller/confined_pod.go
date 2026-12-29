@@ -17,7 +17,6 @@ import (
 
 const (
 	confinedScratchLimit = "128Mi"
-	confinedClaudeSecret = "dev-env-duet-claude-secret"
 	confinedHoldMargin   = 30 * time.Second
 )
 

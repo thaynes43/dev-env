@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/commonrules"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/sessiontitle"
@@ -192,6 +193,9 @@ func (r *Reconciler) sessionPod(s *v1alpha1.AgentSession, t *templates.Templates
 	pod, err := buildManagedPod(s, t, r.APIURL, r.ManagedCodexTasks, r.ManagedChildDecisions, r.ManagedChildDecisionParents, r.terminalTaskReclaimOn(), admission)
 	if err != nil {
 		return nil, err
+	}
+	if s.Spec.Confined && s.Spec.Agent == v1alpha1.AgentClaude && r.ModelGateURL != "" {
+		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: modelgate.AnthropicBaseURL, Value: r.ModelGateURL})
 	}
 	if err := r.applyCodexRemoteStop(pod, s); err != nil {
 		return nil, err
@@ -433,11 +437,8 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	if err != nil {
 		return nil, err
 	}
-	if staticTokenFor(s) && !hold {
+	if staticTokenFor(s) && !hold && !s.Spec.Confined {
 		token := t.Claude.StaticToken
-		if s.Spec.Confined {
-			token.Name, token.Key = confinedClaudeSecret, "CLAUDE_CODE_OAUTH_TOKEN"
-		}
 		env = append(env, corev1.EnvVar{Name: "CLAUDE_CODE_OAUTH_TOKEN", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: token.Name},

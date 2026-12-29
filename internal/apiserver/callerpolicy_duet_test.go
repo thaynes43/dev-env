@@ -3,6 +3,8 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -42,7 +44,13 @@ func bindDuetFixture(t *testing.T, f *fixture) {
 	profile.KubernetesAccess = templates.KubernetesAccessNone
 	profile.Mounts = nil
 	f.tmpl.Profiles["duet"] = profile
-	f.srv.ConfinedModelReady = func(context.Context, v1alpha1.AgentKind) bool { return true }
+	f.srv.ConfinedModelReady = func(context.Context, v1alpha1.AgentKind) bool { return true } // Future Codex fixture only.
+	enabled := filepath.Join(t.TempDir(), "enabled")
+	if err := os.WriteFile(enabled, []byte("true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.ModelGate = ModelGateConfig{URL: "https://gate.example.invalid", EnabledFile: enabled, Daily: 100_000_000_000, Weekly: 500_000_000_000}
+
 	if f.srv.Shelf == nil {
 		f.srv.Shelf = &duetFixtureShelf{}
 	}
@@ -246,7 +254,7 @@ func TestDuetCreateRechecksPolicyAtTheSessionWrite(t *testing.T) {
 			t.Error("admission snapshot or write happened outside the create lock")
 		}
 	}
-	policies, allowances, sessions, creates := 0, 0, 0, 0
+	policies, ledgers, sessions, creates := 0, 0, 0, 0
 	f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch key {
@@ -255,8 +263,8 @@ func TestDuetCreateRechecksPolicyAtTheSessionWrite(t *testing.T) {
 				if policies > 1 { // The first read authenticates the caller.
 					requireLock()
 				}
-			case client.ObjectKey{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}:
-				allowances++
+			case client.ObjectKey{Namespace: callerPolicyNamespace, Name: duetLedgerName}:
+				ledgers++
 				requireLock()
 			}
 			return c.Get(ctx, key, obj, opts...)
@@ -280,8 +288,8 @@ func TestDuetCreateRechecksPolicyAtTheSessionWrite(t *testing.T) {
 	})
 	createDuet(t, f, duetRequest())
 	// Policy is read for classification, admission and again after the shelf
-	// reservation. The allowance and capacity use one admission snapshot.
-	if policies != 3 || allowances != 1 || sessions != 1 || creates != 1 {
-		t.Fatalf("reads: policies=%d (including initial authentication), allowance=%d, sessions=%d, creates=%d", policies, allowances, sessions, creates)
+	// reservation. Model spend uses the same ledger snapshot as capacity.
+	if policies != 3 || ledgers < 1 || sessions != 1 || creates != 1 {
+		t.Fatalf("reads: policies=%d (including initial authentication), ledger=%d, sessions=%d, creates=%d", policies, ledgers, sessions, creates)
 	}
 }

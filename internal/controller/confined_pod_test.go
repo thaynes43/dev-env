@@ -76,8 +76,9 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 		t.Fatal("confined pod has an extra container or an unexpected volume set")
 	}
 	for _, c := range pod.Spec.Containers {
-		if len(c.EnvFrom) != 0 || envOf(c, "OPWORK_TOKEN_FILE") != nil || envOf(c, "OPENPROJECT_API_TOKEN") != nil {
-			t.Fatal("confined pod can import an OpenProject credential")
+		if len(c.EnvFrom) != 0 || envOf(c, "OPWORK_TOKEN_FILE") != nil || envOf(c, "OPENPROJECT_API_TOKEN") != nil ||
+			envOf(c, "CLAUDE_CODE_OAUTH_TOKEN") != nil || envOf(c, "ANTHROPIC_API_KEY") != nil {
+			t.Fatal("confined pod can import a board or model credential")
 		}
 		tokenPath := APITokenFile
 		if isHoldPod(pod) {
@@ -109,11 +110,6 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 				continue
 			}
 			switch e.Name {
-			case "CLAUDE_CODE_OAUTH_TOKEN":
-				if isHoldPod(pod) || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != "dev-env-duet-claude-secret" ||
-					e.ValueFrom.SecretKeyRef.Key != "CLAUDE_CODE_OAUTH_TOKEN" {
-					t.Fatal("unexpected secret source for the model login")
-				}
 			case protocol.PodNamespaceEnv, protocol.PodUIDEnv:
 				if e.ValueFrom.FieldRef == nil {
 					t.Fatal("missing downward metadata field")

@@ -211,7 +211,8 @@ The gate's credential is a Claude Console API key in a workspace of its own, nev
 login. It is documented, can be withdrawn alone at any time, and the workspace has its own
 monthly spend limit. It is **billed per token, on top of Tom's plan**; the monthly API credits
 in a Max or Ultra plan do not cover Claude Code. The gate also keeps a daily and a weekly
-budget in dollars. A `claude setup-token` was considered and dropped: Anthropic documents
+budget in dollars. See the [model gate runbook](../../../../docs/duet-model-gate.md) for the deployment inputs and spend rules.
+A `claude setup-token` was considered and dropped: Anthropic documents
 neither this use nor how to withdraw one (Meatball, OP1582 #15529).
 
 Codex has a single login, owned by the keeper, for all sessions. Codex models stay off for Duet
