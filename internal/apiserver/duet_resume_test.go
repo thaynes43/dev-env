@@ -19,7 +19,7 @@ func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
 	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(name), tokDuet, nil), http.StatusAccepted)
 	// Preserve the fixture's start window and keep the resume inside the
 	// charge window while giving it a live clock.
-	offset := f.now.Sub(time.Now())
+	offset := time.Until(f.now)
 	f.srv.Now = func() time.Time { return time.Now().Add(offset) }
 	f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
 		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
