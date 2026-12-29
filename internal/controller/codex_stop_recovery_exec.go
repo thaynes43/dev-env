@@ -16,10 +16,10 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/codexworkbench"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 const (
-	codexStopAgentd       = "/usr/local/bin/agentd"
 	codexStopTini         = "/usr/local/bin/tini"
 	codexStopGit          = "/usr/bin/git"
 	codexStopProbeTimeout = 15 * time.Second
@@ -123,7 +123,7 @@ func codexStopProtectedExec(p *corev1.Pod) bool {
 	}
 	overlaps := func(mount string) bool {
 		mount = path.Clean(mount)
-		for _, executable := range []string{codexStopAgentd, codexStopTini, codexStopGit, "/bin", "/usr/bin", "/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share/git-core", "/etc/ld.so.preload", "/etc/ld.so.cache"} {
+		for _, executable := range []string{podexec.AgentdPath, codexStopTini, codexStopGit, "/bin", "/usr/bin", "/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share/git-core", "/etc/ld.so.preload", "/etc/ld.so.cache"} {
 			if mount == "/" || mount == executable || strings.HasPrefix(executable, mount+"/") || strings.HasPrefix(mount, executable+"/") {
 				return true
 			}
@@ -181,7 +181,7 @@ func (e *ExecRescuer) ProbeCodexStopRecovery(ctx context.Context, reader client.
 	observed := codexStopObservedImage(&before)
 	stdout := &cappedBuffer{max: protocol.MaxCodexStopVersionBytes}
 	probeCtx, cancel := context.WithTimeout(ctx, codexStopProbeTimeout)
-	runErr := e.exec.Run(probeCtx, key.Namespace, key.Name, ContainerName, []string{codexStopAgentd, "version", "--format=json"}, nil, stdout, io.Discard)
+	runErr := e.exec.Run(probeCtx, key.Namespace, key.Name, ContainerName, []string{podexec.AgentdPath, "version", "--format=json"}, nil, stdout, io.Discard)
 	cancel()
 	// Use the reconcile context to confirm the target even when exec timed out.
 	if err := reader.Get(ctx, key, &after); err != nil || after.UID != before.UID ||
@@ -207,7 +207,7 @@ func (e *ExecRescuer) RescueCodexStop(ctx context.Context, s *v1alpha1.AgentSess
 	if !CodexStopPodNamed(s, pod) || !binding.Valid() || binding.SessionUID != string(s.UID) || binding.PodUID != string(pod.UID) {
 		return protocol.RescueReport{}, errCodexStopExecTarget
 	}
-	command := []string{codexStopAgentd, "ctl", "rescue", "--stop-agent",
+	command := []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent",
 		"--codex-stop-operation", binding.OperationID, "--expected-session-uid", binding.SessionUID, "--expected-pod-uid", binding.PodUID}
 	rep, err := e.rescueCodexStop(ctx, pod, command)
 	if err != nil {

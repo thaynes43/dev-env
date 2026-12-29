@@ -14,6 +14,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 )
 
@@ -124,7 +125,7 @@ func (s *Server) codexRCThread(ctx context.Context, w http.ResponseWriter, r *ht
 		}
 		stdout := &limitedBuffer{max: apiv1.CodexRCMaxPacket + 1}
 		// No shell, dynamic method, new listener, process launch or caller path.
-		err := s.Exec.Run(ctx, key.Namespace, key.Name, controller.ContainerName, []string{"agentd", "ctl", "codex-thread", operation}, &input, stdout, io.Discard)
+		err := s.Exec.Run(ctx, key.Namespace, key.Name, controller.ContainerName, []string{podexec.AgentdPath, "ctl", "codex-thread", operation}, &input, stdout, io.Discard)
 		if err != nil || apiv1.DecodeCodexRC([]byte(stdout.String()), &result, apiv1.CodexRCMaxPacket) != nil || result.Caller != c.identity.Username || result.ClientSHA256 != digest || result.DispatchSHA256 != receipt.DispatchSHA256 || apiv1.CodexRCHash(result.Target) != apiv1.CodexRCHash(target) || result.RequestID != req.RequestID || result.Model != req.Model || result.Effort != req.Effort {
 			return result, newError(503, apiv1.CodeUnavailable, "codex RC operation unconfirmed")
 		}

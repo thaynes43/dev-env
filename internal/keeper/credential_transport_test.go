@@ -60,7 +60,7 @@ func TestCredentialExecUsesTypedStdinAndFencedArgv(t *testing.T) {
 	if err := installer.Install(context.Background(), pod, e); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"agentd", "ctl", "credential-install", "--name", e.Spec.Grant.Name, "--grant-uid", string(testGrantUID), "--pod-uid", string(testPodUID), "--expires", e.Spec.ExpiresAt.UTC().Format(time.RFC3339)}
+	want := []string{"/usr/local/bin/agentd", "ctl", "credential-install", "--name", e.Spec.Grant.Name, "--grant-uid", string(testGrantUID), "--pod-uid", string(testPodUID), "--expires", e.Spec.ExpiresAt.UTC().Format(time.RFC3339)}
 	if !reflect.DeepEqual(request.Query()["command"], want) || strings.Contains(request.String(), credentialCanary) || request.Query().Get("tty") == "true" {
 		t.Fatal("credential exec argv or terminal contract changed")
 	}
@@ -80,7 +80,7 @@ func TestCredentialExecUsesTypedStdinAndFencedArgv(t *testing.T) {
 	if err := installer.Remove(context.Background(), pod, e); err != nil {
 		t.Fatal(err)
 	}
-	if len(capture.payload) != 0 || !reflect.DeepEqual(request.Query()["command"], []string{"agentd", "ctl", "credential-remove", "--name", e.Spec.Grant.Name, "--grant-uid", string(testGrantUID), "--pod-uid", string(testPodUID)}) {
+	if len(capture.payload) != 0 || !reflect.DeepEqual(request.Query()["command"], []string{"/usr/local/bin/agentd", "ctl", "credential-remove", "--name", e.Spec.Grant.Name, "--grant-uid", string(testGrantUID), "--pod-uid", string(testPodUID)}) {
 		t.Fatal("cleanup is not fenced")
 	}
 }

@@ -18,6 +18,9 @@ import (
 	"k8s.io/streaming/pkg/httpstream"
 )
 
+// AgentdPath is the executable installed in the agent image, outside the session home.
+const AgentdPath = "/usr/local/bin/agentd"
+
 // Executor runs commands in pods.
 type Executor struct {
 	config *rest.Config

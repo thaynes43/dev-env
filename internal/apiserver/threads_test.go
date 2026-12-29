@@ -159,7 +159,7 @@ func TestStartThreadServesSessionCallers(t *testing.T) {
 	if res.Outcome != apiv1.ThreadResponded || res.Permission.Mode != apiv1.ThreadPermissionAlwaysAllow || res.Permission.Flag != "--dangerously-bypass-approvals-and-sandbox" || res.Phases[apiv1.ThreadPhasePaired].Reason != "pair_code_issued" {
 		t.Fatalf("result %+v", res)
 	}
-	want := "dev-agents/codex-host/agent: agentd ctl thread-start --model gpt-6-astra --effort xhigh --name thread-1 --wait 5m0s --repo dev-env"
+	want := "dev-agents/codex-host/agent: /usr/local/bin/agentd ctl thread-start --model gpt-6-astra --effort xhigh --name thread-1 --wait 5m0s --repo dev-env"
 	if len(ex.cmds) != 1 || ex.cmds[0] != want || ex.stdin[0] != threadTestHandoff {
 		t.Fatalf("commands %q, stdin %q", ex.cmds, ex.stdin)
 	}

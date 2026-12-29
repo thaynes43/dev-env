@@ -829,6 +829,11 @@ tmux session `agent`.**
 **D-43 (2026-10-06, plan 01 step 4). `agentd ctl rescue` commits through a copy of
 the index and prints the refs origin lacks.**
 
+The rescue producer is the image's agentd and Git, invoked by absolute path
+(`/usr/local/bin/agentd` and `/usr/bin/git`). This keeps a program on the session
+volume from taking their place when the operator asks for the rescue report it
+uses to decide whether the volume can be deleted.
+
 - It keeps v1's rules (D-10 step 1). In every clone under `~/repos`, each worktree's
   tracked edits and untracked files go to `rescue/<worktree>-<stamp>` (UTC
   `YYYYMMDD-HHMM`; a second rescue in the same minute adds `-2`), gitignored files

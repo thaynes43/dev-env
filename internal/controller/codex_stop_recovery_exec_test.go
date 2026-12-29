@@ -241,7 +241,7 @@ func TestCodexStopFeatureExecNeverResolvesHomeShims(t *testing.T) {
 			_, err := e.RescueCodexStop(t.Context(), s, pod, binding)
 			return err
 		}},
-		{"legacy unnamed", []string{"agentd", "ctl", "rescue", "--stop-agent"}, func(e *ExecRescuer) error {
+		{"legacy unnamed", []string{"/usr/local/bin/agentd", "ctl", "rescue", "--stop-agent"}, func(e *ExecRescuer) error {
 			old := pod.DeepCopy()
 			old.Spec.Containers[0].Env = nil
 			_, err := e.Rescue(t.Context(), old)

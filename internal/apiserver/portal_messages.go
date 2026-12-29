@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // portalMessage is a distinct, default-off command delegation. The scope is a
@@ -56,7 +57,7 @@ func (s *Server) portalMessage(ctx context.Context, w http.ResponseWriter, r *ht
 	defer cancel()
 	// The agentd process checks both UIDs before accepting stdin. Never include
 	// caller-supplied identity, text or executor stderr in logs or errors.
-	args := []string{"agentd", "ctl", "deliver", "--from", "portal/" + req.ActorRef, "--expected-pod-uid", string(pod.UID), "--expected-session-uid", string(sess.UID)}
+	args := []string{podexec.AgentdPath, "ctl", "deliver", "--from", "portal/" + req.ActorRef, "--expected-pod-uid", string(pod.UID), "--expected-session-uid", string(sess.UID)}
 	err = s.Exec.Run(callCtx, pod.Namespace, pod.Name, controller.ContainerName, args, strings.NewReader(text), io.Discard, io.Discard)
 	result.ObservedAt = s.now().UTC()
 	var exit utilexec.ExitError

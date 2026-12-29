@@ -239,7 +239,7 @@ func (id coordinatorTestAuth) Authenticate(_ context.Context, token string) (api
 type coordinatorLocalExec func(context.Context, CodexThreadRequest) apiv1.ThreadLaunchResult
 
 func (launch coordinatorLocalExec) Run(ctx context.Context, _, pod, container string, argv []string, stdin io.Reader, stdout, _ io.Writer) error {
-	if len(argv) < 3 || !slices.Equal(argv[:3], []string{"agentd", "ctl", "thread-start"}) || container != controller.ContainerName {
+	if len(argv) < 3 || !slices.Equal(argv[:3], []string{"/usr/local/bin/agentd", "ctl", "thread-start"}) || container != controller.ContainerName {
 		return errors.New("unexpected coordinator exec command")
 	}
 	var req CodexThreadRequest

@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // portalConversation is an independently scoped private read. It never uses
@@ -66,7 +67,7 @@ func (s *Server) portalConversation(ctx context.Context, _ http.ResponseWriter, 
 		return http.StatusOK, unavailable, nil
 	}
 	unavailable.PodUID = string(pod.UID)
-	args := []string{"agentd", "ctl", "portal-conversation", "--expected-session-uid", uid, "--expected-pod-uid", string(pod.UID), "--limit", strconv.Itoa(limit)}
+	args := []string{podexec.AgentdPath, "ctl", "portal-conversation", "--expected-session-uid", uid, "--expected-pod-uid", string(pod.UID), "--limit", strconv.Itoa(limit)}
 	if before != "" {
 		args = append(args, "--before", before)
 	}

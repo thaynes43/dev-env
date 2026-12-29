@@ -24,6 +24,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/shelf"
 )
 
@@ -180,7 +181,7 @@ func (e *ExecHistoryRelay) Archive(ctx context.Context, hold *corev1.Pod, args H
 	// The stream, in the hold pod, piped into put, in the shelf. A pipe holds
 	// no bytes of its own: the stream waits for put to read each write.
 	pr, pw := io.Pipe()
-	streamCmd := append(append([]string{"agentd", "ctl", "history-export", "stream"}, args.flags()...), "--plan-sha256", planSHA)
+	streamCmd := append(append([]string{podexec.AgentdPath, "ctl", "history-export", "stream"}, args.flags()...), "--plan-sha256", planSHA)
 	streamErrOut := &cappedBuffer{max: historySmallOutputMax}
 	streamDone := make(chan error, 1)
 	// streamEnded is set before the pipe closes, so a put that ended on that
@@ -201,7 +202,7 @@ func (e *ExecHistoryRelay) Archive(ctx context.Context, hold *corev1.Pod, args H
 		}
 		streamDone <- err
 	}()
-	putCmd := []string{"agentd", "ctl", "history-archive", "put", "--archived-by", HistoryArchivedBy}
+	putCmd := []string{podexec.AgentdPath, "ctl", "history-archive", "put", "--archived-by", HistoryArchivedBy}
 	stdin := io.MultiReader(bytes.NewReader(data), strings.NewReader("\n"), pr)
 	putOut, putErrOut := &cappedBuffer{max: historySmallOutputMax}, &cappedBuffer{max: historySmallOutputMax}
 	putErr := e.Exec.Run(ctx, e.Shelf.Namespace, shelfPod, shelf.Container, putCmd, stdin, putOut, putErrOut)
@@ -260,7 +261,7 @@ func (e *ExecHistoryRelay) Archive(ctx context.Context, hold *corev1.Pod, args H
 // plan_too_large. The plan's bytes and its decoded form are dropped on
 // return, before the stream starts.
 func (e *ExecHistoryRelay) relayPlan(ctx context.Context, hold *corev1.Pod, args HistoryExportArgs, content HistoryArchiveContent) (string, []byte, error) {
-	planCmd := append([]string{"agentd", "ctl", "history-export", "plan"}, args.flags()...)
+	planCmd := append([]string{podexec.AgentdPath, "ctl", "history-export", "plan"}, args.flags()...)
 	out, errOut := &cappedBuffer{max: e.planMax()}, &cappedBuffer{max: historySmallOutputMax}
 	runErr := e.Exec.Run(ctx, hold.Namespace, hold.Name, ContainerName, planCmd, nil, out, errOut)
 	if out.err != nil && runErr == nil {
@@ -313,7 +314,7 @@ func (e *ExecHistoryRelay) Verify(ctx context.Context, sessionUID, contentSHA256
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, e.timeout())
 	defer cancel()
-	cmd := []string{"agentd", "ctl", "history-archive", "verify", "--session-uid", sessionUID, "--content-sha256", contentSHA256}
+	cmd := []string{podexec.AgentdPath, "ctl", "history-archive", "verify", "--session-uid", sessionUID, "--content-sha256", contentSHA256}
 	out, errOut := &cappedBuffer{max: historySmallOutputMax}, &cappedBuffer{max: historySmallOutputMax}
 	runErr := e.Exec.Run(ctx, e.Shelf.Namespace, shelfPod, shelf.Container, cmd, nil, out, errOut)
 	if err := decodeHistoryAnswer(out, runErr, &res); err != nil {

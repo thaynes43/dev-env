@@ -17,6 +17,7 @@ import (
 
 	"github.com/thaynes43/dev-env/internal/agentd/hostexecutor"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/taskbudget"
 )
 
@@ -38,7 +39,7 @@ func (p OwnedRootProber) Observe(ctx context.Context, key client.ObjectKey, cont
 	raw, _ := json.Marshal(b)
 	bounded, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	err := p.Exec.Run(bounded, key.Namespace, key.Name, container, []string{"/usr/local/bin/agentd", "owned-codex-host-probe", hex.EncodeToString(challenge[:]), string(raw), homeUID, baseline}, nil, io.Discard, io.Discard)
+	err := p.Exec.Run(bounded, key.Namespace, key.Name, container, []string{podexec.AgentdPath, "owned-codex-host-probe", hex.EncodeToString(challenge[:]), string(raw), homeUID, baseline}, nil, io.Discard, io.Discard)
 	var status kexec.ExitError
 	typed := errors.As(err, &status)
 	if bounded.Err() != nil || !typed || !status.Exited() || !hostexecutor.ValidEvidenceExit(status.ExitStatus()) {

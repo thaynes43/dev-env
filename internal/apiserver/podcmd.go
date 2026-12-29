@@ -19,6 +19,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 )
 
 // The log and message routes (DESIGN-001 3.4, 6.8, D-16, D-65). Both run an
@@ -183,7 +184,7 @@ func (s *Server) sessionLog(ctx context.Context, _ http.ResponseWriter, r *http.
 	if err := s.authorizeChildExec(ctx, sess, pod, c); err != nil {
 		return 0, nil, err
 	}
-	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, coordinatorExecArgs([]string{"agentd", "ctl", "log", "--tail", strconv.Itoa(tail)}, sess, pod, c), nil, stdout, stderr)
+	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, coordinatorExecArgs([]string{podexec.AgentdPath, "ctl", "log", "--tail", strconv.Itoa(tail)}, sess, pod, c), nil, stdout, stderr)
 	var code utilexec.ExitError
 	if errors.As(err, &code) && code.ExitStatus() == exitNoLog {
 		return 0, nil, notFound("session %s has no log yet", sess.Name)
@@ -234,7 +235,7 @@ func (s *Server) sendMessage(ctx context.Context, w http.ResponseWriter, r *http
 	if err := s.authorizeChildExec(ctx, sess, pod, c); err != nil {
 		return 0, nil, err
 	}
-	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, coordinatorExecArgs([]string{"agentd", "ctl", "deliver", "--from", from}, sess, pod, c), strings.NewReader(text), io.Discard, stderr)
+	err = s.Exec.Run(ctx, pod.Namespace, pod.Name, controller.ContainerName, coordinatorExecArgs([]string{podexec.AgentdPath, "ctl", "deliver", "--from", from}, sess, pod, c), strings.NewReader(text), io.Discard, stderr)
 	var code utilexec.ExitError
 	if errors.As(err, &code) && code.ExitStatus() == exitNotAddressable {
 		return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s takes no message now: %s", sess.Name, strings.TrimSpace(stderr.String()))

@@ -15,8 +15,6 @@ import (
 // Bound rescue starts Git only after c1 has quiesced the pod. That prevents
 // supported writers from racing these checks. Raw exec remains outside the
 // stop's trust boundary.
-const codexStopGit = "/usr/bin/git"
-
 var errCodexStopGitPolicy = errors.New("the Codex stop rescue refused an unverified Git configuration or worktree")
 
 type codexStopGitRunner struct {
@@ -34,7 +32,7 @@ func (r *codexStopGitRunner) LookPath(name string) (string, error) {
 	if name != "git" {
 		return "", errCodexStopGitPolicy
 	}
-	return codexStopGit, nil
+	return imageGitPath, nil
 }
 
 func (r *codexStopGitRunner) Run(ctx context.Context, c Cmd) (Result, error) {
@@ -95,7 +93,7 @@ func (r *codexStopGitRunner) run(ctx context.Context, dir, gitDir, index string,
 		// Keep discovery from falling back to an unchecked ancestor.
 		full = append(full, "--git-dir="+gitDir, "--work-tree="+dir)
 	}
-	cmd := Cmd{Name: codexStopGit, Args: append(full, args...), Env: env, ReplaceEnv: true}
+	cmd := Cmd{Name: imageGitPath, Args: append(full, args...), Env: env, ReplaceEnv: true}
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}

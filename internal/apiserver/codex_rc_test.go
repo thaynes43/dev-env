@@ -36,7 +36,7 @@ type rcExec struct {
 }
 
 func (e *rcExec) Run(_ context.Context, ns, pod, container string, args []string, in io.Reader, out, stderr io.Writer) error {
-	if ns != sessionNS || pod != "rc-host" || container != "agent" || len(args) != 4 || strings.Join(args[:3], " ") != "agentd ctl codex-thread" {
+	if ns != sessionNS || pod != "rc-host" || container != "agent" || len(args) != 4 || strings.Join(args[:3], " ") != "/usr/local/bin/agentd ctl codex-thread" {
 		panic("unexpected exec")
 	}
 	e.mu.Lock()

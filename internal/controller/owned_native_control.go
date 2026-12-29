@@ -13,6 +13,7 @@ import (
 
 	"github.com/thaynes43/dev-env/internal/agentd/hostexecutor"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/taskbudget"
 )
 
@@ -63,7 +64,7 @@ func (c OwnedNativeControl) Control(ctx context.Context, l *taskbudget.Ledger, r
 	// One immutable command, prompt on stdin, no retries. These content bytes
 	// are NEVER authority for readiness/stop, budget admission or continuation.
 	started := time.Now()
-	err = c.Exec.Run(bounded, p.Namespace, p.Name, taskbudget.OwnedRootContainer, []string{"/usr/local/bin/agentd", "owned-native-control", apiv1.NativeControlDigest(r)}, bytes.NewReader(body), out, io.Discard)
+	err = c.Exec.Run(bounded, p.Namespace, p.Name, taskbudget.OwnedRootContainer, []string{podexec.AgentdPath, "owned-native-control", apiv1.NativeControlDigest(r)}, bytes.NewReader(body), out, io.Discard)
 	if err != nil || bounded.Err() != nil || out.err != nil {
 		logNativeControlRefusal(ctx, bounded, r.Operation, "exec", err, started)
 		return apiv1.NativeControlResponse{}, taskbudget.ErrUnavailable

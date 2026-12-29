@@ -30,29 +30,29 @@ import (
 
 // RescueCommand is what the operator runs in the session's container. It stops
 // the agent first, so the rescue is the worktree's last state (D-48).
-var RescueCommand = []string{"agentd", "ctl", "rescue", "--stop-agent"}
+var RescueCommand = []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"}
 
 // StrictRescueCommand is the task clean-up's rescue in its hold pod
 // (DESIGN-061 3.1): RescueCommand with --strict-home, which refuses a HOME
 // holding a repository the rescue would not see.
-var StrictRescueCommand = []string{"agentd", "ctl", "rescue", "--stop-agent", "--strict-home"}
+var StrictRescueCommand = []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent", "--strict-home"}
 
 // DropLogCommand removes the Session's own log copy from the shared volume,
 // in the clean-up's hold pod, before it goes (DESIGN-061 3.1).
-var DropLogCommand = []string{"agentd", "ctl", "drop-log"}
+var DropLogCommand = []string{podexec.AgentdPath, "ctl", "drop-log"}
 
 // dropLogTimeout bounds drop-log: one unlink on the shared volume.
 const dropLogTimeout = time.Minute
 
 // ReadRestartCommand is `agentd ctl prepare-restart --dry-run` (DESIGN-001 5.2).
 // It prints the launch record and the live attach count. It does not stop the agent.
-var ReadRestartCommand = []string{"agentd", "ctl", "prepare-restart", "--dry-run"}
+var ReadRestartCommand = []string{podexec.AgentdPath, "ctl", "prepare-restart", "--dry-run"}
 
 // PrepareRestartCommand is `agentd ctl prepare-restart` (DESIGN-001 5.2).
 // Drain runs it only after the dry-run's conversation is stored and the live
 // attach count is zero. The command stops the agent the way the pod's SIGTERM
 // would, so the CLI can flush first.
-var PrepareRestartCommand = []string{"agentd", "ctl", "prepare-restart"}
+var PrepareRestartCommand = []string{podexec.AgentdPath, "ctl", "prepare-restart"}
 
 // ReadRestartTimeout bounds the dry-run. It does not stop the agent.
 const ReadRestartTimeout = 15 * time.Second
@@ -107,7 +107,7 @@ func (e *ExecRescuer) Rescue(ctx context.Context, pod *corev1.Pod) (protocol.Res
 	owner := metav1.GetControllerOf(pod)
 	if owner != nil && owner.APIVersion == v1alpha1.GroupVersion.String() && owner.Kind == "AgentSession" &&
 		owner.Name == pod.Name && codexStopDecision(pod, string(owner.UID)) {
-		return e.rescueCodexStop(ctx, pod, []string{codexStopAgentd, "ctl", "rescue", "--stop-agent"})
+		return e.rescueCodexStop(ctx, pod, []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent"})
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
@@ -200,7 +200,7 @@ func (e *ExecRescuer) RescueWorkspace(ctx context.Context, pod *corev1.Pod, proo
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	stdout, stderr := &cappedBuffer{max: maxReport}, &cappedBuffer{max: 64 << 10}
-	command := []string{"agentd", "ctl", "rescue", "--stop-agent", "--workspace-stop-proof-stdin"}
+	command := []string{podexec.AgentdPath, "ctl", "rescue", "--stop-agent", "--workspace-stop-proof-stdin"}
 	err = e.exec.Run(ctx, pod.Namespace, pod.Name, ContainerName, command, bytes.NewReader(data), stdout, stderr)
 	return parseRescueOutput(stdout, stderr.String(), err)
 }
@@ -209,7 +209,7 @@ func (e *ExecRescuer) StopWorkspace(ctx context.Context, pod *corev1.Pod) error 
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	stdout, stderr := &cappedBuffer{max: 64 << 10}, &cappedBuffer{max: 64 << 10}
-	return e.exec.Run(ctx, pod.Namespace, pod.Name, ContainerName, []string{"agentd", "ctl", "stop-workspace"}, nil, stdout, stderr)
+	return e.exec.Run(ctx, pod.Namespace, pod.Name, ContainerName, []string{podexec.AgentdPath, "ctl", "stop-workspace"}, nil, stdout, stderr)
 }
 
 // parseRescueOutput reads agentd's report. agentd exits 1 when the rescue is

@@ -16,6 +16,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/podexec"
 	"github.com/thaynes43/dev-env/internal/threadlaunch"
 )
 
@@ -105,7 +106,7 @@ func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait+threadExecGrace)
 	defer cancel()
-	argv := []string{"agentd", "ctl", "thread-start", "--model", req.Model, "--effort", req.Effort, "--name", req.Name, "--wait", wait.String()}
+	argv := []string{podexec.AgentdPath, "ctl", "thread-start", "--model", req.Model, "--effort", req.Effort, "--name", req.Name, "--wait", wait.String()}
 	if req.Repo != "" {
 		argv = append(argv, "--repo", req.Repo)
 	}

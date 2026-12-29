@@ -138,7 +138,7 @@ func (x *agentdExec) entries(t *testing.T) []string {
 
 // Run implements shelf.Executor as cmd/agentd's historyCtl answers.
 func (x *agentdExec) Run(_ context.Context, _, pod, container string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(cmd) < 4 || cmd[0] != "agentd" || cmd[1] != "ctl" {
+	if len(cmd) < 4 || cmd[0] != "/usr/local/bin/agentd" || cmd[1] != "ctl" {
 		return fmt.Errorf("unexpected command %q", cmd)
 	}
 	x.mu.Lock()
