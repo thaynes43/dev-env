@@ -113,8 +113,9 @@ What it costs: anyone on the internet can reach the sign-in page of a service th
 
 - **Setup, once:** Tom signs in through Authentik as today, then adds a passkey for this app on the phone.
 - **After that:** a link opens the page, the page asks for Face ID, and the exact request appears. No password, code or Authentik screen.
-- **On the phone:** only the passkey, in the phone's keychain, and a session cookie that ends within minutes. Nothing long-lived sits in the browser, and nothing secret is in a link.
-- **On the server:** this app's own Authentik application also grants `offline_access`, so the server holds one refresh token for each phone set up. The token is stored encrypted, never leaves the server, and gives the server a fresh way to check the group at every read and answer.
+- **On the phone:** only the passkey, in the phone's keychain, and a session cookie that ends after ten minutes at most. A new cookie is given only after Face ID with that phone's own passkey, or after a full Authentik sign-in. The refresh token alone never creates or extends one, so a stolen cookie cannot be kept alive. Nothing long-lived sits in the browser, and nothing secret is in a link.
+- **On the server:** this app's own Authentik application also grants `offline_access`, so the server holds one refresh token for each phone set up. The token never goes to the phone. The server uses it to get a new access token, then reads the person's groups from Authentik's UserInfo, as the portal does today, before every read and answer.
+- **Kept safe from agents:** an agent's normal access can open a shell in the database pods, so the database counts as readable and writable by agents. Every phone record, with its passkey and its token, is sealed with a key that only this service holds, and bound to the person and the phone. A copied record is unreadable, and a changed or added one is refused. The key is in a Secret that only this deployment mounts, in a namespace where agents can neither read Secrets nor open a shell. Cluster controllers that may read Secrets stay trusted, as they are for the portal's key today.
 - **Limits:** 30 days from setup, with no silent extension, then one normal sign-in. At most three phones or computers.
 - **Ending it:** Tom can remove a phone on the page. That deletes its record and revokes its token at Authentik. Removing the person from the group, or turning off the account, stops it at the next read.
 
@@ -122,7 +123,7 @@ What the Authentik source says for the version installed here (2026.8.5), read a
 
 - A refresh token belongs to one application and stays valid when the browser's Authentik session ends (`providers/oauth2/models.py`).
 - By default each use replaces the token. With a very small `refresh_token_threshold` it is used until its fixed end, which gives the 30-day limit and avoids losing it when a reply is lost (`providers/oauth2/views/token.py`).
-- The refresh code read does not check the group again, so this app must, and it does.
+- The refresh code read does not check the group again, so this app must, through UserInfo as above. The test has to show that removing the group stops the next read.
 - Turning off an account deletes its refresh tokens (`providers/oauth2/signals.py`).
 
 What it costs: a new long-lived secret on the server. This service is its only owner, and its two copies take a database lock before using it, so the rule of one owner for each refresh token holds. If the token is lost or refused, Tom signs in once more.
@@ -139,7 +140,7 @@ Each stage records source, tested, installed and accepted separately.
 
 - **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
 - **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
-- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, a removed phone's old record put back in the database, a changed or added record, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
 - **Installed:** the running image digest and a read of the live page.
 - **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
 
