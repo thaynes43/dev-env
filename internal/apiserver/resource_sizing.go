@@ -15,7 +15,7 @@ import (
 
 const sessionResourceReadTimeout = 2 * time.Second
 
-func mayReadResourceSizing(kind callerKind) bool {
+func mayReadSessionDiagnostics(kind callerKind) bool {
 	switch kind {
 	case kindHuman, kindClient, kindSession:
 		return true

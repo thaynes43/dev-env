@@ -27,7 +27,7 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	if len(q) > 0 && !sizing {
 		return 0, nil, badRequest("GET /v1/fleet takes no query parameters")
 	}
-	sizing = sizing && mayReadResourceSizing(c.kind)
+	sizing = sizing && mayReadSessionDiagnostics(c.kind)
 	var list v1alpha1.AgentSessionList
 	if err := s.Client.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
 		return 0, nil, fromKubeError(err, "list sessions")
