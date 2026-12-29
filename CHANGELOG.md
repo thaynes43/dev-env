@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.122.0](https://github.com/thaynes43/dev-env/compare/v2.121.0...v2.122.0) (2026-12-29)
+
+
+### Features
+
+* **sessions:** show the memory, CPU and HOME a session really has and uses (OP1547) ([#1388](https://github.com/thaynes43/dev-env/issues/1388)) ([6951e6c](https://github.com/thaynes43/dev-env/commit/6951e6cd0233f00bed99166d44886f77fbf60d33))
+
+
+### Bug Fixes
+
+* **agentd:** hold new prompts and subagents while the Claude login changes (OP1583) ([#1389](https://github.com/thaynes43/dev-env/issues/1389)) ([e4ffced](https://github.com/thaynes43/dev-env/commit/e4ffcede7b4eb3280a673ba5d6c7f917cae84abb))
+* **agentd:** know the journal file that Codex can leave behind (OP622) ([#1408](https://github.com/thaynes43/dev-env/issues/1408)) ([2bc8c5a](https://github.com/thaynes43/dev-env/commit/2bc8c5a950016aa3017b86c66dc24b63cd004b94))
+* **deps:** update k8s.io/utils digest to df350c7 ([#1281](https://github.com/thaynes43/dev-env/issues/1281)) ([b352204](https://github.com/thaynes43/dev-env/commit/b3522043eb806cb26228172de3c0876103ddccdc))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.1 ([#1373](https://github.com/thaynes43/dev-env/issues/1373)) ([301e110](https://github.com/thaynes43/dev-env/commit/301e110444609bbb02598664408daa03ad71600b))
+* **portal:** lead a slow or failed sign-in back to the same Ask (OP219) ([8ea485b](https://github.com/thaynes43/dev-env/commit/8ea485b916f7fbfd3e759440efe131ac9f236aed))
+* **sessions:** keep Claude login diagnostics from restricted callers (OP1547) ([#1404](https://github.com/thaynes43/dev-env/issues/1404)) ([2a6dd17](https://github.com/thaynes43/dev-env/commit/2a6dd1738036df6738c10b658b17a3ab0ad76be6))
+* **sessions:** keep session resource values from restricted callers and hold thread titles behind a flag (OP1547) ([#1391](https://github.com/thaynes43/dev-env/issues/1391)) ([1ae6ada](https://github.com/thaynes43/dev-env/commit/1ae6adaa8ba76ce6506d94abebbfa53ac44ceacc))
+
 ## [2.121.0](https://github.com/thaynes43/dev-env/compare/v2.120.0...v2.121.0) (2026-12-25)
 
 

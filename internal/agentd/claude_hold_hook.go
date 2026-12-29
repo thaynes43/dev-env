@@ -13,6 +13,10 @@ const (
 	claudeHoldCommandLimit = 240 * time.Second
 )
 
+// Each event runs before a request to the model: after a tool batch, for a new
+// prompt, and for a new subagent. Claude Code waits for the command each time.
+var claudeHoldEvents = []string{"PostToolBatch", "UserPromptSubmit", "SubagentStart"}
+
 func claudeHoldCommand(runtimeDir, self, launch string) claudeWakeCommand {
 	invoke := shellQuote(self) + " claude-hold-hook --runtime-dir " + shellQuote(runtimeDir) +
 		" --launch " + shellQuote(launch) + " --parent \"$$\""
