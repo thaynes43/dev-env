@@ -833,8 +833,9 @@ the index and prints the refs origin lacks.**
   tracked edits and untracked files go to `rescue/<worktree>-<stamp>` (UTC
   `YYYYMMDD-HHMM`; a second rescue in the same minute adds `-2`), gitignored files
   excluded. A detached HEAD whose commit is on no ref is anchored on such a branch.
-  A worktree with a merge or rebase in progress, an unproved untracked nested repo,
-  or more than 50 MiB untracked is refused. A nested worktree that meets
+  A worktree with a merge or rebase in progress, an untracked nested repo reported
+  by Git, or more than 50 MiB untracked is refused. If
+  `AGENTD_ENABLE_RESCUE_NESTED_WORKTREES=true`, a nested worktree that meets
   [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule is rescued separately
   with its own ref and cap. Rescue also refuses a worktree with a submodule that
   holds work of its own, such as a checkout that drifted from its recorded commit,
@@ -1597,9 +1598,9 @@ not enough.
 
 1. On suspend, agentd runs rescue to commit tracked edits and new
    untracked files to `rescue/<id>-<stamp>` (`--no-verify`, gitignored files
-   excluded, refused for an unproved untracked nested repo or more than 50 MiB),
-   and anchor a detached HEAD on a rescue branch. A registered same-clone nested
-   worktree is rescued separately when it meets
+   excluded, refused for an untracked nested repo reported by Git or more than
+   50 MiB), and anchor a detached HEAD on a rescue branch. With the opt-in switch
+   enabled, a registered same-clone nested worktree is rescued separately when it meets
    [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule.
 2. It writes a `git bundle` of every local ref that origin does not contain to the
    shared volume at `rescue/<id>/<stamp>.bundle`, with a small JSON manifest.

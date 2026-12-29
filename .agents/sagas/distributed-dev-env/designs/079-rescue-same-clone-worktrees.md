@@ -41,8 +41,12 @@ if a bundle verifies for other refs.
   otherwise unreachable HEAD gets its own rescue ref.
 - A readable locked worktree is eligible and keeps its lock. An unreadable
   entry refuses. An absent prunable worktree is omitted and the clone's refs
-  are still checked. A stale entry with a path still on disk refuses if its
-  admin directory or backlink cannot be proved.
+  are still checked. A prunable nested entry with a path still on disk always
+  refuses.
+- Outside the worktree list, the existing nested-repo refusal follows Git's
+  untracked directory markers. Git can report files under an unregistered
+  directory with a stale gitfile or a bare-looking layout as ordinary files.
+  Rescue keeps Git's treatment of those paths and unreadable directories.
 - Git lists paths with NUL delimiters. Filesystem names with spaces or pathspec
   characters are literal. A worktree basename that Git cannot use in a ref
   gets a safe rescue ref name.
@@ -56,32 +60,50 @@ repairs, unlocks or moves a worktree.
 
 ## Guard semantics
 
-This changes the rescue guard by turning a refusal into a possible pass for the
-proved shape above. Foreign, unregistered and unverifiable nested repositories
-still refuse. The controller reads the existing worktree refusals and bundle
-proof. A passing report can satisfy its existing volume-removal guard.
+By default, rescue uses the existing untracked nested-repository refusal.
+`AGENTD_ENABLE_RESCUE_NESTED_WORKTREES=true` turns that refusal into a possible
+pass for the proved shape above. Git-reported nested repositories without a
+proof still refuse. The controller reads the existing worktree refusals and
+bundle proof. A passing report can satisfy its existing volume-removal guard.
 
 ## Live use requires a separate decision
 
 No live use is authorized by this design or its source PR. A retained volume
 already past its archive window can be archived soon after its first passing
 rescue (`archiveDue`). Set up the archive hold in DESIGN-080 (OP222), obtain Tom's
-separate decision, and obtain release and pin approval before any live use. An
-existing hold pod keeps its original image. The proposed route after approval
-is a pin followed by a controlled resume and suspend on the same HOME, with
-the archive hold in effect through acceptance.
+separate decision, and obtain release, pin and switch approval before any live
+use. The rescue must also invoke the image's agentd and Git by absolute path.
+The controller's ordinary rescue command calls `agentd` by name and agentd calls
+`git` by name. The image puts `/home/dev/.local/bin` first on PATH, so either name
+can resolve to a program on the session volume. The code change for those paths
+requires a separate scope decision.
+
+The agentd switch defaults off when the variable is absent or has any value
+other than `true`. The templates' top-level `env` list reaches new session and
+hold pods. `agentd ctl rescue` reads the pod environment when it starts. An
+existing hold pod keeps its creation image and environment. The proposed route
+after approval is a pin and a template switch followed by a controlled resume
+and suspend on the same HOME, with the archive hold in effect through acceptance.
 
 ## Test plan
 
-- Verify clean proof with pushed parent and child. Restore two dirty snapshots
+- Check the exact existing parent refusal with the switch unset. Enable the
+  switch and verify clean proof with pushed parent and child. Restore two dirty snapshots
   from a verified bundle into a disposable clone and compare staged, unstaged
   and untracked file contents. Check for duplicate refs, parent gitlinks and
-  changes to source indexes, HEADs or files.
+  changes to source indexes, HEADs or files. Check that a sibling file whose
+  name starts with the child name stays in the parent snapshot.
 - Restore clean and dirty detached child commits. Check the local-only child
   branch inventory and rescue a locked child with its lock intact.
-- Refuse foreign Git directories and gitfiles, forged or symlinked backlinks,
-  missing admin directories, duplicate registrations, unreadable locked roots,
-  overlaps and replaced roots. Exercise unusual names and the 50 MiB limit and
+- Exercise the Git-reported refusal for foreign Git directories and gitfiles.
+  Exercise proof failures for listed children with foreign common storage,
+  redirected or inconsistent Git top levels, a gitfile that points to a peer's
+  admin directory, inconsistent Git admin paths and symlinked backlinks or
+  gitfiles. Check duplicate registrations, tracked overlap and a locked child
+  whose index cannot be read. Exercise unusual names and the 50 MiB limit and
   its next byte.
+- Check that Git's ordinary untracked paths still stage while the switch is on.
+  Replace a nested root or admin directory after discovery and check the refusal,
+  including a change during the child's snapshot window.
 - Keep the merge, rebase and submodule refusal cases. Check that a child
   refusal fails the overall report even when another ref is bundled.
