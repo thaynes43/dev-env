@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -136,18 +137,18 @@ func validParentReplyMetadata(m apiv1.InboxMetadata, note string) bool {
 		(note == "" || m.InReplyTo.Name == note)
 }
 
-const parentCallerAccount = "dev-env-system/dev-env-meatball"
+const parentCallerAccount = coord.MeatballServiceAccount
 
 func validParentParty(p apiv1.TaskClaimOwner) bool {
 	return len(p.Namespace) <= 63 && directoryProjectName.MatchString(p.Namespace) && inboxDNSName(p.Name) && inboxUIDPattern.MatchString(p.UID)
 }
 
 func validParentCaller(c *apiv1.InboxCaller) bool {
-	return c != nil && c.ServiceAccount == parentCallerAccount && inboxUIDPattern.MatchString(c.PolicyUID)
+	return c != nil && coord.IsParentCallerAccount(c.ServiceAccount) && inboxUIDPattern.MatchString(c.PolicyUID)
 }
 
 // validParentEnd accepts exactly one party form. A session parent keeps two
-// session identities. The Meatball account uses the caller form on its side.
+// session identities. A front-door account uses the caller form on its side.
 func validParentEnd(session apiv1.TaskClaimOwner, caller *apiv1.InboxCaller) bool {
 	sessionSet := session.Namespace != "" || session.Name != "" || session.UID != ""
 	if sessionSet == (caller != nil) {

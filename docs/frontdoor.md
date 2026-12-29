@@ -336,3 +336,32 @@ haynes-ops installs these. This repository does not.
 The image is `ghcr.io/thaynes43/dev-env-frontdoor`. `publish.yml` tags it
 `sha-<short>` from main and signs that digest. A pull request builds the image
 and does not push it.
+
+## Claude Duet's operator contract
+
+The operator reads `dev-env-system/claude-duet` for the account
+`dev-env-system/dev-env-claude-duet`. Its task sessions use profile `duet`
+and the ordinary session ServiceAccount. Its policy can allow
+`claude-opus-5-5` and `gpt-6-astra`, up to 3 hours, up to 2 direct workers
+and up to 2 unfinished sessions. `maxStartsPerDay` is required, from 1 to 24.
+
+Duet can list and create sessions, read its own sessions, and suspend them
+with `POST /v1/sessions/{name}/suspend`. Suspend returns 202 when requested
+and 200 when already suspended. The reconciler rescues the session before
+stopping its pod and keeps the volume. Missing and foreign sessions get
+the same refusal. A worker started by a Duet coordinator belongs to that
+coordinator. Delete, resume and raise are outside Duet's route list.
+
+The daily limit counts Duet's session records created in the last 24 hours
+in any state. An idempotent create and a resume do not use a start. A reap
+by an authorized caller can remove a record early. Automatic task cleanup
+can also remove records inside the window if configured with a short grace
+period. The create lock serializes admission on one API replica.
+
+Duet's parent-note inbox is scoped to its account and current policy UID.
+It can send to sessions it started. A coordinator can answer a Duet
+message with `agent-run parent answer <name> --key <key>`. Duet can read
+the answer in `GET /v1/parent-notes?box=inbox` or by its note name.
+`inReplyTo` identifies the original message by name and UID.
+
+This contract is part of [DESIGN-081](../.agents/sagas/distributed-dev-env/designs/081-claude-duet-remote-mcp.md).

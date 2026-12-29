@@ -31,7 +31,7 @@ const (
 	// kindSession is a session pod, by its projected token.
 	kindSession     callerKind = "session"
 	kindCoordinator callerKind = "coordinator"
-	// kindPolicy is the first CallerPolicy caller, Meatball (DESIGN-060).
+	// kindPolicy is a front-door CallerPolicy caller (DESIGN-060, DESIGN-081).
 	// It is never a client or a session and has its own positive route list.
 	kindPolicy callerKind = "policy"
 	// kindSummon is a summoning CallerPolicy caller (DESIGN-064 6.4). It is
@@ -162,8 +162,8 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 			}
 		}
 	}
-	if ref == meatballAccount {
-		p, err := s.readCallerPolicy(ctx)
+	if _, ok := frontDoorCallers[ref]; ok {
+		p, err := s.readCallerPolicy(ctx, ref)
 		if err != nil {
 			return nil, err
 		}

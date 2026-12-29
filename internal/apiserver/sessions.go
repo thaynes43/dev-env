@@ -91,7 +91,7 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 			}
 		}
 		if req.CanaryID != "" || dryRun {
-			return 0, nil, policyCallerDenied()
+			return 0, nil, policyCallerDenied(c)
 		}
 	}
 	canaryRequest := req.CanaryID != ""
@@ -613,7 +613,7 @@ func (s *Server) reapSession(ctx context.Context, _ http.ResponseWriter, r *http
 	var sess v1alpha1.AgentSession
 	if err := s.Live.Get(ctx, key, &sess); err != nil {
 		if c.kind == kindPolicy {
-			return 0, nil, policyCallerDenied()
+			return 0, nil, policyCallerDenied(c)
 		}
 		if c.kind == kindCoordinator {
 			return 0, nil, coordinatorDenied()
@@ -624,7 +624,7 @@ func (s *Server) reapSession(ctx context.Context, _ http.ResponseWriter, r *http
 		return 0, nil, coordinatorDenied()
 	}
 	if c.kind == kindPolicy && !policyOwns(c, &sess) {
-		return 0, nil, policyCallerDenied()
+		return 0, nil, policyCallerDenied(c)
 	}
 	if err := s.authorizeChildMutation(ctx, &sess, c); err != nil {
 		return 0, nil, err

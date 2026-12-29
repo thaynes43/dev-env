@@ -63,7 +63,7 @@ type InboxThread struct {
 	ObservedAt        time.Time        `json:"observedAt"`
 }
 
-// InboxCaller is the Meatball account when it is a parent-note party.
+// InboxCaller binds a front-door parent-note party to its CallerPolicy UID.
 // A session party leaves the matching pointer empty.
 type InboxCaller struct {
 	ServiceAccount string `json:"serviceAccount"`

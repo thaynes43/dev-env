@@ -19,8 +19,8 @@ spec:
       openAPIV3Schema:
         description: |-
           CallerPolicy is one caller's contract (DESIGN-060 7.1, DESIGN-064 6.4).
-          The front-door shape is Meatball's seven fields, all required together and
-          unchanged. The summon shape is spec.summon. An object has exactly one.
+          The front-door shape admits Meatball or Claude Duet. The summon shape is
+          spec.summon. An object has exactly one.
         properties:
           apiVersion:
             description: |-
@@ -41,13 +41,21 @@ spec:
             type: object
           spec:
             description: |-
-              CallerPolicySpec is exactly one shape. The seven front-door fields have no
-              defaults and are all present together; effort and route rights for that
-              shape stay fixed by the API. A summon entry names its own effort.
+              CallerPolicySpec is exactly one shape. The seven common front-door fields
+              have no defaults and are all present together. Claude Duet also sets a daily
+              start limit. Front-door effort and route rights are fixed by the API. A
+              summon entry names its own effort.
             properties:
               maxConcurrent:
                 format: int32
                 maximum: 2
+                minimum: 1
+                type: integer
+              maxStartsPerDay:
+                description: MaxStartsPerDay bounds Claude Duet's new sessions over
+                  the last 24 hours.
+                format: int32
+                maximum: 24
                 minimum: 1
                 type: integer
               maxTimeout:
@@ -83,7 +91,8 @@ spec:
               profile:
                 enum:
                 - dev
-                maxLength: 3
+                - duet
+                maxLength: 4
                 type: string
               serviceAccount:
                 description: |-
@@ -92,6 +101,7 @@ spec:
                   none are, when spec.summon is set.
                 enum:
                 - dev-env-system/dev-env-meatball
+                - dev-env-system/dev-env-claude-duet
                 maxLength: 128
                 type: string
               summon:
@@ -410,6 +420,24 @@ spec:
                 && has(self.maxWorkers) && !has(self.summon)) || (!has(self.serviceAccount)
                 && !has(self.mode) && !has(self.profile) && !has(self.models) && !has(self.maxConcurrent)
                 && !has(self.maxTimeout) && !has(self.maxWorkers) && has(self.summon))
+            - message: profile must match the front-door service account
+              rule: '!has(self.serviceAccount) || !has(self.profile) || (self.serviceAccount
+                == ''dev-env-system/dev-env-meatball'' && self.profile == ''dev'')
+                || (self.serviceAccount == ''dev-env-system/dev-env-claude-duet''
+                && self.profile == ''duet'')'
+            - message: maxStartsPerDay is required for Claude Duet and refused for
+                other callers
+              rule: has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount
+                == 'dev-env-system/dev-env-claude-duet')
+            - message: Claude Duet models cannot include claude-fable-5-2
+              rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
+                || !has(self.models) || !self.models.exists(m, m == ''claude-fable-5-2'')'
+            - message: Claude Duet maxTimeout is at most 3h
+              rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
+                || !has(self.maxTimeout) || duration(self.maxTimeout) <= duration(''3h'')'
+            - message: Claude Duet maxWorkers is at most 2
+              rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
+                || !has(self.maxWorkers) || self.maxWorkers <= 2'
         required:
         - spec
         type: object

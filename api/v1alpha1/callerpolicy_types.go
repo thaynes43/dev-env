@@ -3,8 +3,8 @@ package v1alpha1
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // CallerPolicy is one caller's contract (DESIGN-060 7.1, DESIGN-064 6.4).
-// The front-door shape is Meatball's seven fields, all required together and
-// unchanged. The summon shape is spec.summon. An object has exactly one.
+// The front-door shape admits Meatball or Claude Duet. The summon shape is
+// spec.summon. An object has exactly one.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
@@ -48,16 +48,22 @@ const (
 	SummonOnUnreportedFailed    SummonOnUnreported = "failed"
 )
 
-// CallerPolicySpec is exactly one shape. The seven front-door fields have no
-// defaults and are all present together; effort and route rights for that
-// shape stay fixed by the API. A summon entry names its own effort.
+// CallerPolicySpec is exactly one shape. The seven common front-door fields
+// have no defaults and are all present together. Claude Duet also sets a daily
+// start limit. Front-door effort and route rights are fixed by the API. A
+// summon entry names its own effort.
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.serviceAccount) && has(self.mode) && has(self.profile) && has(self.models) && has(self.maxConcurrent) && has(self.maxTimeout) && has(self.maxWorkers) && !has(self.summon)) || (!has(self.serviceAccount) && !has(self.mode) && !has(self.profile) && !has(self.models) && !has(self.maxConcurrent) && !has(self.maxTimeout) && !has(self.maxWorkers) && has(self.summon))",message="exactly one of the front-door shape (serviceAccount, mode, profile, models, maxConcurrent, maxTimeout, maxWorkers) and summon"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.profile) || (self.serviceAccount == 'dev-env-system/dev-env-meatball' && self.profile == 'dev') || (self.serviceAccount == 'dev-env-system/dev-env-claude-duet' && self.profile == 'duet')",message="profile must match the front-door service account"
+// +kubebuilder:validation:XValidation:rule="has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="maxStartsPerDay is required for Claude Duet and refused for other callers"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.models) || !self.models.exists(m, m == 'claude-fable-5-2')",message="Claude Duet models cannot include claude-fable-5-2"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxTimeout) || duration(self.maxTimeout) <= duration('3h')",message="Claude Duet maxTimeout is at most 3h"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxWorkers) || self.maxWorkers <= 2",message="Claude Duet maxWorkers is at most 2"
 type CallerPolicySpec struct {
 	// ServiceAccount, with Mode, Profile, Models, MaxConcurrent, MaxTimeout
 	// and MaxWorkers, is the front-door shape. All seven are set together, or
 	// none are, when spec.summon is set.
-	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball"
+	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball";"dev-env-system/dev-env-claude-duet"
 	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	ServiceAccount string `json:"serviceAccount,omitempty"`
@@ -65,8 +71,8 @@ type CallerPolicySpec struct {
 	// +kubebuilder:validation:MaxLength=4
 	// +optional
 	Mode string `json:"mode,omitempty"`
-	// +kubebuilder:validation:Enum=dev
-	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Enum=dev;duet
+	// +kubebuilder:validation:MaxLength=4
 	// +optional
 	Profile string `json:"profile,omitempty"`
 	// Models has no default. The request must name one of these full IDs.
@@ -89,6 +95,12 @@ type CallerPolicySpec struct {
 	// +kubebuilder:validation:Maximum=4
 	// +optional
 	MaxWorkers int32 `json:"maxWorkers,omitempty"`
+
+	// MaxStartsPerDay bounds Claude Duet's new sessions over the last 24 hours.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=24
+	// +optional
+	MaxStartsPerDay *int32 `json:"maxStartsPerDay,omitempty"`
 
 	// Summon is the contract for one summoning caller (DESIGN-064 6.4).
 	// +optional

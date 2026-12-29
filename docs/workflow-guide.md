@@ -1539,12 +1539,13 @@ The child's project must also be in the operator's `--inbox-projects` list.
 A child of any other project is hidden, and its `parent tell` answers 404
 (`internal/apiserver/parent_note.go:87`). On 2026-11-13 the live list is
 `dev-env,haynes-studio,haynesnetwork` (OpenProject #799 and #829).
-The parent finds notes by listing them or with `parent wait-any`. A child whose recorded parent is the
-Meatball account `dev-env-system/dev-env-meatball` uses the same `parent tell`.
-The server stores `callerRecipient` from the live CallerPolicy. Any other
-ServiceAccount parent is refused with 422. The child reads an answer with
-`parent read` or `parent wait`. `parent wait` stays the note's sender. The
-Meatball account does not wait.
+The parent finds notes by listing them or with `parent wait-any`. A child
+whose recorded parent is the Meatball account `dev-env-system/dev-env-meatball`
+or the Duet account `dev-env-system/dev-env-claude-duet` uses the same
+`parent tell`. The server stores the account and UID from that parent's live
+CallerPolicy. Other ServiceAccount parents receive 422. The child reads an
+answer with `parent read` or `parent wait`. The note's sender session is the
+only party that can wait.
 
 Meatball reads and answers through the front door, and only for sessions it
 started. The tools are `parent_waiting`, `parent_read`, `parent_answer` and
@@ -1560,6 +1561,10 @@ reads it with `parent read`. The caller's sent list is replies, then plain
 messages. The caller's sender cap counts across projects. The project cap stays
 per project. A session that names a child on tell is refused with 400 and stores
 nothing. A session parent sending to its own child is not this slice.
+A child can answer a plain message from Duet with `parent answer`. The
+reply records the original message's name and UID in `inReplyTo`. A session
+running an older `agent-run` needs the updated client to display Duet notes
+and receipts.
 A parent that wants to be woken runs `agent-run parent wait-any` itself.
 Nothing is typed into its terminal, and no note text is pasted into its
 session. The command is one held read on `GET /v1/parent-notes/wait`,

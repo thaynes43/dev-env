@@ -725,6 +725,11 @@ func (in *CallerPolicySpec) DeepCopyInto(out *CallerPolicySpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.MaxStartsPerDay != nil {
+		in, out := &in.MaxStartsPerDay, &out.MaxStartsPerDay
+		*out = new(int32)
+		**out = **in
+	}
 	if in.Summon != nil {
 		in, out := &in.Summon, &out.Summon
 		*out = new(CallerPolicySummon)
