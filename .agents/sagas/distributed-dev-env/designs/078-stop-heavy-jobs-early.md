@@ -1,6 +1,6 @@
 # DESIGN-078 | Keep heavy build and test jobs inside the session's memory
 
-**Status** 2026-12-28: stages 0, 1 and 2 approved, the runner (stages 3 and 4) deferred and not built. See section 8. [OP1553](https://work.haynesnetwork.com/work_packages/1553), under OP1475. It adds to [DESIGN-076](076-session-memory-guard.md), whose guard is built and off.
+**Status** 2026-12-28: stage 0 applies to new work orders, stages 1 and 2 are merged and proved, the runner (stages 3 and 4) is deferred and not built. See section 8. [OP1553](https://work.haynesnetwork.com/work_packages/1553), under OP1475. It adds to [DESIGN-076](076-session-memory-guard.md), whose guard is built and off.
 
 ## 1. What happened
 
@@ -43,7 +43,7 @@ By addition, not by measurement: the highest session peak of the linter plus the
 
 In the 14 days before, at least ten other dev-env sessions and one haynes-ops session peaked between 4.4 and 5.9 GiB. All of them had more than 4 GiB. No size S session could have held those peaks.
 
-**The warning could not have helped as it stands.**
+**The warning, as it was that day, could not have helped.**
 
 1. It came 117 seconds before the kill. 60 of the seconds before it were spent on the rule's `for: 1m`. The rule already reads a 5 minute peak, so that wait mostly adds delay (section 3.6).
 2. Nobody receives it. It pages nobody, by design. The automated responder reads Alertmanager, but acts on critical alerts only. Homepage counts it among all firing alerts.
@@ -63,7 +63,7 @@ Prevent it first. That is one line, and for this repository it is enough by the 
 
 It is a soft limit. As the code grows, the linter will need more than 2 GiB. It then slows down and passes the limit.
 
-Until it is merged, any session can type `GOMEMLIMIT=2GiB make lint`.
+It is on main since 9b5d9b17. A branch older than that needs `GOMEMLIMIT=2GiB make lint`.
 
 ### 3.2 A runner that stops only its own job
 
