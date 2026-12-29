@@ -177,6 +177,8 @@ removed. It carries down to every worker.
 | Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
 | `kubectl`, `flux`, exec, Secrets | the pod gets no Kubernetes API token | pod template |
+| The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | only its own rescue directory is mounted. The operator never runs shelf work in a confined pod | pod template and operator |
+| Any other volume, mount or token | refused unless it is on the confined pod's positive list | operator |
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
 | Merge, push, change a workflow, enable auto-merge, comment as the bot | its GitHub token is read-only | GitHub |
 | Deliver code | `agent-run publish`, below | operator |
