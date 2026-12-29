@@ -48,6 +48,15 @@ env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 nice -n 19 python3 -B .age
 | Escape during the hold | The wait ended before the release. No request was sent and the typed text went back to the input line. |
 | Controls: prompt, subagent | Each got two refusals on the old login. |
 
+Three single probes with the same offline provider, on December 29. They are not cases of
+the script.
+
+| Probe | Observed result |
+| --- | --- |
+| Prompt of 300 KB, with the exact command of the launch file, which does not read its input | It arrived whole, once, at once without a hold and at the end of a 12 s hold |
+| Background command that ends while the session is idle | `UserPromptSubmit` ran for its notice, before the request |
+| Transcript entry of a wake's notice | Type `user`, with its own time. This run used the script's own wake hook, not agentd |
+
 ## Measurements
 
 With a 3 s fixture gap, `UserPromptSubmit` delayed the first request by 3.042 s.
