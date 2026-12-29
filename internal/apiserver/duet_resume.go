@@ -56,7 +56,11 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)
 			defer cancel()
 			s.finishDuetAdmission(settleCtx, func(entry *duetLedger) bool {
-				idx := slices.Index(entry.Resumes, hold)
+				idx := slices.IndexFunc(entry.Resumes, func(saved duetResume) bool {
+					// Match the optimistic patch and this reservation's instant.
+					// Equal compares the instant across serialization.
+					return saved.Name == hold.Name && saved.UID == hold.UID && saved.RV == hold.RV && saved.At.Equal(hold.At)
+				})
 				if idx == -1 {
 					return false
 				}
