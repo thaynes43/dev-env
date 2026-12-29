@@ -224,15 +224,19 @@ func TestOrdinaryShelfAndRescueIgnoreUnavailableConfinedClaim(t *testing.T) {
 				pod := s
 				pod.SharedDir = s.ConfinedRescueDir
 				pod.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
-				report := protocol.RescueReport{OK: true, Session: name, Stamp: "20261006-1730",
-					Repos: []protocol.RepoRescue{{Path: rig.ws.Clone, UnpushedRefs: []protocol.Ref{{Name: "refs/heads/" + rig.ws.Branch}}}}}
 				writeFile(t, filepath.Join(rig.ws.Worktree, "notes.txt"), "uncommitted fixture")
 				gitRun(t, rig.g.env, rig.ws.Worktree, "add", "notes.txt")
 				gitRun(t, rig.g.env, rig.ws.Worktree, "commit", "-q", "-m", "fixture work")
+				ref := protocol.Ref{
+					Name:   "refs/heads/" + rig.ws.Branch,
+					Commit: gitRun(t, rig.g.env, rig.ws.Worktree, "rev-parse", "HEAD"),
+				}
+				report := protocol.RescueReport{OK: true, Session: name, Stamp: "20261006-1730",
+					Repos: []protocol.RepoRescue{{Path: rig.ws.Clone, UnpushedRefs: []protocol.Ref{ref}}}}
 				writeBundles(t.Context(), rig.r, pod, &report, shelfNow)
 				if report.OK || report.Bundle == nil || !strings.Contains(report.Bundle.Error, "no space left") ||
 					report.Repos[0].Bundle == nil || !strings.Contains(report.Repos[0].Bundle.Error, "no space left") {
-					t.Fatalf("confined rescue did not report its full claim: %+v repos: %+v", report, report.Repos)
+					t.Fatalf("confined rescue did not report its full claim: rescue %+v, bundle %+v", report.Bundle, report.Repos[0].Bundle)
 				}
 				requirePresent(t, dir)
 			case "unreadable":

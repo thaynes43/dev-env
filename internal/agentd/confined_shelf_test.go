@@ -46,10 +46,12 @@ func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			r := newHistoryRig(t)
 			r.o.Session, r.o.Rescue = session, id
-			shelf := r.s
+			shelf := shelfDir(t)
 			fakeConfinedClaim(t, &shelf)
+			// The pod keeps its normal scratch path; the shelf sees the same
+			// fixture contents at its dedicated claim mount.
+			shelf.ConfinedRescueDir = r.s.SharedDir
 			other := putRescue(t, shelf, "ordinary-session", "20260829-1200", shelfNow.Add(-40*24*time.Hour), true)
-			r.s.SharedDir = shelf.ConfinedRescueDir
 			r.s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
 			dir := putConfinedRescue(t, r.s, session, stamp)
 			keep := filepath.Join(other, "demo.bundle")
