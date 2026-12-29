@@ -55,23 +55,27 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: HomeClaimName(s.Name), Namespace: s.Namespace, UID: "fixture-home",
 				OwnerReferences: []metav1.OwnerReference{owner}, Finalizers: []string{Finalizer}}}
 			c := privateHistoryClient(s, pod, volume)
-			wait := make(chan struct{})
-			defer close(wait)
+			hung, started := make(chan struct{}), make(chan struct{})
+			defer close(hung)
 			var calls atomic.Int32
 			stopAt := s.ConfinedDeadline().Add(confinedDeadlineGrace)
 			now := stopAt.Add(-time.Second)
 			r := &Reconciler{Client: c, APIReader: c, Templates: templatesKey, PrivateHistoryRetention: true,
-				Now: func() time.Time { return now }, confinedRescueWait: 20 * time.Millisecond,
+				Now: func() time.Time { return now },
 				Rescuer: confinedStopRescuer(func(context.Context, *corev1.Pod) (protocol.RescueReport, error) {
 					calls.Add(1)
 					if scenario.stuck {
-						<-wait // A hung transport never sends a reply.
+						close(started)
+						<-hung // A hung transport never sends a reply.
 					}
 					if scenario.reason != "" {
 						return protocol.RescueReport{}, errors.New("fixture rescue exec failed")
 					}
 					return cleanRescue(s.Name, "20261229-1700"), nil
 				}),
+			}
+			if scenario.stuck {
+				r.confinedRescueWait = 20 * time.Millisecond
 			}
 			key := client.ObjectKeyFromObject(s)
 			reconcile := func() ctrl.Result {
@@ -92,6 +96,13 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			reconcile()
 			reconcile()
 			reconcile()
+			if scenario.stuck {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the timed-out rescue never entered the fixture transport")
+				}
+			}
 			var stopped v1alpha1.AgentSession
 			if err := c.Get(t.Context(), key, &stopped); err != nil {
 				t.Fatal(err)
