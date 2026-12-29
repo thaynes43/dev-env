@@ -336,3 +336,93 @@ haynes-ops installs these. This repository does not.
 The image is `ghcr.io/thaynes43/dev-env-frontdoor`. `publish.yml` tags it
 `sha-<short>` from main and signs that digest. A pull request builds the image
 and does not push it.
+
+## Claude Duet
+
+Run a separate process with `--caller=claude-duet`. The default caller remains
+`meatball`. The two callers use different operator accounts, tracker identities
+and authentication modes. Duet uses the `haynes-engineering` tracker project
+and the operator's `duet` session profile.
+
+| Required Duet flag | Value |
+|---|---|
+| `--enabled-file` | Path to the switch. The exact text `true` enables it. One trailing newline is allowed. |
+| `--oauth-resource-url` | Exact public HTTPS MCP URL ending in `/mcp`. |
+| `--oauth-issuer` | Exact HTTPS issuer from the access token. Preserve its trailing slash if present. |
+| `--oauth-client-id` | Registered OAuth client ID. |
+| `--oauth-scope` | `dev-env-duet`. |
+| `--oauth-jwks-file` | Local JWKS with public signing keys and unique key IDs. |
+| `--oauth-subject-sha256` | SHA-256 of the allowed subject, as 64 hexadecimal characters. |
+| `--oauth-client-ranges` | Comma-separated client CIDRs. |
+| `--tracker-token-file` | Claude Duet's OpenProject credential. |
+
+URLs use HTTPS and must be free of queries, fragments and embedded credentials.
+Use the configured resource URL exactly when adding the connector. Duet refuses
+`--token-file` and `--authority-file`. The default caller refuses OAuth flags
+and `--enabled-file`.
+
+The switch is read first on every request. Off, missing, unreadable or any
+other file content gives 503 on every path. When enabled, public discovery at
+`GET /.well-known/oauth-protected-resource/mcp` returns the resource, issuer,
+supported scopes and header bearer method. The server serves MCP over POST at
+`/mcp`. It is stateless and replies with 405 to authenticated GET requests.
+It accepts a single `Cf-Connecting-Ip` within the configured ranges and, when
+present, a single `Origin` equal to the resource origin. Other paths give 404.
+
+Send the access token in the Authorization header. A missing or invalid token
+gets the same empty 401 response body. The challenge supplies the metadata URL
+and the scopes `openid dev-env-duet offline_access`. An invalid presented
+token adds `invalid_token`. The server caps a token at 8 KiB and verifies RS256
+with the matching key from the local file, which it re-reads for validation.
+It checks the exact issuer, resource audience, client in `azp`, scope and
+subject SHA-256. It requires `iat` and `exp`, applies 30 seconds of clock
+leeway, caps the declared lifetime at ten minutes and refuses `act`.
+A refreshed token that loses the resource audience gives 401. The issuer owns
+authorization code, PKCE and refresh handling.
+
+| Tool | Scope |
+|---|---|
+| `backlog_find`, `backlog_show` | Search the project or read an item with a bounded view of its comments. |
+| `backlog_comment`, `backlog_create` | Comment on an item or create a story under an epic after searching for it. |
+| `backlog_groom`, `backlog_order`, `backlog_status` | Update an editable item's scope, priority or working status. |
+| `coordinator_start` | Start a coordinator on an editable item. |
+| `session_list`, `session_status`, `session_stop` | List, inspect or request suspend for sessions Duet started. |
+| `parent_send`, `parent_waiting`, `parent_read`, `parent_answer` | Exchange notes with sessions Duet started. Match replies by the original note name and UID. |
+| `waiting_on_tom` | Read items that need Tom's approval or answer and any open Asks the operator can show. |
+
+Duet serves tools only. It refuses all unlisted tool names before calling a
+backend. Tracker writes use the `claude-duet` origin and session label. Story
+source keys start with `claude-duet-`.
+
+Editable items are open, free of holds, and either unowned or owned by Duet or
+a session it started. `backlog_status` allows `Ungroomed`, `In progress` and
+`In review`, subject to the tracker's current status and workflow. The tracker
+edit uses the lock from the ownership and hold check. A race returns a conflict.
+
+`coordinator_start` checks the item immediately before creating the session.
+The coordinator's first action is to claim the item in OpenProject. If the
+claim fails, the coordinator stops without changing the item and tells its
+parent. A race can consume one start. The claim guard prevents two owners.
+Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The
+operator applies the start, hour, worker and usage limits. The brief instructs
+the coordinator to leave its PR open and ready and to deliver via
+`agent-run publish`, which is separate work.
+
+`session_stop` requests suspend and returns `stopping` after the operator
+acknowledges the request. It records one tracker comment and reports the
+suspend and comment outcomes separately. Check `session_status` for
+`Suspended` and the reported rescue result.
+
+The process admits four simultaneous tool calls for up to 90 seconds each.
+The rolling limit is 60 write calls per hour, including the board, start,
+stop and messaging tools. A refusal includes the earliest retry time.
+
+Each Duet HTTP request has one JSON audit line. It records the caller, time,
+outcome, duration, fixed tool name, item or verified session, and a validated
+Cloudflare ray when available. Verified subject and token IDs are hashed.
+Token, argument and result text stay out of the log. Tool output redacts
+credential shapes including bearer headers, JWTs and private keys.
+
+OAuth and transport details follow the
+[MCP 2025-11-25 authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+and the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
