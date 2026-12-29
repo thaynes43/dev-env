@@ -1,6 +1,6 @@
 # DESIGN-082 | Approve from the phone in one flow
 
-**Status** 2026-12-29: Proposed. Slice 1 is being built. The decision page is a prototype. Everything in section 7 is held for Tom. [OP219](https://work.haynesnetwork.com/work_packages/219), with OP254 (Asks) and OP614 (update approvals). It builds on [DESIGN-034](034-agent-asks-and-approvals-board.md) and [ADR-021](../adrs/021-grants-through-the-asks-board.md) grant cards, and changes no authority by itself.
+**Status** 2026-12-29: Proposed. Slice 1 is merged and not installed. The decision page is reviewed source. Section 9 allows a private build of 7B and 7C with nothing live. Everything in section 7 stays held for Tom. [OP219](https://work.haynesnetwork.com/work_packages/219), with OP254 (Asks) and OP614 (update approvals). It builds on [DESIGN-034](034-agent-asks-and-approvals-board.md) and [ADR-021](../adrs/021-grants-through-the-asks-board.md) grant cards, and changes no authority by itself.
 
 ## 1. What Tom asked for
 
@@ -131,7 +131,7 @@ What a throwaway Authentik 2026.8.5 showed on 2026-12-29 ([job](https://github.c
 | Does turning off the account stop it? | Yes, for both kinds of token, and turning it on again does not bring them back | |
 | Can another application use the token? | No | |
 
-Not covered: the installed Authentik is a patched build of the same version, and a real iPhone and the app itself were not part of this.
+The patched build we have installed gave the same answers in the same test ([job](https://github.com/thaynes43/dev-env/actions/runs/52638490675/job/162894075407)). Not covered: a real iPhone and the app itself.
 
 If Authentik cannot be reached, or answers in a way the server does not expect, nothing is read and nothing is sent.
 
@@ -139,7 +139,7 @@ What it costs: a new long-lived secret on the server. This service is its only o
 
 **Rejected: a passkey sign-in at Authentik itself, used only by this app.** It worked in the same test, with no password and no token on the server. But it starts an ordinary Authentik session, and the other application then opened in that browser without a sign-in. That is the side effect this version exists to avoid.
 
-**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. A phone's record is never edited: replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
+**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. Only two things in a phone's record may change, and each change seals it again: the removed mark, and a new token if Authentik gives one. The passkey and the setup time never change. Replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
 
 **D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
 
@@ -161,7 +161,7 @@ Meatball asked on 2026-12-29 (OP219 notes 15609 and 15620) for the source and it
 
 **Shape.** A separate mode of the portal program, off unless asked for, with its own list of allowed paths. It reuses the decision page and the answer path of stage 2. It refuses to start with settings for any other portal feature. The installed portal behaves as before.
 
-**A phone record** holds the person's issuer and subject, the passkey's public key, the refresh token and the setup time. It is sealed as section 7B says, in its own table. No copy is kept in memory between requests, so both copies of the server see a change at once.
+**A phone record** holds the person's issuer and subject, the passkey's public key, the refresh token and the setup time. It is sealed as section 7B says, in its own table. Apart from unfinished removals, no copy is kept in memory between requests, so both copies of the server see a change at once.
 
 **Before every read and every answer,** in this order. Any failure, timeout or unexpected reply stops it:
 
@@ -174,8 +174,12 @@ Meatball asked on 2026-12-29 (OP219 notes 15609 and 15620) for the source and it
 
 **Approve** needs a new passkey signature. The server makes a random challenge, bound to the request, its digest, the decision, the session and the phone. It works once, on either copy of the server, for two minutes. The four checks run again after the signature and before the answer is sent.
 
-**Removing a phone** marks the record first, so every copy refuses it at once, even if Authentik is down. Then the token is revoked and tried. Someone who changes the database back still meets the revoked token. If Authentik was down, the page says the removal is not finished.
+**Removing a phone** marks the record first, so every copy refuses it at once. Then the token is revoked and tried, again and again until Authentik refuses it. Until then the page says the removal is not finished, and that Tom can also end it in Authentik himself.
+
+While Authentik is down, no phone gets in at all, because checks 3 and 4 fail. The unfinished removal is kept in the database and also in the memory of the server that took it. So deleting it from the database does not stop the retry.
+
+What remains: to use a removed phone, someone would need that phone and its unlock, write access to the database, and a restart of the server before Authentik is back and the retry has run. Closing this too would need a list outside the database, and so a new right for this service. That is not proposed. It belongs in the list of risks Tom sees.
 
 **Script.** A passkey needs a small script from the app itself. Without script, the request can be read in a live session and Deny works, but Approve cannot.
 
-**Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.
+**Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense; a removal that starts while Authentik is down. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.
