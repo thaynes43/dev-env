@@ -198,6 +198,9 @@ func TestConfinedTaskSuspendsWithRescueAndResumes(t *testing.T) {
 	claim := waitClaim(t, sess.Name)
 	pod := markRunning(t, waitPod(t, sess.Name), "fixture-node")
 	assertConfinedPod(t, pod)
+	if got := pod.Annotations[v1alpha1.AnnotationDuetCoordinatorUID]; got != string(sess.UID) {
+		t.Fatalf("coordinator pod has cohort UID %q, want %s", got, sess.UID)
+	}
 	waitStatus(t, sess.Name, "Running", phaseIs(v1alpha1.PhaseRunning))
 	rescuer.answer(t, sess.Name, reportFor(goodReport))
 	setMode(t, sess.Name, v1alpha1.OperatingModeSuspended)
@@ -212,6 +215,29 @@ func TestConfinedTaskSuspendsWithRescueAndResumes(t *testing.T) {
 	assertConfinedPod(t, replacement)
 	if replacement.UID == pod.UID || waitClaim(t, sess.Name).UID != claim.UID {
 		t.Fatal("resume did not replace the executor on the original HOME")
+	}
+}
+
+func TestConfinedWorkerBindingSurvivesOnlyOnItsExecutor(t *testing.T) {
+	s := taskSession()
+	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000013")
+	s.Spec.Profile, s.Spec.Parent = "duet", "fixture-coordinator"
+	s.Annotations[v1alpha1.AnnotationCapacityParentUID] = "fixture-coordinator-uid"
+	tmpl := exampleTemplates(t)
+	tmpl.Profiles["duet"] = templates.Profile{KubernetesAccess: templates.KubernetesAccessNone}
+	executor, err := buildPod(s, tmpl, "https://operator.example.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := buildHoldPod(s, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := executor.Annotations[v1alpha1.AnnotationDuetCoordinatorUID]; got != "fixture-coordinator-uid" {
+		t.Fatalf("worker executor cohort UID %q", got)
+	}
+	if got := hold.Annotations[v1alpha1.AnnotationDuetCoordinatorUID]; got != "" {
+		t.Fatalf("rescue-only pod carries executor cohort UID %q", got)
 	}
 }
 

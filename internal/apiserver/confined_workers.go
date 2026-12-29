@@ -56,7 +56,7 @@ func (e duetLedger) checkWorkerCapacity(parent *v1alpha1.AgentSession, held duet
 		return forbidden("the Claude Duet coordinator has no valid worker cap")
 	}
 	cap := min(*parent.Spec.Limits.MaxWorkers, policy.Spec.MaxWorkers)
-	used := 0
+	used := sessions.orphanSlots(parent.UID)
 	for _, hold := range e.Workers {
 		if hold.ParentUID != parent.UID {
 			continue
@@ -221,6 +221,9 @@ func (s *Server) patchDuetWorkerResume(ctx context.Context, parent, orig, next *
 		now := s.now().UTC()
 		if !now.Before(orig.ConfinedDeadline()) || !now.Before(root.ConfinedDeadline()) {
 			return forbidden("the Claude Duet session has reached its deadline")
+		}
+		if err := s.checkDuetAllowance(ctx, p.Spec, string(current.Spec.Agent), now); err != nil {
+			return err
 		}
 		entry.observe(sessions, now)
 		hold := duetWorkerHold{

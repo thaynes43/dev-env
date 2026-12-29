@@ -19,6 +19,7 @@ import (
 	kjson "sigs.k8s.io/json"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/summonledger"
@@ -235,7 +236,10 @@ func (s *Server) duetStartLedgerRefusal(ctx context.Context, err error, ledgerUI
 
 type duetSessions struct {
 	sessions map[string]*v1alpha1.AgentSession
-	pods     map[string]*corev1.Pod
+	pods     map[types.UID]*corev1.Pod
+	// Owners of executor Pods left behind by a deleted Session, with their
+	// coordinator UIDs. An unstamped legacy executor has an unknown root.
+	orphans map[types.UID]types.UID
 }
 
 func (s *Server) listDuetAdmissionSessions(ctx context.Context) (duetSessions, error) {
@@ -243,7 +247,11 @@ func (s *Server) listDuetAdmissionSessions(ctx context.Context) (duetSessions, e
 	if err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
 		return duetSessions{}, fromKubeError(err, "count Claude Duet sessions")
 	}
-	sessions := duetSessions{sessions: make(map[string]*v1alpha1.AgentSession, len(list.Items))}
+	sessions := duetSessions{
+		sessions: make(map[string]*v1alpha1.AgentSession, len(list.Items)),
+		pods:     make(map[types.UID]*corev1.Pod),
+		orphans:  make(map[types.UID]types.UID),
+	}
 	for i := range list.Items {
 		sessions.sessions[list.Items[i].Name] = &list.Items[i]
 	}
@@ -251,21 +259,72 @@ func (s *Server) listDuetAdmissionSessions(ctx context.Context) (duetSessions, e
 	if err := s.Live.List(ctx, &pods, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
 		return duetSessions{}, fromKubeError(err, "check Claude Duet executor pods")
 	}
-	sessions.pods = make(map[string]*corev1.Pod, len(pods.Items))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if session := sessions.sessions[pod.Name]; session != nil && session.Spec.Confined && metav1.IsControlledBy(pod, session) {
-			sessions.pods[pod.Name] = pod
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil || owner.UID == "" || owner.Name != pod.Name ||
+			owner.Kind != "AgentSession" || owner.APIVersion != v1alpha1.GroupVersion.String() || duetRescueHold(pod) {
+			continue
+		}
+		if session := sessions.sessions[owner.Name]; session != nil && session.UID == owner.UID {
+			if session.Spec.Confined {
+				sessions.pods[owner.UID] = pod
+			}
+			continue
+		}
+		if root := types.UID(pod.Annotations[v1alpha1.AnnotationDuetCoordinatorUID]); root != "" {
+			if !duetExecutorTerminated(pod) {
+				sessions.orphans[owner.UID] = root
+			}
+		} else if legacyDuetExecutor(pod) && !duetExecutorTerminated(pod) {
+			sessions.orphans[owner.UID] = ""
 		}
 	}
 	return sessions, nil
+}
+
+func duetRescueHold(pod *corev1.Pod) bool {
+	if pod.Labels[v1alpha1.LabelHold] != "true" || pod.Annotations[v1alpha1.AnnotationDuetCoordinatorUID] != "" ||
+		len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 || len(pod.Spec.EphemeralContainers) != 0 {
+		return false
+	}
+	container := pod.Spec.Containers[0]
+	return container.Name == controller.ContainerName && len(container.Command) == 0 && slices.Equal(container.Args, controller.HoldArgs)
+}
+
+func legacyDuetExecutor(pod *corev1.Pod) bool {
+	if pod.Labels[v1alpha1.LabelProfile] != duetProfile {
+		return false
+	}
+	return slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == controller.ContainerName && slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
+			return e.Name == protocol.ConfinedEnv && e.Value == "true" && e.ValueFrom == nil
+		})
+	})
+}
+
+func (observed duetSessions) orphanSlots(parent types.UID) int {
+	count := 0
+	for owner, root := range observed.orphans {
+		switch {
+		case root == "":
+			// Old Pods did not record their role. Keep capacity reserved
+			// until Kubernetes confirms that executor stopped.
+			count++
+		case parent == "" && owner == root:
+			count++
+		case parent != "" && parent == root && owner != root:
+			count++
+		}
+	}
+	return count
 }
 
 func (observed duetSessions) unfinished(sess *v1alpha1.AgentSession) bool {
 	if !sess.Spec.Confined {
 		return duetUnfinished(sess)
 	}
-	if pod := observed.pods[sess.Name]; pod != nil {
+	if pod := observed.pods[sess.UID]; pod != nil {
 		return !duetExecutorTerminated(pod)
 	}
 	// A running Session with no Pod can still get an executor. Keep its
@@ -367,7 +426,7 @@ func (e *duetLedger) observe(sessions duetSessions, now time.Time) {
 }
 
 func (e duetLedger) checkCapacity(sessions duetSessions, except types.UID, limit int32) error {
-	used := len(e.Resumes)
+	used := len(e.Resumes) + sessions.orphanSlots("")
 	for _, ch := range e.Charges {
 		if ch.holdsSlot() {
 			used++
