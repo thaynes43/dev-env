@@ -200,6 +200,32 @@ leaves a label the next pass can repair. An incorrect label on an open Ask
 is also repaired. With the flag off, no sweeper is registered and no Ask scan
 or write runs. Answer-time expiry checks still apply independently.
 
+## Standalone decision page prototype
+
+Open `/portal/projects/dev-env/environments/internal/asks/<ask-id>` to see one
+request. If the portal needs a sign-in, it returns to that exact request after
+sign-in and checks current group membership before showing it. The Asks board
+and its `?ask=<ask-id>` links still work.
+
+The page shows the requester, task, and scope before the decision controls.
+Approve opens a confirmation with the target and expiry or duration. Deny
+saves that decision directly. Questions offer their listed options and free text
+where the requester allows it. The form binds to the displayed request, and
+the portal reads it again before sending the answer. A changed request needs a
+fresh review.
+
+The receipt shows the recorded decision and time. The agent sees it when it
+next checks. If a read confirms another request is open, the receipt links to
+it. After an unclear result, the same answer can be submitted again. The portal
+checks the first submission's receipt before sending it, and the operator
+keeps one final answer per request.
+
+Generate offline board and decision previews with
+`go run ./web/portal/preview --asks /path/to/new-preview-directory`. The
+`ask-decision-*.html` files use synthetic data and follow the browser's light
+or dark appearance. The prototype is tested with fake sign-in. Installation,
+the keeper link switch, and acceptance on a phone are separate steps.
+
 ## Keeper notifications
 
 The keeper adds `--enable-ask-notifications` (default false). It requires

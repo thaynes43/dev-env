@@ -1,0 +1,545 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+)
+
+func decisionApproval(now time.Time) apiv1.Ask {
+	ask := syntheticAsk(now)
+	ask.Type = apiv1.AskTypeApproval
+	ask.Question = "Approve the synthetic check?"
+	ask.Scope = &apiv1.AskScope{Action: "Run one check", Target: "Offline fixture", ExpiresAt: ask.ExpiresAt}
+	return ask
+}
+
+func decisionGrant(now time.Time) apiv1.Ask {
+	ask := syntheticAsk(now)
+	ask.Type = apiv1.AskTypeGrant
+	ask.Question = "Allow a shell in the synthetic worker?"
+	ask.Options, ask.Recommended, ask.AllowFreeText = nil, "", false
+	ask.ExpiresAt = time.Time{}
+	ask.Grant = &apiv1.AskGrant{
+		UID: "fixture-grant", ScopeDigest: strings.Repeat("a", 43), Type: apiv1.GrantTypePodExec,
+		Target: "synthetic/preview-worker", Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, powerful ServiceAccount: no", TTL: "20m0s",
+	}
+	return ask
+}
+
+func decisionRequest(f *authFixture, h http.Handler, method, path string, form url.Values) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := f.request(method, path, form.Encode())
+	if method == http.MethodPost {
+		r.Header.Set("Origin", f.e.config.Origin)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	h.ServeHTTP(w, r)
+	return w
+}
+
+var decisionHidden = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
+
+func decisionForm(t *testing.T, page *httptest.ResponseRecorder) url.Values {
+	t.Helper()
+	form := url.Values{"text": {""}, "optionId": {""}}
+	for _, field := range decisionHidden.FindAllStringSubmatch(page.Body.String(), -1) {
+		form.Set(field[1], html.UnescapeString(field[2]))
+	}
+	for _, name := range []string{"csrf", "requestID", "askID", "digest"} {
+		if form.Get(name) == "" {
+			t.Fatalf("form missing %s (status %d)", name, page.Code)
+		}
+	}
+	return form
+}
+
+func assertDecisionCopy(t *testing.T, w *httptest.ResponseRecorder, status int, wants ...string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status %d, want %d", w.Code, status)
+	}
+	for _, want := range wants {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("page is missing %q", want)
+		}
+	}
+}
+
+func TestAskDecisionStates(t *testing.T) {
+	for _, tc := range []struct {
+		name, copy string
+		status     int
+	}{
+		{"open", "Approve the synthetic check?", http.StatusOK},
+		{"answered", "Already answered", http.StatusOK},
+		{"withdrawn", "Request withdrawn", http.StatusOK},
+		{"expired", "Request expired", http.StatusOK},
+		{"unknown", "Request not found", http.StatusNotFound},
+		{"unavailable", "This request can’t be read right now", http.StatusServiceUnavailable},
+		{"disconnected", "This request can’t be read right now", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			ask := decisionApproval(f.now)
+			o.items[0] = ask
+			other := syntheticAsk(f.now)
+			other.ID, other.Question = "ask-aaaaaaaaaaaaaaaa", "Other request, never in this document"
+			o.items = append(o.items, other)
+			switch tc.name {
+			case "answered":
+				denied := false
+				o.items[0].State = apiv1.AskStateAnswered
+				o.items[0].Answer = &apiv1.AskAnswer{Approved: &denied, AnsweredAt: f.now,
+					AnsweredBy: apiv1.AskActor{Issuer: f.e.config.Verifier.issuer, Subject: "another-authorized-user"}}
+			case "withdrawn":
+				o.items[0].State = apiv1.AskStateWithdrawn
+			case "expired":
+				o.items[0].ExpiresAt, o.items[0].Scope.ExpiresAt = f.now, f.now
+			case "unknown":
+				o.items = o.items[1:]
+			case "unavailable":
+				o.fail = true
+			case "disconnected":
+				c.Asks = nil
+			}
+			path := AsksPath + "/" + ask.ID
+			w := decisionRequest(f, NewAssembly(c), http.MethodGet, path, nil)
+			assertDecisionCopy(t, w, tc.status, tc.copy)
+			body := w.Body.String()
+			for _, absent := range []string{"<script", "<nav", other.Question, "PRIVATE-OPERATOR-ERROR", "another-authorized-user"} {
+				if strings.Contains(body, absent) {
+					t.Errorf("unexpected output %q", absent)
+				}
+			}
+			if tc.name != "open" {
+				assertDecisionCopy(t, w, tc.status, `href="`+AsksPath+`">Open requests`)
+				if strings.Contains(body, "<button") || strings.Contains(body, "<form") {
+					t.Fatal("closed request has answer controls")
+				}
+			} else {
+				assertDecisionCopy(t, w, tc.status, ">Approve</button>", ">Deny</button>", ask.Scope.Target, "Valid until", "If you say no", "Answer before")
+				style := strings.Split(strings.Split(body, "<style>")[1], "</style>")[0]
+				digest := sha256.Sum256([]byte(style))
+				if !strings.Contains(w.Header().Get("Content-Security-Policy"), "'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'") {
+					t.Fatal("CSP failed to bind the stylesheet")
+				}
+			}
+			if len(o.answers) != 0 {
+				t.Fatal("GET decided a request")
+			}
+			if w := decisionRequest(f, NewAssembly(c), http.MethodHead, path, nil); w.Code != tc.status || w.Body.Len() != 0 || len(o.answers) != 0 {
+				t.Fatalf("HEAD returned status %d or a body or decided", w.Code)
+			}
+		})
+	}
+}
+
+func TestAskDecisionSignInReturnsToExactRequest(t *testing.T) {
+	for _, admitted := range []bool{true, false} {
+		t.Run(strconv.FormatBool(admitted), func(t *testing.T) {
+			f, c, o := asksSetup(t)
+			if !admitted {
+				c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
+					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
+				})
+			}
+			h := NewAssembly(c)
+			target := AsksPath + "/" + o.items[0].ID
+			w := decisionRequest(f, h, http.MethodGet, target, nil)
+			login := "/auth/login?" + url.Values{"return": {target}}.Encode()
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != login || o.reads != 0 {
+				t.Fatal("signed-out GET did not preserve only the detail link")
+			}
+			if w := decisionRequest(f, h, http.MethodPost, target+"/answer", nil); w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || o.reads != 0 {
+				t.Fatal("signed-out POST bypassed authentication")
+			}
+			f.beginAt(t, h, login)
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, f.callback)
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != target {
+				t.Fatal("callback dropped exact target or leaked callback data")
+			}
+			f.session = findCookie(t, w, sessionCookie)
+			w = decisionRequest(f, h, http.MethodGet, target, nil)
+			if admitted {
+				assertDecisionCopy(t, w, http.StatusOK, o.items[0].Question, "Choose an answer", "Your answer", "Small fixture")
+				_, record, err := f.e.current(f.request(http.MethodGet, target, ""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := os.ReadFile(c.Asks.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, secret := range []string{record.accessToken, f.session.Value, string(token), "synthetic-code", f.nonce} {
+					if secret == "" || strings.Contains(w.Body.String(), secret) || strings.Contains(w.Header().Get("Location"), secret) {
+						t.Fatal("unexpected token in the response")
+					}
+				}
+			} else {
+				if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || o.reads != 0 || strings.Contains(w.Body.String(), o.items[0].Question) {
+					t.Fatal("wrong person read the targeted request")
+				}
+				w = decisionRequest(f, h, http.MethodPost, target+"/answer", url.Values{"askID": {o.items[0].ID}})
+				if w.Code != http.StatusForbidden || o.reads != 0 || len(o.answers) != 0 {
+					t.Fatal("wrong person reached the decision handler")
+				}
+			}
+			if len(o.answers) != 0 {
+				t.Fatal("sign-in decided a request")
+			}
+		})
+	}
+}
+
+func TestAskDecisionHostileRoutesAndForms(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	h := NewAssembly(c)
+	id := o.items[0].ID
+	path := AsksPath + "/" + id
+	for _, target := range []string{
+		path + "/", path + "?", path + "?ask=" + id, path + "#fragment", path + "/answer",
+		AsksPath + "//" + id, AsksPath + "/%61" + id[1:], AsksPath + "/%2f" + id,
+		AsksPath + "/../asks/" + id, AsksPath + "/%2e%2e/asks/" + id,
+		AsksPath + "/%5c" + id, "https://portal.example" + path, "//portal.example" + path,
+	} {
+		if validLoginReturn(target) {
+			t.Errorf("hostile sign-in target accepted %q", target)
+		}
+		if strings.HasPrefix(target, AsksPath+"/") && !strings.Contains(target, "#") {
+			if w := decisionRequest(f, h, http.MethodGet, target, nil); w.Code != http.StatusForbidden {
+				t.Errorf("hostile route status %d for %q", w.Code, target)
+			}
+		}
+	}
+	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	form.Set("optionId", "small")
+	for _, tc := range []string{"csrf", "duplicate-origin", "foreign-origin", "id", "query", "duplicate-digest"} {
+		t.Run(tc, func(t *testing.T) {
+			target, body, origin := path+"/answer", form.Encode(), f.e.config.Origin
+			switch tc {
+			case "csrf":
+				body = strings.Replace(body, form.Get("csrf"), "forged", 1)
+			case "foreign-origin":
+				origin = "https://foreign.example"
+			case "id":
+				target = AsksPath + "/ask-aaaaaaaaaaaaaaaa/answer"
+			case "query":
+				target += "?decision=approve"
+			case "duplicate-digest":
+				body += "&digest=second"
+			}
+			r := f.request(http.MethodPost, target, body)
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", origin)
+			if tc == "duplicate-origin" {
+				r.Header.Add("Origin", origin)
+			}
+			w := httptest.NewRecorder()
+			reads := o.reads
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden || o.reads != reads || len(o.answers) != 0 {
+				t.Fatalf("hostile POST reached the operator (status %d)", w.Code)
+			}
+		})
+	}
+}
+
+func TestAskDecisionApproveAndDeny(t *testing.T) {
+	for _, kind := range []apiv1.AskType{apiv1.AskTypeApproval, apiv1.AskTypeGrant} {
+		for _, approve := range []bool{true, false} {
+			t.Run(string(kind)+"/approve="+strconv.FormatBool(approve), func(t *testing.T) {
+				f, c, o, _ := asksFixture(t)
+				ask := decisionApproval(f.now)
+				if kind == apiv1.AskTypeGrant {
+					ask = decisionGrant(f.now)
+					user := strings.TrimSuffix(currentAllow, "}") + `,"preferred_username":"fixture-approver"}`
+					c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) { return userInfoResponse(user), nil })
+				}
+				o.items[0] = ask
+				path := AsksPath + "/" + ask.ID
+				h := NewAssembly(c)
+				initial := decisionRequest(f, h, http.MethodGet, path, nil)
+				form := decisionForm(t, initial)
+				if kind == apiv1.AskTypeGrant {
+					assertDecisionCopy(t, initial, http.StatusOK, ask.Grant.Target, ask.Grant.Detail, "20 minutes", "The deadline stops new shells.", "the shell can open in the replacement pod.", "This grant is denied and nothing is installed.")
+				}
+				if approve {
+					form.Set("decision", "approve")
+					w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+					if w.Code != http.StatusBadRequest || len(o.answers) != 0 {
+						t.Fatal("approval succeeded without confirmation")
+					}
+					form.Set("decision", "review")
+					w = decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+					assertDecisionCopy(t, w, http.StatusOK, "Confirm approval", "Cancel")
+					if kind == apiv1.AskTypeGrant {
+						assertDecisionCopy(t, w, http.StatusOK, ask.Grant.Target, "20 minutes", "The deadline stops new shells.")
+					} else {
+						assertDecisionCopy(t, w, http.StatusOK, ask.Scope.Target, "Valid until")
+					}
+					confirm := decisionForm(t, w)
+					if len(o.answers) != 0 || confirm.Get("digest") != form.Get("digest") || confirm.Get("requestID") != form.Get("requestID") || confirm.Get("confirm") != "yes" || confirm.Get("decision") != "approve" {
+						t.Fatal("review decided or changed the bound form")
+					}
+					form = confirm
+				} else {
+					form.Set("decision", "deny")
+				}
+				w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+				if w.Code != http.StatusSeeOther || w.Header().Get("Location") != path || len(o.answers) != 1 ||
+					o.answers[0].Approved == nil || *o.answers[0].Approved != approve {
+					t.Fatalf("wrong decision result (status %d, answers %d)", w.Code, len(o.answers))
+				}
+				actor := o.answers[0].Actor
+				if actor.Issuer != f.e.config.Verifier.issuer || actor.Subject != "synthetic-subject" ||
+					(kind == apiv1.AskTypeGrant && actor.Username != "fixture-approver") {
+					t.Fatal("decision lost current actor")
+				}
+				w = decisionRequest(f, h, http.MethodGet, path, nil)
+				label := "Denied"
+				if approve {
+					label = "Approved"
+				}
+				assertDecisionCopy(t, w, http.StatusOK, label, f.now.Format("2 Jan 2006, 15:04:05 UTC"), "Saved. The agent sees it when it next checks.", "Nothing else needs you.")
+				if strings.Contains(w.Body.String(), "<button") {
+					t.Fatal("receipt offers another decision")
+				}
+				if w := decisionRequest(f, h, http.MethodPost, path+"/answer", form); w.Code != http.StatusSeeOther || len(o.answers) != 1 {
+					t.Fatal("identical resend did not resolve the saved receipt")
+				}
+				form.Set("text", "changed answer")
+				if w := decisionRequest(f, h, http.MethodPost, path+"/answer", form); w.Code != http.StatusConflict || len(o.answers) != 1 {
+					t.Fatal("changed resend reached the operator")
+				}
+			})
+		}
+	}
+}
+
+func TestAskDecisionRejectsChangedDigest(t *testing.T) {
+	for _, field := range []string{"question", "options", "scope", "expiry", "grant UID", "grant type", "grant target", "grant detail", "grant TTL", "type"} {
+		t.Run(field, func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			ask := decisionApproval(f.now)
+			grant := strings.HasPrefix(field, "grant ")
+			if grant {
+				ask = decisionGrant(f.now)
+				user := strings.TrimSuffix(currentAllow, "}") + `,"preferred_username":"fixture-approver"}`
+				c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) { return userInfoResponse(user), nil })
+			}
+			o.items[0] = ask
+			path := AsksPath + "/" + ask.ID
+			h := NewAssembly(c)
+			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+			form.Set("decision", "review")
+			form = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", form))
+			changed := &o.items[0]
+			switch field {
+			case "question":
+				changed.Question = "Updated synthetic request"
+			case "options":
+				changed.Options[0].Description = "A different option description"
+			case "scope":
+				changed.Scope.Target = "A different valid target"
+			case "expiry":
+				changed.ExpiresAt = changed.ExpiresAt.Add(-time.Minute)
+			case "grant UID":
+				changed.Grant.UID = "another-grant"
+			case "grant type":
+				changed.Grant.Type = "egress"
+			case "grant target":
+				changed.Grant.Target = "synthetic/other-worker"
+			case "grant detail":
+				changed.Grant.Detail = "Different scope details"
+			case "grant TTL":
+				changed.Grant.TTL = "19m0s"
+			case "type":
+				changed.Type, changed.Scope = apiv1.AskTypeInfo, nil
+			}
+			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			assertDecisionCopy(t, w, http.StatusConflict, "This request changed. Look at it again.", changed.Question)
+			if len(o.answers) != 0 || decisionForm(t, w).Get("digest") == form.Get("digest") || strings.Contains(w.Body.String(), "Confirm approval") {
+				t.Fatal("mismatched view did not provide a fresh review")
+			}
+		})
+	}
+}
+
+func TestAskDecisionExpiryBetweenViewAndAnswer(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	o.items[0] = decisionApproval(f.now)
+	o.items[0].ExpiresAt, o.items[0].Scope.ExpiresAt = f.now.Add(time.Second), f.now.Add(time.Second)
+	path := AsksPath + "/" + o.items[0].ID
+	h := NewAssembly(c)
+	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	form.Set("decision", "review")
+	form = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", form))
+	f.now = f.now.Add(time.Second)
+	w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+	assertDecisionCopy(t, w, http.StatusGone, "Request expired", "Open requests")
+	if len(o.answers) != 0 || strings.Contains(w.Body.String(), "<button") {
+		t.Fatal("expired request could still be decided")
+	}
+}
+
+func TestAskDecisionLostResponse(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		t.Run(strconv.FormatBool(saved), func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			o.items[0] = decisionApproval(f.now)
+			calls := 0
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPost {
+					return o.trip(r)
+				}
+				calls++
+				if saved || calls > 1 {
+					resp, err := o.trip(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if calls > 1 {
+						return resp, nil
+					}
+					_ = resp.Body.Close()
+				}
+				return nil, errors.New("PRIVATE-LOST-RESPONSE")
+			})}
+			path := AsksPath + "/" + o.items[0].ID
+			h := NewAssembly(c)
+			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+			form.Set("decision", "deny")
+			form.Set("text", "Synthetic note")
+			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			assertDecisionCopy(t, w, http.StatusServiceUnavailable, "couldn’t confirm", "Send same answer")
+			if calls != 1 || strings.Contains(w.Body.String(), "PRIVATE-") || strings.Contains(w.Body.String(), ">Approve</button>") || strings.Contains(w.Body.String(), ">Deny</button>") {
+				t.Fatal("ambiguous response offered a different decision or leaked private data")
+			}
+			retry := decisionForm(t, w)
+			if retry.Get("requestID") == form.Get("requestID") || retry.Get("retryOf") != form.Get("requestID") ||
+				retry.Get("decision") != "deny" || retry.Get("text") != form.Get("text") || retry.Get("digest") != form.Get("digest") {
+				t.Fatal("retry changed the original answer")
+			}
+			retry.Set("decision", "approve")
+			w = decisionRequest(f, h, http.MethodPost, path+"/answer", retry)
+			if calls != 1 || (w.Code != http.StatusForbidden && w.Code != http.StatusConflict) {
+				t.Fatal("after ambiguous outcome a changed answer dispatched")
+			}
+			retry.Set("decision", "deny")
+			w = decisionRequest(f, h, http.MethodPost, path+"/answer", retry)
+			wantCalls := 2
+			if saved {
+				wantCalls = 1
+			}
+			if w.Code != http.StatusSeeOther || calls != wantCalls || len(o.answers) != 1 {
+				t.Fatalf("identical retry status=%d sends=%d saves=%d", w.Code, calls, len(o.answers))
+			}
+		})
+	}
+}
+
+func TestAskDecisionConcurrentAnswers(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	o.items[0] = decisionApproval(f.now)
+	path := AsksPath + "/" + o.items[0].ID
+	h := NewAssembly(c)
+	first := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	second := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	first.Set("decision", "review")
+	first = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", first))
+	second.Set("decision", "deny")
+	// Both portal requests must reach the operator's answer boundary with the
+	// same open read. Model the operator's status compare-and-set there.
+	var mu sync.Mutex
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPost && o.items[0].State != apiv1.AskStateOpen {
+			return askResponse(http.StatusConflict, "{}"), nil
+		}
+		return o.trip(r)
+	})}
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, form := range []url.Values{first, second} {
+		go func() { results <- decisionRequest(f, h, http.MethodPost, path+"/answer", form) }()
+	}
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("both answers did not reach the operator concurrently")
+		}
+	}
+	unblock()
+	var one, two *httptest.ResponseRecorder
+	for _, result := range []**httptest.ResponseRecorder{&one, &two} {
+		select {
+		case *result = <-results:
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent answer did not finish")
+		}
+	}
+	statuses := map[int]*httptest.ResponseRecorder{one.Code: one, two.Code: two}
+	if len(o.answers) != 1 || statuses[http.StatusSeeOther] == nil || statuses[http.StatusConflict] == nil ||
+		strings.Contains(statuses[http.StatusConflict].Body.String(), "<button") {
+		t.Fatalf("concurrent outcomes %d and %d, saved=%d", one.Code, two.Code, len(o.answers))
+	}
+}
+
+func TestAskDecisionQuestionAndNextRequest(t *testing.T) {
+	for _, option := range []string{"small", ""} {
+		t.Run("option="+option, func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			ask := o.items[0]
+			next := decisionApproval(f.now)
+			next.ID = "ask-aaaaaaaaaaaaaaaa"
+			o.items = append(o.items, next)
+			path := AsksPath + "/" + ask.ID
+			h := NewAssembly(c)
+			w := decisionRequest(f, h, http.MethodGet, path, nil)
+			assertDecisionCopy(t, w, http.StatusOK, "Choose an answer", "Small fixture", "Your answer", "Send answer")
+			form := decisionForm(t, w)
+			form.Set("optionId", option)
+			if option == "" {
+				form.Set("text", "Synthetic text only")
+			}
+			w = decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			if w.Code != http.StatusSeeOther || len(o.answers) != 1 || o.answers[0].OptionID != option || o.answers[0].Text != form.Get("text") || o.answers[0].Approved != nil {
+				t.Fatal("question answer lost")
+			}
+			w = decisionRequest(f, h, http.MethodGet, path, nil)
+			assertDecisionCopy(t, w, http.StatusOK, "Saved. The agent sees it when it next checks.", `href="`+AsksPath+"/"+next.ID+`">Next open request`)
+			if strings.Contains(w.Body.String(), next.Question) || strings.Contains(w.Body.String(), "Nothing else needs you.") {
+				t.Fatal("receipt projected another request")
+			}
+		})
+	}
+}

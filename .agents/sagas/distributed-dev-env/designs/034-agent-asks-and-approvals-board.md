@@ -512,6 +512,22 @@ Escape prose; no active Markdown, remote images, thinking, raw tool output
 or executable attachments. Refresh shows current facts; no background
 polling is required. Unavailable counts never render as zero.
 
+OP219 adds a standalone prototype at `/portal/projects/dev-env/environments/internal/asks/<id>`
+and a same-origin POST to `.../asks/<id>/answer`. Sign-in returns to the exact
+detail path. The page contains one request with thumb-reachable Approve and
+Deny controls. Approve first shows the exact target and expiry or duration in
+a confirmation without script. Deny records the decision on one submission.
+The shared portal authorization, origin, CSRF, answer-time validation and
+receipts apply on both surfaces. The standalone form also binds to a digest
+of the displayed request. The immutable Ask spec keeps the checked content
+stable between the portal's re-read and the operator's answer.
+
+An unclear answer can be retried with a fresh reservation bound to the same
+answer and request digest in the original reservation. The operator returns
+an identical saved answer and refuses a replacement. The receipt reports
+the recorded decision and time, and offers the next open request when known.
+The push still uses the board link. Prototype testing uses fake sign-in.
+
 ## 9. Notifications
 
 The keeper sends Pushover notices using the existing sender and

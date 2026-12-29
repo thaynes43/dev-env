@@ -39,19 +39,22 @@
 <div><dt>Answer before</dt><dd>{{if .AskExpiry}}<time datetime="{{.Ask.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.AskExpiry}}</time>{{else}}Open until answered or withdrawn{{end}}</dd></div>
 </dl>
 {{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
+<ul>{{range .Ask.Options}}<li>{{.Label}}{{if .Description}}<span class="choice-description">{{.Description}}</span>{{end}}</li>{{end}}</ul></details>{{end}}
 {{if .Retry}}
-<p>Check whether the same answer was saved.</p>
+<p>{{if eq .RetryDecision "approve"}}You chose Approve. {{else if eq .RetryDecision "deny"}}You chose Deny. {{end}}You can send the same answer again.</p>
 {{else if not .CanAnswer}}
 {{if not .Notice}}<p>This request can’t be answered here right now.</p>{{end}}
 {{end}}
 {{end}}
 
 {{if .CanAnswer}}
-<form id="answer" method="post" action="{{.AnswerHref}}">
+{{if .Preview}}<div class="answer-preview">{{else}}<form id="answer" method="post" action="{{.AnswerHref}}">{{end}}
 {{if not .Preview}}<input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="requestID" value="{{.RequestID}}">
 <input type="hidden" name="askID" value="{{.Ask.ID}}">
 <input type="hidden" name="digest" value="{{.Digest}}">{{end}}
+{{if and .Retry .RetryOf (not .Preview)}}<input type="hidden" name="retryOf" value="{{.RetryOf}}">{{end}}
 {{if or .Retry .Confirm}}
 <input type="hidden" name="optionId" value="{{.AnswerOption}}">
 <input type="hidden" name="text" value="{{.AnswerText}}">
@@ -76,7 +79,7 @@
 <textarea id="answer-text" name="text" maxlength="2000" rows="3" {{if not .Ask.Options}}required{{end}} {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea>
 {{else}}<input type="hidden" name="text" value="">{{end}}
 {{end}}
-</form>
+{{if .Preview}}</div>{{else}}</form>{{end}}
 {{end}}
 {{if not .CanAnswer}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
 </div>
@@ -88,7 +91,7 @@
 <button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Confirm approval</button>
 {{else if .Retry}}
 <a class="button" href="{{.OpenHref}}">Open requests</a>
-<button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Check answer</button>
+<button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Send same answer</button>
 {{else if or .Approval .Grant}}
 <button class="button" form="answer" type="submit" name="decision" value="review" {{if .Preview}}disabled{{end}}>Approve</button>
 <button class="button" form="answer" type="submit" name="decision" value="deny" {{if .Preview}}disabled{{end}}>Deny</button>

@@ -19,18 +19,19 @@ var askDecisionPolicy = strings.Replace(policy(askDecisionStyle), "form-action '
 
 var askDecisionTemplate = func() *template.Template {
 	t := template.Must(template.New("ask-decision").Parse(strings.Replace(askDecisionHTML, "/*PORTAL_STYLE*/", askDecisionStyle, 1)))
-	return template.Must(t.AddParseTree("ask-pod-exec-safety", asksTemplate.Lookup("ask-pod-exec-safety").Tree.Copy()))
+	template.Must(t.AddParseTree("ask-pod-exec-safety", asksTemplate.Lookup("ask-pod-exec-safety").Tree.Copy()))
+	return t
 }()
 
 // AskDecisionPage contains one authorized Ask and any current form state.
 type AskDecisionPage struct {
-	Ask                                        *apiv1.Ask
-	Now                                        time.Time
-	OpenHref, DetailHref, AnswerHref, NextHref string
-	CSRF, Digest, RequestID, Notice            string
-	AnswerOption, AnswerText, RetryDecision    string
-	CanAnswer, Confirm, Retry, ReadOnly        bool
-	Unknown, Saved, NoMore, Preview            bool
+	Ask                                              *apiv1.Ask
+	Now                                              time.Time
+	OpenHref, DetailHref, AnswerHref, NextHref       string
+	CSRF, Digest, RequestID, Notice                  string
+	AnswerOption, AnswerText, RetryDecision, RetryOf string
+	CanAnswer, Confirm, Retry, ReadOnly              bool
+	Unknown, Saved, NoMore, Preview                  bool
 }
 
 func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) {

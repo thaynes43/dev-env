@@ -70,7 +70,8 @@ h2 { font-size: 1.125rem; line-height: 1.3; }
 dt { font-size: .875rem; font-weight: 600; }
 dd { margin: .125rem 0 0; font-weight: 550; }
 .access-detail { display: block; margin-block-start: .25rem; font-weight: 400; }
-.note-entry, .answer-text, summary, .choice-description { white-space: pre-wrap; }
+.answer-text, .choice-description { white-space: pre-wrap; }
+.context-options ul { margin-block: 0 .75rem; padding-inline-start: 1.375rem; }
 summary { cursor: pointer; min-block-size: 44px; align-content: center; font-weight: 600; }
 summary + p { margin-block-start: .375rem; }
 .text-label, .note-entry label { display: block; margin-block: .5rem .25rem; font-weight: 600; }

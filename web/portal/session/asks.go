@@ -418,7 +418,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			authFailure(w, err)
 			return
 		}
-		err = postAskAnswer(r, c, key, record, username, ask, "")
+		err = postAskAnswer(r, c, key, record, username, ask, askAnswerBinding{})
 		if err == nil {
 			w.Header().Set("Location", AsksPath+"?ask="+id)
 			w.WriteHeader(http.StatusSeeOther)
@@ -516,7 +516,7 @@ func askReadNotice(err error, observed time.Time) string {
 }
 
 func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AsksPage, status int) {
-	username, err := freshAskAuthorization(c, r, key, record)
+	_, username, err := freshAskAuthorization(c, r, key, record)
 	if err != nil {
 		authFailure(w, err)
 		return
@@ -580,19 +580,23 @@ func sameAskSession(key Handle, record Record, freshKey Handle, fresh Record) bo
 	return freshKey == key && fresh.Principal == record.Principal && sha256.Sum256([]byte(fresh.accessToken)) == sha256.Sum256([]byte(record.accessToken)) && subtle.ConstantTimeCompare([]byte(fresh.CSRF), []byte(record.CSRF)) == 1
 }
 
-func freshAskAuthorization(c AssemblyConfig, r *http.Request, key Handle, record Record) (string, error) {
-	_, freshKey, fresh, username, err := authorizedAskAction(c, r)
+func freshAskAuthorization(c AssemblyConfig, r *http.Request, key Handle, record Record) (*http.Request, string, error) {
+	request, freshKey, fresh, username, err := authorizedAskAction(c, r)
 	if err != nil || !sameAskSession(key, record, freshKey, fresh) {
-		return "", portal.ErrDenied
+		return nil, "", portal.ErrDenied
 	}
-	return username, nil
+	return request, username, nil
 }
 
 func canAnswerGrant(username string) bool {
 	return apiv1.ValidAskUsername(username)
 }
 
-func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record, username string, ask apiv1.Ask, viewDigest string) error {
+type askAnswerBinding struct {
+	viewDigest, retryOf string
+}
+
+func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record, username string, ask apiv1.Ask, binding askAnswerBinding) error {
 	store, ok := c.Session.config.Store.(commandReceipts)
 	if !ok {
 		return portal.ErrDenied
@@ -640,22 +644,27 @@ func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record,
 		Grant      *apiv1.AskGrant `json:"Grant,omitempty"`
 		Answer     apiv1.AskAnswerRequest
 		ViewDigest string `json:"ViewDigest,omitempty"`
-	}{ask.ID, ask.Scope, ask.Grant, request, viewDigest})
+	}{ask.ID, ask.Scope, ask.Grant, request, binding.viewDigest})
 	if err != nil {
 		return portal.ErrDenied
 	}
 	wanted := commandReservation{RequestID: "asks-" + requestID, SessionName: ask.Context.SessionName, SessionUID: ask.Context.SessionUID, Digest: sha256.Sum256(encoded)}
+	if binding.retryOf != "" {
+		prior := wanted
+		prior.RequestID = "asks-" + binding.retryOf
+		if err := verifyAskReservation(r.Context(), store, key, prior); err != nil {
+			return err
+		}
+	}
 	created, err := store.reserveCommand(r.Context(), key, wanted)
 	if err != nil {
 		return err
 	}
-	reservation, _, err := store.readCommand(r.Context(), key, wanted.RequestID)
-	if err != nil || reservation.RequestID != wanted.RequestID || reservation.SessionName != wanted.SessionName || reservation.SessionUID != wanted.SessionUID || reservation.Digest != wanted.Digest {
-		return portal.ErrDenied
+	if err := verifyAskReservation(r.Context(), store, key, wanted); err != nil {
+		return err
 	}
-	freshRequest, freshKey, freshRecord, freshUsername, err := authorizedAskAction(c, r)
-	if err != nil || !sameAskSession(key, record, freshKey, freshRecord) ||
-		(ask.Type == apiv1.AskTypeGrant && freshUsername != username) {
+	freshRequest, freshUsername, err := freshAskAuthorization(c, r, key, record)
+	if err != nil || (ask.Type == apiv1.AskTypeGrant && freshUsername != username) {
 		return portal.ErrDenied
 	}
 	if alreadyAnswered {
@@ -672,6 +681,15 @@ func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record,
 		return errAskUnconfirmed
 	}
 	return err
+}
+
+func verifyAskReservation(ctx context.Context, store commandReceipts, key Handle, wanted commandReservation) error {
+	reservation, _, err := store.readCommand(ctx, key, wanted.RequestID)
+	if err != nil || reservation.RequestID != wanted.RequestID || reservation.SessionName != wanted.SessionName ||
+		reservation.SessionUID != wanted.SessionUID || reservation.Digest != wanted.Digest {
+		return portal.ErrDenied
+	}
+	return nil
 }
 
 func sameAskAnswer(answer *apiv1.AskAnswer, request apiv1.AskAnswerRequest) bool {
@@ -706,6 +724,10 @@ func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record
 		case "csrf", "requestID", "askID", "optionId", "text", "decision", "confirm":
 		case "digest":
 			if !decisionPage {
+				return portal.ErrDenied
+			}
+		case "retryOf":
+			if !decisionPage || !launchRequestID.MatchString(values[0]) || values[0] == r.PostForm.Get("requestID") {
 				return portal.ErrDenied
 			}
 		default:

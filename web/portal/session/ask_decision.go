@@ -103,11 +103,13 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		return
 	}
 	r.PostForm.Del("digest")
+	binding := askAnswerBinding{viewDigest: digest, retryOf: r.PostForm.Get("retryOf")}
+	r.PostForm.Del("retryOf")
 	page.AnswerText, page.AnswerOption = apiv1.NormalizeAskText(r.PostForm.Get("text")), r.PostForm.Get("optionId")
 
 	switch r.PostForm.Get("decision") {
 	case "review":
-		if ask.Type == apiv1.AskTypeInfo || len(r.PostForm) != 6 || page.AnswerOption != "" {
+		if ask.Type == apiv1.AskTypeInfo || len(r.PostForm) != 6 || page.AnswerOption != "" || binding.retryOf != "" {
 			authFailure(w, portal.ErrDenied)
 			return
 		}
@@ -122,7 +124,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		}
 	}
 
-	err = postAskAnswer(r, c, key, record, username, ask, digest)
+	err = postAskAnswer(r, c, key, record, username, ask, binding)
 	if err == nil {
 		w.Header().Set("Location", href)
 		w.WriteHeader(http.StatusSeeOther)
@@ -137,7 +139,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	switch {
 	case errors.Is(err, errAskUnconfirmed), errors.Is(err, errAskNotRecorded):
 		page.Notice = "We couldn’t confirm that your answer was saved."
-		page.Retry, page.RequestID = true, r.PostForm.Get("requestID")
+		page.Retry, page.RetryOf = true, r.PostForm.Get("requestID")
 		page.RetryDecision = r.PostForm.Get("decision")
 	case errors.Is(err, apiv1.ErrAskNotOpen), errors.Is(err, apiv1.ErrAskExpired):
 		// Another answer or lifecycle update may have won after the form's
@@ -170,7 +172,7 @@ func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noM
 }
 
 func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AskDecisionPage, status int) {
-	username, err := freshAskAuthorization(c, r, key, record)
+	_, username, err := freshAskAuthorization(c, r, key, record)
 	if err != nil {
 		authFailure(w, err)
 		return
