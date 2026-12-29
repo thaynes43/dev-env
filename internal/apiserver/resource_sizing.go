@@ -53,7 +53,7 @@ func projectResourceSizing(now time.Time, sess *v1alpha1.AgentSession, pod *core
 		return out, why
 	}
 	configured := &apiv1.ConfiguredResources{Compute: computeResources(&agent.Resources)}
-	homeVolume := ""
+	homeVolume := false
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name == "tmp" && volume.EmptyDir != nil && volume.EmptyDir.SizeLimit != nil && volume.EmptyDir.SizeLimit.Sign() > 0 {
 			configured.TmpLimit = volume.EmptyDir.SizeLimit.String()
@@ -61,7 +61,7 @@ func projectResourceSizing(now time.Time, sess *v1alpha1.AgentSession, pod *core
 		if volume.PersistentVolumeClaim != nil && claim != nil && volume.PersistentVolumeClaim.ClaimName == claim.Name {
 			for _, mount := range agent.VolumeMounts {
 				if mount.Name == volume.Name && mount.MountPath == templates.HomePath {
-					homeVolume = volume.Name
+					homeVolume = true
 				}
 			}
 		}
@@ -88,7 +88,7 @@ func projectResourceSizing(now time.Time, sess *v1alpha1.AgentSession, pod *core
 			(runtime.Started != nil && !*runtime.Started) {
 			continue
 		}
-		homeMounted := claim != nil && homeVolume != "" && claim.Status.Phase == corev1.ClaimBound &&
+		homeMounted := claim != nil && homeVolume && claim.Status.Phase == corev1.ClaimBound &&
 			claim.Spec.VolumeName != "" && !claim.CreationTimestamp.After(runtime.State.Running.StartedAt.Time)
 		out.Actual = actualResources(now, sess.Status.Agent, pod, runtime, requested, homeMounted)
 		break
@@ -147,11 +147,19 @@ func projectHomeFigure(f *v1alpha1.HomeHeadroomFigure, low, critical int64) *api
 
 func computeResources(r *corev1.ResourceRequirements) apiv1.ComputeResources {
 	return apiv1.ComputeResources{
-		CPURequest:    observeQuantity(r.Requests, corev1.ResourceCPU).Value,
-		CPULimit:      observeQuantity(r.Limits, corev1.ResourceCPU).Value,
-		MemoryRequest: observeQuantity(r.Requests, corev1.ResourceMemory).Value,
-		MemoryLimit:   observeQuantity(r.Limits, corev1.ResourceMemory).Value,
+		CPURequest:    finiteComputeQuantity(r.Requests, corev1.ResourceCPU),
+		CPULimit:      finiteComputeQuantity(r.Limits, corev1.ResourceCPU),
+		MemoryRequest: finiteComputeQuantity(r.Requests, corev1.ResourceMemory),
+		MemoryLimit:   finiteComputeQuantity(r.Limits, corev1.ResourceMemory),
 	}
+}
+
+func finiteComputeQuantity(values corev1.ResourceList, name corev1.ResourceName) string {
+	q := values[name]
+	if q.Sign() <= 0 {
+		return ""
+	}
+	return observeQuantity(values, name).Value
 }
 
 func computeDifferences(requested *apiv1.RequestedResources, measured apiv1.ComputeResources) []string {

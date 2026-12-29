@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,10 +103,17 @@ func resourceSizingCLI(t *testing.T, handler http.Handler, token string, now tim
 	server := httptest.NewTLSServer(handler)
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	caPath, tokenPath := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "token")
+	caPath := filepath.Join(dir, "ca.crt")
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return sizingCLIAt(t, server.URL, caPath, token, now, os.Getenv("OP1547_LEGACY_AGENT_RUN"))
+}
+
+func sizingCLIAt(t *testing.T, target, caPath, token string, now time.Time, legacyCLI string) func(...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, "token")
 	if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,9 +127,17 @@ func resourceSizingCLI(t *testing.T, handler http.Handler, token string, now tim
 		env.Stdin = strings.NewReader("")
 		env.SessionTokenFile, env.ServiceAccountDir = filepath.Join(dir, "unused-session"), filepath.Join(dir, "unused-sa")
 		base := append([]string(nil), args...)
-		full := append(base, "--api-url", server.URL, "--token-file", tokenPath, "--ca-file", caPath)
+		full := append(base, "--api-url", target, "--token-file", tokenPath, "--ca-file", caPath)
 		if code := agentrun.Run(t.Context(), full, env); code != agentrun.ExitOK {
 			t.Fatalf("%s exited %d: %s", args[0], code, stderr.String())
+		}
+		if legacyCLI != "" && (slices.Contains(args, "json") || slices.Contains(args, "--json")) {
+			cmd := exec.CommandContext(t.Context(), legacyCLI, full...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+			legacy, err := cmd.Output()
+			if err != nil || !bytes.Equal(legacy, out.Bytes()) {
+				t.Fatalf("old agent-run returned different %s JSON: %v", args[0], err)
+			}
 		}
 		return out.String()
 	}

@@ -37,6 +37,9 @@ func RenderSessionsFixture(source io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	page := sessionsPage(decoded.Sessions, decoded.Complete, decoded.Freshness, f.Now, portal.ProductFilter{Session: f.Session})
+	if f.Session != "" {
+		page = withHistory(context.Background(), page, f.Session, nil, f.Now)
+	}
 	return renderFixture(page, f.Now)
 }
 

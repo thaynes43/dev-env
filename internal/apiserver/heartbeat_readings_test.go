@@ -48,7 +48,7 @@ func TestHeartbeatResourceReadingsAreOptional(t *testing.T) {
 		t.Fatalf("readings missing: %+v", a)
 	}
 	for _, malformed := range []string{
-		`false`, `{"limitBytes":5,"observedAt":"` + at + `"}`,
+		"", `false`, `{"limitBytes":5,"observedAt":"` + at + `"}`,
 		`{"currentBytes":-1,"limitBytes":5,"observedAt":"` + at + `"}`,
 		`{"currentBytes":2,"limitBytes":1125899906842625,"observedAt":"` + at + `"}`,
 		`{"currentBytes":2,"limitBytes":"max","observedAt":"` + at + `"}`,
