@@ -466,8 +466,8 @@ func TestThreadStartCodexViaAPIProfileFence(t *testing.T) {
 	}
 }
 
-func TestThreadStartExplicit62Models(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
+func TestThreadStartExplicitModels(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
 		t.Run(model, func(t *testing.T) {
 			h, c := threadHarness(t, runningOn(codexHostView(""), "talosw02"), 0, hostResult(t, apiv1.ThreadResponded, ""))
 			args := codexThreadArgs(h)

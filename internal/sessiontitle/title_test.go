@@ -70,6 +70,8 @@ func TestFamilyAndCompose(t *testing.T) {
 		{"claude-opus-5-5", "Opus"},
 		{"claude-opus-5-5[1m]", "Opus"},
 		{"claude-sonnet-5-5", "Sonnet"},
+		{"claude-opus-5-6", "Opus"},
+		{"claude-sonnet-5-6", "Sonnet"},
 		{"claude-haiku-4-5", "Haiku"},
 		{"gpt-6-astra", "GPT"},
 		{"grok-code-fast-1", ""},

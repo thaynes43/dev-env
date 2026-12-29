@@ -132,6 +132,8 @@ type Ref struct {
 // (D-48): a rescue for a suspend stops the agent first, so nothing writes to
 // the worktree between the rescue and the pod's end.
 type AgentStop struct {
+	// CodexRemoteStop is present only after completing a bound remote stop.
+	CodexRemoteStop *CodexStopReceipt `json:"codexRemoteStop,omitempty"`
 	// WasRunning: the agent CLI was running when the rescue began.
 	WasRunning bool `json:"wasRunning"`
 	// Killed: it, or a process it left in its process group, was still

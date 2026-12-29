@@ -8,8 +8,8 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
-func coordinatorThreadArgs(h *harness) []string {
-	return []string{"thread", "start", "--agent", "codex", "--coordinator", "--host", threadHostName, "--model", "gpt-6.1-sol", "--effort", "medium", "--name", "coordinator-unique-1", "--handoff", h.write("handoff.txt", threadHandoff)}
+func coordinatorThreadArgs(h *harness, model, effort string) []string {
+	return []string{"thread", "start", "--agent", "codex", "--coordinator", "--host", threadHostName, "--model", model, "--effort", effort, "--name", "coordinator-unique-1", "--handoff", h.write("handoff.txt", threadHandoff)}
 }
 func TestCoordinatorLaunchUsesAuthorizedAPINoFallback(t *testing.T) {
 	for _, answer := range []string{"confirmed", "forbidden", "lost-ack", "missing-host"} {
@@ -33,12 +33,12 @@ func TestCoordinatorLaunchUsesAuthorizedAPINoFallback(t *testing.T) {
 			}
 			h, c := threadAPIHarness(t, serveThread(status, raw))
 			h.vars[envWorkbench] = "1"
-			h.mustRun(exit, coordinatorThreadArgs(h)...)
+			h.mustRun(exit, coordinatorThreadArgs(h, "gpt-6.3-astra", "high")...)
 			if c.calls != 0 || len(h.api.requests()) != 1 {
 				t.Fatalf("fallback: execs=%d requests=%v", c.calls, h.api.requests())
 			}
 			var req apiv1.ThreadStartRequest
-			if json.Unmarshal(h.api.requests()[0].body, &req) != nil || !req.Coordinator || req.Name != "coordinator-unique-1" || req.Model != "gpt-6.1-sol" || req.Effort != "medium" {
+			if json.Unmarshal(h.api.requests()[0].body, &req) != nil || !req.Coordinator || req.Name != "coordinator-unique-1" || req.Model != "gpt-6.3-astra" || req.Effort != "high" {
 				t.Fatalf("purpose lost: %+v", req)
 			}
 		})
@@ -48,7 +48,7 @@ func TestCoordinatorLaunchRequiresExplicitHostAndModel(t *testing.T) {
 	for _, drop := range []string{"--host", "--name", "--model", "--effort"} {
 		t.Run(drop, func(t *testing.T) {
 			h, c := threadAPIHarness(t, serveThread(200, nil))
-			args := coordinatorThreadArgs(h)
+			args := coordinatorThreadArgs(h, "gpt-6.3-astra", "high")
 			var filtered []string
 			for i := 0; i < len(args); i++ {
 				if args[i] == drop {
@@ -60,30 +60,6 @@ func TestCoordinatorLaunchRequiresExplicitHostAndModel(t *testing.T) {
 			h.mustRun(ExitUsage, filtered...)
 			if c.calls != 0 || len(h.api.requests()) != 0 {
 				t.Fatal("invalid coordinator launch reached selection or exec")
-			}
-		})
-	}
-}
-
-func TestCoordinatorLaunchRejectsDifferentModelOrEffort(t *testing.T) {
-	for _, change := range []string{"model", "effort", "gpt-6.2-sol", "gpt-6.2-astra"} {
-		t.Run(change, func(t *testing.T) {
-			h, c := threadAPIHarness(t, serveThread(200, nil))
-			args := coordinatorThreadArgs(h)
-			for i := range args {
-				if args[i] == "gpt-6.1-sol" && change != "effort" {
-					args[i] = change
-					if change == "model" {
-						args[i] = "gpt-6-astra"
-					}
-				}
-				if change == "effort" && args[i] == "medium" {
-					args[i] = "high"
-				}
-			}
-			h.mustRun(ExitUsage, args...)
-			if c.calls != 0 || len(h.api.requests()) != 0 {
-				t.Fatal("coordinator launch changed the requested model or effort")
 			}
 		})
 	}

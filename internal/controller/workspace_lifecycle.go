@@ -234,7 +234,9 @@ func (r *Reconciler) reconcileSharedWorkspace(ctx context.Context, s *v1alpha1.A
 		if err != nil {
 			return block(err)
 		}
-		r.applyCodexRemoteStop(pod, s)
+		if err := r.applyCodexRemoteStop(pod, s); err != nil {
+			return block(err)
+		}
 		if _, _, err := r.verifyWorkspaceStop(ctx, s, old.UID); err != nil {
 			return block(err)
 		}
@@ -319,7 +321,7 @@ func removeSharedPod(ctx context.Context, c client.Client, s *v1alpha1.AgentSess
 	if err := podRemovalAllowed(s, pod); err != nil {
 		return err
 	}
-	return deletePod(ctx, c, s, pod)
+	return deletePod(ctx, c, s, pod, nil)
 }
 
 func sharedRescued(s *v1alpha1.AgentSession) bool {

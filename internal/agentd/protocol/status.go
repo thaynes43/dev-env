@@ -57,6 +57,12 @@ const (
 	RemoteRegistered = "registered"
 	// RemoteOffline: the CLI is not running.
 	RemoteOffline = "offline"
+
+	// A connected Codex daemon either has or has not issued a pairing code.
+	// Issuance alone gives no observation of the phone.
+	CodexRemoteUnpaired   = "unpaired"
+	CodexRemoteCodeIssued = "pair-code-issued"
+	CodexRemoteErrored    = "errored"
 )
 
 // RemoteControl is a remote session's Remote Control entry, read from the
@@ -99,9 +105,13 @@ type Step struct {
 type Status struct {
 	// CodexHostMemory is absent unless this Codex remote host can measure its finite cgroup v2 budget.
 	CodexHostMemory *CodexHostMemory `json:"codexHostMemory,omitempty"`
+	// SessionMemory is the finite cgroup v2 reading for the agent container.
+	SessionMemory *CodexHostMemory `json:"sessionMemory,omitempty"`
 	// ClaudeAuthHistory is the bounded diagnostic snapshot from a Claude session.
 	ClaudeAuthHistory *ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
-	Session           string             `json:"session"`
+	// ClaudeLoginState is separate so older operators still strictly decode history.
+	ClaudeLoginState *ClaudeLoginState `json:"claudeLoginState,omitempty"`
+	Session          string            `json:"session"`
 	// Model and Effort are the session's configured values, not proof of the
 	// serving model (DESIGN-018).
 	Model  string `json:"model,omitempty"`

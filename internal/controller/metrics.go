@@ -32,6 +32,9 @@ const (
 	MetricTerminalTaskRetainedAge = "dev_env_terminal_task_pods_oldest_seconds"
 	MetricReapedRetained          = "dev_env_reaped_sessions_retained"
 	MetricReapedRetainedAge       = "dev_env_reaped_sessions_oldest_seconds"
+	MetricClaudeSubagents         = "dev_env_session_claude_subagents"
+	MetricClaudeRejectionAge      = "dev_env_session_claude_standing_rejection_seconds"
+	MetricClaudeStoppedAge        = "dev_env_session_claude_stopped_after_newer_login_seconds"
 )
 
 // collectTimeout bounds one scrape's read of the sessions.
@@ -99,6 +102,9 @@ func (c *SessionCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- terminalTaskRetainedAgeDesc
 	ch <- reapedRetainedDesc
 	ch <- reapedRetainedAgeDesc
+	ch <- claudeSubagentsDesc
+	ch <- claudeRejectionAgeDesc
+	ch <- claudeStoppedAgeDesc
 }
 
 // Collect implements prometheus.Collector. A failed list reports an invalid
@@ -130,6 +136,7 @@ func (c *SessionCollector) Collect(ch chan<- prometheus.Metric) {
 			phase = "Unknown"
 		}
 		counts[phase]++
+		collectClaudeLoginMetrics(ch, s, now)
 		if cond := meta.FindStatusCondition(s.Status.Conditions, ConditionTerminalTaskReclaim); c.TerminalTaskReclaim && s.Status.PodName != "" && cond != nil && cond.Status == metav1.ConditionTrue {
 			reason := cond.Reason
 			if !slices.Contains(terminalTaskRetainedReasons, reason) {

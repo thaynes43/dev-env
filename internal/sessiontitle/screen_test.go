@@ -35,6 +35,119 @@ func TestClassifyRecordedFixtures(t *testing.T) {
 	}
 }
 
+func TestBothRecordedCLIVersions(t *testing.T) {
+	for _, version := range []struct {
+		name          string
+		inputRow      int
+		questionRow   int
+		streamingKind InputKind
+	}{
+		{"2.1.321", 46, 46, InputEmpty},
+		{"2.1.354", 47, 43, InputUnknown},
+	} {
+		for _, fixture := range []struct {
+			name       string
+			x, y       int
+			input, box InputKind
+		}{
+			{"idle-placeholder", 2, version.inputRow, InputEmpty, InputEmpty},
+			{"idle-empty-input", 2, version.inputRow, InputEmpty, InputEmpty},
+			{"typed-rename-zz", 12, version.inputRow, InputExact, InputExact},
+			{"question-open", 2, version.questionRow, InputUnknown, InputUnknown},
+			{"busy-thinking-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-thinking-typed-rename-zz", 12, version.inputRow, InputUnknown, InputExact},
+			{"busy-streaming-no-spinner-empty-input", 2, version.inputRow, version.streamingKind, InputEmpty},
+			{"busy-spinner-U002A-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-spinner-U00B7-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-spinner-U2722-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-spinner-U2736-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-spinner-U273B-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+			{"busy-spinner-U273D-empty-input", 2, version.inputRow, InputUnknown, InputEmpty},
+		} {
+			t.Run(version.name+"/"+fixture.name, func(t *testing.T) {
+				screen := readScreen(t, fixture.name+"."+version.name+".ansi")
+				// The old placeholder/question cursors were not measured; the
+				// row and column here match the original tests. All 2.1.354
+				// coordinates are from cursor-and-format-facts.2.1.354.txt.
+				cur := Cursor{X: fixture.x, Y: fixture.y, Width: 200, Height: 50, Known: true}
+				assertInputKinds(t, screen, cur, fixture.input, fixture.box)
+			})
+		}
+	}
+}
+
+func Test354FooterRejectsUnrecordedForms(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, old, replacement string
+	}{
+		{"cycle colour", "idle-empty-input", "248m(shift", "247m(shift"},
+		{"bypass colour", "idle-empty-input", "211m⏵⏵", "212m⏵⏵"},
+		{"space colour", "idle-empty-input", "permissions on ", "permissions on\x1b[39m "},
+		{"cycle wording", "idle-empty-input", "shift+tab to cycle", "tab to cycle"},
+		{"unexpected suffix", "idle-empty-input", "(shift+tab to cycle)", "(shift+tab to cycle) · enter to select"},
+		{"agents wording", "idle-placeholder", "← for agents", "← for tools"},
+		{"agents colour", "idle-placeholder", "· ← for agents", "\x1b[38;5;247m· ← for agents"},
+		{"interrupt wording", "busy-streaming-no-spinner-empty-input", "esc to interrupt", "esc to cancel"},
+		{"interrupt colour", "busy-streaming-no-spinner-empty-input", "248m· esc", "247m· esc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := readScreen(t, tc.fixture+".2.1.354.ansi")
+			changed := strings.Replace(screen, tc.old, tc.replacement, 1)
+			if changed == screen {
+				t.Fatal("fixture mutation did not change the screen")
+			}
+			assertInputKinds(t, changed, Cursor{X: 2, Y: 47, Known: true}, InputUnknown, InputUnknown)
+		})
+	}
+}
+
+func TestRecordedPlaceholdersRequireDimTextAndPromptCursor(t *testing.T) {
+	for _, version := range []struct {
+		name, text string
+		row        int
+	}{
+		{"2.1.321", `Try "write a test for <filepath>"`, 46},
+		{"2.1.354", `Try "how does <filepath> work?"`, 47},
+	} {
+		t.Run(version.name, func(t *testing.T) {
+			screen := readScreen(t, "idle-placeholder."+version.name+".ansi")
+			cur := Cursor{X: 2, Y: version.row, Known: true}
+			assertInputKinds(t, screen, cur, InputEmpty, InputEmpty)
+			if got := ObservedCursor(screen); got.X != cur.X || got.Y != cur.Y || !got.Known {
+				t.Fatalf("placeholder cursor %+v, want %+v", got, cur)
+			}
+			undim := strings.Replace(screen, "\x1b[2m"+version.text, version.text, 1)
+			unknown := strings.Replace(screen, version.text, `Try "choose an unknown example"`, 1)
+			if undim == screen || unknown == screen {
+				t.Fatal("placeholder mutation did not change the screen")
+			}
+			assertInputKinds(t, undim, cur, InputOther, InputOther)
+			assertInputKinds(t, unknown, cur, InputOther, InputOther)
+			assertInputKinds(t, screen, Cursor{X: 3, Y: version.row, Known: true}, InputUnknown, InputUnknown)
+			assertInputKinds(t, screen, Cursor{X: 2, Y: version.row - 1, Known: true}, InputUnknown, InputUnknown)
+		})
+	}
+}
+
+func readScreen(t *testing.T, filename string) string {
+	t.Helper()
+	screen, err := os.ReadFile("testdata/" + filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(screen)
+}
+
+func assertInputKinds(t *testing.T, screen string, cur Cursor, input, box InputKind) {
+	t.Helper()
+	if got := ClassifyInput(screen, "/rename zz", cur); got != input {
+		t.Errorf("ClassifyInput = %v, want %v", got, input)
+	}
+	if got := ClassifyBox(screen, "/rename zz", cur); got != box {
+		t.Errorf("ClassifyBox = %v, want %v", got, box)
+	}
+}
+
 func TestClassifyQuestionOpenIsUnknown(t *testing.T) {
 	// question-open.2.1.321.ansi is the recorded AskUserQuestion screen.
 	// It has no recorded cursor. Column 2 on row 46 is the empty-input cursor,

@@ -1,0 +1,40 @@
+
+           [1mClaude Code[0m[39m[49m [38;5;248mv2.1.354
+[39m           [38;5;248mSonnet 5.6 · Claude Max
+[39m           [38;5;248m/tmp/claude-fixture/work
+
+[38;5;220m⚠[39m [38;5;220mCross-session messaging is off: its socket directory could not be set up: '/tmp' is world-writable without the sticky
+[39m  [38;5;220mbit (owner 0:1000, mode 2777) — chmod o-w /tmp (or chmod +t), or pass --messaging-socket-path[38;5;248m · restart with
+[39m  [38;5;248m--debug-file <path> to write a debug log explaining why
+
+[2m[39m▎[0m[39m[49m [38;5;248mDebug mode enabled · logging to /tmp/claude-fixture/cli.debug
+
+[48;5;236m❯ [38;5;231mfixture:permission[39m
+
+[38;5;248m[49m [39m Printing a synthetic fixture marker
+[38;5;248m  ⎿  $ printf '%s\n' fixture-permission-command > permission-marker
+
+
+
+
+
+
+
+
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;5;153mBash command
+[0m[39m[49m [38;5;248mPrint a synthetic fixture marker
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m printf '%s\n' fixture-permission-command > permission-marker
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Rule [1mBash[0m[39m[49m from user settings says to ask.
+ [38;5;248m/permissions to update rules[39m
+
+ Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mNo
+
+ [38;5;248mtab to amend · esc to cancel[39m

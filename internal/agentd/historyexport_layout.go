@@ -127,6 +127,10 @@ var codexLayout = []historyRule{
 	{"app-server-daemon", protocol.HistoryClassNotHistory, kindAny},
 	{"log", protocol.HistoryClassNotHistory, kindAny},
 	{"logs_*.sqlite*", protocol.HistoryClassNotHistory, kindAny},
+	// Derived turn facts from committed thread history, including staged cache rows.
+	{"turn_metadata_1.sqlite", protocol.HistoryClassNotHistory, kindAny},
+	{"turn_metadata_1.sqlite-shm", protocol.HistoryClassNotHistory, kindAny},
+	{"turn_metadata_1.sqlite-wal", protocol.HistoryClassNotHistory, kindAny},
 	{"installation_id", protocol.HistoryClassNotHistory, kindAny},
 	{".tmp", protocol.HistoryClassNotHistory, kindAny},
 	// Scratch files and the update check (H4's confirmation).
@@ -160,6 +164,13 @@ var codexLayout = []historyRule{
 // internal/agentd for every name agentd writes there and fails when this table
 // lacks one, so a new agentd file is classified in the change that adds it.
 var agentdLayout = []historyRule{
+	{"claude-hold-claim.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-hold.lock", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake-launch.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake-login.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake.lock", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake-claims-*.json", protocol.HistoryClassNotHistory, kindAny},
+	{"claude-wake-settings-*.json", protocol.HistoryClassNotHistory, kindAny},
 	{"codex-remote-stop.json", protocol.HistoryClassNotHistory, kindAny},
 	// History: the task records, the child decisions, captured assistant text
 	// and the initial usage observation.
@@ -192,6 +203,7 @@ var agentdLayout = []historyRule{
 	{"rescue.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"project-bootstrap.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"codex-host-supervisor.lock", protocol.HistoryClassNotHistory, kindAny},
+	{codexThreadTitleLock, protocol.HistoryClassNotHistory, kindAny},
 	{"codex-access-generation.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"native-invocation.lock", protocol.HistoryClassNotHistory, kindAny},
 	{"explicit-claude-rc.lock", protocol.HistoryClassNotHistory, kindAny},
@@ -220,6 +232,8 @@ var agentdLayout = []historyRule{
 	{"claude-rejected.lock", protocol.HistoryClassNotHistory, kindAny},
 	{claudeAuthHistoryFile, protocol.HistoryClassNotHistory, kindAny},
 	{claudeAuthHistoryLock, protocol.HistoryClassNotHistory, kindAny},
+	{claudeSubagentRecordFile, protocol.HistoryClassNotHistory, kindAny},
+	{claudeSubagentRecordLock, protocol.HistoryClassNotHistory, kindAny},
 	{"codex-host-config.json", protocol.HistoryClassNotHistory, kindAny},
 	{"codex-host-start-intent.json", protocol.HistoryClassNotHistory, kindAny},
 	// Story110 T17: the Codex phone daemon's last start attempt and the time a

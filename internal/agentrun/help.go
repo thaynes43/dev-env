@@ -13,6 +13,8 @@ Usage:
   agent-run [--repo] <repo> --local [flags]       start an interactive session (a TUI)
   agent-run list [--repo <r>] [--state <s>] [--mine]
                                                   list sessions, newest first
+  agent-run preflight --agent <agent> --model <id> [flags]
+                                                  check an exact launch without creating anything
   agent-run rc start|status|fresh -o json         launch or observe Remote Control
   agent-run coordinator start|status|stop|brief|wait   run bounded work on a tracker item
   agent-run thread start --agent <provider> ...   start a fresh phone-visible thread (Codex on a host, Claude as a session)
@@ -47,6 +49,7 @@ Usage:
   agent-run reap <name>...                        end sessions: rescue and archive, or stop a private one
   agent-run suspend <name>...                     rescue and stop sessions, keeping their volumes
   agent-run resume <name>                         start a suspended session again, conversation intact
+  agent-run resize <name> --size L | --memory 16Gi | --home 40Gi   increase resources for a suspended session
   agent-run rescue list [--session <name>]        list the rescues on the shelf
   agent-run rescue restore <session>/<stamp> (--local | -p "<task>")
                                                   start a session that fetches a rescue
@@ -116,8 +119,8 @@ kubeconfig context for that same cluster before attach or detach.
 
 Exit codes:
   0  done
-  1  failed: the API refused the request, or the session failed to start
-  2  usage error: nothing was sent
+  1  failed: API or session start failed, or preflight found a definite refusal
+  2  usage error: invalid arguments or selectors
   3  not authenticated or not allowed: no credentials, a 401 or a 403
   4  no such session
   5  try again later: a limit was reached (429), or the API was unavailable
@@ -127,9 +130,41 @@ Exit codes:
      may have taken effect: observe it, do not repeat it. A one-shot request
      exits 5 only when nothing was sent
   7  rc accepted/pending, timed out with a handle, or owner action required
+  8  preflight found an unknown prerequisite with no definite refusal
 `
 
 var commandHelp = map[string]string{
+	"preflight": `Usage: agent-run preflight --agent <agent> --model <id> [--effort <effort>]
+       [--project <project>] [--repo <repo>] [--profile <profile>] [-o json]
+       [--local | --interactive | --host <name> [--coordinator --name <thread>]]
+
+New sessions accept --size S|M|L and --cpu, --memory, --tmp or --home to
+report the resolved requests and limits.
+Check an exact launch using source and read-only operator facts. With no mode
+selector, check a new task. Use --host for an existing Codex host and --profile
+to verify its expected profile. --reserved-host is an alias for --coordinator.
+Use --allow-no-workers for a new interactive session where the launch needs it.
+The coordinator line uses the same model and effort check as the launch.
+Use medium for gpt-6.1-sol, or choose low, medium, high, xhigh or max
+for gpt-6.3-astra.
+
+The command uses an existing operator token, such as the pod's projected token
+or an existing --token-file. Outside the workbench, a session can check only its
+own accepted project, even when create can launch in other projects.
+
+Exit 0 requires evidence that every applicable check is ready. The login
+helper catalog is informational because the helper signs in and the agent
+serves the model. Informational and not applicable checks do not affect the
+exit code. Exit 1 means a definite refusal, 2 means invalid usage, and 3 means
+an authentication or authorization failure. Exit 5 reports an unavailable
+operator connection or failed read on stderr. Exit 8 means an applicable check
+is unknown with no definite refusal. Interactive Remote Control launches and
+existing-host threads cannot reach exit 0 today because the operator cannot
+read phone visibility. New sessions that specify only a repository also cannot
+reach exit 0 because there is no accepted catalog lookup without --project.
+JSON uses launch-preflight.v1. Provider availability is not checked here.
+`,
+
 	"raise": `Usage: agent-run raise <session> --profile <name> --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --start-sessions --words "<Tom's words>" --said-at <time> [--ref <ref>]
        agent-run raise <session> --take-back
@@ -218,9 +253,10 @@ this wait does not read answers or release any hold. No wake grants authority.
 
 	"coordinator start": `Usage: agent-run coordinator start --item ID (--repo R | --project P) --model FULL_ID --hours H --workers N [--run LABEL] [-o json]
 
-Start a dev-profile task; no tracker credential needed. Model is required;
-effort is preset. Hours and workers: 1 to 4. Repeating an item returns its
-retained run. Use a new --run label for a deliberate second run.
+Start a dev-profile task without tracker credentials. Models: claude-opus-5-5,
+claude-opus-5-6, claude-fable-5-2 or gpt-6-astra (caller policy applies).
+Effort is preset; hours and workers: 1–4. Repeating an item returns its
+retained run; use a new --run label for another.
 `,
 	"coordinator status": `Usage: agent-run coordinator status NAME [-o json]
 agent-run coordinator status --item ID [--run LABEL] [-o json]
@@ -239,7 +275,7 @@ wait for completion. JSON is one Session document.
 Print the embedded coordinator instructions without connecting. Supply all three
 flags to render a concrete item and budget; otherwise placeholders are shown.
 `,
-	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e]
+	"rc": `Usage: agent-run rc start --project P [--repo R] --agent claude --model <full id> [--title TEXT] [--effort e] [--size S|M|L]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] -o json
        agent-run rc status <session> -o json
        agent-run rc fresh --session NAME --request FILE -o json
@@ -258,7 +294,16 @@ Launches a Claude remote session through the existing session API and observes
 its bounded startup phases. --title sets optional role text at create. agent-run
 trims its ends, checks it before the call, and does not retry without it when
 an older operator refuses the field. The project catalog chooses the repository/base.
-The idempotency key is always sent and printed; retain it and the session handle.
+The idempotency key is always sent and printed. Retain it and the session handle.
+For a launch without resource choices, the key follows the original lifetime.
+While that session is unfinished, the same key with a different request, such as
+another --size, is refused. Once it has finished, the key can be used again.
+--size selects the resource preset (default M). L reserves 1 CPU and 6Gi of
+memory for a coordinator running several local workers, browsers or large builds.
+The JSON result includes size when an explicit --size is confirmed.
+--cpu, --memory, --tmp and --home take quantities for a new session, within
+the operator's configured ceilings. A key with choices stays bound while
+the Session exists.
 The new session's level goes to stderr. If it would be unable to start workers
 because of its level, the CLI stops before create unless you give --allow-no-workers.
 --wait 0 creates only, returning exit 7 without polling or sending the handoff.
@@ -658,6 +703,11 @@ Flags:
                              With --project, omit it to use the repository's
                              declared default branch; an explicit ref must match.
   --size S|M|L               the pod's CPU and memory preset (default M)
+  --cpu <quantity>           raise the CPU limit above the preset
+  --memory <quantity>        raise the memory limit above the preset
+  --tmp <quantity>           raise the disk-backed /tmp limit above the preset
+  --home <quantity>          raise the new HOME claim above the template size
+                             Each choice needs its own configured ceiling
   --profile <name>           a profile in dev-env-templates (default: the templates'
                              default). A session's child runs on its parent's; a
                              workbench session's child runs on the one it names, or
@@ -667,8 +717,9 @@ Flags:
   --max-turns <n>            stop the task after this many turns (tasks only)
   --idempotency-key <key>    a repeat of the same request with the same key returns
                              the session the first one created, while it is
-                             unfinished (default: a new key for each run, which
-                             agent-run's own retries reuse)
+                             unfinished. A key with resource choices stays
+                             bound while the Session exists. The default is a
+                             new key for each run, reused for automatic retries
   --idle-suspend-after <d>   suspend the session once its agent has been idle this
                              long (default: the templates', 1h for a task, 72h otherwise)
   --archive-after <d>        archive the volume this long after a suspend (default:
@@ -695,7 +746,28 @@ who suspended it.
 Starts a suspended session again: a new pod on its volume, where the agent
 resumes the same conversation in its TUI (claude --resume). A task's prompt is
 never run again. agent-run waits up to --wait (default 30s) for the pod, then
-prints how to attach. A reaped session cannot be resumed.
+prints how to attach when it is ready. A reaped session cannot be resumed.
+
+For a Codex host with a recorded stop in progress, resume requests Running and
+shows what is still waiting. Repeating resume keeps the same stop operation.
+The host is ready after recovery finishes and its replacement becomes ready.
+`,
+	"resize": `Usage: agent-run resize <name> (--size <S|M|L> | --home <quantity> | <resource flags>) [-o json]
+
+Suspend the session and wait for its pod to go before resizing it. Use --size
+to raise its preset, or combine --cpu, --memory and --tmp to raise exact
+limits for the next pod. For example, use --cpu 6 --memory 16Gi --tmp 32Gi.
+Each increase requires a configured ceiling. A lower value refuses the
+whole request. An equal value leaves the resource and its record alone.
+
+Use --home in a separate request, for example --home 40Gi. HOME growth
+requires a configured maximum and a storage class that permits expansion.
+Wait for Pending to resolve before resuming. Requested confirms the claim
+request. Check show for the claim's capacity and expansion errors. The
+filesystem may finish expanding when it mounts.
+
+Agent-run sends each request once. If the reply is lost, check show before
+requesting a resize again.
 `,
 	"log": `Usage: agent-run log <name> [--tail N] [-o json] [--once]
 
@@ -740,7 +812,8 @@ the layout are listed as unrecognized and never pruned.
 rescue restore starts a new session that fetches one rescue (D-67). It is a create:
 it takes the same flags (-p or --local, --agent, --model, --title, --effort, --base, --size,
 --wait and the rest; agent-run help run lists them). --title sets optional role text on
-the new session, the same way it does on run. Only a complete rescue can be
+the new session, the same way it does on run. --cpu, --memory, --tmp and --home
+choose resources for the new pod and new HOME. Only a complete rescue can be
 restored. The repo is the rescue's only clone, or --repo <name> when it holds several.
 On its first boot the new session's clone fetches the bundle into refs/rescued/. If
 you give no --base and the bundle holds the old session's branch, the worktree
@@ -890,12 +963,14 @@ rechecks at the API, and records the reason/requester on the new session.
 This select command, even with --fresh-host, never creates a host.
 `,
 	"thread": `Usage: agent-run thread start --agent codex --host <codex-host> --model <full id> --effort <e>
-                         --handoff FILE [--repo R] [--name N] [--wait 5m] [-o json]
+                         --handoff FILE [--repo R] [--name N] [--title TEXT] [--wait 5m] [-o json]
        agent-run thread start --agent codex --coordinator --host <reserved-host>
-                         --model gpt-6.1-sol --effort medium --name <fresh-unique-name> --handoff FILE
-       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e]
+                         --model <full id> --effort <e>
+                         --name <fresh-unique-name> --handoff FILE [--title TEXT]
+       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e] [--size S|M|L]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
+       agent-run thread title <codex-host> <thread-id> --title TEXT [--coordinator]
 
 Starts one fresh interactive thread that Tom can see in his provider's phone app
 (DESIGN-057) and prints one thread-launch.v1 JSON line. The handoff is the
@@ -904,17 +979,26 @@ not blank, no control character but newline and tab. Ask the thread to make its 
 worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
 
 --coordinator     explicit purpose for the operator-named workbench host (DESIGN-067).
-                  Requires --host, --name, gpt-6.1-sol and medium. Always uses the
-                  operator API; only Tom, a trusted client or a workbench-by-creation
-                  session with a workbench pod is admitted. Raised sessions cannot
-                  substitute their pod account or profile label. Both target UIDs
+                  Requires --host, a fresh unique --name and an explicit model and effort.
+                  Use medium for gpt-6.1-sol, or choose low, medium, high, xhigh
+                  or max for gpt-6.3-astra.
+                  Always uses the operator API. Only Tom, a trusted client
+                  or a workbench-by-creation session with a workbench pod is admitted. Raised
+                  sessions cannot substitute their pod account or profile label. Both target UIDs
                   and controller host metadata are checked before launch. No pool
-                  selection, other host or ordinary-intent fallback. After exact-ID
-                  binding, native title metadata is set and read back. A lost ACK
-                  stays unconfirmed; never relaunch it. The review by another model
-                  family is done, recorded on story 858 and in DESIGN-067 section 14.
-                  Nothing is installed or accepted; the setting is empty and no named
-                  coordinator host exists.
+                  selection, other host or ordinary-intent fallback.
+
+--title           native Codex display title. Defaults to MODEL-LABEL | REPO NAME,
+                  where NAME is the tmux --name and the label is Astra, Sol or GPT.
+                  Explicit titles through the API require --enable-thread-titles
+                  on the operator.
+                  Supply 1 to 80 Unicode characters after trimming. Control characters,
+                  line breaks and characters above U+FFFF are refused. A supplied title
+                  that case-insensitively matches another thread is refused before launch.
+                  Both launch paths set the title once after an exact full handoff preview
+                  binds the new ID. A partial or empty preview gives title_binding_unconfirmed.
+                  A lost ACK or a mismatched read-back gives title_unconfirmed. Inspect the
+                  reported thread ID. Never start the thread again to repair its title.
 
 --agent codex     an existing Codex --interactive session (--host), paired once with
                   agent-run pair. It runs agentd ctl thread-start in that pod. From Tom's
@@ -971,6 +1055,19 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   times out at --wait with that phase named. The session level is
                   printed on stderr. Use --allow-no-workers to proceed when the
                   new session's level would keep it from starting workers.
+--size S|M|L      Claude session resource preset (default M). L reserves 1 CPU and
+                  6Gi of memory for a coordinator running several local workers,
+                  browsers or large builds. The JSON result includes size when
+                  an explicit --size is confirmed. A Codex host already has its size.
+                  For a Claude session, --idempotency-key identifies the launch.
+                  Without resource choices, the key follows the original lifetime.
+                  While that session is unfinished, the same key with a
+                  different request, such as another --size, is refused. Once
+                  it has finished, the key can be used again.
+--cpu, --memory, --tmp, --home
+                  quantities for a new Claude session inside configured ceilings.
+                  A key with choices stays bound while the Session exists.
+                  A Codex thread uses the resources of its existing host.
 --agent cursor|grok
                   refused: not yet qualified.
 
@@ -1011,7 +1108,8 @@ the first turn and its newest items) and prints one thread-launch.v1 line:
                       newest 20 threads for that repo (thread_not_found), or the
                       host or the observation was unavailable
 A failed status launched nothing, so running it again is always safe. The
-result has no name, requestedModel or deadline; client_started stays unknown
+result includes title when the daemon reports a native name. The result has
+no tmux name, requestedModel or deadline; client_started stays unknown
 (status does not look at the client process) and paired is reported, never
 required. Its permission field and handoff phase repeat thread start's
 contract (permission source launch_contract): they mean something only for a
@@ -1020,6 +1118,15 @@ An ordinary session pod has no exec and no API route for status yet
 (status_route_unavailable): run it from a workbench session, the v1 pod or
 Tom's kubeconfig. --agent claude is refused (its first response is not
 observable; see agent-run rc status); cursor and grok are not qualified.
+
+thread title updates the native display name of an existing thread by exact ID.
+Use --coordinator for the reserved host. The API route requires --enable-thread-titles.
+Session pods use the operator's host profile or ancestry checks. Workbench, v1
+and machine clients can use direct exec on ordinary hosts.
+The host requires the ID in its listing, checks for a
+duplicate title and confirms the exact ID and new name with the Codex daemon.
+The command changes only native title metadata and prints a JSON receipt with
+host, threadId and the confirmed title or a refusal code.
 `,
 	"pair": `Usage: agent-run pair <name>
 
@@ -1078,13 +1185,21 @@ A 409 error envelope instead prints
 This command sends once; after an unconfirmed response, read agent-run show
 before retrying.
 `,
-	"show": `Usage: agent-run show <name> [-o json] [--claude-auth-history]
+	"show": `Usage: agent-run show <name> [-o json] [--resources] [--claude-auth-history]
        agent-run show <name> --json --once [--claude-auth-history]
 
 Shows one session: phase and node, the scheduler's reason while Pending, repo,
 agent, model and effort, size, the agent's state, branch and head from its last
 heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
+Size is the preset for the next regular pod. Show prints the current pod's
+size if it differs and reports the latest HOME resize request.
+Text shows requested, configured and actual CPU, memory and HOME, with the
+configured /tmp cap. /tmp shares node disk. Missing or stale measurements
+show as Unknown. Use --resources -o json for the resourceSizing view in JSON.
+--resources and --once cannot be combined.
+Text suggests a bounded resize or an inspection command when a current reading
+is near its limit.
 The text view shows the session's level and whether it may start sessions based
 on that level and any effective dispatch raise. An older operator reports Unknown.
 
@@ -1475,12 +1590,17 @@ producer drafts merged and installed. The portal
 and operator readers stay Unconfigured. See docs/alertmanager-pages-poc.md for
 limits and details.
 `,
-	"fleet": `Usage: agent-run fleet [--resources] [-o json]
+	"fleet": `Usage: agent-run fleet [--resources] [--resource-sizing] [-o json]
 
 Shows the fleet: the current template revision, how many sessions are in each
 phase, how many session pods each node runs, the sessions on an older revision,
 and every session that holds or waits for a pod, with the scheduler's reason for
 each that waits. It reports; it gates nothing.
+
+Text prints the session table first, then a resource table with one row per
+bound pod. If sizing is unavailable, it prints Resource sizing: Unknown
+below the session table. Use show for requested, configured and actual values
+per resource. Use --resource-sizing -o json to include sizing in JSON.
 
 --resources asks for Dev-Env-Fleet: resources-v1 and adds the bound Pod UID,
 the Pod spec node, and each ordinary and init container's configured CPU and
@@ -1489,6 +1609,7 @@ measured use or free node capacity. Unknown means the binding or the server
 did not supply the observation. absent means the spec does not set that
 quantity. 0 means the spec sets zero. An older operator omits the observation
 and the command shows Unknown. The request is not sent again without the header.
+Add --resource-sizing to print the resource table below the Pod spec view.
 `,
 	"version": `Usage: agent-run version
 

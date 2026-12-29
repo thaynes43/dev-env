@@ -505,8 +505,8 @@ func TestStartThreadProfileFence(t *testing.T) {
 	refused("both empty", "codex-full", f.sessionPod("s-empty", "", 0))
 }
 
-func TestThreadStartExplicit62Models(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
+func TestThreadStartExplicitModels(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
 		r := apiv1.ThreadStartRequest{Model: model, Effort: "medium", Name: "model-probe", Handoff: "synthetic", Wait: "1m"}
 		_, fields := validThreadStart(r)
 		if (len(fields) == 0) != (model != "gpt-unknown-921") {

@@ -92,13 +92,16 @@ func newTaskSource(tokenPath string, ca []byte, now func() time.Time, dial func(
 // codes and integer positions, never source
 // errors, response values, URLs, credentials or headers. RowIndex is zero-based;
 // -1 means the failure belongs to the page envelope or transport.
-type sessionReadError struct{ portal.ProductReadFailure }
+type sessionReadError struct {
+	portal.ProductReadFailure
+	resizeUnsupported bool
+}
 
 func (e *sessionReadError) Error() string { return e.ReasonCode }
 func (e *sessionReadError) Unwrap() error { return portal.ErrUnavailable }
 
 func readFailure(code string) *sessionReadError {
-	return &sessionReadError{portal.ProductReadFailure{ReasonCode: code, RowIndex: -1}}
+	return &sessionReadError{ProductReadFailure: portal.ProductReadFailure{ReasonCode: code, RowIndex: -1}}
 }
 
 func sessionFailure(err error) *sessionReadError {
@@ -146,6 +149,15 @@ func sessionGet(ctx context.Context, client *http.Client, rawURL, token string) 
 	if response.StatusCode != http.StatusOK {
 		failure := readFailure("operator_refused")
 		failure.HTTPStatus = response.StatusCode
+		if response.StatusCode == http.StatusBadRequest && req.URL.Query().Has(apiv1.SessionResizeQuery) {
+			var doc apiv1.ErrorResponse
+			if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&doc) == nil && doc.Error.Code == apiv1.CodeBadRequest {
+				switch doc.Error.Message {
+				case "the portal reader does not accept \"resize\"", "the portal reader does not accept \"sessionUID\"":
+					failure.resizeUnsupported = true
+				}
+			}
+		}
 		return nil, failure
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
@@ -251,6 +263,7 @@ func (s *SessionSource) read(ctx context.Context, filter portal.ProductFilter, r
 	cursor, complete, freshness := "", false, "observed"
 	names, uids := map[string]struct{}{}, map[string]struct{}{}
 	var sessions []apiv1.PortalSessionSummary
+	sizingUID := filter.Session
 	for n := 0; n < sessionPageCap; n++ {
 		stats.page = 0
 		if ctx.Err() != nil {
@@ -262,13 +275,21 @@ func (s *SessionSource) read(ctx context.Context, filter portal.ProductFilter, r
 		}
 		stats.page = n + 1
 		step = time.Now()
-		body, getErr := sessionGet(ctx, s.client, raw, token)
+		var query string
+		if sizingUID != "" {
+			query = "&" + url.Values{apiv1.SessionResizeQuery: {apiv1.SessionResizeV1}, apiv1.PortalResourceSessionQuery: {sizingUID}}.Encode()
+		}
+		body, getErr := sessionGet(ctx, s.client, raw+query, token)
+		if sizingUID != "" && getErr != nil && sessionFailure(getErr).resizeUnsupported {
+			sizingUID = ""
+			body, getErr = sessionGet(ctx, s.client, raw, token)
+		}
 		stats.fetch += time.Since(step)
 		if getErr != nil {
 			return page, getErr
 		}
 		step = time.Now()
-		decoded, decodeErr := decodeSessionPage(body, s.now())
+		decoded, decodeErr := decodeSessionPageWithSizing(body, s.now(), sizingUID)
 		stats.decode += time.Since(step)
 		if decodeErr != nil {
 			return page, decodeErr
@@ -426,6 +447,10 @@ func (s *TaskSource) Read(ctx context.Context, filter portal.ProductFilter) (pag
 }
 
 func decodeSessionPage(body []byte, now time.Time) (page apiv1.PortalSessionPage, err error) {
+	return decodeSessionPageWithSizing(body, now, "")
+}
+
+func decodeSessionPageWithSizing(body []byte, now time.Time, sizingUID string) (page apiv1.PortalSessionPage, err error) {
 	defer func() {
 		if err != nil {
 			err = sessionFailure(err)
@@ -469,7 +494,7 @@ func decodeSessionPage(body []byte, now time.Time) (page apiv1.PortalSessionPage
 	names, uids := map[string]struct{}{}, map[string]struct{}{}
 	page.Sessions = make([]apiv1.PortalSessionSummary, 0, len(rows))
 	for i, raw := range rows {
-		row, err := decodeSessionRow(raw, now)
+		row, err := decodeSessionRow(raw, now, sizingUID)
 		if err != nil {
 			failure := sessionFailure(err)
 			failure.RowIndex = i
@@ -507,7 +532,7 @@ func decodeSessionPage(body []byte, now time.Time) (page apiv1.PortalSessionPage
 	return page, nil
 }
 
-func decodeSessionRow(raw json.RawMessage, now time.Time) (row apiv1.PortalSessionSummary, err error) {
+func decodeSessionRow(raw json.RawMessage, now time.Time, sizingUID string) (row apiv1.PortalSessionSummary, err error) {
 	defer func() {
 		if err != nil {
 			err = sessionFailure(err)
@@ -519,7 +544,11 @@ func decodeSessionRow(raw json.RawMessage, now time.Time) (row apiv1.PortalSessi
 	}
 	// A row is the six base keys, or those six and a valid activity object.
 	// Without activity every activity field renders Unknown.
-	if !exactKeys(obj, []string{"name", "uid", "repo", "phase", "observedAt", "freshness"}, "activity") {
+	optional := []string{"activity"}
+	if sizingUID != "" {
+		optional = append(optional, "resourceSizing")
+	}
+	if !exactKeys(obj, []string{"name", "uid", "repo", "phase", "observedAt", "freshness"}, optional...) {
 		return row, portal.ErrUnavailable
 	}
 	var name, uid, repo, phase, freshness string
@@ -534,6 +563,16 @@ func decodeSessionRow(raw json.RawMessage, now time.Time) (row apiv1.PortalSessi
 		return row, err
 	}
 	row = apiv1.PortalSessionSummary{Name: name, UID: uid, Repo: repo, Phase: phase, ObservedAt: observed, Freshness: freshness}
+	if uid == sizingUID {
+		if raw := obj["resourceSizing"]; len(raw) > 0 && len(raw) <= 4<<10 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			var sizing *apiv1.ResourceSizing
+			if dec.Decode(&sizing) == nil {
+				row.ResourceSizing = sizing
+			}
+		}
+	}
 	if rawActivity, ok := obj["activity"]; ok {
 		activity, err := decodeSessionActivity(rawActivity, now)
 		if err != nil {

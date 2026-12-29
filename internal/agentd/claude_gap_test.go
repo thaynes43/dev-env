@@ -17,9 +17,9 @@ const gapPoll = 5 * time.Second
 
 // gapRig is a running Claude TUI whose first generation was applied and judged
 // healthy, then revoked at t0.
-func gapRig(t *testing.T) (rg *continueRig, t0 time.Time) {
+func gapRig(t *testing.T) (rg *wakeRig, t0 time.Time) {
 	t.Helper()
-	rg = newContinueRig(t, protocol.ModeRemote, true, true)
+	rg = newWakeRig(t, protocol.ModeRemote, true, true)
 	rg.transcript(userTurn(loginNow), healthyTurn(loginNow.Add(time.Minute)))
 	rg.generation(1)
 	t0 = loginNow.Add(2 * time.Hour)
@@ -29,7 +29,7 @@ func gapRig(t *testing.T) (rg *continueRig, t0 time.Time) {
 
 // pollsUntil runs the daemon's polls every gapPoll from from to until, at the
 // injected clock, and returns the clock after the last one.
-func (rg *continueRig) pollsUntil(from, until time.Time) time.Time {
+func (rg *wakeRig) pollsUntil(from, until time.Time) time.Time {
 	now := from
 	for ; !now.After(until); now = now.Add(gapPoll) {
 		rg.d.Now = func() time.Time { return now }
@@ -43,18 +43,18 @@ func (rg *continueRig) pollsUntil(from, until time.Time) time.Time {
 func TestGapRevocationThenGenerationAtFiftyNineSeconds(t *testing.T) {
 	rg, t0 := gapRig(t)
 	now := rg.pollsUntil(t0, t0.Add(58*time.Second))
-	if rg.continues() != 0 {
+	if rg.wakeCount() != 0 {
 		t.Fatalf("a continue was sent before a new generation was visible")
 	}
 	at := t0.Add(59 * time.Second)
 	rg.d.Now = func() time.Time { return at }
 	rg.generation(2)
-	if rg.continues() != 1 {
-		t.Fatalf("continues one poll after generation 2: %d (clock %v)", rg.continues(), now.Sub(t0))
+	if rg.wakeCount() != 1 {
+		t.Fatalf("continues one poll after generation 2: %d (clock %v)", rg.wakeCount(), now.Sub(t0))
 	}
 	rg.pollsUntil(at.Add(gapPoll), at.Add(time.Minute))
-	if rg.continues() != 1 {
-		t.Errorf("more than one continue for generation 2: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Errorf("more than one continue for generation 2: %d", rg.wakeCount())
 	}
 	assertConverged(t, rg.s, 2, 9*time.Hour)
 	rg.assertNoToken()
@@ -66,14 +66,14 @@ func TestGapDelayedPublishSendsOnceWhenItLands(t *testing.T) {
 	for _, delay := range []time.Duration{30 * time.Second, 119 * time.Second, 10 * time.Minute} {
 		rg, t0 := gapRig(t)
 		rg.pollsUntil(t0, t0.Add(delay-gapPoll))
-		if rg.continues() != 0 {
+		if rg.wakeCount() != 0 {
 			t.Fatalf("delay %v: a continue went out while the generation was pending", delay)
 		}
 		rg.d.Now = func() time.Time { return t0.Add(delay) }
 		rg.generation(2)
 		rg.pollsUntil(t0.Add(delay+gapPoll), t0.Add(delay+time.Minute))
-		if rg.continues() != 1 {
-			t.Errorf("delay %v: continues %d", delay, rg.continues())
+		if rg.wakeCount() != 1 {
+			t.Errorf("delay %v: continues %d", delay, rg.wakeCount())
 		}
 	}
 }
@@ -82,11 +82,11 @@ func TestGapDelayedPublishSendsOnceWhenItLands(t *testing.T) {
 // does not spend the recovery and does not hide the real next generation.
 func TestGapStaleGenerationDoesNotSpendTheRecovery(t *testing.T) {
 	rg, t0 := gapRig(t)
-	rg.generation(2)
 	rg.d.Now = func() time.Time { return t0.Add(10 * time.Second) }
+	rg.generation(2)
 	rg.poll()
-	if rg.continues() != 1 {
-		t.Fatalf("setup: continues %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Fatalf("setup: continues %d", rg.wakeCount())
 	}
 	// A new revocation of generation 2, then generation 1 is served again.
 	t1 := t0.Add(time.Hour)
@@ -94,13 +94,13 @@ func TestGapStaleGenerationDoesNotSpendTheRecovery(t *testing.T) {
 	rg.d.Now = func() time.Time { return t1.Add(5 * time.Second) }
 	rg.generation(1)
 	rg.poll()
-	if rg.continues() != 1 {
-		t.Errorf("a stale generation sent a continue: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Errorf("a stale generation sent a continue: %d", rg.wakeCount())
 	}
 	rg.d.Now = func() time.Time { return t1.Add(59 * time.Second) }
 	rg.generation(3)
-	if rg.continues() != 2 {
-		t.Errorf("generation 3 after a stale document: %d continues", rg.continues())
+	if rg.wakeCount() != 2 {
+		t.Errorf("generation 3 after a stale document: %d continues", rg.wakeCount())
 	}
 	assertConverged(t, rg.s, 3, 9*time.Hour)
 }
@@ -134,14 +134,14 @@ func TestGapRestartInsideTheGap(t *testing.T) {
 	rg.pollsUntil(t0, t0.Add(20*time.Second))
 	rg.restart()
 	rg.pollsUntil(t0.Add(25*time.Second), t0.Add(55*time.Second))
-	if rg.continues() != 0 {
+	if rg.wakeCount() != 0 {
 		t.Fatal("a restart inside the gap sent a continue")
 	}
 	rg.d.Now = func() time.Time { return t0.Add(59 * time.Second) }
 	rg.generation(2)
 	rg.restart()
 	rg.pollsUntil(t0.Add(60*time.Second), t0.Add(2*time.Minute))
-	if rg.continues() != 1 {
-		t.Errorf("continues after a restart around the landing: %d", rg.continues())
+	if rg.wakeCount() != 1 {
+		t.Errorf("continues after a restart around the landing: %d", rg.wakeCount())
 	}
 }

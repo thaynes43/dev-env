@@ -44,9 +44,13 @@ filesystem, symlink or Git inspection occurs. Thread creation, launch wiring,
 handoff, links and runtime revalidation remain in 3/3b.
 
 
-`schema/codex-cli-0.169.1/` adds the exact experimental export strings embedded
-in upstream c376cf7396eff83ce4c6ac61b9553df142e7a0be. Source definitions for these
-two response types are unchanged; the new provenance records their hashes.
-CI image smoke compares the built CLI's offline generation with those bytes.
-Both exact versions remain admitted for existing retained hosts. See
-[the held agent-only audit](../../../docs/codex-169-upgrade-audit.md).
+`schema/codex-cli-0.169.1/` records the earlier exports from upstream
+`c376cf7396eff83ce4c6ac61b9553df142e7a0be`. Discovery retains both earlier
+versions and their required project `position` field. The
+`projects-one-retained` response fixture exercises that shape.
+
+`schema/codex-cli-0.177.3/` contains the exact offline exports from
+`@openai/codex@0.177.3`. The project list omits `position`, and the remote
+status export is byte-identical to 0.169.1. CI agent image smoke compares
+both exports with the packaged standalone binary's output.
+[Upgrade audit](../../../docs/codex-177-upgrade-audit.md)

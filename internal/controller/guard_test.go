@@ -116,7 +116,7 @@ func TestPrivateHistoryPodDeletionBoundaryRetainsUncertainIdentity(t *testing.T)
 				t.Fatalf("private removal boundary: %v", err)
 			}
 			c := privateHistoryClient(s, pod)
-			if err := deletePod(context.Background(), c, s, pod); !errors.Is(err, errPrivateHistoryRetained) {
+			if err := deletePod(context.Background(), c, s, pod, nil); !errors.Is(err, errPrivateHistoryRetained) {
 				t.Fatalf("direct deletion bypassed private retention: %v", err)
 			}
 			var retained corev1.Pod
@@ -260,6 +260,10 @@ var guardedCalls = []struct {
 	{"releaseSession", "releaseIfEmpty", ""},
 	{"releaseVolume", "deleteVolume", "volumeRemovalAllowed"},
 	{"deletePod", "removePod", "podRemovalAllowed"},
+	{"deletePod", "finishCodexStopRemoval", "matchesRemovalPod"},
+	{"deletePod", "removeCodexStopEndedPod", "codexStopEndedEvidence"},
+	{"deletePod", "reconcileCodexStopEndedHold", "codexStopEndedEvidence"},
+	{"deletePod", "removeCodexStopUnadmittedHold", "matchesRecoveryHold"},
 	{"deletePod", "reconcileTerminalTaskReclaim", "terminalTaskPodRemovalAllowed"},
 	{"deletePod", "removeSharedPod", "podRemovalAllowed"},
 	// Idle drain (DESIGN-001 5.2) calls deletePod only after podRemovalAllowed
@@ -307,8 +311,9 @@ var guardedCalls = []struct {
 // deleteVolume, after volumeRemovalAllowed, and in the HOME expiry's
 // deleteExpiryExecutor and deleteExpiryHold, after expiryPodRemovalAllowed and
 // expiryHoldRemovalAllowed (DESIGN-025 11). deletePod itself may be called
-// from removePod, removeSharedPod, and drainPod, each after podRemovalAllowed
-// (DESIGN-001 5.2). Each Delete names its object by
+// from the lifecycle sites above, after each site's guard. The Codex
+// recovery holds use fresh termination evidence or an exact bound hold
+// with a recorded non-admission removal decision. Each Delete names its object by
 // UID (client.Preconditions), so a same-named replacement never goes in its
 // place; RemoveFinalizer only in releaseSession, which only releaseIfEmpty
 // calls, and in releaseVolume, which asks volumeRemovalAllowed and which only
