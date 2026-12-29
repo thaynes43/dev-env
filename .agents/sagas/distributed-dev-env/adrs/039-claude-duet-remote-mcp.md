@@ -24,8 +24,8 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
 6. The operator holds the limits that matter (models, concurrency, hours, workers, starts a
    day). The front door's own limits are additional.
 7. Coordinators this caller starts, and their workers, are `confined`: a server-set mark that
-   the operator enforces with a positive route list. They hold no Kubernetes token and no
-   GitHub write token.
+   the operator enforces with a positive route list. They hold no Kubernetes token, no
+   GitHub write token and no OpenProject token.
 8. A confined session delivers code only through the operator, which can add commits to that
    session's own branch and open its pull request, and has no code that merges.
 

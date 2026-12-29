@@ -121,10 +121,12 @@ Not present, on purpose: closing or deleting an item, reaping, resuming, logs, S
 `standing_authority`.
 
 The item check and a board write use one reading. The write carries that reading's
-`lockVersion`, so a change in between is a conflict and nothing is written. A coordinator
-start cannot be atomic with the board: the front door reads the item just before the start,
-and the coordinator's first act is `opwork claim`, which refuses an item someone else took.
-The worst case is one idle start, never two owners.
+`lockVersion`, so a change in between is a conflict and nothing is written.
+
+`coordinator_start` claims the item for `claude-duet` first, with that `lockVersion`, and
+starts only when the claim succeeded. An item that is held, or that someone else took in
+between, is a refusal and starts nothing. If the start then fails, the item stays claimed by
+Duet, the answer says so, and a retry works.
 
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
@@ -140,7 +142,7 @@ item. The platform's usual retention applies afterwards (ADR-020).
 | --- | --- | --- |
 | ServiceAccount | `dev-env-system/dev-env-claude-duet`, no Kubernetes rights | `dev-env-meatball` |
 | CallerPolicy | `claude-duet` | `meatball` |
-| OpenProject | its own user `claude-duet` | the shared agent user |
+| OpenProject | its own user `claude-duet`, whose role has no transition that closes an item or sets or clears a hold | the shared agent user |
 | Session profile | `duet` (new) | `dev` |
 | Way in | public HTTPS with OAuth | home network with a bearer |
 
@@ -178,20 +180,27 @@ removed. It carries down to every worker.
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
 | Merge, push, change a workflow, enable auto-merge, comment as the bot | its GitHub token is read-only | GitHub |
 | Deliver code | `agent-run publish`, below | operator |
-| Board | its own mounted token of the `claude-duet` user, so disabling that user stops the whole tree | OpenProject |
+| Board | no token and no network path. The front door puts the item's text in the brief, as data. The session reports to Duet in parent notes, and Duet writes to the board | nothing to use |
 
 *Publishing.* `agent-run publish` sends the changed files to the operator. The operator holds
 the only write token and has no code that merges. For the calling session it can do exactly
-this: add a commit to branch `agent/<that session>`, and open or update that branch's pull
+this: add a commit to branch `duet/<that session>`, and open or update that branch's pull
 request. It never forces, deletes or touches another branch. It works only in the session's
-own repository and only if that repository is on Duet's publish list. It refuses any path
-under `.github/`, and it defuses `@` mentions, because a mention by the bot starts the
-Claude workflow. It uses GitHub's data API, so it never runs git on what an agent sends.
+own repository and only if that repository is on Duet's publish list. It uses GitHub's data
+API, so it never runs git on what an agent sends.
+
+It refuses, at any depth and in any spelling a file system would fold to it: `.github/`,
+`.claude/`, `.codex/`, `.agents/skills/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`AGENTS.override.md`, `.mcp.json` and `.gitmodules`. Those files steer CI or another agent.
+It defuses `@` mentions, because a mention by the bot starts the Claude workflow.
 
 *Publish list.* It starts with **dev-env only**. Opening a pull request runs that branch's
-code in CI. In dev-env those jobs hold a read-only token. In haynes-ops several of them hold
-the right to publish packages, so a pull request there would be an indirect power. A
-repository joins the list after its workflows are checked.
+code in CI. In dev-env one of those jobs is not safe for this: the advisory Claude review
+holds a login token, may write to pull requests and reads the branch. It has to skip
+branches that start with `duet/`, before the route is switched on. A confined session
+cannot change that rule, because it cannot change a workflow. Step D checks every other job.
+In haynes-ops several jobs hold the right to publish packages, so a pull request there would
+be an indirect power. A repository joins the list after its workflows are checked.
 
 No new GitHub App and no change to a `main` rule is needed. Both tokens are down-scoped from
 the existing App. Creating them is an access change and waits for the gate.
@@ -200,8 +209,9 @@ the existing App. Creating them is an access change and waits for the gate.
 code. It may then start only read-only or design work until a reviewed alternative exists.
 
 **What remains.** A confined session holds its model login, as every session does, and has
-the open web. It can waste its budget, write poor code or say untrue things on the board.
-Merging stays with someone else, who reviews it as any other pull request.
+the open web. It can waste its budget, write poor code or tell Duet untrue things. Merging
+stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
+it has to review it.
 
 ## 7. Audit, redaction and the off switch
 
@@ -237,7 +247,7 @@ Merging stays with someone else, who reviews it as any other pull request.
 | Threat | Answer |
 | --- | --- |
 | Someone finds the URL | 401 and public metadata only |
-| Another person signs in | binding to Tom's user, and the pinned subject at the server |
+| Another person signs in | the expression policy on Tom's ID, the same check on every token, and the pinned subject at the server |
 | A token for another app is used here | exact audience, client and scope |
 | Someone links their own Claude to this server | they lack the client secret; consent is explicit |
 | Code interception | S256 required, one strict redirect, one-minute code |
