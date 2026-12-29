@@ -21,3 +21,9 @@ mapping have been tested.
 The OIDC document advertises the S256 method and code and refresh grants.
 Authentik also advertises built-in methods and grants at discovery. The proof
 checks the actual application policy and token endpoints for refusals.
+
+The disabled-account case requires a fresh JWT without the MCP audience, then
+a 401 from the front door, as specified in DESIGN-081. Authentik 2026.8.5
+deletes the account's refresh grants on ordinary user deactivation. Its
+refusal at the token endpoint leaves this case red because the front door
+never receives the expected JWT.

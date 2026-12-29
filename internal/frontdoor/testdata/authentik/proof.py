@@ -363,7 +363,9 @@ class SignIn:
     def denied(self, browser, method, redirect=CALLBACK):
         (status, headers, body), _, _ = self.authorization(browser, method, redirect)
         if redirect == CALLBACK:
-            require(status == 200 and b"Access denied" in body and "Location" not in headers,
+            require(status == 200 and headers.get_content_type() == "text/html"
+                    and b"Permission denied" in body and b"Request has been denied." in body
+                    and "Location" not in headers,
                     f"expected Authentik's access-denied page, got HTTP {status}")
         else:
             require(status == 400 and b"Redirect URI Error" in body and "Location" not in headers,
@@ -378,7 +380,12 @@ class SignIn:
         status, _, raw = self.owner.request(self.token_url, urlencode(form).encode(), {
             "Content-Type": "application/x-www-form-urlencoded",
         })
-        require(status == (400 if error else 200), f"token endpoint returned HTTP {status}")
+        if status != (400 if error else 200):
+            outcome = json_object(raw).get("error") if status == 400 else None
+            reason = f" ({outcome})" if outcome in (
+                "invalid_grant", "invalid_client", "invalid_request", "invalid_scope",
+            ) else ""
+            raise ProofFailure(f"token endpoint returned HTTP {status}{reason}")
         result = json_object(raw)
         if error:
             require(result.get("error") == error, f"expected OAuth error {error}")
@@ -538,6 +545,12 @@ def run_cases(signin, mcp, jwks, scratch, compose):
         require(worker(compose, "mapping-errors")["errors"] > errors_before,
                 "Authentik logged no mapping evaluation error")
 
+    def mapping_control():
+        # Authentik clears the browser session on deactivation. Establish an
+        # active sign-in before testing the independent mapping failure.
+        signin.owner.login("duet-proof-owner")
+        return refreshed(signin.exchange(signin.code()[0])["refresh_token"])
+
     case("Claude protected resource metadata", lambda: protected_metadata(mcp, signin.issuer))
     case("missing PKCE refused", lambda: signin.denied(signin.owner, None))
     case("plain PKCE refused", lambda: signin.denied(signin.owner, "plain"))
@@ -574,8 +587,7 @@ def run_cases(signin, mcp, jwks, scratch, compose):
                      lambda: disabled(current))
                 # Use a fresh authenticated grant so a failure in the disabled case
                 # cannot masquerade as the mapping-error refusal.
-                control = case("active user works before injecting a mapping error",
-                               lambda: refreshed(signin.exchange(signin.code()[0])["refresh_token"]))
+                control = case("active user works before injecting a mapping error", mapping_control)
                 if control:
                     case("mapping error yields no resource audience and front door refuses it",
                          lambda: raised(control))
