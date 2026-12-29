@@ -190,6 +190,8 @@ type Server struct {
 	// Exec runs agentd's commands in a session's pod, for the log and message
 	// routes (D-08, D-65). Nil answers those routes with 503.
 	Exec PodExecutor
+	// ThreadTitles enables the native thread rename route and titled starts.
+	ThreadTitles bool
 	// Policy names the callers the API serves.
 	Policy Policy
 	// Shelf lists the rescues on the shared volume, for GET /v1/rescues and a
@@ -430,9 +432,11 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.Handle(apiv1.SessionsPath+"/{name}/threads", s.serve(route{methods: map[string]handler{
 		http.MethodPost: s.startThread,
 	}}))
-	mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
-		http.MethodPut: s.renameThreadTitle,
-	}}))
+	if s.ThreadTitles {
+		mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
+			http.MethodPut: s.renameThreadTitle,
+		}}))
+	}
 	mux.Handle(apiv1.SessionsPath+"/{name}/decision", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodGet:  s.readChildDecision,
 		http.MethodPost: s.answerChildDecision,

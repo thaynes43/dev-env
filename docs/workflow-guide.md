@@ -1331,6 +1331,8 @@ Use this when Tom must see and drive the thread on his phone.
    Supply 1 to 80 Unicode characters after trimming, with no control characters,
    line breaks or characters above U+FFFF. An explicit title must differ
    case-insensitively from every other title listed on that host.
+   Through the operator API, explicit titles and thread rename require
+   `--enable-thread-titles`, which defaults to off.
 
    On an updated host, use
    `agent-run thread title <host> <thread-id> --title "<text>"` to rename an

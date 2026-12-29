@@ -323,21 +323,40 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 	return &apiv1.HomeResize{Storage: h.Storage, State: string(h.State), Reason: h.Reason}
 }
 
-func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
-	readCtx, cancel := context.WithTimeout(ctx, fleetPodListTimeout)
-	defer cancel()
-	claim, beforeProvisioning, missing := s.sessionHomeClaim(readCtx, sess)
-	pods := s.readResourcePod(readCtx, sess)
-	pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
-	tmpl, _ := s.codexHostTemplates(readCtx)
-	sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
-	sizing.ResizeAdvice = s.resourceResizeAdvice(readCtx, sess, sizing, claim)
-	v.ResourceSizing = sizing
-	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
-	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {
-		if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
+func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session, includeSizing bool) {
+	if includeSizing {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, fleetPodListTimeout)
+		defer cancel()
+	}
+	legacyHome := sess.Spec.Resources != nil || sess.HasResizeHomeRecord()
+	legacyRequested := legacyHome && (sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil)
+	var claim *corev1.PersistentVolumeClaim
+	var beforeProvisioning, missing bool
+	if includeSizing || legacyHome {
+		claim, beforeProvisioning, missing = s.sessionHomeClaim(ctx, sess)
+	}
+	var pods []corev1.Pod
+	if includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
+	var tmpl *templates.Templates
+	if includeSizing || legacyRequested {
+		tmpl, _ = s.codexHostTemplates(ctx)
+	}
+	if includeSizing {
+		pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
+		sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
+		sizing.ResizeAdvice = s.resourceResizeAdvice(ctx, sess, sizing, claim)
+		v.ResourceSizing = sizing
+		if legacyRequested {
 			v.RequestedResources, v.RequestedResourcesUnknown = sizing.Requested, why
 		}
+	} else if legacyRequested {
+		v.RequestedResources, v.RequestedResourcesUnknown = sessionRequestedResources(tmpl, sess, claim, beforeProvisioning)
+	}
+	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
+	if legacyHome {
 		if sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
 			v.HomeClaim = homeClaimResources(claim)
 		}
@@ -346,6 +365,9 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	}
 
+	if !includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
 	if len(pods) == 0 || !metav1.IsControlledBy(&pods[0], sess) {
 		return
 	}

@@ -181,6 +181,7 @@ type options struct {
 	privatePilot                 *projectcanary.PilotPolicy
 	privateProjectTasks          bool
 	managedCodexTasks            bool
+	threadTitles                 bool
 	codexRCEnabled               bool
 	codexRCTargetFile            string
 	codexRCTarget                *apiv1.CodexRCTarget
@@ -343,6 +344,7 @@ func parseFlags(args []string) (options, error) {
 	fs.Func("portal-history-target", "explicit history target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalConversationTargets, v, true) })
 	fs.BoolVar(&o.privateProjectTasks, "enable-private-project-tasks", false, "enable new accepted-project tasks with private repositories and worktrees")
 	fs.BoolVar(&o.codexRCEnabled, "enable-codex-rc-thread", false, "enable the fixed qualified existing-daemon thread-and-handoff operation; default off, runtime activation requires separate approval")
+	fs.BoolVar(&o.threadTitles, "enable-thread-titles", false, "serve native Codex thread rename and accept title on thread start through the API; default off")
 	fs.StringVar(&o.codexRCTargetFile, "codex-rc-target-file", "", "deployment-owned bounded existing-host qualification packet")
 	fs.StringVar(&o.coordinatorInstructionAgentImage, "coordinator-instruction-agent-image", "", "digest-pinned released image for new selected ordinary instruction publishers or receivers; empty refuses new selection")
 	codexRCImage := fs.String("codex-rc-agent-image", "", "digest-pinned released agent image for one existing Codex remote Session; does not restart it")
@@ -1290,6 +1292,7 @@ func run(args []string) error {
 			PrivateHistoryRetention: o.privateHistoryRetention, PrivateCanaryTemplates: templatesKey,
 			ChildUsageCapture:          o.childUsageCapture,
 			Exec:                       podExec,
+			ThreadTitles:               o.threadTitles,
 			KeeperLogin:                &apiserver.KeeperLogin{Namespace: o.templatesNamespace, Exec: podExec, Leader: leaderNow(mgr, o.leaderElect)},
 			Shelf:                      rescueShelf,
 			HistoryReads:               o.historyArchiveReads,
