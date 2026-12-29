@@ -490,9 +490,10 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 	includeClaudeLoginState := r.URL.Query().Get(apiv1.ClaudeLoginStateQuery) == apiv1.ClaudeLoginStateV1
 	includeDispatch := r.URL.Query().Get(apiv1.SessionDispatchQuery) == apiv1.SessionDispatchV1
 	includeResize := r.URL.Query().Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
+	readDiagnostics := mayReadSessionDiagnostics(c.kind)
 	show := func(sess *v1alpha1.AgentSession, v apiv1.Session) (int, any, error) {
 		if includeResize {
-			s.attachResizeDetails(ctx, sess, &v, mayReadResourceSizing(c.kind))
+			s.attachResizeDetails(ctx, sess, &v, readDiagnostics)
 		}
 		if includeDispatch {
 			level := sessionDepth(sess)
@@ -511,7 +512,7 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 				}
 			}
 		}
-		if includeClaudeLoginState && sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeLoginState.Valid() {
+		if includeClaudeLoginState && readDiagnostics && sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeLoginState.Valid() {
 			v.ClaudeLoginState = sess.Status.ClaudeLoginState
 		}
 		return http.StatusOK, v, nil
