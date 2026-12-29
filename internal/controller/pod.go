@@ -586,6 +586,13 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	}
 
 	annotations := sessionAnnotations(s)
+	if s.Spec.Confined && !hold {
+		rootUID := s.Annotations[v1alpha1.AnnotationCapacityParentUID]
+		if s.IsConfinedCoordinator() {
+			rootUID = string(s.UID)
+		}
+		annotations[v1alpha1.AnnotationDuetCoordinatorUID] = rootUID
+	}
 	if s.Spec.CommonRules != nil {
 		annotations[protocol.SessionInputAnnotation] = doc
 		total := 0

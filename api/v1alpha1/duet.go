@@ -10,6 +10,10 @@ const (
 	// AnnotationDuetRun identifies a coordinator's run after a resume.
 	// A worker carries the value it was admitted under. The first run has no value.
 	AnnotationDuetRun = LabelPrefix + "duet-run"
+	// AnnotationDuetCoordinatorUID is set on confined executor Pods. It
+	// binds a worker to its coordinator even after the worker Session is gone.
+	// A coordinator executor carries its own Session UID.
+	AnnotationDuetCoordinatorUID = LabelPrefix + "duet-coordinator-uid"
 )
 
 func (s *AgentSession) IsConfinedCoordinator() bool {

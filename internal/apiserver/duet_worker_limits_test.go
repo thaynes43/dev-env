@@ -31,7 +31,7 @@ func storedDuetSession(t *testing.T, f *fixture, name string) *v1alpha1.AgentSes
 	return &sess
 }
 
-func bindLiveDuetTestPod(t *testing.T, f *fixture, name string) (*corev1.Pod, string) {
+func bindLiveDuetTestPod(t *testing.T, f *fixture, name string, edits ...func(*corev1.Pod)) (*corev1.Pod, string) {
 	t.Helper()
 	sess := storedDuetSession(t, f, name)
 	pod := &corev1.Pod{
@@ -39,6 +39,9 @@ func bindLiveDuetTestPod(t *testing.T, f *fixture, name string) (*corev1.Pod, st
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sess, v1alpha1.GroupVersion.WithKind("AgentSession"))}},
 		Spec: corev1.PodSpec{ServiceAccountName: controller.ServiceAccountName,
 			Containers: []corev1.Container{{Name: controller.ContainerName, Image: "fixture:1"}}},
+	}
+	for _, edit := range edits {
+		edit(pod)
 	}
 	if err := f.c.Create(t.Context(), pod); err != nil {
 		t.Fatal(err)
@@ -282,5 +285,66 @@ func TestConfinedForgedAllowanceOpensNeitherStart(t *testing.T) {
 	var after corev1.ConfigMap
 	if err := f.c.Get(t.Context(), key, &after); err != nil || before.ResourceVersion != after.ResourceVersion {
 		t.Fatalf("forged heartbeat wrote the allowance: %v", err)
+	}
+}
+
+func TestDuetWorkerResumeChecksItsProviderWithoutChargingAgain(t *testing.T) {
+	f := readyDuetFixture(t, duetPolicy())
+	bindCatalogFixture(t, f)
+	f.now = time.Date(2026, 10, 6, 2, 30, 0, 0, time.UTC) // 22:30 Eastern.
+	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	setDuetAllowance(t, f, "codex", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	root := createDuet(t, f, duetRequest())
+	token := bindDuetSessionPod(t, f, root.Name)
+	worker := duetWorkerRequest()
+	worker.Agent, worker.Model = "codex", "gpt-6.2-sol"
+	start := f.do(http.MethodPost, apiv1.SessionsPath, token, worker)
+	wantStatus(t, start, 201)
+	name := decode[apiv1.Session](t, start).Name
+	deadline := f.session(name).ConfinedDeadline()
+	other := workerReplica(f)
+
+	f.now = f.now.Add(time.Hour) // The coordinator start window has closed.
+	setDuetAllowance(t, f, "claude", "100", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	for _, tc := range []struct {
+		name, used string
+		age        time.Duration
+		status     int
+	}{
+		{"missing", "", 0, 503},
+		{"stale", "30", 25 * time.Hour, 503},
+		{"at cutoff", "70", time.Hour, 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(name), token, nil), 202)
+			if tc.used == "" {
+				var cm corev1.ConfigMap
+				if err := f.c.Get(t.Context(), client.ObjectKey{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}, &cm); err != nil {
+					t.Fatal(err)
+				}
+				delete(cm.Data, sessionAllowanceKey("codex"))
+				f.mustUpdate(&cm)
+			} else {
+				setDuetAllowance(t, f, "codex", tc.used, f.now.Add(-tc.age), f.now.Add(time.Hour))
+			}
+			reply := other.do(http.MethodPost, apiv1.SessionResumePath(name), token, nil)
+			wantStatus(t, reply, tc.status)
+			if e := decode[apiv1.ErrorResponse](t, reply).Error; !strings.Contains(e.Message, "codex") {
+				t.Fatalf("worker resume used a different provider: %+v", e)
+			}
+			if got := f.session(name).Spec.OperatingMode; got != v1alpha1.OperatingModeSuspended {
+				t.Fatalf("refused resume moved worker to %s", got)
+			}
+			setDuetAllowance(t, f, "codex", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+			wantStatus(t, other.do(http.MethodPost, apiv1.SessionResumePath(name), token, nil), 202)
+			if got := f.session(name).ConfinedDeadline(); !got.Equal(deadline) {
+				t.Fatalf("resuming moved the worker deadline from %s to %s", deadline, got)
+			}
+			_, ledger := currentDuetLedger(t, f)
+			if len(ledger.Charges) != 1 || len(ledger.WorkerCharges) != 1 || len(ledger.Workers) != 0 {
+				t.Fatalf("resume changed the daily counts or left a hold: %+v", ledger)
+			}
+			f.now = f.now.Add(5 * time.Minute)
+		})
 	}
 }

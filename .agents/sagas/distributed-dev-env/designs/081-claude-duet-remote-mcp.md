@@ -157,7 +157,7 @@ other's account. Proposed values:
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
 | Coordinator start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses | operator |
+| Weekly allowance | no coordinator start, worker start or worker resume once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
@@ -175,8 +175,9 @@ is refused to its coordinators and to their workers by the platform, not by inst
 creates it. The mark is set by the server, is never taken from a request, and cannot be
 removed. It carries down to every worker. Suspending a coordinator suspends its workers too,
 so stopping one leaves nothing running. The operator does not trust what a confined pod says
-about itself: a slot is free only when the operator sees the pod gone or ended, and the
-operator suspends a session that passes its hours, whatever its heartbeat reports.
+about itself. An executor pod holds its slot by owner UID until Kubernetes shows it gone
+or stopped, even if the Session record is gone. Rescue-only hold pods use no executor slot.
+The operator suspends a session that passes its hours, whatever its heartbeat reports.
 
 The operator measures hours from the Kubernetes Session creation time. A suspend or
 resume leaves that clock in place. It cuts a worker's timeout to the coordinator's

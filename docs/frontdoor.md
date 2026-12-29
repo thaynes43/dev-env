@@ -356,11 +356,11 @@ midnight. The two times must differ. Start hours apply to coordinators.
 
 `weeklyAllowanceCutoffPercent` is required, from 1 to 95. The operator reads
 the requested provider's weekly window from `dev-env-session-allowances`
-for every coordinator and worker start. The requested provider can differ
-from the coordinator's. Confined sessions cannot update the reading.
-Use at or above the cutoff refuses a start. After its reported reset, a
-reading counts as zero while it is fresh. A missing reading or one older
-than 24 hours refuses a start.
+for every coordinator start and every worker start or resume. The requested
+provider can differ from the coordinator's. Confined sessions cannot update
+the reading. Use at or above the cutoff refuses admission. After its reported
+reset, a reading counts as zero while it is fresh. A missing reading or one
+older than 24 hours also refuses admission.
 
 Duet can list and create sessions, read its own sessions, and suspend them
 with `POST /v1/sessions/{name}/suspend`. Suspend returns 202 when requested
@@ -381,6 +381,9 @@ by its coordinator's remaining time. A coordinator with less than ten
 minutes left cannot start a worker. The operator suspends expired confined
 sessions after a ten-minute grace period, even without a heartbeat. A
 replacement pod gets only the time left on the original Session.
+A running executor occupies its slot by owner UID even after its Session
+record is gone. Kubernetes must show that it has stopped before the slot
+is free. A rescue-only hold pod occupies no executor slot.
 
 `maxStartsPerDay` is required, from 1 to 24, for coordinators.
 `maxWorkerStartsPerDay` is required for Duet alone, from 1 to 12, across
@@ -399,6 +402,18 @@ read after the ledger can release the slot if it finds no matching write.
 The start remains charged. Resumes take a concurrency slot without a daily
 charge. The ledger's resource version serializes these reservations across
 API replicas.
+
+**Repair a ledger clock that jumped forward.** Stop Duet admission using the
+rollback sequence in DESIGN-081 and let in-flight writes drain. Save the
+`dev-env-duet-starts` ConfigMap and fix the clock on every operator replica.
+Use trusted API audit timestamps to correct any future charge or hold timestamps
+and restore any verified charges that were pruned early. Set `clock` to the
+correct UTC time at repair. Every retained charge or hold timestamp must be at
+or before it. Apply the repair with the ConfigMap's current resource version.
+Keep admission off for a full 24 hours after the last possible admission if
+the audit cannot establish all charges that still count. Verify the repaired
+ledger before re-enabling admission. Keep the original copy for the incident
+record.
 
 Every error on an authenticated Duet create has a reason in `error.reason`.
 
