@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -28,6 +29,12 @@ func indexTree(entries []treeEntry) (treeIndex, error) {
 		links:   make(map[string]string),
 	}
 	for _, entry := range entries {
+		if entry.Mode == modeModule {
+			return treeIndex{}, errors.New("the base tree contains a submodule")
+		}
+		if slices.Contains(strings.Split(fold(entry.Path), "/"), ".git") {
+			return treeIndex{}, errors.New("the base tree contains a reserved Git path")
+		}
 		modeOK := entry.Type == "tree" && entry.Mode == modeTree ||
 			entry.Type == "blob" && (entry.Mode == modeFile || entry.Mode == modeExec || entry.Mode == modeLink)
 		if _, exists := index.entries[entry.Path]; exists || !modeOK || !ValidHead(entry.SHA) ||
@@ -87,10 +94,13 @@ func (index treeIndex) plan(ctx context.Context, g github, files []apiv1.Publish
 		if entry.Mode != modeLink {
 			continue
 		}
-		if forbiddenPath(fold(entry.Path)) || len(index.links) >= maxTreeLinks {
-			return nil, errors.New("cannot verify the base tree's symlinks")
+		if forbiddenPath(fold(entry.Path)) {
+			return nil, errors.New("cannot verify a symlink at a protected path")
 		}
 		if _, set := index.links[entry.Path]; !set {
+			if len(index.links) >= maxTreeLinks {
+				return nil, errors.New("the base tree has too many symlinks to verify")
+			}
 			target, err := g.linkTarget(ctx, entry.SHA)
 			if err != nil {
 				return nil, err

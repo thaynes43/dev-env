@@ -214,16 +214,20 @@ func (a *GitHubApp) Mint(ctx context.Context) (InstallationToken, error) {
 		ExpiresAt           string            `json:"expires_at"`
 		Permissions         map[string]string `json:"permissions"`
 		RepositorySelection string            `json:"repository_selection"`
-		Repositories        []struct {
-			FullName string `json:"full_name"`
-		} `json:"repositories"`
+		Repositories        json.RawMessage   `json:"repositories"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return InstallationToken{}, fmt.Errorf("the mint response is not JSON (%d bytes, not shown)", len(raw))
 	}
 	if len(a.exactRepositories) > 0 {
-		names := make([]string, 0, len(out.Repositories))
-		for _, repo := range out.Repositories {
+		var repos []struct {
+			FullName string `json:"full_name"`
+		}
+		if err := json.Unmarshal(out.Repositories, &repos); err != nil {
+			return InstallationToken{}, errors.New("GitHub did not confirm the confined token repository list")
+		}
+		names := make([]string, 0, len(repos))
+		for _, repo := range repos {
 			names = append(names, repo.FullName)
 		}
 		if err := a.validateExactGitHubGrant(out.Permissions, names); err != nil {

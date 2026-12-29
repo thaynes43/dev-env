@@ -10,13 +10,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
-
-const maxIntents = 64
 
 var (
 	ErrConflict = errors.New("publish conflict")
@@ -30,7 +27,6 @@ type Publisher struct {
 	repos     []string
 	root      string
 	client    *http.Client
-	active    sync.Map
 }
 
 // New returns nil when both operator flags are off. The credential is read on
@@ -77,17 +73,11 @@ func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req 
 	if err := Validate(req); err != nil {
 		return apiv1.PublishResult{}, fmt.Errorf("%w: %w", ErrInput, err)
 	}
-	branch := "duet/" + session
-	slot := repo + "/" + branch
-	if _, busy := p.active.LoadOrStore(slot, struct{}{}); busy {
-		return apiv1.PublishResult{}, fmt.Errorf("%w: the branch already has a publish in progress", ErrConflict)
-	}
-	defer p.active.Delete(slot)
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
 	g := github{client: p.client, root: p.root, repo: repo, token: token}
-	return g.publish(ctx, branch, digest([]byte(uid)), req, authorize)
+	return g.publish(ctx, "duet/"+session, digest([]byte(uid)), req, authorize)
 }
 
 // RefUpdated reports a confirmed branch write followed by a failure to
@@ -142,9 +132,6 @@ func (g github) publish(ctx context.Context, branch, owner string, req apiv1.Pub
 		if !repeat {
 			if slices.Contains(keys, req.Key) {
 				return zero, fmt.Errorf("%w: this intent was published on an earlier head", ErrConflict)
-			}
-			if len(keys) >= maxIntents {
-				return zero, fmt.Errorf("%w: this session has reached its publish limit", ErrConflict)
 			}
 			advancesBase, err := g.ancestor(ctx, previousBase, req.Base)
 			if err != nil {
@@ -348,9 +335,6 @@ func publishedIntents(message, owner string) ([]string, string) {
 		return nil, ""
 	}
 	keys := strings.Split(intents, ",")
-	if len(keys) > maxIntents {
-		return nil, ""
-	}
 	for _, key := range keys {
 		if !intentID.MatchString(key) {
 			return nil, ""

@@ -42,6 +42,9 @@ func Repositories(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, nil
 	}
+	if len(raw) > 64<<10 {
+		return nil, errors.New("the publish repository list is too long")
+	}
 	var repos []string
 	for name := range strings.SplitSeq(raw, ",") {
 		name = strings.ToLower(strings.TrimSpace(name))
@@ -82,7 +85,7 @@ func Validate(req apiv1.PublishRequest) error {
 	}
 	if !validText(req.Title, apiv1.MaxPublishTitle, false) || strings.TrimSpace(req.Title) == "" ||
 		!validText(req.Body, apiv1.MaxPublishBody, true) {
-		return errors.New("publish title or body is empty, malformed or exceeds its size limit")
+		return errors.New("publish needs a title and bounded, valid title and body text")
 	}
 	for _, message := range []string{req.Title, req.Body} {
 		if err := checkTokens([]byte(message)); err != nil {
@@ -129,12 +132,15 @@ func Validate(req apiv1.PublishRequest) error {
 
 func validText(s string, limit int, multiline bool) bool {
 	return len(s) <= limit && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) && !(multiline && (r == '\n' || r == '\r' || r == '\t'))
+		return unicode.IsControl(r) && (!multiline || (r != '\n' && r != '\r' && r != '\t'))
 	}) < 0
 }
 
 func fold(s string) string {
-	return norm.NFKC.String(cases.Fold().String(norm.NFKC.String(s)))
+	// Include the invariant Windows/Git casing of dotless i.
+	normalized := norm.NFKC.String(s)
+	normalized = strings.ReplaceAll(normalized, "ı", "i")
+	return norm.NFKC.String(cases.Fold().String(normalized))
 }
 
 func safeComponent(s string) bool {
@@ -221,7 +227,8 @@ func forbiddenPath(canonical string) bool {
 var instructionGenerators = []string{
 	"internal/commonrules", "internal/agentd/common_rules.go", "internal/agentd/render.go",
 	"internal/agentd/projects.go", "internal/agentd/private_project_roots.go",
-	"internal/agentd/codex_host_config.go", "internal/agentd/cursor_launch.go",
+	"internal/agentd/codex_host_config.go", "internal/agentd/codex_host_private.go",
+	"internal/agentd/cursor_launch.go", "internal/agentd/launch.go", "internal/agentd/managed_codex.go",
 }
 
 var tokenShapes = []struct {
@@ -231,7 +238,7 @@ var tokenShapes = []struct {
 	{"GitHub token", regexp.MustCompile(`(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}`)},
 	{"Anthropic token", regexp.MustCompile(`(?:sk-ant-|sk-ant-oat)[A-Za-z0-9_-]{12,}`)},
 	{"OpenAI token", regexp.MustCompile(`sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}`)},
-	{"OpenProject token", regexp.MustCompile(`(?:op_[A-Za-z0-9_-]{16,}|(?i:openproject[^\r\n]{0,40}token[\x22' :=]{1,12})[a-fA-F0-9]{40,})`)},
+	{"OpenProject token", regexp.MustCompile(`(?:op_[A-Za-z0-9_-]{16,}|(?i:(?:openproject[^\r\n]{0,40}(?:token|key)|apikey)[\x22' :=]{1,12})[a-fA-F0-9]{40,}|(?i:basic[ \t]+)YXBpa2V5O[A-Za-z0-9+/]{20,}={0,2})`)},
 	{"JWT", regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{12,}`)},
 	{"private key", regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)},
 	{"bearer token", regexp.MustCompile(`(?i:\bbearer[ \t]+)[A-Za-z0-9._~+/-]{16,}={0,2}`)},
@@ -246,4 +253,8 @@ func checkTokens(data []byte) error {
 	return nil
 }
 
-func defuse(text string) string { return strings.ReplaceAll(text, "@", "＠") }
+var atEntity = regexp.MustCompile(`(?i)&(?:commat|#0*64|#x0*40);`)
+
+func defuse(text string) string {
+	return atEntity.ReplaceAllString(strings.ReplaceAll(text, "@", "＠"), "＠")
+}

@@ -67,8 +67,9 @@ func ValidateDuetGitHub(o Options) error {
 	if len(mints) == 0 {
 		return nil
 	}
-	if o.GitHubApp == nil || o.Namespace == "" || o.GHTokenSecret.Namespace == "" || o.Namespace == o.GHTokenSecret.Namespace {
-		return errors.New("Duet GitHub tokens require the dev GitHub App and separate operator and session namespaces")
+	if o.GitHubApp == nil || o.Namespace == "" || o.GHTokenSecret.Namespace == "" ||
+		o.DuetGitHub.PublishEnabled && o.Namespace == o.GHTokenSecret.Namespace {
+		return errors.New("enabled Duet GitHub tokens require the dev GitHub App and a private namespace for publishing")
 	}
 	existing := []types.NamespacedName{
 		o.GHTokenSecret, o.OpsGHTokenSecret,

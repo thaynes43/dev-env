@@ -1,14 +1,14 @@
 package apiserver
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"unicode/utf8"
+
+	kjson "sigs.k8s.io/json"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -40,8 +40,15 @@ func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *h
 	if err := readPublishRequest(w, r, &req); err != nil {
 		return 0, nil, err
 	}
+	fence, err := s.takePublishFence(ctx, c)
+	if err != nil {
+		return 0, nil, err
+	}
 	result, err := s.SessionPublisher.Publish(ctx, snapshot.Selected().GitHub, c.session.Name, string(c.session.UID), req,
-		func(ctx context.Context) error { return s.AuthorizeConfinedPublish(ctx, c) })
+		func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
+	if !errors.Is(err, sessionpublish.ErrUnknown) {
+		s.releasePublishFence(ctx, c, fence)
+	}
 	if err != nil {
 		return 0, nil, sessionPublishError(err)
 	}
@@ -60,9 +67,8 @@ func readPublishRequest(w http.ResponseWriter, r *http.Request, req *apiv1.Publi
 		}
 		return badRequest("could not read the publish body")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if !utf8.Valid(raw) || decoder.Decode(req) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+	strict, err := kjson.UnmarshalStrict(raw, req)
+	if !utf8.Valid(raw) || err != nil || len(strict) != 0 {
 		return badRequest("the publish body is not a valid request")
 	}
 	return nil

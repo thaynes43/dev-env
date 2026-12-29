@@ -212,7 +212,9 @@ the only write token and has no code that merges. For the calling session it can
 this: add a commit to branch `duet/<that session>`, and open or update that branch's pull
 request. It never forces, deletes or touches another branch. It works only in the session's
 own repository and only if that repository is on Duet's publish list. It uses GitHub's data
-API, so it never runs git on what an agent sends.
+API, so it never runs git on what an agent sends. The worktree submits its complete change
+against a base on the default branch that carries the current workflow tree. See the
+[operator configuration and workflow audit](../../../../docs/session-publish.md).
 
 It refuses, at any depth and in any spelling a file system would fold to it: `.github/`,
 `.claude/`, `.codex/`, `.agents/skills/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
@@ -223,7 +225,9 @@ cannot decide. It defuses `@` mentions, because a mention by the bot starts the 
 *Publish list.* It starts with **dev-env only**. Opening a pull request runs that branch's
 code in CI. In dev-env one of those jobs is not safe for this: the advisory Claude review
 holds a login token, may write to pull requests and reads the branch. It has to skip
-branches that start with `duet/`, before the route is switched on. A confined session
+branches that start with `duet/`, before the route is switched on. The mention workflow
+must also skip Duet pull requests before it loads the Claude login. Both guards belong on
+the default branch before a repository joins the publish list. A confined session
 cannot change that rule, because it cannot change a workflow. Step D checks every other job.
 In haynes-ops several jobs hold the right to publish packages, so a pull request there would
 be an indirect power. A repository joins the list after its workflows are checked.
@@ -333,7 +337,7 @@ with a fresh count.
 | C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
 | C2. Worker totals, worker deadline, and suspend of the whole tree | dev-env | after C. Review, CI |
 | C3. A separate, fixed-size claim for confined rescues, and removal of what a gone session left there | dev-env | after C. Review, CI |
-| D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. That workflow change is on `main` before the route is switched on |
+| D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. Both Claude workflow guards are on `main` before the route is switched on |
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
 | F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
 | F2. Manifests: pod, policy, start ledger, network, route, blueprint, rescue claim and its shelf mount, profile | haynes-ops | held draft. The profile change lands only after the operator that can read it runs |

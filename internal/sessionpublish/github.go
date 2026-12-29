@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -70,7 +71,7 @@ func (g github) request(ctx context.Context, method, path string, query url.Valu
 	if err != nil {
 		return githubUnconfirmed(visibleWrite)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if visibleWrite && resp.StatusCode >= 500 {
 			return ErrUnknown
@@ -125,7 +126,7 @@ func validRefName(name string) bool {
 	for component := range strings.SplitSeq(name, "/") {
 		if component == "" || strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") ||
 			strings.IndexFunc(component, func(r rune) bool {
-				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
+				return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("._-", r)
 			}) >= 0 {
 			return false
 		}
@@ -350,12 +351,16 @@ func (g github) ownsPull(pr pullRequest, branch, base string) bool {
 }
 
 func readToken(file string) (string, error) {
-	f, err := os.Open(file)
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", errors.New("the publish token file is unavailable")
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	const maxToken = 4096
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > maxToken {
+		return "", errors.New("the publish token file must be a bounded regular file")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxToken+1))
 	token := strings.TrimSpace(string(data))
 	if err != nil || len(data) > maxToken || token == "" ||

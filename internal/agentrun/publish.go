@@ -131,7 +131,7 @@ func readPublishBody(path string) (string, error) {
 	if err != nil {
 		return "", fail(ExitUsage, "publish needs a readable --body-file")
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	stat, err := f.Stat()
 	if err != nil || !stat.Mode().IsRegular() || stat.Size() > apiv1.MaxPublishBody {
 		return "", fail(ExitUsage, "publish needs a bounded regular --body-file")
