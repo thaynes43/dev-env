@@ -387,9 +387,17 @@ func (p *duetProof) assertTokenRefusals() {
 	}
 	now := time.Now().Unix()
 	for name, mutate := range map[string]func(map[string]any){
-		"issuer":        func(c map[string]any) { c["iss"] = strings.TrimSuffix(i.issuerURL(), "/") },
-		"audience":      func(c map[string]any) { c["aud"] = []string{issuerClientID, i.resource + "/"} },
-		"client":        func(c map[string]any) { c["azp"] = "different-client" },
+		"issuer":   func(c map[string]any) { c["iss"] = strings.TrimSuffix(i.issuerURL(), "/") },
+		"audience": func(c map[string]any) { c["aud"] = []string{issuerClientID, i.resource + "/"} },
+		"client":   func(c map[string]any) { c["azp"] = "different-client" },
+		"mixed-case client claim": func(c map[string]any) {
+			c["AZP"] = c["azp"]
+			delete(c, "azp")
+		},
+		"mixed-case issuer claim": func(c map[string]any) {
+			c["Iss"] = c["iss"]
+			delete(c, "iss")
+		},
 		"scope":         func(c map[string]any) { c["scope"] = "openid dev-env-duet-extra offline_access" },
 		"subject":       func(c map[string]any) { c["sub"] = "different-subject" },
 		"expired":       func(c map[string]any) { c["iat"], c["exp"] = now-400, now-40 },
@@ -1033,7 +1041,7 @@ func (p *duetProof) assertWriteLimitAndSwitch(token string) {
 	}
 	p.wantTool(token, "backlog_comment", map[string]any{"id": 1, "text": "sixtieth write"}, false, "comment recorded")
 	before := p.workCalls()
-	p.wantTool(token, "backlog_comment", map[string]any{"id": 1, "text": "sixty-first write"}, true, "try again at ")
+	p.wantTool(token, "backlog_comment", map[string]any{"id": 1, "text": "sixty-first write"}, true, "Try again at ")
 	if p.workCalls() != before {
 		p.t.Fatal("a rate-limited write reached opwork")
 	}

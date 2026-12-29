@@ -475,7 +475,7 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 			if isDuetWrite(call.Name) {
 				if retry := h.writes.take(time.Now()); !retry.IsZero() {
 					auditOutcome(ctx, "rate_limited")
-					return toolError("hourly write limit reached; try again at " + retry.UTC().Format(time.RFC3339Nano)), nil, ""
+					return toolError("hourly write limit reached. Try again at " + retry.UTC().Format(time.RFC3339Nano)), nil, ""
 				}
 			}
 		}

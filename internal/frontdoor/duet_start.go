@@ -17,7 +17,7 @@ func (h *handler) duetCoordinatorStart(ctx context.Context, in agentrun.Coordina
 		return "", err
 	}
 	if _, busy := h.starts.LoadOrStore(in.Item, struct{}{}); busy {
-		return "", errors.New("a coordinator start is already in progress for this item; check session_list")
+		return "", errors.New("a coordinator start is already in progress for this item. Check session_list")
 	}
 	defer h.starts.Delete(in.Item)
 
@@ -67,7 +67,7 @@ func (h *handler) duetCoordinatorStart(ctx context.Context, in agentrun.Coordina
 func (h *handler) duetClaimItem(ctx context.Context, item duetItem) error {
 	raw, err := h.work.callStdout(ctx, "claim", strconv.FormatInt(item.ID, 10), item.lockArg())
 	if err != nil {
-		return fmt.Errorf("tracker claim not confirmed; no session was started: %s\n%w", raw, err)
+		return fmt.Errorf("tracker claim not confirmed. No session was started.\n%s\n%w", raw, err)
 	}
 	var receipt struct {
 		ID     int64  `json:"id"`
@@ -77,7 +77,7 @@ func (h *handler) duetClaimItem(ctx context.Context, item duetItem) error {
 	}
 	if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.ID != item.ID || receipt.Lock == nil ||
 		*receipt.Lock < *item.Lock || receipt.Owner != h.caller.sessionLabel || receipt.Status != "In progress" {
-		return errors.New("tracker claim not confirmed; no session was started")
+		return errors.New("tracker claim not confirmed. No session was started")
 	}
 	return nil
 }
@@ -111,7 +111,7 @@ func (h *handler) duetSessionStatus(ctx context.Context, in agentrun.Coordinator
 			}
 			live, selectedLive := duetSessionLive(s), duetSessionLive(selected)
 			if selected.Name != "" && live && selectedLive {
-				return "", errors.New("more than one live coordinator for this item; use session_status with a session name")
+				return "", errors.New("more than one live coordinator for this item. Use session_status with a session name")
 			}
 			if selected.Name == "" || (live && !selectedLive) || (live == selectedLive && s.CreatedAt.After(selected.CreatedAt)) {
 				selected = s

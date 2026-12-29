@@ -186,6 +186,22 @@ func (v *oauthVerifier) authenticate(r *http.Request, now time.Time) (string, *j
 	if key == nil {
 		return "", nil
 	}
+	// JWT claim names are case-sensitive. Decode the signed payload by exact
+	// map key before unmarshalling into Go structs with case-insensitive fields.
+	var verified map[string]json.RawMessage
+	if err := parsed.Claims(key, &verified); err != nil {
+		return "", nil
+	}
+	names := []string{"iss", "aud", "azp", "scope", "sub", "exp", "iat", "nbf", "act", "jti"}
+	for name := range verified {
+		if !slices.Contains(names, name) {
+			delete(verified, name)
+		}
+	}
+	raw, err := json.Marshal(verified)
+	if err != nil {
+		return "", nil
+	}
 	var claims jwt.Claims
 	var access struct {
 		Client    string          `json:"azp"`
@@ -195,7 +211,7 @@ func (v *oauthVerifier) authenticate(r *http.Request, now time.Time) (string, *j
 		Expires   *float64        `json:"exp"`
 		NotBefore json.RawMessage `json:"nbf"`
 	}
-	if err := parsed.Claims(key, &claims, &access); err != nil {
+	if json.Unmarshal(raw, &claims) != nil || json.Unmarshal(raw, &access) != nil {
 		return "", nil
 	}
 	subject := sha256.Sum256([]byte(claims.Subject))
