@@ -74,6 +74,15 @@
       matchDatasources: ['golang-version'],
       automerge: false,
     },
+    // Every tool pin waits, also the ones a human merges: the agent image goes into every
+    // session, and a broken or withdrawn release usually shows within days. Renovate opens
+    // the PR only after that time and offers the newest version that is old enough. A
+    // security fix waits too: tick it in the Renovate Dashboard to get it earlier.
+    {
+      description: 'Tool pins (Dockerfile ARG, Makefile): wait 3 days after the release (OP1588)',
+      matchManagers: ['custom.regex'],
+      minimumReleaseAge: '3 days',
+    },
     // kubectl supports one minor version of difference to the API server. The cluster
     // runs 1.35, so the image may carry 1.34 to 1.36. Move this limit together with the
     // cluster, never before it: cluster on 1.36 -> '<1.38.0'.
