@@ -42,14 +42,17 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 			return err
 		}
 		entry.Resumes = append(entry.Resumes, hold)
+		// Start the executor write deadline before persisting its reservation.
+		// A delayed ledger acknowledgement cannot give the write a fresh window.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
+			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
 			return err
 		}
 
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		err = s.Client.Patch(writeCtx, next, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 		cancel()
 		if err == nil || apierrors.IsConflict(err) || definiteSessionWriteRefusal(err) {

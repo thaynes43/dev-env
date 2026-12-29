@@ -137,17 +137,28 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 			return 0, nil, err
 		}
 		entry.Workers = append(entry.Workers, hold)
+		// Start the executor write deadline before persisting its reservation.
+		// A delayed ledger acknowledgement cannot give the write a fresh window.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
+			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
 			return 0, nil, err
 		}
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		if err := s.reserveConfinedRescueDirectory(writeCtx, sess.Name); err != nil {
 			cancel()
 			s.settleDuetWorker(ctx, attempt)
 			return 0, nil, err
+		}
+		if current, err := s.confinedPolicy(writeCtx, c.session); err != nil || current.UID != p.UID || current.ResourceVersion != p.ResourceVersion {
+			cancel()
+			s.settleDuetWorker(ctx, attempt)
+			if err != nil {
+				return 0, nil, err
+			}
+			return 0, nil, forbidden("Claude Duet CallerPolicy changed during worker admission")
 		}
 		err = s.createWithCallerCap(writeCtx, sess, c)
 		cancel()
@@ -195,13 +206,16 @@ func (s *Server) patchDuetWorkerResume(ctx context.Context, parent, orig, next *
 			return err
 		}
 		entry.Workers = append(entry.Workers, hold)
+		// Start the executor write deadline before persisting its reservation.
+		// A delayed ledger acknowledgement cannot give the write a fresh window.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
+			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
 			return err
 		}
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		err = s.Client.Patch(writeCtx, next, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 		cancel()
 		if err == nil || apierrors.IsConflict(err) || definiteSessionWriteRefusal(err) {

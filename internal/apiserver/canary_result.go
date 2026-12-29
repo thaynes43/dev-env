@@ -23,11 +23,11 @@ func canaryResultDenied() error {
 
 // Selection is checked before authentication; no invalid verb or query can
 // become a create, source lookup or credential operation.
-func (s *Server) canaryResultRoute() http.Handler {
+func (s *Server) canaryResultRoute() protectedRoute {
 	protected := s.serve(route{identityGuard: func(id Identity, r *http.Request) error {
 		return s.canaryResultIdentity(id, r.PathValue("id"))
 	}, methods: map[string]handler{http.MethodGet: s.getCanaryResult}})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return protectedRoute{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			if _, _, err := canaryResultQuery(r); err != nil {
 				writeError(w, err)
@@ -35,7 +35,7 @@ func (s *Server) canaryResultRoute() http.Handler {
 			}
 		}
 		protected.ServeHTTP(w, r)
-	})
+	})}
 }
 
 // Reject every non-initiating or ambiguously configured identity before the

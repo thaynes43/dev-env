@@ -76,7 +76,8 @@ func (s *Server) confinedSession(ctx context.Context, key types.NamespacedName, 
 func (s *Server) confinedPolicy(ctx context.Context, parent *v1alpha1.AgentSession) (*v1alpha1.CallerPolicy, error) {
 	var current v1alpha1.AgentSession
 	if s.Live == nil || s.Live.Get(ctx, types.NamespacedName{Namespace: parent.Namespace, Name: parent.Name}, &current) != nil ||
-		current.UID != parent.UID || !current.DeletionTimestamp.IsZero() || !isConfinedCoordinator(&current) || current.Spec.Profile != duetProfile {
+		current.UID != parent.UID || !current.DeletionTimestamp.IsZero() || !isConfinedCoordinator(&current) ||
+		current.Spec.Profile != duetProfile || current.Spec.OperatingMode == v1alpha1.OperatingModeSuspended {
 		return nil, confinedDenied()
 	}
 	p, err := s.readCallerPolicy(ctx, duetAccount)

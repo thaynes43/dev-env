@@ -336,13 +336,26 @@ type route struct {
 
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := apiServeMux{ServeMux: http.NewServeMux()}
 	s.registerRoutes(mux)
-	return mux
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, notFound("no route %s %s", r.Method, publicRequestPath(r.URL.Path)))
+	})
+	return mux.ServeMux
 }
 
+// API registrations take protected routes. This keeps the authentication and
+// the confined allowlist on every new action, including optional routes.
+type protectedRoute struct{ http.Handler }
+
 type routeMux interface {
-	Handle(string, http.Handler)
+	Handle(string, protectedRoute)
+}
+
+type apiServeMux struct{ *http.ServeMux }
+
+func (m apiServeMux) Handle(pattern string, route protectedRoute) {
+	m.ServeMux.Handle(pattern, route)
 }
 
 func (s *Server) registerRoutes(mux routeMux) {
@@ -503,21 +516,19 @@ func (s *Server) registerRoutes(mux routeMux) {
 		}
 		mux.Handle(ProviderAllowanceReportsPath, s.serve(route{methods: methods}))
 	}
-	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, notFound("no route %s %s", r.Method, publicRequestPath(r.URL.Path)))
-	}))
+
 }
 
 // serve authenticates, classifies and dispatches a request, writes the answer
 // and logs one line.
-func (s *Server) serve(rt route) http.Handler {
+func (s *Server) serve(rt route) protectedRoute {
 	allowed := make([]string, 0, len(rt.methods))
 	for m := range rt.methods {
 		allowed = append(allowed, m)
 	}
 	slices.Sort(allowed)
 	allow := strings.Join(allowed, ", ")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return protectedRoute{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withCodexHostAdmission(r.Context()))
 		start := s.now()
 		var c *caller
@@ -624,7 +635,7 @@ func (s *Server) serve(rt route) http.Handler {
 		}
 		lg.Info("request", "method", r.Method, "path", coordinatorLogPath(r, c), "status", status, "caller", who,
 			"durationMs", s.now().Sub(start).Milliseconds())
-	})
+	})}
 }
 
 // TemplatesFrom returns a Templates function that reads the templates ConfigMap

@@ -87,14 +87,20 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		}
 		ch := duetCharge{ID: attempt, At: entry.Clock, Key: key, Hash: hash, Name: name, Attempt: attempt, State: duetPending}
 		entry.Charges = append(entry.Charges, ch)
+		// Start the executor write deadline before persisting its reservation.
+		// A delayed ledger acknowledgement cannot give the write a fresh window.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
+			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
 			return 0, nil, err
 		}
 
-		if err := s.writeDuetSession(ctx, sess, c, ch); err != nil {
+		err = s.writeDuetSession(writeCtx, sess, c, ch)
+		cancel()
+		if err != nil {
 			return 0, nil, err
 		}
 		s.Log.Info("session created", "session", sess.Name, "caller", c.String(), "repo", sess.Spec.Repo,
@@ -137,14 +143,15 @@ func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash s
 }
 
 func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, ch duetCharge) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
-	if err := s.reserveConfinedRescueDirectory(writeCtx, sess.Name); err != nil {
-		cancel()
+	if err := s.reserveConfinedRescueDirectory(ctx, sess.Name); err != nil {
 		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
 		return err
 	}
-	err := s.createWithCallerCap(writeCtx, sess, c)
-	cancel()
+	if _, err := s.currentCallerPolicy(ctx, c); err != nil {
+		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
+		return err
+	}
+	err := s.createWithCallerCap(ctx, sess, c)
 	switch {
 	case err == nil:
 		s.settleDuetCharge(ctx, ch.Attempt, duetCreated)

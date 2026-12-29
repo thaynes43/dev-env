@@ -243,7 +243,7 @@ type recordingAPIMux struct {
 	patterns []string
 }
 
-func (m *recordingAPIMux) Handle(pattern string, h http.Handler) {
+func (m *recordingAPIMux) Handle(pattern string, h protectedRoute) {
 	m.patterns = append(m.patterns, pattern)
 	m.ServeMux.Handle(pattern, h)
 }
@@ -306,9 +306,6 @@ func TestConfinedDefaultDenyWalksTheMux(t *testing.T) {
 		}
 	}
 	for _, pattern := range mux.patterns {
-		if pattern == "/" {
-			continue
-		}
 		path := strings.NewReplacer("{name}", root.Name, "{session}", root.Name, "{message}", missingParentNoteName,
 			"{id}", "fixture-id", "{uid}", "fixture-uid", "{context}", "fixture-context",
 			"{directory}", "fixture-dir", "{claim}", "fixture-claim", "{thread}", "fixture-thread",

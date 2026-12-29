@@ -232,6 +232,9 @@ func duetExecutorTerminated(pod *corev1.Pod) bool {
 }
 
 func duetContainersTerminated(containers []corev1.Container, statuses []corev1.ContainerStatus) bool {
+	if len(statuses) != len(containers) {
+		return false
+	}
 	for _, container := range containers {
 		if !duetContainerTerminated(container.Name, statuses) {
 			return false
@@ -241,6 +244,9 @@ func duetContainersTerminated(containers []corev1.Container, statuses []corev1.C
 }
 
 func duetEphemeralTerminated(pod *corev1.Pod) bool {
+	if len(pod.Status.EphemeralContainerStatuses) != len(pod.Spec.EphemeralContainers) {
+		return false
+	}
 	for _, container := range pod.Spec.EphemeralContainers {
 		if !duetContainerTerminated(container.Name, pod.Status.EphemeralContainerStatuses) {
 			return false
