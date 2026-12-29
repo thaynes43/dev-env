@@ -833,13 +833,16 @@ the index and prints the refs origin lacks.**
   tracked edits and untracked files go to `rescue/<worktree>-<stamp>` (UTC
   `YYYYMMDD-HHMM`; a second rescue in the same minute adds `-2`), gitignored files
   excluded. A detached HEAD whose commit is on no ref is anchored on such a branch.
-  A worktree with a merge or rebase in progress, an untracked nested repo, or more
-  than 50 MiB untracked is refused. So is one with a submodule that holds work of its
-  own: drifted from its recorded commit, with uncommitted changes or a stash, or with
-  a branch, tag or HEAD commit its origin lacks. That work lives in the submodule's
-  own repo, which neither the rescue commit (it records only the gitlink) nor the
-  ref list reaches. A clean submodule passes. A refusal keeps the volume and blocks
-  archive (D-10), so a human decides.
+  A worktree with a merge or rebase in progress, an untracked nested repo reported
+  by Git, or more than 50 MiB untracked is refused. If
+  `AGENTD_ENABLE_RESCUE_NESTED_WORKTREES=true`, a nested worktree that meets
+  [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule is rescued separately
+  with its own ref and cap. Rescue also refuses a worktree with a submodule that
+  holds work of its own, such as a checkout that drifted from its recorded commit,
+  uncommitted changes, a stash, or a branch, tag or HEAD commit its origin lacks.
+  That work lives in the submodule's own repo, which neither the rescue commit
+  (it records only the gitlink) nor the ref list reaches. A clean submodule passes.
+  A refusal keeps the volume and blocks archive (D-10), so a human decides.
 - One change from v1. v1 switched the worktree onto the rescue branch, because the
   worktree was about to be removed. A v2 session can be resumed after its rescue
   (4.5), so agentd copies the worktree's index, runs `git add -A` against the copy,
@@ -1593,10 +1596,12 @@ not enough.
 
 **D-10. Rescue keeps v1's rules and adds a bundle off the session volume:**
 
-1. On suspend, agentd runs v1's rescue unchanged: commit tracked edits and new
+1. On suspend, agentd runs rescue to commit tracked edits and new
    untracked files to `rescue/<id>-<stamp>` (`--no-verify`, gitignored files
-   excluded, refused for an untracked nested repo or more than 50 MiB), and anchor a
-   detached HEAD on a rescue branch.
+   excluded, refused for an untracked nested repo reported by Git or more than
+   50 MiB), and anchor a detached HEAD on a rescue branch. With the opt-in switch
+   enabled, a registered same-clone nested worktree is rescued separately when it
+   meets [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule.
 2. It writes a `git bundle` of every local ref that origin does not contain to the
    shared volume at `rescue/<id>/<stamp>.bundle`, with a small JSON manifest.
 3. Suspension keeps the whole volume, gitignored files included, for 7 days.

@@ -603,6 +603,11 @@ Tom's 2026-11-10 ruling that folder trust for a repository the platform
 bootstrapped is part of the tooling; the reading of that ruling is DESIGN-057
 section 12.
 
+**OP683 proposal, 2026-12-28.** [DESIGN-079](designs/079-rescue-same-clone-worktrees.md)
+requires proof of linkage before the parent excludes a nested worktree. The
+child has its own snapshot and limit. Live use requires an archive hold and
+a separate decision.
+
 
 ## Plan backlog
 
