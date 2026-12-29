@@ -370,7 +370,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	boardRoute := r.URL.RawPath == "" && queryOK &&
 		(r.Method == http.MethodGet && r.URL.Path == AsksPath || r.Method == http.MethodPost && r.URL.Path == AsksPath+"/answer")
 	decisionRoute := decisionID != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost)
-	if c.Now == nil || !(boardRoute || decisionRoute) {
+	if c.Now == nil || (!boardRoute && !decisionRoute) {
 		authFailure(w, portal.ErrDenied)
 		return
 	}
