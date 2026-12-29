@@ -220,7 +220,10 @@ the existing App. Creating them is an access change and waits for the gate.
 code. It may then start only read-only or design work until a reviewed alternative exists.
 
 **What remains.** A confined session holds its model login, as every session does, and has
-the open web. It can waste its budget, write poor code or tell Duet untrue things. Merging
+the open web. It can waste its budget, write poor code or tell Duet untrue things. It can also fill
+its rescue directory, which shares the capacity of the shared volume. Only the cluster's
+general warning for a filling volume and the prune of old rescues limit that. A failed
+rescue raises the same critical alert as for any session. Merging
 stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
 it has to review it.
 
