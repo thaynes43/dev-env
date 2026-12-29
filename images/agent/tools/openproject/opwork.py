@@ -99,6 +99,7 @@ DESCRIPTION = "description"
 MARKDOWN = (DESCRIPTION, ACCEPT, CONSTRAINTS, PROVENANCE)
 FIELD_NAMES = {DESCRIPTION: "description", ACCEPT: "acceptance", CONSTRAINTS: "constraints", PROVENANCE: "provenance"}
 HOLDS = ("Needs answer", "Needs approval", "Paused")  # an explicit hold or pause stays one without --force
+DUET_HOLDS = frozenset(name.casefold() for name in (*HOLDS, "On hold"))
 RELATIONS = ("relates", "follows", "precedes", "blocks", "blocked")
 REVERSE = {"follows": "precedes", "precedes": "follows", "blocks": "blocked", "blocked": "blocks", "relates": "relates"}
 PARENT_OF = {"Epic": "Saga", "Story": "Epic"}
@@ -363,7 +364,8 @@ class Tracker:
     def by_source_key(self, key):
         return self.scan([{"status": {"operator": "*", "values": []}}], lambda w: text_of(w.get(SOURCE_KEY)) == key)
 
-    def patch(self, wp, fields=None, status=None, lock=None, assignee=None, allow_clear=(), priority=None):
+    def patch(self, wp, fields=None, status=None, lock=None, assignee=None, allow_clear=(), priority=None,
+              working_status_only=False):
         """PATCH only the supplied fields, with lockVersion, then read back. Conflict re-reads and
         refuses; never overwrites, never retries. Formattable fields (MARKDOWN) go out as
         {"raw": text}, checked by formattable() before any request: an omitted field is not sent,
@@ -375,7 +377,8 @@ class Tracker:
         payload.update({k: ({"raw": texts[k]} if k in texts else v) for k, v in fields.items()})
         links = {}
         if status:
-            links["status"] = {"href": "/api/v3/statuses/%d" % self.resolve("statuses", status)}
+            status_id = self.working_status_id(status) if working_status_only else self.resolve("statuses", status)
+            links["status"] = {"href": "/api/v3/statuses/%d" % status_id}
         if assignee:
             links["assignee"] = {"href": "/api/v3/users/%d" % assignee}
         if priority:
@@ -401,6 +404,14 @@ class Tracker:
         if not ok:
             raise Fail("UNCERTAIN: read back of #%d does not show the update: %s" % (wp["id"], line(now)), 6)
         return now
+
+    def working_status_id(self, name):
+        rows = self.get("/api/v3/statuses")["_embedded"]["elements"]
+        matches = [row for row in rows if row.get("name") == name]
+        if (len(matches) != 1 or matches[0].get("isClosed") is not False
+                or not positive_id(matches[0].get("id")) or name.casefold() in DUET_HOLDS):
+            raise Fail("REFUSED: the destination is not a working status. Nothing was sent.", 3)
+        return matches[0]["id"]
 
     def comment(self, wp_id, text, session):
         token = uuid.uuid4().hex[:12]
@@ -720,6 +731,10 @@ def cmd_show(t, a, session):
     if a.handoff_json:
         return show_handoff(t, a)
     w = t.resolve_item(a.id)
+    if a.edit_state:
+        return duet_edit_state(t, w, a.start_context)
+    if a.comments:
+        return duet_show_comments(t, w)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
            "  acceptance: %s" % text_of(w.get(ACCEPT)).replace("\n", "\n    "), "  constraints: %s" % text_of(w.get(CONSTRAINTS)).replace("\n", "\n    "),
            "  description: %s" % text_of(w.get("description")).replace("\n", "\n    ")]
@@ -732,6 +747,65 @@ def cmd_show(t, a, session):
             out.append("  [%s %s] %s %s" % (act.get("id"), when, who, clip(text_of(act.get("comment")).replace("\n", " "), 600, a.full)))
             out += ["      change: " + clip(text_of(d).replace("\n", " "), 200, a.full) for d in act.get("details", [])]
     return "\n".join(out)
+
+
+def duet_edit_state(t, w, start_context):
+    link = w["_links"]["status"]
+    status_id = href_id(link)
+    if not positive_id(status_id):
+        raise Fail("Cannot verify the item's status.", 3)
+    status = t.get("/api/v3/statuses/%d" % status_id)
+    if status.get("id") != status_id or status.get("name") != link.get("title") or type(status.get("isClosed")) is not bool:
+        raise Fail("Cannot verify the item's status.", 3)
+    state = {"id": w["id"], "lockVersion": w["lockVersion"], "owner": text_of(w.get(OWNER)),
+             "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
+             "priority": w["_links"].get("priority", {}).get("title", "")}
+    if start_context:
+        fields = (("subject", "subject", 255), ("description", DESCRIPTION, 1600), ("acceptance", ACCEPT, 850),
+                  ("constraints", CONSTRAINTS, 850), ("repositories", REPOS, 300))
+        state["context"] = {name: clipped_context(text_of(w.get(field)), limit) for name, field, limit in fields}
+    return json.dumps(state, ensure_ascii=False)
+
+
+def clipped_context(value, limit):
+    suffix = " [truncated]"
+    return value if len(value) <= limit else value[:limit - len(suffix)] + suffix
+
+
+def duet_show_comments(t, w):
+    def excerpt(value, limit):
+        if len(value) <= limit:
+            return value
+        while limit > 0 and not (value[limit].isspace() or value[limit - 1].isspace()):
+            limit -= 1
+        return value[:limit] + " [truncated]"
+
+    out = [excerpt(line(w), 600)]
+    for label, field, limit in (("source-key", SOURCE_KEY, 150), ("repos", REPOS, 180),
+                                ("acceptance", ACCEPT, 600), ("constraints", CONSTRAINTS, 600),
+                                ("description", DESCRIPTION, 1000)):
+        out.append("  %s: %s" % (label, excerpt(text_of(w.get(field)), limit)))
+    activities, complete = activity_page(t, w["id"])
+    comments = [a for a in activities if text_of(a.get("comment"))]
+    comments.sort(key=lambda a: (str(a.get("createdAt", "")), positive_id(a.get("id")) or 0), reverse=True)
+    for act in comments[:10]:
+        who = act.get("_links", {}).get("user", {}).get("title") or "unknown"
+        out.append("  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), excerpt(who, 80),
+                                        excerpt(text_of(act["comment"]).replace("\n", " "), 280)))
+    if not complete or len(comments) > 10:
+        out.append("  [more activities or comments may exist]")
+    return "\n".join(out)
+
+
+def duet_write(session):
+    return session == "claude-duet" and os.environ.get("OPWORK_WRITE_ORIGIN") == session
+
+
+def duet_locked_item(a):
+    """The front door already read, scoped and guarded this item at this lock."""
+    if not positive_id(a.id) or a.expect_lock is None or a.expect_lock < 0:
+        raise Fail("REFUSED: a checked item lock is required. Nothing was sent.", 3)
+    return {"id": a.id, "lockVersion": a.expect_lock}
 
 
 def read_field(spec, label):
@@ -766,7 +840,7 @@ def cmd_groom(t, a, session):
     note = "Groomed %s." % ", ".join(label for label, _, _ in chosen)
     # Text, not the temp path the front door removes after this process exits.
     a.retained = {"fields": {label: fields[field] for label, field, _ in chosen}, "note": note}
-    w = t.resolve_item(a.id)
+    w = duet_locked_item(a) if duet_write(session) else t.resolve_item(a.id)
     t.patch(w, fields, lock=a.expect_lock)
     t.comment(a.id, note, session)
     now = t.wp(a.id)
@@ -777,6 +851,12 @@ def cmd_order(t, a, session):
     if not isinstance(a.priority, str) or not a.priority.strip():
         raise Fail("REFUSED: --priority is required. Nothing was sent.", 3)
     a.retained = {"priority": a.priority, "note": "Priority -> %s." % a.priority.strip()}
+    if duet_write(session):
+        now = t.patch(duet_locked_item(a), priority=a.priority, lock=a.expect_lock)
+        title = now["_links"]["priority"]["title"]
+        a.retained["note"] = "Priority -> %s." % title
+        t.comment(a.id, a.retained["note"], session)
+        return "ordered (read back): " + line(now) + "\n  priority: " + title
     w = t.resolve_item(a.id)
     current = ((w.get("_links") or {}).get("priority") or {}).get("title", "")
     if current.lower() == a.priority.lower():
@@ -801,6 +881,10 @@ def guard(w, session, force):
 
 
 def cmd_claim(t, a, session):
+    if duet_write(session):
+        now = t.patch(duet_locked_item(a), {OWNER: session}, "In progress", a.expect_lock, working_status_only=True)
+        return json.dumps({"id": now["id"], "lockVersion": now["lockVersion"], "owner": text_of(now.get(OWNER)),
+                           "status": now["_links"]["status"]["title"]})
     w = t.wp(a.id)
     if w["_links"]["status"].get("title") == "Accepted":
         raise Fail("REFUSED: #%d is already Accepted (closed)" % w["id"], 3)
@@ -817,6 +901,8 @@ def cmd_claim(t, a, session):
 
 
 def cmd_comment(t, a, session):
+    if duet_write(session):
+        t.resolve_item(a.id)
     try:
         found = t.comment(a.id, a.text, session)
     except Fail as error:
@@ -831,6 +917,9 @@ def cmd_comment(t, a, session):
 
 
 def cmd_status(t, a, session):
+    if duet_write(session):
+        now = t.patch(duet_locked_item(a), status=a.state, lock=a.expect_lock, working_status_only=True)
+        return "status set (read back): " + line(now)
     w = t.wp(a.id)
     guard(w, session, a.force)
     now = t.patch(w, status=a.state, lock=a.expect_lock)  # note only after the change took effect
@@ -1265,6 +1354,9 @@ def build_parser():
     add("checkpoint-update", cmd_checkpoint_update, wp, (("--next-action",), {"required": True}), (("--check-after",), {"required": True}), (("--evidence",), {"required": True}), (("--last-verified",), {}), (("--handoff",), {}), (("--ack",), {"action": "store_true", "default": None}), (("--missing-ack",), {"dest": "ack", "action": "store_false"}), (("--stale",), {"action": "store_true", "default": None}), (("--blocked",), {"action": "store_true", "default": None}), (("--deployed",), {"action": "store_true", "default": None}), help="post attributed structured checkpoint")
     add("show", cmd_show, wp, (("--history",), {"action": "store_true"}), (("--relations",), {"action": "store_true"}),
         (("--full",), {"action": "store_true", "help": "no truncation of history text"}),
+        (("--comments",), {"action": "store_true", "help": "include a bounded comment view"}),
+        (("--edit-state",), {"action": "store_true", "help": "machine-readable scoped item state and lock"}),
+        (("--start-context",), {"action": "store_true", "help": "include bounded context with --edit-state"}),
         (("--handoff-json",), {"action": "store_true", "help": "bounded versioned handoff projection"}), help="read one item (read-only)")
     add("groom", cmd_groom, wp, (("--description",), {"help": "scope file path, or - for stdin"}), (("--acceptance",), {"help": "acceptance file path, or - for stdin"}),
         (("--constraints",), {"help": "constraints file path, or - for stdin"}), lock, help="edit scope, acceptance and constraints, then read the item back")
@@ -1352,7 +1444,7 @@ def run(argv, tracker, unavailable):
         return 1
     session = session_id()
     if getattr(args, "text", None) == "-":
-        args.text = sys.stdin.read().strip()
+        args.text = sys.stdin.read() if args.fn is cmd_comment and duet_write(session) else sys.stdin.read().strip()
     if args.fn in (cmd_checkpoint, cmd_pending):
         tracker = None
     try:
