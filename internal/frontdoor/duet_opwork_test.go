@@ -29,6 +29,19 @@ func TestDuetOpworkUsesTheCheckedLockAndBoundsComments(t *testing.T) {
 	}
 }
 
+func TestDuetReservedCommentMarkersNeverReachOpwork(t *testing.T) {
+	p := newDuetProof(t)
+	token := p.login().AccessToken
+	before := p.workCalls()
+	for _, text := range []string{"A note with OPwORK:note=fixture", "\u2003\n\tStructured checkpoint\n\nfixture"} {
+		p.wantTool(token, "backlog_comment", map[string]any{"id": 41, "text": text}, true, "reserved tracker marker")
+		p.wantTool(token, "backlog_order", map[string]any{"id": 41, "priority": text}, true, "reserved tracker marker")
+	}
+	if p.workCalls() != before {
+		t.Fatal("a reserved marker reached the tracker helper")
+	}
+}
+
 func newDuetOpworkProof(t *testing.T) (*duetProof, string) {
 	t.Helper()
 	p := newDuetProof(t)

@@ -134,7 +134,17 @@ func (item duetItem) lockArg() string {
 }
 
 func (h *handler) duetComment(ctx context.Context, id int64, text string) (string, error) {
+	if err := checkDuetComment(text); err != nil {
+		return "", err
+	}
 	return h.work.callWithInput(ctx, text, "comment", strconv.FormatInt(id, 10), "-")
+}
+
+func checkDuetComment(text string) error {
+	if strings.Contains(strings.ToLower(text), "opwork:") || strings.HasPrefix(strings.TrimSpace(text), "Structured checkpoint") {
+		return errors.New("comment contains a reserved tracker marker")
+	}
+	return nil
 }
 
 func (h *handler) backlogComment(ctx context.Context, args map[string]any) (string, error) {

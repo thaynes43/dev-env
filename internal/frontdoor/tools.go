@@ -358,6 +358,9 @@ func (h *handler) backlogOrder(ctx context.Context, args map[string]any) (string
 	}
 	argv := []string{"order", strconv.FormatInt(id, 10), opt("priority", priority)}
 	if h.oauth != nil {
+		if err := checkDuetComment(priority); err != nil {
+			return "", err
+		}
 		item, err := h.duetEditableItem(ctx, id, false)
 		if err != nil {
 			return "", err

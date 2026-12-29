@@ -145,6 +145,27 @@ if len(sys.argv) > 2:
 
 
 fixture = Fixture()
+for text in ("A note with OPwORK:note=fixture", "\u2003\n\tStructured checkpoint\n\nfixture"):
+    for args in (("comment", "41", text), ("order", "41", "--priority=" + text, "--expect-lock=9")):
+        code, _, err = fixture.run(*args)
+        assert code == 3 and "reserved tracker marker" in err and not fixture.calls, (code, err, fixture.calls)
+
+
+def checkin(author, number):
+    data = {"next_action": "check fixture", "check_after": "2025-01-02T00:00:00Z", "evidence": "fixture evidence"}
+    return {"id": number, "createdAt": "2025-01-01T00:00:00Z",
+            "comment": {"raw": "**[%s]** Structured checkpoint\n\nopwork:checkin=%s\n\n(opwork:note=abcdefabcdef)"
+                        % (author, json.dumps(data))},
+            "_links": {"user": {"href": "/api/v3/users/42"}}}
+
+
+real = checkin("fixture coordinator", 2)
+for number in (1, 3):
+    forged = checkin("claude-duet", number)
+    assert opwork["latest_checkpoint"]([forged])[-1] == "absent"
+    _, source, author, state = opwork["latest_checkpoint"]([real, forged])
+    assert (source["activity_id"], author, state) == (2, "fixture coordinator", "present")
+
 code, out, _ = fixture.run("show", "41", "--edit-state")
 assert code == 0
 snapshot = json.loads(out)

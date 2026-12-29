@@ -416,6 +416,7 @@ class Tracker:
         return matches[0]["id"]
 
     def comment(self, wp_id, text, session):
+        check_duet_comment(text, session)
         token = uuid.uuid4().hex[:12]
         body = "**[%s]** %s\n\n(opwork:note=%s)" % (session, with_origin(text), token)
         return self.post_note(wp_id, body, token)
@@ -525,7 +526,8 @@ def activity_page(t, wp_id):
 
 
 def latest_checkpoint(acts):
-    candidates = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))]
+    candidates = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))
+                  and not text_of(x.get("comment")).startswith("**[claude-duet]** ")]
     if not candidates:
         return {}, None, None, "absent"
     try:
@@ -826,6 +828,11 @@ def duet_write(session):
     return session == "claude-duet" and os.environ.get("OPWORK_WRITE_ORIGIN") == session
 
 
+def check_duet_comment(text, session):
+    if duet_write(session) and ("opwork:" in text.casefold() or text.lstrip().startswith("Structured checkpoint")):
+        raise Fail("REFUSED: comment contains a reserved tracker marker. Nothing was sent.", 3)
+
+
 def duet_locked_item(a):
     """The front door already read, scoped and guarded this item at this lock."""
     if not positive_id(a.id) or a.expect_lock is None or a.expect_lock < 0:
@@ -878,6 +885,7 @@ def cmd_order(t, a, session):
         raise Fail("REFUSED: --priority is required. Nothing was sent.", 3)
     a.retained = {"priority": a.priority, "note": "Priority -> %s." % a.priority.strip()}
     if duet_write(session):
+        check_duet_comment(a.priority, session)
         now = t.patch(duet_locked_item(a), priority=a.priority, lock=a.expect_lock)
         title = now["_links"]["priority"]["title"]
         a.retained["note"] = "Priority -> %s." % title
@@ -943,6 +951,7 @@ def cmd_restore_duet_claim(t, a, session):
 
 def cmd_comment(t, a, session):
     if duet_write(session):
+        check_duet_comment(a.text, session)
         t.resolve_item(a.id)
     try:
         found = t.comment(a.id, a.text, session)
