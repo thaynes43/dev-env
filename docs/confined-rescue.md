@@ -43,3 +43,25 @@ claim before applying the shelf mount and setting. Enable confined
 admission after the shelf can see the claim. Confined creates and resumes
 require the mount. This applies before the first confined start under
 DESIGN-081.
+
+## Clear a kept HOME
+
+A failed rescue keeps the HOME. A confined hold pod has 150 seconds to run
+and goes away even when the rescue fails. The operator retries transient
+fetch failures at most twice, after 15 and then 30 minutes with the default
+retry interval. Four kept HOME claims pause new Duet starts.
+
+1. Identify the failed Session and confirm that its executor and any hold
+   pod are gone. Use the original claim and check that its owner matches
+   the Session UID.
+2. Recover the work with the bundle steps above or from the original HOME.
+   Confined rescue uses a private Git directory and anonymous HTTPS. A
+   repository layout or filter it cannot preserve requires manual recovery.
+3. After correcting the failure, an operator with permission to annotate
+   the Session can set
+   `dev-env.haynesops.com/confined-rescue-retry-at` to the current UTC
+   timestamp in RFC 3339 format. Each timestamp authorizes one attempt.
+   Wait for its recorded result before asking for another.
+4. After verifying the recovered work, use the normal archive or reap
+   process to release the HOME. If the rescue still cannot be verified,
+   keep the claim until a person has verified the recovery and cleared it.

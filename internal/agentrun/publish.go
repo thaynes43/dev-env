@@ -24,18 +24,24 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	cmd := newCommand("publish", outputJSON)
 	var req apiv1.PublishRequest
 	var bodyFile string
+	var statusOnly bool
 	cmd.fs.StringVar(&req.Title, "title", "", "")
 	cmd.fs.StringVar(&bodyFile, "body-file", "", "")
+	cmd.fs.BoolVar(&statusOnly, "status", false, "")
 	pos, err := cmd.parse(a, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 || strings.TrimSpace(req.Title) == "" || bodyFile == "" {
-		return usageError("publish requires --title and --body-file; see agent-run help publish")
+	if len(pos) != 0 || statusOnly && (req.Title != "" || bodyFile != "") ||
+		!statusOnly && (strings.TrimSpace(req.Title) == "" || bodyFile == "") {
+		return usageError("use publish --status or publish --title with --body-file; see agent-run help publish")
 	}
 	name := a.env.Getenv("HOSTNAME")
 	if !a.inSessionPod() || len(name) > 63 || !reportPodName.MatchString(name) {
 		return fail(ExitAuth, "publish needs the calling session pod's identity")
+	}
+	if statusOnly {
+		return a.publishStatus(ctx, cmd.c.conn, name)
 	}
 	req.Body, err = readPublishBody(bodyFile)
 	if err != nil {
@@ -85,6 +91,23 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	return err
 }
 
+// Return the bounded GitHub fields as JSON, including review comments
+// as data. This path does not inspect the working directory.
+func (a *app) publishStatus(ctx context.Context, cfg connOpts, name string) error {
+	c, err := a.connect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	var result apiv1.PublishedPull
+	if _, err := a.call(ctx, c, http.MethodGet, apiv1.SessionPublishPath(name), nil, nil, &result); err != nil {
+		return err
+	}
+	if !sessionpublish.ValidHead(result.Head) || !publishedPRURL.MatchString(result.URL) {
+		return fail(ExitFailed, "the operator returned an invalid publish status")
+	}
+	return a.printJSON(result)
+}
+
 func (a *app) publishPreview(req apiv1.PublishRequest, name string) {
 	_, _ = fmt.Fprintf(a.env.Stderr, "Publishing %d committed file changes against %s to duet/%s with a title and body.\n",
 		len(req.Files), req.Base, name)
@@ -106,7 +129,7 @@ func publishRefusal(status int, raw []byte) error {
 	if json.Unmarshal(raw, &doc) == nil && len(doc.Error.Message) <= 1024 &&
 		!strings.ContainsAny(doc.Error.Message, "\r\n\x00\x1b") {
 		switch doc.Error.Code {
-		case apiv1.CodePublishDisabled, apiv1.CodePublishRefused:
+		case apiv1.CodePublishDisabled, apiv1.CodePublishRefused, apiv1.CodeLimitExceeded:
 			return fail(ExitFailed, "%s", doc.Error.Message)
 		case apiv1.CodePublishUnknown:
 			return fail(ExitUnconfirmed, "%s", doc.Error.Message)

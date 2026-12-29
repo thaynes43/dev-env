@@ -111,14 +111,16 @@ func CollectStatus(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 	}
 	if boot.Workspace != nil {
 		ws := *boot.Workspace
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if b, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-			ws.Branch = b
+		if !s.Confined {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if b, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+				ws.Branch = b
+			}
+			if h, err := s.git(ctx, r, ws.Worktree, "rev-parse", "HEAD"); err == nil {
+				ws.Head = h
+			}
+			cancel()
 		}
-		if h, err := s.git(ctx, r, ws.Worktree, "rev-parse", "HEAD"); err == nil {
-			ws.Head = h
-		}
-		cancel()
 		// The durable record names the task's source, not a boot's copy.
 		// An unreadable record, or one that binds another session or
 		// source, is a problem, not a task without one.

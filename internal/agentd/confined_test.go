@@ -85,7 +85,8 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 	if err := os.MkdirAll(name, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rig.s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
+	rig.s = confinedRescueFixtureSettings(rig.s)
+	runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
 	writeFile(t, filepath.Join(rig.ws.Worktree, "work.txt"), "private fixture work\n")
 	sharedIsMounted = func(dir, parent string) error {
 		if dir == name && parent == rig.s.SharedDir {
@@ -93,7 +94,7 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 		}
 		return nil
 	}
-	failed, err := Rescue(t.Context(), rig.r, rig.s, session, rescueNow, RescueOptions{})
+	failed, err := Rescue(t.Context(), runner, rig.s, session, rescueNow, RescueOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 		checked = checked || (dir == name && parent == rig.s.SharedDir)
 		return nil
 	}
-	saved, err := Rescue(t.Context(), rig.r, rig.s, session, rescueNow, RescueOptions{})
+	saved, err := Rescue(t.Context(), runner, rig.s, session, rescueNow, RescueOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

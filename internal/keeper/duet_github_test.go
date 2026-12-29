@@ -25,19 +25,13 @@ func TestDuetGitHubMintsExactScopes(t *testing.T) {
 		t.Fatal("default keeper starts extra mint jobs")
 	}
 	o.DuetGitHub = DuetGitHubOptions{
-		ReadEnabled: true, ReadRepositories: "example/a",
 		PublishEnabled: true, PublishRepositories: "example/a,example/b",
 	}
 	if err := ValidateDuetGitHub(o); err != nil {
 		t.Fatal(err)
 	}
-	for _, fixture := range []struct {
-		kind string
-		bad  string
-	}{
-		{"read", ""}, {"publish", ""}, {"publish", "permissions"}, {"read", "workflows"}, {"publish", "owner"},
-	} {
-		t.Run(fixture.kind+"/"+fixture.bad, func(t *testing.T) {
+	for _, bad := range []string{"", "permissions", "workflows", "owner"} {
+		t.Run("publish/"+bad, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/access_tokens") ||
 					!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -50,27 +44,22 @@ func TestDuetGitHubMintsExactScopes(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 					t.Error(err)
 				}
-				want := duetGitHubRead
-				count := 1
-				if fixture.kind == "publish" {
-					want, count = duetGitHubPublish, 2
-				}
-				if !maps.Equal(want, input.Permissions) || len(input.Repositories) != count {
+				if !maps.Equal(duetGitHubPublish, input.Permissions) || len(input.Repositories) != 2 {
 					t.Error("the mint did not request the exact down-scoped grant")
 				}
 				repos := make([]map[string]string, 0, len(input.Repositories))
 				for _, repo := range input.Repositories {
 					name := "example/" + repo
-					if fixture.bad == "owner" {
+					if bad == "owner" {
 						name = "elsewhere/" + repo
 					}
 					repos = append(repos, map[string]string{"full_name": name})
 				}
 				input.Permissions["metadata"] = "read"
-				if fixture.bad == "permissions" {
+				if bad == "permissions" {
 					delete(input.Permissions, "pull_requests")
 				}
-				if fixture.bad == "workflows" {
+				if bad == "workflows" {
 					input.Permissions["workflows"] = "write"
 				}
 				w.WriteHeader(http.StatusCreated)
@@ -82,20 +71,16 @@ func TestDuetGitHubMintsExactScopes(t *testing.T) {
 			defer srv.Close()
 			app.APIURL, app.HTTP = srv.URL, srv.Client()
 			jobs := keeperJobs(o)
-			if len(jobs) != 3 || jobs[1].Secret != (types.NamespacedName{Namespace: ghSecret.Namespace, Name: DuetGitHubSecret}) ||
-				jobs[2].Secret != (types.NamespacedName{Namespace: keeperNS, Name: SessionPublishSecret}) ||
-				jobs[1].secretType != duetGitHubType || jobs[2].secretType != sessionPublishType {
-				t.Fatal("the confined credentials do not have dedicated Secret destinations")
+			if len(jobs) != 2 || jobs[1].Secret != (types.NamespacedName{Namespace: keeperNS, Name: SessionPublishSecret}) ||
+				jobs[1].secretType != sessionPublishType {
+				t.Fatal("keeper must add only the dedicated publishing credential")
 			}
 			job := jobs[1]
-			if fixture.kind == "publish" {
-				job = jobs[2]
-			}
 			res, err := job.Refresh(t.Context())
-			if fixture.bad == "" && (err != nil || res.Value.Empty()) {
+			if bad == "" && (err != nil || res.Value.Empty()) {
 				t.Fatalf("valid grant failed: %v", err)
 			}
-			if fixture.bad != "" && (err == nil || !res.Value.Empty()) {
+			if bad != "" && (err == nil || !res.Value.Empty()) {
 				t.Fatal("keeper accepted a widened or unconfirmed token grant")
 			}
 		})
@@ -105,15 +90,9 @@ func TestDuetGitHubMintsExactScopes(t *testing.T) {
 func TestDuetGitHubRejectsSecretAndRepositoryCollisions(t *testing.T) {
 	base := Options{
 		Namespace: keeperNS, GHTokenSecret: ghSecret, GitHubApp: &GitHubApp{},
-		DuetGitHub: DuetGitHubOptions{ReadEnabled: true, ReadRepositories: "example/a",
-			PublishEnabled: true, PublishRepositories: "example/a"},
+		DuetGitHub: DuetGitHubOptions{PublishEnabled: true, PublishRepositories: "example/a"},
 	}
 	for _, change := range []func(*Options){
-		func(o *Options) { o.GHTokenSecret.Name = DuetGitHubSecret },
-		func(o *Options) {
-			o.OpsGHTokenSecret = types.NamespacedName{Namespace: ghSecret.Namespace, Name: DuetGitHubSecret}
-		},
-		func(o *Options) { o.ClaudeAuth.LiveSecret = DuetGitHubSecret },
 		func(o *Options) { o.CodexAuth.JournalSecret = SessionPublishSecret },
 		func(o *Options) { o.DuetGitHub.PublishRepositories = "" },
 		func(o *Options) { o.DuetGitHub.PublishRepositories = "example/a,other/b" },

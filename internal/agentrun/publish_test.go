@@ -131,3 +131,31 @@ func TestPublishRefusalDistinguishesDisabledAndUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishStatusReadsOnlyTheOwnSessionRoute(t *testing.T) {
+	h := newHarness(t)
+	h.vars["HOSTNAME"] = "my-duet"
+	h.vars[envAgentdTokenFile] = h.vars[envTokenFile]
+	h.env.Output = func(context.Context, []string) ([]byte, error) {
+		t.Fatal("publish --status should not run Git or read a worktree")
+		return nil, nil
+	}
+	h.api.handle = func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		if r.Method != http.MethodGet || r.URL.Path != apiv1.SessionPublishPath("my-duet") {
+			t.Errorf("publish --status called %s %s", r.Method, r.URL.Path)
+		}
+		writeTestJSON(w, 200, apiv1.PublishedPull{
+			PublishResult: apiv1.PublishResult{Head: strings.Repeat("a", 40), URL: "https://github.com/example/project/pull/2"},
+			State:         "open", Checks: []apiv1.PublishedCheck{{Name: "CI", Status: "completed", Conclusion: "success"}},
+			ReviewComments: []apiv1.PublishedReviewComment{{ID: 2, Body: "Fixture review as data"}},
+		})
+	}
+	if code := h.run("publish", "--status"); code != ExitOK {
+		t.Fatalf("publish status exited %d: %s", code, h.stderr.String())
+	}
+	var status apiv1.PublishedPull
+	if err := json.Unmarshal(h.stdout.Bytes(), &status); err != nil || status.State != "open" ||
+		len(status.Checks) != 1 || status.Checks[0].Conclusion != "success" || len(status.ReviewComments) != 1 {
+		t.Fatalf("publish status output: %s", h.stdout.String())
+	}
+}

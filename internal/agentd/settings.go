@@ -51,6 +51,8 @@ type Settings struct {
 	SharedDir string
 	// ConfinedRescueDir is the shelf's dedicated rescue mount. It has no default.
 	ConfinedRescueDir string
+	// Confined is the pod template's Git and credential fence.
+	Confined bool
 	// WorkspaceID is operator-owned and empty for private session workspaces.
 	WorkspaceID string
 	// PodUID comes from the downward API, never a persisted PID or hostname.
@@ -158,6 +160,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		GitUserEmail:         or("AGENTD_GIT_USER_EMAIL", "304655321+haynes-dev-bot[bot]@users.noreply.github.com"),
 		SharedDir:            or("AGENTD_SHARED_DIR", filepath.Join(home, ".shared")),
 		ConfinedRescueDir:    getenv(protocol.ConfinedRescueDirEnv),
+		Confined:             getenv(protocol.ConfinedEnv) == "true",
 		WorkspaceID:          getenv("AGENTD_WORKSPACE_ID"),
 		PodUID:               getenv("DEV_ENV_POD_UID"),
 		CodexCoordinatorHost: getenv(protocol.CodexCoordinatorHostEnv),

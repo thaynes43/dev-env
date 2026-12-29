@@ -104,6 +104,9 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 				}
 			}
 		}
+		if !sameConfinedRepository(parent, sess) {
+			return 0, nil, forbidden("a Claude Duet worker uses its coordinator's repository")
+		}
 		if !slices.Contains(p.Spec.Models, sess.Spec.Model) || sess.Spec.Limits == nil || sess.Spec.Limits.Timeout == nil {
 			return 0, nil, forbidden("Claude Duet CallerPolicy changed during worker admission")
 		}
@@ -111,6 +114,9 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 		requested, _ := time.ParseDuration(req.Limits.Timeout)
 		if requested > timeout {
 			return 0, nil, forbidden("Claude Duet CallerPolicy changed during worker admission")
+		}
+		if err := s.checkDuetKeptHomes(ctx, sessions); err != nil {
+			return 0, nil, err
 		}
 		if err := s.checkDuetAllowance(ctx, p.Spec, string(sess.Spec.Agent), now); err != nil {
 			return 0, nil, err

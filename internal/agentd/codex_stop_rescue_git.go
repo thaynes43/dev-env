@@ -24,6 +24,7 @@ type codexStopGitRunner struct {
 	settings      Settings
 	checked       map[string]string
 	globalChecked bool
+	anonymous     bool
 }
 
 func newCodexStopGitRunner(r Runner, s Settings) Runner {
@@ -72,6 +73,15 @@ func (r *codexStopGitRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 }
 
 func (r *codexStopGitRunner) run(ctx context.Context, dir, gitDir, index string, stdin io.Reader, args ...string) (Result, error) {
+	if r.anonymous {
+		full := []string{"-C", dir}
+		if gitDir != "" {
+			full = append(full, "--git-dir="+gitDir, "--work-tree="+dir)
+		}
+		cmd := confinedGitCommand(r.settings, append(full, args...)...)
+		cmd.Stdin = stdin
+		return r.Runner.Run(ctx, cmd)
+	}
 	// Keep Git's child commands in protected image paths. No inherited config,
 	// program, network proxy, repository, or object selector reaches Git.
 	env := []string{
@@ -162,6 +172,9 @@ func (r *codexStopGitRunner) checkWorktree(ctx context.Context, dir string, dept
 	for entry := range bytes.SplitSeq(files.Stdout, []byte{0}) {
 		if !bytes.HasPrefix(entry, []byte("160000 ")) {
 			continue
+		}
+		if r.anonymous {
+			return errConfinedGit
 		}
 		_, path, ok := bytes.Cut(entry, []byte{'\t'})
 		if !ok || !filepath.IsLocal(string(path)) {

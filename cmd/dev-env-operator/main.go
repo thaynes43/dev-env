@@ -251,6 +251,7 @@ func parseFlags(args []string) (options, error) {
 	var o options
 	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
 	publishToken := fs.String("session-publish-token-file", "", "mounted GitHub installation token for confined publishing")
+	publishCodexConfig := fs.String("session-publish-codex-config-file", "", "mounted agentd codex/config.toml used to protect repository instructions")
 	publishRepos := fs.String("session-publish-repositories", "", "comma-separated GitHub owner/repository names approved for confined publishing")
 	rescueOwnersFile := fs.String("rescue-incident-owners-file", "", "optional deployment-owned bounded native rescue ownership acknowledgments; notification urgency only")
 	fs.Func("original-home-binding", "default-off exact original HOME JSON tuple; restricts existing lifecycle only", func(raw string) error {
@@ -896,7 +897,8 @@ func parseFlags(args []string) (options, error) {
 			return o, err
 		}
 	}
-	o.sessionPublisher, err = sessionpublish.New(*publishToken, *publishRepos)
+
+	o.sessionPublisher, err = sessionpublish.New(*publishToken, *publishRepos, *publishCodexConfig)
 	return o, err
 }
 
@@ -1318,6 +1320,7 @@ func run(args []string) error {
 			SummonCreateKinds:          o.summonCreateKinds,
 			SummonedLanes:              o.summonedLanes,
 		}
+		api.ConfinedPageTLSKeyFile = filepath.Join(o.apiTLSDir, "tls.key")
 		if o.sessionPublisher != nil {
 			api.SessionPublisher = o.sessionPublisher
 		}

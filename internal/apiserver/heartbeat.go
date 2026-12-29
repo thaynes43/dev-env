@@ -81,8 +81,24 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	if sess.UID != c.session.UID {
 		return 0, nil, forbidden("session %s was replaced; the pod belongs to the earlier one", key.Name)
 	}
+	if c.kind == kindConfined {
+		if wantsConfinedPodStopped(&sess) {
+			return 0, nil, confinedDenied()
+		}
+		agent := sess.Status.Agent
+		if agent != nil && agent.PodUID == string(c.pod.UID) && agent.LastHeartbeat != nil &&
+			s.now().Before(agent.LastHeartbeat.Add(protocol.ConfinedHeartbeatInterval)) {
+			return 0, nil, tooManyRequests("confined heartbeat arrived before the next interval")
+		}
+	}
 	base := sess.DeepCopy()
-	receivedAt := metav1.NewTime(s.now().Truncate(time.Second))
+	now := s.now()
+	receivedAt := metav1.NewTime(now.Truncate(time.Second))
+	if c.kind == kindConfined && now.After(receivedAt.Time) {
+		// AgentStatus stores whole seconds. Round up so another API replica
+		// never admits the next beat early due to timestamp truncation.
+		receivedAt = metav1.NewTime(receivedAt.Add(time.Second))
+	}
 	// Old agentd and unreadable snapshots leave the last usable evidence in
 	// place. The pod's claim has no role in refresh or recovery decisions.
 	if sess.Spec.Agent == v1alpha1.AgentClaude && len(body.ClaudeAuthHistory) > 0 && len(body.ClaudeAuthHistory) <= protocol.ClaudeAuthHistoryMaxBytes {
@@ -213,7 +229,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	// pair data from different reports. The lock can return 409 on a concurrent
 	// status write, delaying liveness and the rest of this beat until agentd's
 	// next heartbeat.
-	if !apiequality.Semantic.DeepEqual(base.Status.ClaudeAuthHistory, sess.Status.ClaudeAuthHistory) ||
+	if c.kind == kindConfined || !apiequality.Semantic.DeepEqual(base.Status.ClaudeAuthHistory, sess.Status.ClaudeAuthHistory) ||
 		!apiequality.Semantic.DeepEqual(base.Status.ClaudeAuthHistoryReportedAt, sess.Status.ClaudeAuthHistoryReportedAt) ||
 		!apiequality.Semantic.DeepEqual(base.Status.ClaudeLoginState, sess.Status.ClaudeLoginState) ||
 		!apiequality.Semantic.DeepEqual(base.Status.Outcome, sess.Status.Outcome) || (storedPod != "" && storedPod != callerPod) {

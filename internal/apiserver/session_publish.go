@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"unicode/utf8"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
@@ -44,10 +45,43 @@ func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil {
 		return 0, nil, err
 	}
+	if err := s.chargePublish(ctx, c, fence); err != nil {
+		s.releasePublishFence(ctx, c, fence)
+		return 0, nil, err
+	}
 	result, err := s.SessionPublisher.Publish(ctx, snapshot.Selected().GitHub, c.session.Name, string(c.session.UID), req,
 		func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
 	if !errors.Is(err, sessionpublish.ErrUnknown) {
 		s.releasePublishFence(ctx, c, fence)
+	}
+	if err != nil {
+		return 0, nil, sessionPublishError(err)
+	}
+	return http.StatusOK, result, nil
+}
+
+func (s *Server) readPublishedPull(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+	if c.kind != kindConfined || c.session == nil || r.PathValue("name") != c.session.Name {
+		return 0, nil, confinedDenied()
+	}
+	reader, ok := s.SessionPublisher.(interface {
+		Status(context.Context, string, string, string) (apiv1.PublishedPull, error)
+	})
+	if !ok {
+		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodePublishDisabled, "session publishing is disabled on this operator")
+	}
+	own, err := s.confinedSession(ctx, client.ObjectKeyFromObject(c.session), c, true)
+	if err != nil || !confinedOwn(c, own) {
+		return 0, nil, confinedDenied()
+	}
+	snapshot, err := projectcatalog.ParseSnapshot([]byte(own.Annotations[v1alpha1.AnnotationProjectSnapshot]))
+	if err != nil || snapshot.Selected().Name != own.Spec.Repo || own.Spec.Workspace != nil ||
+		!s.SessionPublisher.Allows(snapshot.Selected().GitHub) {
+		return 0, nil, forbidden("the session repository is outside the publish list")
+	}
+	result, err := reader.Status(ctx, snapshot.Selected().GitHub, own.Name, string(own.UID))
+	if errors.Is(err, sessionpublish.ErrPullNotFound) {
+		return 0, nil, newError(http.StatusNotFound, apiv1.CodeNotFound, "%s", err)
 	}
 	if err != nil {
 		return 0, nil, sessionPublishError(err)

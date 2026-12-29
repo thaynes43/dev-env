@@ -193,6 +193,9 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 		rb.Base = "refs/remotes/origin/HEAD"
 		if _, err := s.git(ctx, r, rr.Path, "rev-parse", "--verify", "--quiet", rb.Base); err != nil {
 			rb.Base = "--remotes=origin"
+			if s.Confined {
+				rb.Base = ""
+			}
 		}
 	}
 
@@ -414,7 +417,7 @@ func writeManifest(path string, m protocol.RescueManifest) error {
 // bytes back through the confined file checks and compare their size and
 // digest, rather than giving git a path that may now name a pipe or a link.
 func copyConfinedBundle(ctx context.Context, s Settings, local, dst string) (string, int64, error) {
-	f, info, err := openHistoryFile(s.Home, local)
+	f, info, err := openHistoryFile(s.StateDir, local)
 	if err != nil {
 		return "", 0, err
 	}

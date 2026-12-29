@@ -162,3 +162,174 @@ func TestConfinedPodUsesOnlyRemainingDurationAfterResume(t *testing.T) {
 		t.Fatalf("the admitted pod lacks its kubelet deadline: %v", got)
 	}
 }
+
+func confinedTreeFixture(t *testing.T) (*v1alpha1.AgentSession, *v1alpha1.AgentSession) {
+	t.Helper()
+	root, worker := taskSession(), taskSession()
+	bindConfinedPodFixture(root, "00000000-0000-4000-8000-000000000081")
+	bindConfinedPodFixture(worker, "00000000-0000-4000-8000-000000000082")
+	root.UID, worker.UID = "fixture-root", "fixture-worker"
+	root.Spec.Parent, worker.Spec.Parent = v1alpha1.DuetServiceAccount, root.Name
+	root.Spec.Profile, worker.Spec.Profile = "duet", "duet"
+	root.Spec.OperatingMode, worker.Spec.OperatingMode = v1alpha1.OperatingModeRunning, v1alpha1.OperatingModeRunning
+	root.Annotations[v1alpha1.AnnotationDuetRun] = "current-run"
+	worker.Annotations[v1alpha1.AnnotationDuetRun] = "prior-run"
+	worker.Annotations[v1alpha1.AnnotationCapacityParentUID] = string(root.UID)
+	root.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC))
+	worker.CreationTimestamp = root.CreationTimestamp
+	return root, worker
+}
+
+func TestConfinedWorkerReconcileStopsAStaleCoordinatorRun(t *testing.T) {
+	root, worker := confinedTreeFixture(t)
+	c := privateHistoryClient(root, worker)
+	r := &Reconciler{Client: c, APIReader: c, Templates: templatesKey, Now: func() time.Time {
+		return root.CreationTimestamp.Add(time.Minute)
+	}}
+	key := client.ObjectKeyFromObject(worker)
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	var current v1alpha1.AgentSession
+	if err := c.Get(t.Context(), key, &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Spec.OperatingMode != v1alpha1.OperatingModeSuspended ||
+		current.Annotations[v1alpha1.AnnotationSuspendedBy] != "confined-coordinator-stop" {
+		t.Fatalf("worker's reconcile did not honor the coordinator's new run: %+v", current.Spec)
+	}
+}
+
+func TestConfinedCoordinatorStopPatchesWorkerDespiteInterleavedHeartbeat(t *testing.T) {
+	root, worker := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	keys := client.ObjectKeyFromObject(worker)
+	c := privateHistoryClient(root, worker)
+	interleaved := &confinedHeartbeatPatchClient{Client: c}
+	r := &Reconciler{Client: interleaved, APIReader: c, Now: func() time.Time {
+		return root.CreationTimestamp.Add(time.Minute)
+	}}
+	condition := r.confinedWorkerStopStatus(t.Context(), root)
+	var current v1alpha1.AgentSession
+	if err := c.Get(t.Context(), keys, &current); err != nil {
+		t.Fatal(err)
+	}
+	if condition == nil || condition.Reason == "WorkerStopRetry" || interleaved.writes != 1 ||
+		current.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || current.Status.Agent == nil {
+		t.Fatalf("coordinator did not suspend the worker across a heartbeat: %+v, %+v", condition, current)
+	}
+
+	stale := current.DeepCopy()
+	current.Annotations[v1alpha1.AnnotationDuetRun] = "new-run"
+	current.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := c.Update(t.Context(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PatchConfinedSuspend(t.Context(), c, stale, "stale-stop"); err == nil {
+		t.Fatal("a stale stop crossed into a later run")
+	}
+}
+
+type confinedHeartbeatPatchClient struct {
+	client.Client
+	writes int
+}
+
+func (c *confinedHeartbeatPatchClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	var fresh v1alpha1.AgentSession
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), &fresh); err != nil {
+		return err
+	}
+	c.writes++
+	fresh.Status.Agent = &v1alpha1.AgentStatus{Status: protocol.AgentBusy}
+	if err := c.Status().Update(ctx, &fresh); err != nil {
+		return err
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func TestConfinedFailedHoldIsRemovedAndManualRetryWorks(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	root.Finalizers = []string{Finalizer}
+	now := root.CreationTimestamp.Add(time.Minute)
+	tmpl := exampleTemplates(t)
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess, profile.Mounts = templates.KubernetesAccessNone, nil
+	tmpl.Profiles["duet"] = profile
+	hold, err := buildHoldPod(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.UID, hold.Spec.NodeName, hold.Status.Phase = "fixture-hold", "fixture-node", corev1.PodRunning
+	pvc, err := buildHomeClaim(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pvc.UID = "fixture-home"
+	c := privateHistoryClient(root, hold, pvc)
+	r := &Reconciler{Client: c, APIReader: c, Now: func() time.Time { return now },
+		Rescuer: confinedStopRescuer(func(context.Context, *corev1.Pod) (protocol.RescueReport, error) {
+			return protocol.RescueReport{}, errors.New("fixture hold rescue failed")
+		}),
+	}
+	var current v1alpha1.AgentSession
+	key := client.ObjectKeyFromObject(root)
+	if err := c.Get(t.Context(), key, &current); err != nil {
+		t.Fatal(err)
+	}
+	obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+	if _, _, err := r.removePod(t.Context(), &current, &obs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("failed hold pod still exists: %v", err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("failed hold lost HOME: %v", err)
+	}
+	if current.Status.Rescue == nil || current.Status.Rescue.Result != v1alpha1.RescueFailed {
+		t.Fatalf("failed hold did not record its verdict: %+v", current.Status.Rescue)
+	}
+	if _, ok := confinedRescueRetryAllowed(&current, now.Add(time.Hour), time.Minute); ok {
+		t.Fatal("a permanent failure got an automatic retry")
+	}
+	now = now.Add(time.Minute)
+	current.Annotations[confinedRescueRetryAnnotation] = now.Format(time.RFC3339)
+	if err := c.Update(t.Context(), &current); err != nil {
+		t.Fatal(err)
+	}
+	obs.pod, obs.claim, obs.now = owned[*corev1.Pod]{missing: true}, owned[*corev1.PersistentVolumeClaim]{obj: pvc}, now
+	if _, err := r.retryTransientRescue(t.Context(), &current, &obs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); err != nil {
+		t.Fatalf("manual rescue request did not start a new hold: %v", err)
+	}
+}
+
+func TestConfinedAutomaticHoldRetriesStopAfterTwoSpacedAttempts(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	now := root.CreationTimestamp.Time
+	const interval = 15 * time.Minute
+	for i, wait := range []time.Duration{interval, 2 * interval, 0} {
+		at := metav1.NewTime(now)
+		record := &v1alpha1.RescueStatus{At: &at, Result: v1alpha1.RescueFailed}
+		scheduleTransientRetry(root, record, "FetchFailed", interval)
+		root.Status.Rescue = record
+		next, retry := transientRetryAt(root, interval)
+		if wait == 0 {
+			if retry || record.NextRetryAt != nil {
+				t.Fatalf("third failure scheduled another retry: %+v", record)
+			}
+			return
+		}
+		if !retry || !next.Equal(now.Add(wait)) || record.TransientFailures != int32(i+1) {
+			t.Fatalf("wrong retry %d: %+v", i, record)
+		}
+		if remaining, allowed := confinedRescueRetryAllowed(root, next.Add(-time.Second), interval); allowed || remaining != time.Second {
+			t.Fatal("automatic hold retry started too early")
+		}
+		now = next
+	}
+}

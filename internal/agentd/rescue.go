@@ -139,6 +139,15 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
+	if s.Confined && len(repos) > 0 {
+		confined, err := newConfinedRescueGit(ctx, r, s, repos)
+		if err != nil {
+			return protocol.RescueReport{}, err
+		}
+		defer confined.close()
+		confined.s.StateDir = confined.root
+		r, s.StateDir = confined, confined.root
+	}
 	if opt.StrictHome {
 		// Before anything is committed or bundled: a refusal leaves the
 		// volume and the shared volume as they were.
@@ -261,6 +270,9 @@ func rescueRepo(ctx context.Context, r Runner, s Settings, repo, stamp string) p
 		// Stale remote refs can only make more refs look unpushed, the safe
 		// direction; but they prove nothing, so CleanAndPushed stays false.
 		rr.FetchError = cmdDetail(err)
+		if errors.Is(err, errConfinedPublicRepo) {
+			rr.Error = err.Error()
+		}
 	} else {
 		rr.Fetched = true
 	}

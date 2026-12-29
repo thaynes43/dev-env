@@ -308,7 +308,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return supervise()
 }
 
-const bootHeartbeatEvery = 10 * time.Second
+const bootHeartbeatEvery = protocol.ConfinedHeartbeatInterval
 
 // bootHeartbeat observes admission, rendering and Git preparation waits. It
 // never reads the shared worktree, runs another command, or claims a writer.

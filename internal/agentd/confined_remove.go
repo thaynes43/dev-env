@@ -59,7 +59,7 @@ func (w *confinedTree) empty(fd, depth int) (bool, error) {
 	if st.Mode&0o700 != 0o700 {
 		// O_PATH pins even a mode-000 directory. Change its mode without
 		// resolving an attacker-controlled name or opening its contents.
-		if err := unix.Fchmodat(fd, "", 0o700, unix.AT_EMPTY_PATH); err != nil {
+		if err := chmodConfinedDir(fd, unix.Fchmodat); err != nil {
 			return false, err
 		}
 	}
@@ -90,6 +90,16 @@ func (w *confinedTree) empty(fd, depth int) (bool, error) {
 		}
 	}
 	return false, firstErr
+}
+
+func chmodConfinedDir(fd int, fchmodat func(int, string, uint32, int) error) error {
+	err := fchmodat(fd, "", 0o700, unix.AT_EMPTY_PATH)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {
+		// Older kernels implement chmod but do not support AT_EMPTY_PATH.
+		// procfs addresses the descriptor pinned by openPruneDir.
+		return unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", fd), 0o700)
+	}
+	return err
 }
 
 func (w *confinedTree) removeEntry(parent int, name string, depth int) (bool, error) {

@@ -258,6 +258,10 @@ type parentNoteQuery struct {
 }
 
 func parseParentNoteQuery(r *http.Request) (parentNoteQuery, error) {
+	return parseParentNoteQueryFor(r, false)
+}
+
+func parseParentNoteQueryFor(r *http.Request, confined bool) (parentNoteQuery, error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return parentNoteQuery{}, badRequest("invalid parent note query")
@@ -285,7 +289,7 @@ func parseParentNoteQuery(r *http.Request) (parentNoteQuery, error) {
 			return parentNoteQuery{}, badRequest("limit must be between 1 and 100")
 		}
 	}
-	if !inbox.ValidParentNoteCursor(q.Get("continue")) {
+	if !confined && !inbox.ValidParentNoteCursor(q.Get("continue")) {
 		return parentNoteQuery{}, badRequest("invalid parent note continuation")
 	}
 	return parentNoteQuery{box: box, limit: limit, cursor: q.Get("continue"), sent: box == apiv1.ParentNotesSent, waiting: waiting == "true"}, nil
@@ -310,7 +314,7 @@ func (s *Server) listParentNotes(ctx context.Context, _ http.ResponseWriter, r *
 	if err != nil {
 		return 0, nil, err
 	}
-	q, err := parseParentNoteQuery(r)
+	q, err := parseParentNoteQueryFor(r, c.kind == kindConfined)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -318,18 +322,27 @@ func (s *Server) listParentNotes(ctx context.Context, _ http.ResponseWriter, r *
 		return 0, nil, badRequest("invalid parent note query")
 	}
 	party := sessionIdentity(sess)
-	items, next, err := s.Inbox.ListParentNotes(ctx, party, q.sent, q.limit, q.cursor)
-	if err != nil {
-		return 0, nil, inboxUnknown()
+	var items []coord.InboxMessage
+	var next string
+	if c.kind == kindConfined {
+		scope := "parent-notes\x00" + string(c.session.UID) + "\x00" + q.box
+		items, next, err = s.confinedInboxPage(ctx, scope, q.cursor, q.limit,
+			func(ctx context.Context, limit int64, cursor string) ([]coord.InboxMessage, string, error) {
+				return s.Inbox.ListParentNotes(ctx, party, q.sent, limit, cursor)
+			}, func(m *coord.InboxMessage) bool {
+				return s.confinedParentNote(ctx, c, m)
+			})
+		if err != nil {
+			return 0, nil, err
+		}
+	} else {
+		items, next, err = s.Inbox.ListParentNotes(ctx, party, q.sent, q.limit, q.cursor)
+		if err != nil {
+			return 0, nil, inboxUnknown()
+		}
 	}
 	if err := s.parentNoteReadFence(ctx, c, party); err != nil {
 		return 0, nil, err
-	}
-	if c.kind == kindConfined {
-		items = slices.DeleteFunc(items, func(m coord.InboxMessage) bool { return !s.confinedParentNote(ctx, c, &m) })
-		if len(items) == 0 {
-			next = ""
-		}
 	}
 	s.logParentNoteList(q.box, len(items), false)
 	return http.StatusOK, apiv1.InboxList{Items: parentNoteViews(items), Continue: next, Box: q.box}, nil

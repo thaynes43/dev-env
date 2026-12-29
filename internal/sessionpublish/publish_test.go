@@ -73,7 +73,11 @@ func newFakeGitHub(t *testing.T) (*fakeGitHub, *Publisher) {
 	if err := os.WriteFile(credential, []byte("made-up-credential\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	publisher, err := New(credential, testRepo)
+	config := filepath.Join(t.TempDir(), "codex.toml")
+	if err := os.WriteFile(config, []byte("project_doc_fallback_filenames = ['CLAUDE.md']"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := New(credential, testRepo, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +186,15 @@ func (f *fakeGitHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		entries := slices.Clone(f.trees[input.Base])
 		for _, change := range input.Changes {
 			entries = slices.DeleteFunc(entries, func(e treeEntry) bool { return e.Path == change.Path })
-			if change.SHA != nil {
+			switch {
+			case change.Content != nil:
+				if change.SHA != nil {
+					f.t.Error("inline tree entry also sent a blob SHA")
+				}
+				sha := digest([]byte(*change.Content))[:40]
+				f.blobs[sha] = []byte(*change.Content)
+				entries = append(entries, treeEntry{Path: change.Path, Mode: change.Mode, Type: change.Type, SHA: sha})
+			case change.SHA != nil:
 				entries = append(entries, treeEntry{Path: change.Path, Mode: change.Mode, Type: change.Type, SHA: *change.SHA})
 			}
 		}
@@ -245,8 +257,23 @@ func (f *fakeGitHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			answer([]pullRequest{})
 			return
 		}
-		f.pr.Head.SHA = f.head
+		if f.head != "" {
+			f.pr.Head.SHA = f.head
+		}
 		answer([]pullRequest{f.pr})
+	case r.Method == "GET" && strings.HasSuffix(path, "/check-runs"):
+		if path != "/commits/"+f.head+"/check-runs" || query.Get("per_page") != "100" {
+			f.t.Error("status used the wrong check head or bound")
+		}
+		answer(map[string]any{"total_count": 1, "check_runs": []apiv1.PublishedCheck{
+			{Name: "CI - Success", Status: "completed", Conclusion: "success"},
+		}})
+	case r.Method == "GET" && path == "/pulls/7/comments":
+		if query.Get("per_page") != "25" || query.Get("sort") != "updated" {
+			f.t.Error("status did not request bounded recent review comments")
+		}
+		answer([]map[string]any{{"id": 3, "body": "Review.\x1b " + "ghs_" + strings.Repeat("fictional", 5),
+			"path": "example.go", "line": 4, "user": map[string]string{"login": "reviewer"}}})
 	case r.Method == "POST" && path == "/pulls", r.Method == "PATCH" && path == "/pulls/7":
 		var input map[string]string
 		read(&input)
@@ -325,7 +352,7 @@ func TestPublishOnlyGitHubDataAndPullRequestCalls(t *testing.T) {
 
 	want := []string{
 		"POST /git/blobs", "POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls",
-		"POST /git/blobs", "POST /git/trees", "POST /git/commits", "PATCH /git/refs/heads/" + testBranch, "PATCH /pulls/7",
+		"POST /git/trees", "POST /git/commits", "PATCH /git/refs/heads/" + testBranch, "PATCH /pulls/7",
 	}
 	if got := f.mutations(); !reflect.DeepEqual(got, want) {
 		t.Errorf("GitHub mutations = %v, want %v", got, want)
@@ -338,7 +365,7 @@ func TestPublishOnlyGitHubDataAndPullRequestCalls(t *testing.T) {
 		t.Errorf("commit parents = %+v, %+v", old.Parents, newest.Parents)
 	}
 	if strings.Contains(old.Message, "@") || !strings.Contains(old.Message, "＠someone") ||
-		strings.Contains(f.pr.Title+f.pr.Body, "@") || !strings.Contains(f.pr.Body, "Fixes #42") {
+		strings.Contains(f.pr.Title+f.pr.Body, "@") || !strings.HasPrefix(f.pr.Body, pullReviewNotice+"\n\n") || !strings.Contains(f.pr.Body, "Fixes #42") {
 		t.Error("mentions or closing keywords were handled incorrectly")
 	}
 	var paths []string
@@ -408,7 +435,7 @@ func TestPublishConflictsAndUnknownOutcomes(t *testing.T) {
 				}
 			case "unknown ref", "unknown PR":
 				out, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow)
-				if err != nil || out.URL == "" || len(f.mutations()) != 5 {
+				if err != nil || out.URL == "" || len(f.mutations()) != 4 {
 					t.Fatalf("retry wrote a second ref, commit or PR: %+v, %v, %v", out, err, f.mutations())
 				}
 			case "policy removed before ref":
@@ -421,5 +448,47 @@ func TestPublishConflictsAndUnknownOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPublishStatusReportsOwnPullAndCachesGitHubReads(t *testing.T) {
+	f, publisher := newFakeGitHub(t)
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid",
+		intent(testMain, "Status fixture", content("example.go", modeFile, "package example")), allow); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.calls)
+	first, err := publisher.Status(t.Context(), testRepo, testSession, "session-uid")
+	if err != nil || first.Head != f.head || first.State != "open" || len(first.Checks) != 1 ||
+		first.Checks[0].Conclusion != "success" || len(first.ReviewComments) != 1 ||
+		first.ReviewComments[0].Body != "Review. [redacted]" {
+		t.Fatalf("incomplete or unsafe publish status: %+v, %v", first, err)
+	}
+	if len(f.calls)-before != 4 {
+		t.Fatalf("unexpected GitHub read count: %v", f.calls[before:])
+	}
+	again, err := publisher.Status(t.Context(), testRepo, testSession, "session-uid")
+	if err != nil || again.Head != first.Head || len(f.calls)-before != 4 {
+		t.Fatalf("repeat status did not use the cached result: %+v, %v", again, err)
+	}
+	if _, err := publisher.Status(t.Context(), testRepo, testSession, "different-uid"); !errors.Is(err, ErrPullNotFound) {
+		t.Fatalf("a replacement UID read the old pull request: %v", err)
+	}
+}
+
+func TestPublishWritesInlineTextAndOnlyCreatesBlobForBinary(t *testing.T) {
+	f, publisher := newFakeGitHub(t)
+	req := intent(testMain, "Inline fixture",
+		content("empty.txt", modeFile, ""), content("regular.txt", modeFile, "regular text"),
+		content("binary.dat", modeFile, "\x00\xff"))
+	req.Body = ""
+	req.Key = IntentKey(req)
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); err != nil {
+		t.Fatal(err)
+	}
+	writes := f.mutations()
+	if slices.Index(writes, "POST /git/blobs") != 0 ||
+		slices.Index(writes[1:], "POST /git/blobs") != -1 || f.pr.Body != pullReviewNotice {
+		t.Fatalf("publish did not use inline contents and the fixed notice: %v", writes)
 	}
 }

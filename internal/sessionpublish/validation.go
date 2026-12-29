@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -77,6 +78,10 @@ func digest(data []byte) string {
 }
 
 func Validate(req apiv1.PublishRequest) error {
+	return validate(req, nil)
+}
+
+func validate(req apiv1.PublishRequest, fallbackNames map[string]bool) error {
 	if !ValidHead(req.Base) {
 		return errors.New("publish needs a full base commit ID")
 	}
@@ -98,7 +103,7 @@ func Validate(req apiv1.PublishRequest) error {
 		if err := names.add(file.Path, false); err != nil {
 			return fmt.Errorf("publish file %d: %w", i+1, err)
 		}
-		if forbiddenPath(fold(file.Path)) {
+		if forbiddenPath(fold(file.Path), fallbackNames) {
 			return fmt.Errorf("publish file %d has a protected path", i+1)
 		}
 		if err := checkTokens([]byte(file.Path)); err != nil {
@@ -199,13 +204,23 @@ func (names pathNames) add(path string, dir bool) error {
 	}
 }
 
-func forbiddenPath(canonical string) bool {
+var defaultInstructionNames = func() map[string]bool {
+	names := make(map[string]bool)
+	for _, name := range protocol.RepositoryInstructionNames() {
+		names[fold(name)] = true
+	}
+	return names
+}()
+
+func forbiddenPath(canonical string, fallbackNames map[string]bool) bool {
 	previous := ""
 	for part := range strings.SplitSeq(canonical, "/") {
+		if defaultInstructionNames[part] || fallbackNames[part] {
+			return true
+		}
 		switch part {
 		case ".git", ".github", ".claude", ".codex", ".cursor", ".cursorrules",
-			"claude.md", "claude.local.md", "agents.md", "agents.override.md", "repo_rules.md",
-			".mcp.json", ".gitmodules":
+			".mcp.json", ".gitmodules", ".gitattributes", ".lfsconfig":
 			return true
 		case "skills":
 			if previous == ".agents" {

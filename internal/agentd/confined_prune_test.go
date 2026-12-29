@@ -221,11 +221,11 @@ func TestOrdinaryShelfAndRescueIgnoreUnavailableConfinedClaim(t *testing.T) {
 
 				// The confined pod sees its own subPath through its existing
 				// settings. This test substitutes the fixture mount at that path.
-				pod := s
+				pod := confinedRescueFixtureSettings(s)
+				runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
 				pod.SharedDir = s.ConfinedRescueDir
-				pod.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
 				writeFile(t, filepath.Join(rig.ws.Worktree, "notes.txt"), "uncommitted fixture")
-				report, err := Rescue(t.Context(), rig.r, pod, name, rescueNow, RescueOptions{})
+				report, err := Rescue(t.Context(), runner, pod, name, rescueNow, RescueOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

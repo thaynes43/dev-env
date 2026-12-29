@@ -55,6 +55,31 @@ func transientRescueReason(reason string) bool { return transientRescueReasons[r
 // hour, and a long one costs one fetch per clone an hour.
 const transientRetryCapDoublings = 2
 
+const (
+	confinedMaxTransientFailures  = 3 // initial failure, then at most two automatic retries
+	confinedRescueRetryAnnotation = v1alpha1.LabelPrefix + "confined-rescue-retry-at"
+)
+
+func confinedManualRescueRetry(s *v1alpha1.AgentSession, now time.Time) bool {
+	rec := s.Status.Rescue
+	at, err := time.Parse(time.RFC3339Nano, s.Annotations[confinedRescueRetryAnnotation])
+	return s.Spec.Confined && rec != nil && rec.Result == v1alpha1.RescueFailed &&
+		rec.At != nil && err == nil && at.After(rec.At.Time) && !at.After(now)
+}
+
+func confinedRescueRetryAllowed(s *v1alpha1.AgentSession, now time.Time, base time.Duration) (time.Duration, bool) {
+	if rec := s.Status.Rescue; rec == nil || rec.Result != v1alpha1.RescueFailed || rec.Superseded {
+		return 0, true
+	}
+	if confinedManualRescueRetry(s, now) {
+		return 0, true
+	}
+	if at, ok := transientRetryAt(s, base); ok {
+		return max(0, at.Sub(now)), !now.Before(at)
+	}
+	return 0, false
+}
+
 // transientRetryDelay is the wait after the failures-th transient failure in a
 // row: base, doubled per earlier failure, at most transientRetryCapDoublings
 // times. A count below one is treated as one.
@@ -115,7 +140,7 @@ func transientRetryAt(s *v1alpha1.AgentSession, base time.Duration) (at time.Tim
 	r := s.Status.Rescue
 	n := transientFailures(s)
 	switch {
-	case n == 0:
+	case n == 0 || s.Spec.Confined && n >= confinedMaxTransientFailures:
 		return time.Time{}, false
 	case r.NextRetryAt != nil:
 		return r.NextRetryAt.Time, true
@@ -136,6 +161,11 @@ func scheduleTransientRetry(s *v1alpha1.AgentSession, rec *v1alpha1.RescueStatus
 		return
 	}
 	n := int32(min(int64(transientFailures(s))+1, math.MaxInt32))
+	if s.Spec.Confined && n >= confinedMaxTransientFailures {
+		rec.TransientFailures = confinedMaxTransientFailures
+		rec.Message = withSuffix(rec.Message, "; Claude Duet rescue retries ended; follow docs/confined-rescue.md")
+		return
+	}
 	next := metav1.NewTime(rec.At.Add(transientRetryDelay(base, n)))
 	rec.TransientFailures, rec.NextRetryAt = n, &next
 	rec.Message = withSuffix(rec.Message, fmt.Sprintf("; every problem is transient, so the rescue runs again at %s (transient failure %d in a row)",
@@ -177,6 +207,10 @@ func nextRescueRetry(s *v1alpha1.AgentSession, retry time.Duration) (time.Time, 
 // otherwise. It never deletes or archives anything.
 func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.AgentSession, obs *observation) (ctrl.Result, error) {
 	at, ok := transientRetryAt(s, r.holdRetry())
+	manual := confinedManualRescueRetry(s, obs.now)
+	if manual {
+		at, ok = obs.now, true
+	}
 	if !ok || s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || !s.DeletionTimestamp.IsZero() ||
 		obs.claim.missing || obs.claim.foreign != "" || r.APIReader == nil {
 		return ctrl.Result{}, nil
@@ -207,10 +241,14 @@ func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.Agent
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	}
-	n := transientFailures(s)
-	obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only (transient failure %d in a row), so a hold pod runs it again (D-55): %s",
-		errTransientRetry, n, s.Status.Rescue.Message)
-	log.FromContext(ctx).Info("retrying a transiently failed rescue in a hold pod", "failures", n, "stamp", s.Status.Rescue.Stamp)
+	if manual {
+		obs.removalBlocked = errors.New("a person requested a retry on the kept confined HOME")
+	} else {
+		n := transientFailures(s)
+		obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only, so a hold pod runs it again (D-55): %s",
+			errTransientRetry, s.Status.Rescue.Message)
+		log.FromContext(ctx).Info("retrying a transiently failed rescue in a hold pod", "failures", n, "stamp", s.Status.Rescue.Stamp)
+	}
 	return ctrl.Result{}, r.startHoldPod(ctx, s, obs)
 }
 

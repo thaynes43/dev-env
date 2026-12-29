@@ -149,7 +149,7 @@ func podRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod, stop ...*codex
 // retry and a human can exec in.
 func holdRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod) error {
 	switch {
-	case !wantsPodGone(s), podEnded(pod), rescueRanIn(s, pod) && rescued(s):
+	case !wantsPodGone(s), podEnded(pod), rescueRanIn(s, pod) && (rescued(s) || s.Spec.Confined):
 		return nil
 	case podNeverStarted(pod):
 		return errHoldStarting
@@ -303,6 +303,8 @@ func needsRescue(s *v1alpha1.AgentSession, pod *corev1.Pod, now time.Time, retry
 		return false
 	case !rescueRanIn(s, pod):
 		return true
+	case s.Spec.Confined:
+		return false
 	default:
 		return holdRetryDue(s, now, retry)
 	}

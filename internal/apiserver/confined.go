@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -11,6 +12,8 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -32,6 +35,10 @@ func confinedCallerAllowed(c *caller, r *http.Request) error {
 	switch r.Method {
 	case http.MethodGet:
 		switch r.Pattern {
+		case apiv1.SessionPublishPattern:
+			if r.PathValue("name") == c.session.Name {
+				return nil
+			}
 		case apiv1.SessionsPath, apiv1.SessionsPath + "/{name}", apiv1.SessionsPath + "/{name}/log",
 			apiv1.InboxPath, apiv1.InboxPath + "/{message}", apiv1.InboxPath + "/{message}/ack",
 			apiv1.ParentNotesPath, apiv1.ParentNotesPath + "/{message}", apiv1.ParentNotesPath + "/{message}/wait", apiv1.ParentNotesWaitAnyPath:
@@ -59,8 +66,30 @@ func isConfinedCoordinator(sess *v1alpha1.AgentSession) bool {
 	return sess.IsConfinedCoordinator()
 }
 
+func wantsConfinedPodStopped(sess *v1alpha1.AgentSession) bool {
+	return sess.Spec.OperatingMode == v1alpha1.OperatingModeSuspended || !sess.DeletionTimestamp.IsZero()
+}
+
 func confinedChild(parent, child *v1alpha1.AgentSession) bool {
 	return parent.OwnsConfinedWorker(child)
+}
+
+// A catalog alias can be reassigned after the coordinator creates its
+// snapshot. Match the resolved repository as well as the session's name.
+func sameConfinedRepository(parent, worker *v1alpha1.AgentSession) bool {
+	if parent.Spec.Repo != worker.Spec.Repo {
+		return false
+	}
+	a := parent.Annotations[v1alpha1.AnnotationProjectSnapshot]
+	b := worker.Annotations[v1alpha1.AnnotationProjectSnapshot]
+	if a == "" || b == "" {
+		return a == b
+	}
+	left, leftErr := projectcatalog.ParseSnapshot([]byte(a))
+	right, rightErr := projectcatalog.ParseSnapshot([]byte(b))
+	return leftErr == nil && rightErr == nil &&
+		left.Selected().Name == parent.Spec.Repo && right.Selected().Name == worker.Spec.Repo &&
+		strings.EqualFold(left.Selected().GitHub, right.Selected().GitHub)
 }
 
 func confinedOwn(c *caller, sess *v1alpha1.AgentSession) bool {
@@ -132,6 +161,9 @@ func (s *Server) AuthorizeConfinedPublish(ctx context.Context, c *caller) error 
 }
 
 func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSession) error {
+	if err := s.checkConfinedProfile(ctx, sess.Spec.Agent); err != nil {
+		return err
+	}
 	if !s.now().Before(sess.ConfinedDeadline()) {
 		return forbidden("the Claude Duet session has reached its deadline")
 	}
@@ -141,7 +173,7 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	} else {
 		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Spec.Parent}, types.UID(sess.Annotations[callerParentUID]))
-		if err != nil || !root.OwnsConfinedWorker(sess) || !s.now().Before(root.ConfinedDeadline()) {
+		if err != nil || !root.OwnsConfinedWorker(sess) || !sameConfinedRepository(root, sess) || !s.now().Before(root.ConfinedDeadline()) {
 			return confinedDenied()
 		}
 		if sess.Spec.OperatingMode != v1alpha1.OperatingModeSuspended &&
@@ -165,11 +197,23 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 	return nil
 }
 
-func (s *Server) checkConfinedProfile(ctx context.Context) error {
+// The replacement model gate must affirm readiness before a start can
+// charge. No production path in this revision enables confined model use.
+func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKind) error {
+	if s.ConfinedModelReady == nil || !s.ConfinedModelReady(ctx, agent) {
+		return forbidden("Claude Duet cannot start %s: the replacement model gate is not ready", agent)
+	}
+	return nil
+}
+
+func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind) error {
 	if s.Templates != nil {
 		if t, err := s.Templates(ctx); err == nil && t != nil {
 			if _, p, err := t.Profile(duetProfile); err == nil && p.KubernetesAccess == templates.KubernetesAccessNone && p.ServiceAccount == "" {
-				return nil
+				if err := controller.CheckConfinedCredentials(p); err != nil {
+					return forbidden("%v", err)
+				}
+				return s.checkConfinedModel(ctx, agent)
 			}
 		}
 	}
@@ -181,9 +225,24 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 		req.CoordinatorInstructionPublisher || req.CanaryID != "" {
 		return confinedDenied()
 	}
-	_, p, err := s.confinedWorkerAdmission(ctx, c.session)
+	root, p, err := s.confinedWorkerAdmission(ctx, c.session)
 	if err != nil {
 		return err
+	}
+	project := ""
+	if raw := root.Annotations[v1alpha1.AnnotationProjectSnapshot]; raw != "" {
+		snapshot, err := projectcatalog.ParseSnapshot([]byte(raw))
+		if err != nil || snapshot.Selected().Name != root.Spec.Repo {
+			return confinedDenied()
+		}
+		project = snapshot.Project()
+	}
+	if req.Project != "" && req.Project != project {
+		return invalid(fieldError("repo", "a Claude Duet worker uses its coordinator's repository"))
+	}
+	req.Project = project
+	if req.Repo == "" {
+		req.Repo = root.Spec.Repo
 	}
 	req.Profile = duetProfile
 	if req.Model == "" && req.Agent == string(c.session.Spec.Agent) {
@@ -207,7 +266,7 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 	if timeout, err := time.ParseDuration(req.Limits.Timeout); err != nil || timeout <= 0 || timeout > limit {
 		return invalid(fieldError("limits.timeout", "the worker timeout must be positive and at most %s", p.Spec.MaxTimeout))
 	}
-	return s.checkConfinedProfile(ctx)
+	return s.checkConfinedProfile(ctx, v1alpha1.AgentKind(req.Agent))
 }
 
 func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string) error {

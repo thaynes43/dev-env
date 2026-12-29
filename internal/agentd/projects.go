@@ -357,6 +357,9 @@ func cloneProjectReference(ctx context.Context, r Runner, s Settings, repo proje
 			}
 			return nil
 		}
+		if errors.Is(err, errConfinedPublicRepo) {
+			return err
+		}
 		if _, stagingErr := os.Lstat(tmp); !errors.Is(stagingErr, os.ErrNotExist) {
 			return &projectStagingPreserved{tmp, "clone failed"}
 		}
@@ -947,10 +950,7 @@ func projectRuleInputs(provider, rulesPath, configuredDeveloper, guard string, s
 		if err != nil {
 			return nil, err
 		}
-		fallbacks := slices.Clone(configuredFallbacks)
-		if !slices.Contains(fallbacks, "CLAUDE.md") {
-			fallbacks = append(fallbacks, "CLAUDE.md")
-		}
+		fallbacks := protocol.CodexProjectFallbacks(configuredFallbacks)
 		quoted := make([]string, 0, len(fallbacks))
 		for _, fallback := range fallbacks {
 			if !utf8.ValidString(fallback) {

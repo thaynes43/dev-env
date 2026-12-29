@@ -91,6 +91,7 @@ spec:
                   - gpt-6-astra
                   - claude-fable-5-2
                   - claude-opus-5-6
+                  - claude-sonnet-5-6
                   - gpt-6.3-astra
                   - gpt-6.2-sol
                   maxLength: 64
@@ -485,11 +486,11 @@ spec:
                 refused for other callers
               rule: has(self.weeklyAllowanceCutoffPercent) == (has(self.serviceAccount)
                 && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')
-            - message: Claude Duet models must be claude-opus-5-6, gpt-6.3-astra or
-                gpt-6.2-sol
+            - message: Claude Duet models must be claude-opus-5-6, claude-sonnet-5-6,
+                gpt-6.3-astra or gpt-6.2-sol
               rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
                 || !has(self.models) || self.models.all(m, m in [''claude-opus-5-6'',
-                ''gpt-6.3-astra'', ''gpt-6.2-sol''])'
+                ''claude-sonnet-5-6'', ''gpt-6.3-astra'', ''gpt-6.2-sol''])'
             - message: Meatball models must be claude-opus-5-5, gpt-6-astra or claude-fable-5-2
               rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-meatball''
                 || !has(self.models) || self.models.all(m, m in [''claude-opus-5-5'',

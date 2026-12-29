@@ -41,7 +41,7 @@ func confinedFixture(t *testing.T) (*fixture, apiv1.Session, string) {
 
 func duetWorkerRequest() apiv1.CreateSessionRequest {
 	return apiv1.CreateSessionRequest{
-		Repo: "alias", Project: "sample", Agent: "claude", Mode: "task",
+		Agent: "claude", Mode: "task",
 		Prompt: "Read the fixture.",
 	}
 }
@@ -251,8 +251,13 @@ func TestConfinedEmptyInboxPageHidesCursor(t *testing.T) {
 			if err := c.List(ctx, obj, opts...); err != nil {
 				return err
 			}
+			options := (&client.ListOptions{}).ApplyOptions(opts)
 			if list, ok := obj.(*coord.InboxMessageList); ok && len(list.Items) == 1 && list.Items[0].Name == msg.Name {
-				list.Continue = "fixture-cursor"
+				if options.Continue == "fixture-cursor" {
+					list.Items = nil
+				} else {
+					list.Continue = "fixture-cursor"
+				}
 			}
 			return nil
 		},
@@ -348,7 +353,7 @@ func TestConfinedDefaultDenyWalksTheMux(t *testing.T) {
 	// Enumerate grants independently of confinedCallerAllowed.
 	confined := map[string]string{
 		apiv1.SessionsPath: "GET, POST", apiv1.SessionsPath + "/{name}": "GET",
-		apiv1.SessionPublishPattern:              "POST",
+		apiv1.SessionPublishPattern:              "GET, POST",
 		apiv1.SessionsPath + "/{name}/heartbeat": "POST", apiv1.SessionsPath + "/{name}/outcome": "POST",
 		apiv1.SessionsPath + "/{name}/log": "GET", apiv1.SessionsPath + "/{name}/messages": "POST",
 		apiv1.SessionsPath + "/{name}/suspend": "POST", apiv1.SessionsPath + "/{name}/resume": "POST",

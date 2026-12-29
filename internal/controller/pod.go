@@ -343,7 +343,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	}
 	noKube := profile.KubernetesAccess == templates.KubernetesAccessNone
 	if s.Spec.Confined {
-		if err := validateConfinedPodInputs(s, t, profile); err != nil {
+		if err := validateConfinedPodInputs(s, profile, hold); err != nil {
 			return nil, err
 		}
 	}
@@ -434,10 +434,14 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		return nil, err
 	}
 	if staticTokenFor(s) && !hold {
+		token := t.Claude.StaticToken
+		if s.Spec.Confined {
+			token.Name, token.Key = confinedClaudeSecret, "CLAUDE_CODE_OAUTH_TOKEN"
+		}
 		env = append(env, corev1.EnvVar{Name: "CLAUDE_CODE_OAUTH_TOKEN", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: t.Claude.StaticToken.Name},
-				Key:                  t.Claude.StaticToken.Key,
+				LocalObjectReference: corev1.LocalObjectReference{Name: token.Name},
+				Key:                  token.Key,
 			},
 		}})
 	}
@@ -456,7 +460,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	}
 	envFrom := []corev1.EnvFromSource{}
 	if s.Spec.Confined {
-		env = append(env, confinedTemplateEnv(s, t, profile, hold)...)
+		env = append(env, confinedTemplateEnv(t, profile)...)
 	} else {
 		env = append(env, t.Env...)
 		if !hold {
@@ -477,7 +481,15 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		env = append(env, corev1.EnvVar{Name: protocol.KubernetesAccessEnv, Value: templates.KubernetesAccessNone})
 	}
 	if s.Spec.Confined {
-		env = append(env, corev1.EnvVar{Name: protocol.ConfinedEnv, Value: "true"})
+		env = append(env, corev1.EnvVar{Name: protocol.ConfinedEnv, Value: "true"},
+			corev1.EnvVar{Name: "GIT_TERMINAL_PROMPT", Value: "0"})
+		if hold {
+			for i := range env {
+				if env[i].Name == "AGENTD_API_TOKEN_FILE" {
+					env[i].Value = ""
+				}
+			}
+		}
 	}
 	// Only the controller's pod-build decision may supply this value. With no
 	// template entry, removal changes no bytes of an unlisted pod (envFrom too).
@@ -661,6 +673,11 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 				},
 			}},
 		},
+	}
+	if s.Spec.Confined && hold {
+		pod.Spec.RestartPolicy = corev1.RestartPolicyNever
+		pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](0)
+		setConfinedPodDeadline(pod, confinedRescueLimit+confinedHoldMargin)
 	}
 	if budgetBound(s) {
 		pod.Annotations["k8tz.io/inject"] = "false"

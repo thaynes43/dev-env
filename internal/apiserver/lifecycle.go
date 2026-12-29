@@ -133,6 +133,14 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		if cur == mode && (binding == nil || sess.Annotations[homeguard.Annotation] == binding.String()) {
 			return http.StatusOK, view(&sess, false), nil
 		}
+		if sess.Spec.Confined && mode == v1alpha1.OperatingModeSuspended {
+			stopped, err := controller.PatchConfinedSuspend(ctx, s.Client, &sess, c.String())
+			if err != nil {
+				return 0, nil, fromKubeError(err, "suspend confined session "+key.Name)
+			}
+			s.Log.Info("session operating mode set", "session", stopped.Name, "mode", mode, "caller", c.String())
+			return http.StatusAccepted, view(stopped, false), nil
+		}
 		// A resume of a named coordinator identity's session starts a pod that
 		// runs as the account (DESIGN-042 6.4). Its holder check and its patch
 		// run under the create lock, as a create's check and Create do, so a

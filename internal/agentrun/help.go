@@ -25,6 +25,7 @@ Usage:
   agent-run inbox send|ask|reply|list|read|ack|ack-status
                                                   durable inbox
   agent-run publish --title TEXT --body-file FILE   publish a confined session's committed changes
+  agent-run publish --status                       show its pull request, checks and review comments
   agent-run parent tell|list|read|answer|wait|wait-any
                                                   notes to a session parent
   agent-run instruction send|read|checkpoint|consume|address|attempt designated parent delivery and native consumption
@@ -136,6 +137,7 @@ Exit codes:
 
 var commandHelp = map[string]string{
 	"publish": `Usage: agent-run publish --title TEXT --body-file FILE
+       agent-run publish --status
 
 From a confined session's Git worktree, send the committed changes since
 the worktree branched from origin's default branch. Commit all pending
@@ -143,6 +145,8 @@ changes first. Keep the PR body file outside the worktree or ignored by Git.
 The operator checks the exact base and sends the changes to this session's
 duet/ branch. It prints the pull request link and its published commit ID.
 If the outcome is unknown, repeat only with the same commits, title and body.
+Use --status to show this session's pull request, head, checks and review
+comments as JSON from any directory in the calling session.
 `,
 
 	"preflight": `Usage: agent-run preflight --agent <agent> --model <id> [--effort <effort>]

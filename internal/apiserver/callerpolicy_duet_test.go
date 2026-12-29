@@ -40,7 +40,9 @@ func bindDuetFixture(t *testing.T, f *fixture) {
 	t.Helper()
 	profile := f.tmpl.Profiles["dev"]
 	profile.KubernetesAccess = templates.KubernetesAccessNone
+	profile.Mounts = nil
 	f.tmpl.Profiles["duet"] = profile
+	f.srv.ConfinedModelReady = func(context.Context, v1alpha1.AgentKind) bool { return true }
 	if f.srv.Shelf == nil {
 		f.srv.Shelf = &duetFixtureShelf{}
 	}

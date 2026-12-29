@@ -26,6 +26,7 @@ const (
 type publishFence struct {
 	key   types.NamespacedName
 	value string
+	run   string
 	until time.Time
 }
 
@@ -47,6 +48,7 @@ func (s *Server) takePublishFence(ctx context.Context, c *caller) (publishFence,
 		}
 	}
 
+	fence.run = publishRun(sess)
 	fence.until = now.Add(sessionPublishFenceLifetime)
 	fence.value = string(uuid.NewUUID()) + "/" + fence.until.Format(time.RFC3339Nano)
 	original := sess.DeepCopy()
@@ -73,7 +75,7 @@ func (s *Server) authorizePublishWrite(ctx context.Context, c *caller, fence pub
 	if err != nil || !confinedOwn(c, sess) {
 		return confinedDenied()
 	}
-	if sess.Annotations[sessionPublishFenceAnnotation] != fence.value || !s.now().Before(fence.until) {
+	if sess.Annotations[sessionPublishFenceAnnotation] != fence.value || publishRun(sess) != fence.run || !s.now().Before(fence.until) {
 		return publishFenceBusy()
 	}
 	return s.AuthorizeConfinedPublish(ctx, c)

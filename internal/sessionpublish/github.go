@@ -19,10 +19,11 @@ import (
 const githubAPI = "https://api.github.com"
 
 type github struct {
-	client *http.Client
-	root   string
-	repo   string
-	token  string
+	fallbackNames map[string]bool
+	client        *http.Client
+	root          string
+	repo          string
+	token         string
 }
 
 type githubFailure struct {
@@ -245,10 +246,25 @@ func (g github) tree(ctx context.Context, sha string, recursive bool) ([]treeEnt
 }
 
 type treeChange struct {
-	Path string  `json:"path"`
-	Mode string  `json:"mode"`
-	Type string  `json:"type"`
-	SHA  *string `json:"sha"`
+	Path    string  `json:"path"`
+	Mode    string  `json:"mode"`
+	Type    string  `json:"type"`
+	SHA     *string `json:"sha"`
+	Content *string `json:"content,omitempty"`
+}
+
+// Inline text uses only content. A deletion requires an explicit null SHA.
+func (c treeChange) MarshalJSON() ([]byte, error) {
+	type wireChange treeChange
+	if c.Content == nil {
+		return json.Marshal(wireChange(c))
+	}
+	return json.Marshal(struct {
+		Path    string `json:"path"`
+		Mode    string `json:"mode"`
+		Type    string `json:"type"`
+		Content string `json:"content"`
+	}{c.Path, c.Mode, c.Type, *c.Content})
 }
 
 func (g github) writeTree(ctx context.Context, base string, files []treeChange) (string, error) {
@@ -313,12 +329,13 @@ type prRef struct {
 }
 
 type pullRequest struct {
-	Number int    `json:"number"`
-	State  string `json:"state"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	Head   prRef  `json:"head"`
-	Base   prRef  `json:"base"`
+	Number   int        `json:"number"`
+	State    string     `json:"state"`
+	MergedAt *time.Time `json:"merged_at"`
+	Title    string     `json:"title"`
+	Body     string     `json:"body"`
+	Head     prRef      `json:"head"`
+	Base     prRef      `json:"base"`
 }
 
 func (g github) pulls(ctx context.Context, branch string) ([]pullRequest, error) {

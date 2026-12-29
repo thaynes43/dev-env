@@ -14,6 +14,7 @@ import (
 const (
 	maxTreeEntries = 25_000
 	maxTreeLinks   = 128
+	maxAliasPaths  = 250_000
 )
 
 type treeIndex struct {
@@ -78,6 +79,12 @@ func (index treeIndex) workflows() (string, error) {
 // plan resolves names on both the base and the proposed tree before any object
 // is written. Git paths may not traverse a symlink or replace a directory.
 func (index treeIndex) plan(ctx context.Context, g github, files []apiv1.PublishFile) ([]treeChange, error) {
+	if err := index.loadLinks(ctx, g); err != nil {
+		return nil, err
+	}
+	if err := index.checkAliases(g.fallbackNames); err != nil {
+		return nil, err
+	}
 	changes := make([]treeChange, 0, len(files))
 	for i, file := range files {
 		change, err := index.apply(file)
@@ -86,34 +93,100 @@ func (index treeIndex) plan(ctx context.Context, g github, files []apiv1.Publish
 		}
 		changes = append(changes, change)
 	}
+	if err := index.checkAliases(g.fallbackNames); err != nil {
+		return nil, err
+	}
+	return changes, nil
+}
 
-	// A symlink at a protected path would let a change to its ordinary target
-	// change protected content. Refuse the entire tree in this case. Resolve
-	// every remaining link so an inherited link cannot hide a changed target.
+func (index treeIndex) loadLinks(ctx context.Context, g github) error {
 	for _, entry := range index.entries {
 		if entry.Mode != modeLink {
 			continue
 		}
-		if forbiddenPath(fold(entry.Path)) {
-			return nil, errors.New("cannot verify a symlink at a protected path")
+		if len(index.links) >= maxTreeLinks {
+			return errors.New("the base tree has too many symlinks to verify")
 		}
-		if _, set := index.links[entry.Path]; !set {
-			if len(index.links) >= maxTreeLinks {
-				return nil, errors.New("the base tree has too many symlinks to verify")
-			}
-			target, err := g.linkTarget(ctx, entry.SHA)
-			if err != nil {
-				return nil, err
-			}
-			index.links[entry.Path] = target
+		target, err := g.linkTarget(ctx, entry.SHA)
+		if err != nil {
+			return err
+		}
+		index.links[entry.Path] = target
+	}
+	return nil
+}
+
+var errAlias = errors.New("a symlink leaves the tree, reaches a protected path, or cannot be resolved")
+
+func (index treeIndex) checkAliases(fallbacks map[string]bool) error {
+	if len(index.links) == 0 {
+		return nil
+	}
+	if len(index.links) > maxTreeLinks {
+		return errAlias
+	}
+	children := make(map[string][]string)
+	for path := range index.entries {
+		children[parent(path)] = append(children[parent(path)], path)
+	}
+	targets := make(map[string]string, len(index.links))
+	for link := range index.links {
+		if forbiddenPath(fold(link), fallbacks) {
+			return errAlias
+		}
+		target, err := index.resolveLink(link, fallbacks)
+		if err != nil {
+			return err
+		}
+		targets[link] = target
+	}
+	walk := aliasWalk{index: index, children: children, targets: targets, fallbacks: fallbacks, left: maxAliasPaths}
+	for link, target := range targets {
+		if err := walk.check(link, target); err != nil {
+			return err
 		}
 	}
-	for name := range index.links {
-		if err := index.resolveLink(name); err != nil {
-			return nil, err
+	return nil
+}
+
+type aliasWalk struct {
+	index     treeIndex
+	children  map[string][]string
+	targets   map[string]string
+	fallbacks map[string]bool
+	left      int
+}
+
+// Traverse the visible directory tree under each symlink. A nested link
+// changes the real directory but keeps the spelling that the reader sees.
+func (w *aliasWalk) check(visible, actual string) error {
+	w.left--
+	if w.left < 0 || len(visible) > apiv1.MaxPublishPath ||
+		forbiddenPath(fold(visible), w.fallbacks) || forbiddenPath(fold(actual), w.fallbacks) {
+		return errAlias
+	}
+	if w.index.entries[actual].Mode != modeTree {
+		return nil
+	}
+	children := w.children[actual]
+	if len(children) == 0 {
+		return errAlias
+	}
+	for _, child := range children {
+		name := strings.TrimPrefix(child, actual+"/")
+		if forbiddenPath(fold(child), w.fallbacks) {
+			return errAlias
+		}
+		if target, linked := w.targets[child]; linked {
+			child = target
+		}
+		// Each descent extends visible. The path and work limits also
+		// refuse directory-link cycles and excessive alias expansion.
+		if err := w.check(visible+"/"+name, child); err != nil {
+			return err
 		}
 	}
-	return changes, nil
+	return nil
 }
 
 func (index treeIndex) apply(file apiv1.PublishFile) (treeChange, error) {
@@ -126,6 +199,7 @@ func (index treeIndex) apply(file apiv1.PublishFile) (treeChange, error) {
 			return treeChange{}, errors.New("a parent path collides with or traverses a base file or symlink")
 		}
 	}
+	delete(index.links, file.Path)
 	if file.Delete {
 		base, found := index.entries[file.Path]
 		if !found {
@@ -158,16 +232,15 @@ func parent(path string) string {
 
 // resolveLink follows one path component at a time. Cleaning a target first
 // would incorrectly resolve ".." after a link to a different directory.
-func (index treeIndex) resolveLink(name string) error {
-	refusal := errors.New("a symlink leaves the tree, reaches a protected path, or cannot be resolved")
+func (index treeIndex) resolveLink(name string, fallbacks map[string]bool) (string, error) {
 	prefix := parent(name)
 	pending, ok := linkParts(index.links[name])
 	if !ok {
-		return refusal
+		return "", errAlias
 	}
 	for links, steps := 0, 0; len(pending) > 0; steps++ {
 		if links >= 32 || steps >= 512 {
-			return refusal
+			return "", errAlias
 		}
 		part := pending[0]
 		pending = pending[1:]
@@ -176,7 +249,7 @@ func (index treeIndex) resolveLink(name string) error {
 			continue
 		case "..":
 			if prefix == "" {
-				return refusal
+				return "", errAlias
 			}
 			prefix = parent(prefix)
 			continue
@@ -186,42 +259,27 @@ func (index treeIndex) resolveLink(name string) error {
 			path = prefix + "/" + part
 		}
 		entry, exists := index.entries[path]
-		if !exists || forbiddenPath(fold(path)) {
-			return refusal
+		if !exists || forbiddenPath(fold(path), fallbacks) {
+			return "", errAlias
 		}
 		if target, isLink := index.links[path]; isLink {
 			parts, ok := linkParts(target)
 			if !ok {
-				return refusal
+				return "", errAlias
 			}
 			pending = append(parts, pending...)
 			links++
 			continue
 		}
 		if len(pending) != 0 && entry.Mode != modeTree {
-			return refusal
+			return "", errAlias
 		}
 		prefix = path
 	}
 	if prefix == "" {
-		return refusal
+		return "", errAlias
 	}
-	if index.entries[prefix].Mode == modeTree {
-		inside := prefix + "/"
-		hasFile := false
-		for path, entry := range index.entries {
-			if strings.HasPrefix(path, inside) {
-				if forbiddenPath(fold(path)) {
-					return refusal
-				}
-				hasFile = hasFile || entry.Mode != modeTree
-			}
-		}
-		if !hasFile {
-			return refusal
-		}
-	}
-	return nil
+	return prefix, nil
 }
 
 func linkParts(target string) ([]string, bool) {

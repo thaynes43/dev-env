@@ -2,21 +2,32 @@ package sessionpublish
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 func TestPublisherNeedsBothFlags(t *testing.T) {
 	for _, args := range [][2]string{{"", ""}, {"token-file", ""}, {"", testRepo}} {
-		publisher, err := New(args[0], args[1])
+		publisher, err := New(args[0], args[1], "")
 		if err != nil || publisher != nil {
 			t.Fatalf("publish must stay off with an incomplete configuration: %v", err)
 		}
 	}
-	if publisher, err := New("token-file", "example/*"); err == nil || publisher != nil {
+	validConfig := filepath.Join(t.TempDir(), "codex.toml")
+	if err := os.WriteFile(validConfig, []byte("project_doc_fallback_filenames = ['CLAUDE.md']"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if publisher, err := New("token-file", testRepo, ""); err == nil || publisher != nil {
+		t.Fatal("publish did not require the agentd Codex configuration")
+	}
+	if publisher, err := New("token-file", "example/*", validConfig); err == nil || publisher != nil {
 		t.Fatal("publish accepted a repository wildcard")
 	}
 }
@@ -143,4 +154,93 @@ func TestPublishRefusesSymlinkAtProtectedBasePath(t *testing.T) {
 	if !errors.Is(err, ErrInput) || len(f.mutations()) != 0 {
 		t.Fatalf("protected link target change: %v, %v", err, f.mutations())
 	}
+}
+
+func TestPublishChecksNamesThroughInheritedAndSubmittedSymlinks(t *testing.T) {
+	names := append(protocol.RepositoryInstructionNames(),
+		".git", ".github", ".claude", ".codex", ".cursor", ".cursorrules",
+		".mcp.json", ".gitmodules", ".gitattributes", ".lfsconfig", ".agents/skills")
+	for _, name := range names {
+		for _, dir := range []string{"", "nested/"} {
+			for _, inherited := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s%s/inherited=%t", dir, name, inherited), func(t *testing.T) {
+					f, publisher := newFakeGitHub(t)
+					alias, file := dir+name, dir+"notes/regular.txt"
+					if name == ".agents/skills" {
+						alias, file = dir+".agents", dir+"notes/skills/regular.txt"
+					}
+					files := []apiv1.PublishFile{content("ordinary.txt", modeFile, "unrelated change")}
+					if inherited {
+						if alias == ".github" {
+							// The workflow parity check itself rejects this form.
+							f.trees[testMainTree] = slices.DeleteFunc(f.trees[testMainTree], func(e treeEntry) bool { return e.Path == ".github" })
+						}
+						addTreeFixture(f, file, modeFile, testBlob)
+						addTreeFixture(f, alias, modeLink, testMoved)
+						f.blobs[testMoved] = []byte("notes")
+					} else {
+						files = append(files, content(file, modeFile, "sample"),
+							content(alias, modeLink, "notes"))
+					}
+					req := intent(testMain, "Review fixture", files...)
+					if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); err == nil {
+						t.Fatalf("publish accepted a protected alias %q", alias)
+					}
+					if len(f.mutations()) != 0 {
+						t.Fatal("protected alias reached a GitHub write")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPublishChecksNestedAliasesAndAllowsOtherAgentFiles(t *testing.T) {
+	for _, directory := range []string{"skills", "designs"} {
+		t.Run(directory, func(t *testing.T) {
+			_, publisher := newFakeGitHub(t)
+			req := intent(testMain, "Nested aliases",
+				content("nested/.agents", modeLink, "first-hop"),
+				content("nested/first-hop", modeLink, "notes"),
+				content("nested/notes/"+directory, modeLink, "../target"),
+				content("nested/target/work.txt", modeFile, "fixture"))
+			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow)
+			if directory == "skills" && !errors.Is(err, ErrInput) || directory == "designs" && err != nil {
+				t.Fatalf("nested alias policy for %s: %v", directory, err)
+			}
+		})
+	}
+}
+
+func TestPublishProtectsConfiguredCodexInstructionSource(t *testing.T) {
+	f, publisher := newFakeGitHub(t)
+	// Updating the mounted agentd configuration also updates the publish
+	// gate, including a fallback that is only set for one named profile.
+	config := "project_doc_fallback_filenames = ['NEW-FALLBACK.md']\n" +
+		"[profiles.worker]\nproject_doc_fallback_filenames = ['WORKER-RULES.md']\n"
+	if err := os.WriteFile(publisher.codexConfigFile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"NEW-FALLBACK.md", "WORKER-RULES.md", ".gitattributes", ".lfsconfig"} {
+		for _, dir := range []string{"", "sub/"} {
+			for _, mode := range []string{modeFile, modeLink} {
+				req := intent(testMain, "New fallback", content(dir+name, mode, "old.txt"))
+				if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); !errors.Is(err, ErrInput) {
+					t.Fatalf("accepted published instruction input %q, mode %s: %v", dir+name, mode, err)
+				}
+			}
+		}
+	}
+	if len(f.mutations()) != 0 {
+		t.Fatal("protected configuration reached a write")
+	}
+}
+
+func addTreeFixture(f *fakeGitHub, name, mode, sha string) {
+	for p := parent(name); p != ""; p = parent(p) {
+		if !slices.ContainsFunc(f.trees[testMainTree], func(e treeEntry) bool { return e.Path == p }) {
+			f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: p, Mode: modeTree, Type: "tree", SHA: testBlob})
+		}
+	}
+	f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: name, Mode: mode, Type: "blob", SHA: sha})
 }

@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -115,59 +111,18 @@ func codexConfiguredInputs(s Settings) (string, []string, int, error) {
 }
 
 func codexConfiguredInputsAt(path string) (string, []string, int, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	data, err := protocol.ReadCodexInstructionConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil, 0, nil
 	}
 	if err != nil {
 		return "", nil, 0, errors.New("native Codex configuration is unreadable")
 	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 256<<10 {
-		return "", nil, 0, errors.New("native Codex configuration type or size is unconfirmed")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (256<<10)+1))
-	if err != nil {
-		return "", nil, 0, errors.New("native Codex configuration is unreadable")
-	}
-	return codexConfiguredInputsBytes(data)
+	return protocol.DecodeCodexInstructionInputs(data)
 }
 
 func codexConfiguredInputsBytes(data []byte) (string, []string, int, error) {
-	type instructions struct {
-		Developer   string   `toml:"developer_instructions"`
-		Fallbacks   []string `toml:"project_doc_fallback_filenames"`
-		DocMaxBytes *int     `toml:"project_doc_max_bytes"`
-	}
-	var cfg struct {
-		instructions
-		Profile  string                  `toml:"profile"`
-		Profiles map[string]instructions `toml:"profiles"`
-	}
-	if len(data) > 256<<10 || toml.Unmarshal(data, &cfg) != nil {
-		return "", nil, 0, errors.New("native Codex configuration is invalid or exceeds its bound")
-	}
-	if cfg.Profile != "" {
-		p, ok := cfg.Profiles[cfg.Profile]
-		if !ok {
-			return "", nil, 0, errors.New("native Codex configuration names an unknown profile")
-		}
-		if p.Developer != "" {
-			cfg.Developer = p.Developer
-		}
-		if p.DocMaxBytes != nil {
-			cfg.DocMaxBytes = p.DocMaxBytes
-		}
-		if p.Fallbacks != nil {
-			cfg.Fallbacks = p.Fallbacks
-		}
-	}
-	docMax := 0
-	if cfg.DocMaxBytes != nil {
-		docMax = *cfg.DocMaxBytes
-	}
-	return cfg.Developer, cfg.Fallbacks, docMax, nil
+	return protocol.DecodeCodexInstructionInputs(data)
 }
 
 var codexUnset = []string{
