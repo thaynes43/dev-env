@@ -2,6 +2,8 @@
 
 **Status** Proposed, 2026-12-24, approved for the source build by an independent review in its third round. [OP1490](https://work.haynesnetwork.com/work_packages/1490), under OP1487. This is the separate design that part B of [DESIGN-069 section 5.5](069-shared-claude-token-invalidation.md) asks for. It authorizes no install.
 
+**Extended 2026-12-29** ([OP1583](https://work.haynesnetwork.com/work_packages/1583), under OP1487): the same hold also covers a new prompt and a new subagent. See section 9. It authorizes no install.
+
 ## 1. Problem
 
 The keeper refreshes the shared Claude login about every 5 h 20 m. The provider then
@@ -91,12 +93,9 @@ delivery stay as they are.
 
 ## 5. What it does not cover
 
-- **Requests that do not follow a tool batch.** These are a prompt from the owner, a turn
-  started by a background notice, a subagent's first request, a compaction, a turn that a
-  `Stop` or `SubagentStop` hook continues, and a request that a user's own hook makes. The
-  build only tests `UserPromptSubmit` and `SubagentStart` holds in the fixture. Adding
-  one is a later story, and only if it delays the request, keeps the owner's text and can
-  be interrupted.
+- **Some requests that do not follow a tool batch.** These are a compaction, a request for a
+  session title, a turn that a `Stop` or `SubagentStop` hook continues, and a request that a
+  user's own hook makes. A new prompt and a new subagent are covered from section 9 on.
 - **A request in flight at the change.** One accepted before the refresh is expected to
   finish: a session on December 24 recorded an accepted answer 3 s after a refresh. This
   is an observation, not a guarantee.
@@ -146,3 +145,40 @@ session's settings, and a leftover hold file has an end.
   not run in a pod.
 - The prediction has no proof. A due time published by the keeper would remove the guess.
   It is a keeper change and is not asked for here.
+
+## 9. New prompts and new subagents (OP1583)
+
+**Why.** On December 29 Tom's phone showed two pushes from the Claude app: "Claude can't
+run right now / Open the chat to see why". The text is not in Claude Code 2.1.354 or in this
+repository, so Anthropic's app or service writes it. The same day a test session on 2.119.1
+got a prompt during a login change. Its hold was open from 17:14:04Z to 17:15:11Z, and the
+prompt was refused at 17:14:21Z, because a new prompt did not look at the hold. The wake
+finished the work afterwards. A wake comes after the refusal, so it cannot prevent a push.
+That a refusal causes this push is likely and not proved: the screenshot has no times.
+
+**Decision.** The launch file gives the same command to two more events. The rules of
+sections 3 and 4 do not change, and one hold still serves the whole session.
+
+| Event | What waits | Fixture result, Claude Code 2.1.354, old login refused for 15 s |
+| --- | --- | --- |
+| `UserPromptSubmit` | A prompt from the owner or another session, a scheduled prompt, and a background subagent's report, as Claude Code documents them | No refusal. The first request used the new login and had the exact prompt once. A second prompt sent during the hold also arrived once. Escape ended the wait, sent nothing and left the prompt on the screen |
+| `SubagentStart` | A new subagent's first request | No refusal, for the subagent or its parent |
+
+Without the added events, the same prompt and the same subagent were refused.
+
+- The default limit of `UserPromptSubmit` is 30 s. The command sets 240 s, like the others.
+  At a limit Claude Code sends the prompt.
+- **Cost.** A prompt sent inside the hold waits for the new login, at most 3 minutes and
+  15 seconds, and the screen says why. Outside a hold each prompt costs one short shell start.
+- agentd types a message once and does not wait for an answer, so a held prompt is not sent
+  again.
+- **Genuine failures still show.** The hold has an end. If the login is really broken, the
+  request goes out, is refused and is reported as today. No alert changes.
+
+**Not covered:** the cases of section 5, a session on an older image, and the first login
+change after a resume onto an image with the hold. Not tested: whether `SubagentStart` runs
+when a stopped subagent is resumed by its ID, and a held prompt sent through Remote Control.
+
+**Acceptance on an image:** one session gets a prompt just after a natural login change, with
+Remote Control registered. There is no refused request, the prompt runs once, and Tom's
+phone shows no push for that session.
