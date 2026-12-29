@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/agentrun"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
@@ -37,14 +38,17 @@ func buildDuetTools() []map[string]any {
 	id := map[string]any{"type": "integer", "minimum": 1}
 	text := map[string]any{"type": "string"}
 	reuse("backlog_find")
-	add(tool("backlog_show", "Read one work item, including scope, acceptance, constraints, and a bounded comment view.",
+	add(tool("backlog_show", "Read one work item with its lock, full scope, acceptance and constraints, and a bounded comment view.",
 		hints(true, false, true, false), map[string]any{"id": id}, []string{"id"}))
 	add(tool("backlog_comment", "Add a Claude Duet comment to any item in the project.",
 		hints(false, false, false, false), map[string]any{"id": id, "text": text}, []string{"id", "text"}))
 	add(tool("backlog_create", "Create a story under an epic. Search for an existing story first.",
 		hints(false, false, true, false), legacyProperties(legacy["backlog_create"]), []string{"epic", "title", "scope"}))
-	add(tool("backlog_groom", "Update scope, acceptance, or constraints on an editable item.",
-		hints(false, true, false, false), legacyProperties(legacy["backlog_groom"]), []string{"id", "fields"}))
+	add(tool("backlog_groom", "Replace scope, acceptance, or constraints on an editable item using the lock from backlog_show.",
+		hints(false, true, false, false), map[string]any{
+			"id": id, "lock": map[string]any{"type": "integer", "minimum": 0},
+			"fields": legacyProperties(legacy["backlog_groom"])["fields"],
+		}, []string{"id", "lock", "fields"}))
 	add(tool("backlog_order", "Set priority on an editable item.",
 		hints(false, true, true, false), legacyProperties(legacy["backlog_order"]), []string{"id", "priority"}))
 	add(tool("backlog_status", "Set one of the listed working statuses on an editable item.",
@@ -81,22 +85,25 @@ func legacyProperties(entry map[string]any) map[string]any {
 }
 
 type duetItem struct {
-	ID       int64                  `json:"id"`
-	Lock     *int64                 `json:"lockVersion"`
-	Owner    *string                `json:"owner"`
-	Status   string                 `json:"status"`
-	Priority string                 `json:"priority"`
-	Held     *bool                  `json:"hold"`
-	Closed   *bool                  `json:"closed"`
-	Context  *agentrun.DuetWorkItem `json:"context"`
+	ID              int64                  `json:"id"`
+	Lock            *int64                 `json:"lockVersion"`
+	Owner           *string                `json:"owner"`
+	Status          string                 `json:"status"`
+	Priority        string                 `json:"priority"`
+	Held            *bool                  `json:"hold"`
+	Closed          *bool                  `json:"closed"`
+	Context         *agentrun.DuetWorkItem `json:"context"`
+	ContextTooLarge string                 `json:"contextTooLarge"`
 }
 
 func (h *handler) duetEditableItem(ctx context.Context, id int64, withContext bool) (duetItem, error) {
 	args := []string{"show", strconv.FormatInt(id, 10), "--edit-state"}
+	limit := opworkOutputCap
 	if withContext {
-		args = append(args, "--start-context")
+		args = append(args, "--start-context", opt("output-limit", strconv.Itoa(protocol.MaxPromptBytes)))
+		limit = protocol.MaxPromptBytes + opworkOutputCap // the context plus the item state
 	}
-	raw, err := h.work.callStdout(ctx, args...)
+	raw, err := h.work.run(ctx, limit, true, "", args...)
 	var item duetItem
 	if err != nil || json.Unmarshal([]byte(raw), &item) != nil || item.ID != id ||
 		item.Lock == nil || *item.Lock < 0 || item.Owner == nil || item.Status == "" || item.Held == nil || item.Closed == nil {
@@ -171,8 +178,11 @@ func (h *handler) backlogStatus(ctx context.Context, args map[string]any) (strin
 }
 
 func ownsDuetSession(s apiv1.Session, name string) bool {
-	return s.Parent == duetAccount && s.UID != "" && s.Name == name &&
-		sessionNamePattern.MatchString(s.Name) && !otherCallerPattern.MatchString(s.Name)
+	return s.Parent == duetAccount && s.UID != "" && s.Name == name && duetSessionNameOK(s.Name)
+}
+
+func duetSessionNameOK(name string) bool {
+	return sessionNamePattern.MatchString(name) && !otherCallerPattern.MatchString(name)
 }
 
 func (h *handler) sessionList(ctx context.Context, args map[string]any) (string, error) {
@@ -196,6 +206,9 @@ func (h *handler) sessionList(ctx context.Context, args map[string]any) (string,
 }
 
 func (h *handler) duetSessionStop(ctx context.Context, name string) (string, error) {
+	if !duetSessionNameOK(name) {
+		return "", errors.New("refused: no session owned by this caller matches the name")
+	}
 	out, err := agentrun.ExecuteCoordinatorStatus(ctx, h.op, agentrun.CoordinatorStatusInput{Name: name})
 	if err != nil || !ownsDuetSession(out.Session, name) {
 		return "", errors.New("refused: no session owned by this caller matches the name")

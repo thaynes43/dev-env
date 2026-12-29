@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/sessiontitle"
 )
@@ -20,7 +21,7 @@ var duetCoordinatorBriefTemplate string
 
 const duetPublishInstruction = "This profile has no push credential, merge right or kubectl access. Use agent-run publish to deliver your branch and pull request. Leave the pull request open and ready for review."
 
-// DuetWorkItem carries the bounded tracker context a confined coordinator needs.
+// DuetWorkItem carries the tracker context a confined coordinator needs.
 type DuetWorkItem struct {
 	Subject      string `json:"subject"`
 	Description  string `json:"description"`
@@ -74,10 +75,31 @@ func PrepareDuetCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionR
 // escapes angle brackets so item text cannot include a literal closing marker.
 func DuetCoordinatorPrompt(in CoordinatorStartInput, item DuetWorkItem) (string, error) {
 	data, err := json.Marshal(item)
-	if err != nil || strings.TrimSpace(item.Subject) == "" || len(data) > 24<<10 {
-		return "", errors.New("the coordinator's work item context is missing or too large")
+	if err != nil || strings.TrimSpace(item.Subject) == "" {
+		return "", errors.New("the coordinator's work item context is missing")
 	}
-	return fmt.Sprintf(duetCoordinatorBriefTemplate, in.Item, in.Hours, in.Workers, duetPublishInstruction, data), nil
+	prompt := fmt.Sprintf(duetCoordinatorBriefTemplate, in.Item, in.Hours, in.Workers, duetPublishInstruction, data)
+	if len(prompt) <= protocol.MaxPromptBytes {
+		return prompt, nil
+	}
+	// Count the actual escaped field values against the remaining prompt space.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err == nil {
+		fixed := len(prompt)
+		for _, value := range fields {
+			fixed -= len(value)
+		}
+		for _, name := range []string{"subject", "description", "acceptance", "constraints", "repositories"} {
+			fixed += len(fields[name])
+			if fixed > protocol.MaxPromptBytes {
+				if name == "description" {
+					name = "scope"
+				}
+				return "", fmt.Errorf("refused: %s does not fit in the coordinator prompt. No item was claimed", name)
+			}
+		}
+	}
+	return "", errors.New("the coordinator's work item context is too large")
 }
 
 // SuspendCoordinator requests a suspend once. The returned session is an

@@ -49,18 +49,18 @@ type opworkFailure struct {
 func (e *opworkFailure) Error() string { return fmt.Sprintf("opwork exited %d", e.code) }
 
 func (o opwork) call(ctx context.Context, args ...string) (string, error) {
-	return o.run(ctx, false, "", args...)
+	return o.run(ctx, opworkOutputCap, false, "", args...)
 }
 
 func (o opwork) callStdout(ctx context.Context, args ...string) (string, error) {
-	return o.run(ctx, true, "", args...)
+	return o.run(ctx, opworkOutputCap, true, "", args...)
 }
 
 func (o opwork) callWithInput(ctx context.Context, input string, args ...string) (string, error) {
-	return o.run(ctx, false, input, args...)
+	return o.run(ctx, opworkOutputCap, false, input, args...)
 }
 
-func (o opwork) run(ctx context.Context, stdoutOnly bool, stdin string, args ...string) (string, error) {
+func (o opwork) run(ctx context.Context, stdoutLimit int, stdoutOnly bool, stdin string, args ...string) (string, error) {
 	if o.path == "" {
 		return "", errors.New("opwork is not configured")
 	}
@@ -78,7 +78,7 @@ func (o opwork) run(ctx context.Context, stdoutOnly bool, stdin string, args ...
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	var stdout, stderr capBuffer
-	stdout.max, stderr.max = opworkOutputCap, opworkOutputCap
+	stdout.max, stderr.max = stdoutLimit, opworkOutputCap
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if err == nil && stdoutOnly {

@@ -4,6 +4,7 @@ import contextlib
 import copy
 import io
 import json
+from pathlib import Path
 import runpy
 import sys
 
@@ -82,6 +83,54 @@ class Fixture:
         return status, stdout.getvalue(), stderr.getvalue()
 
 
+class MCPFixture(Fixture):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.board = json.loads(path.read_text())
+
+    def item(self):
+        row = super().item()
+        row.update(self.board["item"])
+        return row
+
+    def request(self, method, path, payload=None):
+        item = self.board["item"]
+        if method == "PATCH":
+            assert path == "/api/v3/work_packages/41"
+            self.board["patches"] += 1
+            if self.board["race"]:
+                item["lockVersion"] += 1
+                item["description"] = {"raw": "edit made during the PATCH"}
+                self.board["race"] = False
+            if payload["lockVersion"] != item["lockVersion"]:
+                return 409, {}
+            item["lockVersion"] += 1
+            item.update({key: value for key, value in payload.items() if key not in ("lockVersion", "_links")})
+            if "customField2" in payload:
+                assert payload["customField2"] == "claude-duet"
+                self.path.with_name("claim-41").write_text(str(item["lockVersion"]))
+            return 200, self.item()
+        if method == "POST":
+            assert path == "/api/v3/work_packages/41/activities"
+            raw = payload["comment"]["raw"]
+            assert raw.startswith("**[claude-duet]** ") and "\nOrigin: claude-duet\n" in raw
+            self.board["comments"].append(raw)
+            return 201, {"id": len(self.board["comments"])}
+        if path.startswith("/api/v3/work_packages/41/activities?"):
+            rows = [{"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": raw}}
+                    for n, raw in enumerate(self.board["comments"], 1)]
+            return 200, {"total": len(rows), "_embedded": {"elements": rows}}
+        return super().request(method, path, payload)
+
+
+if len(sys.argv) > 2:
+    fixture = MCPFixture(Path(sys.argv[2]))
+    code = opwork["main"](sys.argv[3:], Tracker(fixture.request, Unavailable), Unavailable)
+    fixture.path.write_text(json.dumps(fixture.board))
+    sys.exit(code)
+
+
 fixture = Fixture()
 code, out, _ = fixture.run("show", "41", "--edit-state")
 assert code == 0
@@ -91,7 +140,7 @@ assert snapshot == {"id": 41, "lockVersion": 9, "owner": "", "priority": "Normal
 code, out, _ = fixture.run("show", "41", "--edit-state", "--start-context")
 context = json.loads(out)["context"]
 assert code == 0 and context["subject"] == "fixture story"
-assert context["description"].endswith(" [truncated]") and len(context["description"]) <= 1600
+assert context["description"] == fixture.item()["description"]["raw"]
 assert context["repositories"] == "fixture repository" and context["acceptance"] == "fixture acceptance"
 fixture.state = "On Hold"
 code, out, _ = fixture.run("show", "41", "--edit-state")
