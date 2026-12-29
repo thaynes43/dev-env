@@ -56,7 +56,7 @@ func isConfinedCoordinator(sess *v1alpha1.AgentSession) bool {
 }
 
 func confinedChild(parent, child *v1alpha1.AgentSession) bool {
-	return child.Spec.Confined && child.UID != "" && parent.UID != "" &&
+	return isConfinedCoordinator(parent) && child.Spec.Confined && child.UID != "" && parent.UID != "" &&
 		child.Spec.Parent == parent.Name && child.Annotations[callerParentUID] == string(parent.UID)
 }
 

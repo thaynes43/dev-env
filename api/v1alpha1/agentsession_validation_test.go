@@ -4578,3 +4578,32 @@ func TestResourceResizeSchema(t *testing.T) {
 		t.Fatalf("unchanged overrides prevented resume: %v", err)
 	}
 }
+
+func TestConfinedMarkCannotBeCleared(t *testing.T) {
+	c := ctx(t)
+	plain := taskSession()
+	if err := k8s.Create(c, plain); err != nil {
+		t.Fatal(err)
+	}
+	raw := &unstructured.Unstructured{}
+	raw.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("AgentSession"))
+	if err := k8s.Get(c, client.ObjectKeyFromObject(plain), raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, present, err := unstructured.NestedBool(raw.Object, "spec", "confined"); err != nil || present {
+		t.Fatalf("ordinary session has a confined field: present=%t, err=%v", present, err)
+	}
+
+	confined := taskSession()
+	confined.Spec.Confined = true
+	if err := k8s.Create(c, confined); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []string{`{"spec":{"confined":false}}`, `{"spec":{"confined":null}}`} {
+		wantInvalid(t, k8s.Patch(c, confined, client.RawPatch(types.MergePatchType, []byte(patch))), "the confined mark cannot be changed or removed")
+	}
+	confined.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, confined); err != nil || !confined.Spec.Confined {
+		t.Fatalf("suspending did not retain the confined mark: %v", err)
+	}
+}

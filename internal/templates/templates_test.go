@@ -481,3 +481,26 @@ func TestRolloutNewSessionsOnlyImage(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileKubernetesAccessAndRevision(t *testing.T) {
+	doc := example(t)
+	const profile = "  dev:\n"
+	original, err := parse(t, doc)
+	if err != nil || original.Revision() != fixtureRevisionWithoutRemote {
+		t.Fatalf("legacy revision changed: %v, %v", original, err)
+	}
+	empty, err := parse(t, strings.Replace(doc, profile, profile+"    kubernetesAccess: \"\"\n", 1))
+	if err != nil || empty.Revision() != original.Revision() {
+		t.Fatalf("explicit empty Kubernetes access changed the revision: %v", err)
+	}
+	noToken, err := parse(t, strings.Replace(doc, profile, profile+"    kubernetesAccess: none\n", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noToken.Profiles["dev"].KubernetesAccess != KubernetesAccessNone || noToken.Revision() == original.Revision() {
+		t.Fatal("no Kubernetes access did not change the pod revision")
+	}
+	if _, err := parse(t, strings.Replace(doc, profile, profile+"    kubernetesAccess: invalid\n", 1)); err == nil || !strings.Contains(err.Error(), "profiles.dev.kubernetesAccess") {
+		t.Fatalf("invalid Kubernetes access was accepted: %v", err)
+	}
+}

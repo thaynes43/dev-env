@@ -32,6 +32,27 @@ def load(name, file):
 mcp = load("opwork_mcp_under_test", "opwork_mcp.py")
 
 
+class ConfinedClientTest(unittest.TestCase):
+    def test_entry_points_refuse_before_any_token_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = os.path.join(tmp, "kubectl")
+            flag = os.path.join(tmp, "called")
+            with open(helper, "w", encoding="utf-8") as script:
+                script.write('#!/bin/sh\nprintf called > "$FIXTURE_FLAG"\nexit 1\n')
+            os.chmod(helper, 0o700)
+            env = {"DEV_ENV_CONFINED": "true", "PATH": tmp, "FIXTURE_FLAG": flag}
+            for filename, args in [("opwork.py", ["show", "1"]), ("opwork_mcp.py", [])]:
+                with self.subTest(filename=filename):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", os.path.join(HERE, filename), *args],
+                        input="", env=env, text=True, capture_output=True, timeout=5, check=False,
+                    )
+                    self.assertEqual(result.returncode, 3)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, "OpenProject is unavailable in a confined session.\n")
+                    self.assertFalse(os.path.exists(flag))
+
+
 class Down(Exception):
     """Stands in for agent-api's ApiUnavailable."""
 
