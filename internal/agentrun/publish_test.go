@@ -3,6 +3,7 @@ package agentrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -124,7 +125,8 @@ func TestPublishRefusalDistinguishesDisabledAndUnknown(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := publishRefusal(tc.status, raw)
-		if got.(*exitError).code != tc.exit || !strings.Contains(got.Error(), tc.message) {
+		var exit *exitError
+		if !errors.As(got, &exit) || exit.code != tc.exit || !strings.Contains(got.Error(), tc.message) {
 			t.Errorf("publish refusal = %v, wanted exit %d and %q", got, tc.exit, tc.message)
 		}
 	}
