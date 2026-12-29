@@ -741,7 +741,7 @@ func (s *Server) admitCreatePath(ctx context.Context, c *caller, sess *v1alpha1.
 	if err := s.refuseSummonedParent(ctx, c, sess); err != nil {
 		return err
 	}
-	if err := s.admitCallerCapacity(ctx, c); err != nil {
+	if err := s.admitCallerCapacity(ctx, c, sess.Spec.Agent); err != nil {
 		return err
 	}
 	// Image rollback blocks only new enrollment. An accepted create whose

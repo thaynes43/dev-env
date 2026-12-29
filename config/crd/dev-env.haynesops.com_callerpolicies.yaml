@@ -42,8 +42,8 @@ spec:
           spec:
             description: |-
               CallerPolicySpec is exactly one shape. The seven common front-door fields
-              have no defaults and are all present together. Claude Duet also sets a daily
-              start limit. Front-door effort and route rights are fixed by the API. A
+              have no defaults and are all present together. Claude Duet also sets start
+              limits. Front-door effort and route rights are fixed by the API. A
               summon entry names its own effort.
             properties:
               maxConcurrent:
@@ -82,6 +82,9 @@ spec:
                   - claude-opus-5-5
                   - gpt-6-astra
                   - claude-fable-5-2
+                  - claude-opus-5-6
+                  - gpt-6.3-astra
+                  - gpt-6.2-sol
                   maxLength: 64
                   type: string
                 maxItems: 3
@@ -104,6 +107,31 @@ spec:
                 - dev-env-system/dev-env-claude-duet
                 maxLength: 128
                 type: string
+              startWindow:
+                description: StartWindow is the local time window for Claude Duet's
+                  new sessions.
+                properties:
+                  from:
+                    maxLength: 5
+                    pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+                    type: string
+                  timezone:
+                    enum:
+                    - America/New_York
+                    maxLength: 16
+                    type: string
+                  to:
+                    maxLength: 5
+                    pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+                    type: string
+                required:
+                - from
+                - timezone
+                - to
+                type: object
+                x-kubernetes-validations:
+                - message: startWindow from and to must differ
+                  rule: self.from != self.to
               summon:
                 description: Summon is the contract for one summoning caller (DESIGN-064
                   6.4).
@@ -411,6 +439,14 @@ spec:
                 - message: a remediation entry requires an escalation entry
                   rule: '!self.sessions.exists(s, s.lane == ''remediation'') || self.sessions.exists(s,
                     s.lane == ''escalation'')'
+              weeklyAllowanceCutoffPercent:
+                description: |-
+                  WeeklyAllowanceCutoffPercent bounds Claude Duet's new sessions using
+                  the selected provider's reported weekly use.
+                format: int32
+                maximum: 95
+                minimum: 1
+                type: integer
             type: object
             x-kubernetes-validations:
             - message: exactly one of the front-door shape (serviceAccount, mode,
@@ -429,9 +465,23 @@ spec:
                 other callers
               rule: has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount
                 == 'dev-env-system/dev-env-claude-duet')
-            - message: Claude Duet models cannot include claude-fable-5-2
+            - message: startWindow is required for Claude Duet and refused for other
+                callers
+              rule: has(self.startWindow) == (has(self.serviceAccount) && self.serviceAccount
+                == 'dev-env-system/dev-env-claude-duet')
+            - message: weeklyAllowanceCutoffPercent is required for Claude Duet and
+                refused for other callers
+              rule: has(self.weeklyAllowanceCutoffPercent) == (has(self.serviceAccount)
+                && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')
+            - message: Claude Duet models must be claude-opus-5-6, gpt-6.3-astra or
+                gpt-6.2-sol
               rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
-                || !has(self.models) || !self.models.exists(m, m == ''claude-fable-5-2'')'
+                || !has(self.models) || self.models.all(m, m in [''claude-opus-5-6'',
+                ''gpt-6.3-astra'', ''gpt-6.2-sol''])'
+            - message: Meatball models must be claude-opus-5-5, gpt-6-astra or claude-fable-5-2
+              rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-meatball''
+                || !has(self.models) || self.models.all(m, m in [''claude-opus-5-5'',
+                ''gpt-6-astra'', ''claude-fable-5-2''])'
             - message: Claude Duet maxTimeout is at most 3h
               rule: '!has(self.serviceAccount) || self.serviceAccount != ''dev-env-system/dev-env-claude-duet''
                 || !has(self.maxTimeout) || duration(self.maxTimeout) <= duration(''3h'')'
@@ -446,5 +496,9 @@ spec:
             replaced by a dot
           rule: '!has(self.spec.summon) || self.metadata.name == self.spec.summon.serviceAccount.replace(''/'',
             ''.'')'
+        - message: metadata.name claude-duet is reserved for the Claude Duet service
+            account and required for that account
+          rule: (self.metadata.name == 'claude-duet') == (has(self.spec.serviceAccount)
+            && self.spec.serviceAccount == 'dev-env-system/dev-env-claude-duet')
     served: true
     storage: true

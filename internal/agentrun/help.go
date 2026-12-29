@@ -495,9 +495,10 @@ it; -o json includes metadata. Only the saved sender and recipient can read a
 note. Tell prints a JSON receipt. A note grants no access or approval.
 
 Answer reads 1..16384 UTF-8 bytes on stdin and prints a JSON receipt. Only the
-note's saved recipient can answer a question, result or blocker. The server
-binds the reply to that note and its sender. Repeat an unconfirmed answer only
-with the same key and text. A second different answer returns 409.
+saved recipient can answer a question, result, blocker or plain Duet message.
+The server binds the reply to the original note's name, UID and sender.
+Repeat an unconfirmed answer only with the same key and text. A second
+different answer returns 409.
 
 Wait is one held read by the note's sender. --for defaults to 15m and accepts
 whole seconds from 1s to 15m. It prints the exact answer, or waiting with no
@@ -536,10 +537,10 @@ read agent-run parent list before starting again.
 
 These commands require --enable-parent-notes on the operator, which defaults
 off and requires --enable-durable-inbox. Disabled routes return 503, which
-tell reports as an unknown outcome because the same status can mean that. Only
-session parents are supported. A parent finds new notes with parent wait-any,
-or by listing them. Nothing is typed into its terminal, and no note text is
-pasted into its session.
+tell reports as an unknown outcome because the same status can mean that.
+Session parents find new notes with parent wait-any or by listing them.
+Meatball and Duet use their front doors. The server stores notes in the inbox
+for each party to read.
 `,
 	"inbox": `Usage: agent-run inbox send --project <project> --recipient-namespace <namespace> --recipient-name <name> --recipient-uid <uid> --key <key> < message.txt
        agent-run inbox ask --project <project> [--to <session> [--to-uid <uid>]] --key <key> < question.txt

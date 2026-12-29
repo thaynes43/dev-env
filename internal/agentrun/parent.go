@@ -137,8 +137,6 @@ func validParentReplyMetadata(m apiv1.InboxMetadata, note string) bool {
 		(note == "" || m.InReplyTo.Name == note)
 }
 
-const parentCallerAccount = coord.MeatballServiceAccount
-
 func validParentParty(p apiv1.TaskClaimOwner) bool {
 	return len(p.Namespace) <= 63 && directoryProjectName.MatchString(p.Namespace) && inboxDNSName(p.Name) && inboxUIDPattern.MatchString(p.UID)
 }

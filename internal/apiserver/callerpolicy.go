@@ -37,6 +37,15 @@ var frontDoorCallers = map[string]struct {
 	duetAccount:     {name: "claude-duet", label: "Claude Duet", profile: "duet", maxTimeout: 3 * time.Hour, maxWorkers: 2},
 }
 
+func (s *Server) resolveFrontDoorCaller(ctx context.Context, id Identity) (*caller, error) {
+	account := id.serviceAccountRef()
+	p, err := s.readCallerPolicy(ctx, account)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	return &caller{kind: kindPolicy, identity: id, parent: account, policy: p}, nil
+}
+
 // readCallerPolicy never consults the manager's cache: removal revokes the
 // caller immediately. A missing CRD or object enrolls nobody.
 func (s *Server) readCallerPolicy(ctx context.Context, account string) (*v1alpha1.CallerPolicy, error) {
@@ -57,24 +66,35 @@ func (s *Server) readCallerPolicy(ctx context.Context, account string) (*v1alpha
 	}
 	// Fail closed on a stale installed schema as well as on invalid fake data.
 	timeout, err := time.ParseDuration(p.Spec.MaxTimeout)
-	daily := p.Spec.MaxStartsPerDay
-	duet := account == duetAccount
 	if p.Name != frontDoor.name || p.Namespace != callerPolicyNamespace || !p.DeletionTimestamp.IsZero() || p.UID == "" ||
 		p.Spec.Summon != nil || p.Spec.ServiceAccount != account || p.Spec.Mode != "task" || p.Spec.Profile != frontDoor.profile ||
 		p.Spec.MaxConcurrent < 1 || p.Spec.MaxConcurrent > 2 || p.Spec.MaxWorkers < 1 || p.Spec.MaxWorkers > frontDoor.maxWorkers ||
 		err != nil || timeout <= 0 || timeout > frontDoor.maxTimeout || len(p.Spec.MaxTimeout) > 32 ||
-		len(p.Spec.Models) < 1 || len(p.Spec.Models) > 3 ||
-		(duet && (daily == nil || *daily < 1 || *daily > 24)) || (!duet && daily != nil) {
+		len(p.Spec.Models) < 1 || len(p.Spec.Models) > 3 || !validStartLimits(p.Spec) {
 		return nil, forbidden("CallerPolicy is not a valid %s policy", frontDoor.label)
 	}
 	seen := make(map[string]bool)
 	for _, model := range p.Spec.Models {
-		if _, _, ok := callerModelPreset(model); !ok || seen[model] || (duet && model == "claude-fable-5-2") {
+		if _, _, ok := policyModelPreset(account, model); !ok || seen[model] {
 			return nil, forbidden("CallerPolicy must list distinct allowed driver models")
 		}
 		seen[model] = true
 	}
 	return &p, nil
+}
+
+func policyModelPreset(account, model string) (agent, effort string, ok bool) {
+	if account != duetAccount {
+		return callerModelPreset(model)
+	}
+	switch model {
+	case "claude-opus-5-6":
+		return "claude", "xhigh", true
+	case "gpt-6.3-astra", "gpt-6.2-sol":
+		return "codex", "max", true
+	default:
+		return "", "", false
+	}
 }
 
 func callerModelPreset(model string) (agent, effort string, ok bool) {
@@ -107,7 +127,7 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 	if req.Model == "" {
 		return deny("model", "a driver model is required; CallerPolicy has no default")
 	}
-	agent, effort, ok := callerModelPreset(req.Model)
+	agent, effort, ok := policyModelPreset(c.parent, req.Model)
 	if !ok || !slices.Contains(p.Models, req.Model) {
 		return deny("model", "the driver model is not allowed by CallerPolicy")
 	}
@@ -260,13 +280,14 @@ func callerWorkerCap(c *caller) *int32 {
 // itself, before its patch. Live reads count other replicas' writes once they
 // commit. Two replicas admitting in the same instant can exceed a cap by one;
 // DESIGN-060 7.1 accepts that, as the per-agent child rule already does.
-func (s *Server) admitCallerCapacity(ctx context.Context, c *caller) error {
-	return s.admitCallerCapacityExcept(ctx, c, "")
+func (s *Server) admitCallerCapacity(ctx context.Context, c *caller, agent v1alpha1.AgentKind) error {
+	return s.admitCallerCapacityExcept(ctx, c, agent, "")
 }
 
-func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, except types.UID) error {
+func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, agent v1alpha1.AgentKind, except types.UID) error {
 	var cap int32
 	var daily *int32
+	var cutoff time.Time
 	switch {
 	case c.kind == kindPolicy:
 		p, err := s.readCallerPolicy(ctx, c.parent)
@@ -277,8 +298,13 @@ func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, excep
 			return forbidden("CallerPolicy changed during admission; retry with its current bounds")
 		}
 		cap = p.Spec.MaxConcurrent
-		if except == "" {
+		if c.parent == duetAccount && except == "" {
+			now := s.now()
+			if err := s.admitDuetStart(ctx, p.Spec, string(agent), now); err != nil {
+				return err
+			}
 			daily = p.Spec.MaxStartsPerDay
+			cutoff = now.Add(-24 * time.Hour)
 		}
 	case callerWorkerCap(c) != nil:
 		var parent v1alpha1.AgentSession
@@ -299,7 +325,6 @@ func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, excep
 		return fromKubeError(err, "count CallerPolicy sessions")
 	}
 	n, starts := 0, 0
-	cutoff := s.now().Add(-24 * time.Hour)
 	for i := range list.Items {
 		it := &list.Items[i]
 		if it.Spec.Parent != c.parent {

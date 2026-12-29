@@ -340,10 +340,24 @@ and does not push it.
 ## Claude Duet's operator contract
 
 The operator reads `dev-env-system/claude-duet` for the account
-`dev-env-system/dev-env-claude-duet`. Its task sessions use profile `duet`
-and the ordinary session ServiceAccount. Its policy can allow
-`claude-opus-5-5` and `gpt-6-astra`, up to 3 hours, up to 2 direct workers
-and up to 2 unfinished sessions. `maxStartsPerDay` is required, from 1 to 24.
+`dev-env-system/dev-env-claude-duet`. The schema reserves that object name
+for that account. Its task sessions use profile `duet` and the ordinary
+session ServiceAccount. The policy can allow `claude-opus-5-6` with
+`xhigh` effort, and `gpt-6.3-astra` and `gpt-6.2-sol` with `max` effort.
+It permits up to 3 hours, 2 direct workers per coordinator and 2 unfinished
+sessions.
+
+The policy requires `startWindow` with `timezone: America/New_York` and
+`from` and `to` in `HH:MM` format. Starts include the opening minute and
+exclude the closing minute. The operator uses Eastern daylight saving time
+and reports the next opening on refusal. An earlier closing time crosses
+midnight. The two times must differ.
+
+`weeklyAllowanceCutoffPercent` is required, from 1 to 95. The operator reads
+the requested provider's weekly window from `dev-env-session-allowances`.
+Use at or above the cutoff refuses a start. After its reported reset, a
+reading counts as zero while it is fresh. A missing reading or one older
+than 24 hours refuses a start.
 
 Duet can list and create sessions, read its own sessions, and suspend them
 with `POST /v1/sessions/{name}/suspend`. Suspend returns 202 when requested
@@ -352,11 +366,13 @@ stopping its pod and keeps the volume. Missing and foreign sessions get
 the same refusal. A worker started by a Duet coordinator belongs to that
 coordinator. Delete, resume and raise are outside Duet's route list.
 
-The daily limit counts Duet's session records created in the last 24 hours
-in any state. An idempotent create and a resume do not use a start. A reap
+`maxStartsPerDay` is required, from 1 to 24. The limit counts Duet's session
+records created in the last 24 hours in any state. An idempotent repeat and
+a resume do not use a start. A reap
 by an authorized caller can remove a record early. Automatic task cleanup
 can also remove records inside the window if configured with a short grace
-period. The create lock serializes admission on one API replica.
+period. The create lock serializes the live policy, start window, allowance,
+daily limit and capacity checks on one API replica.
 
 Duet's parent-note inbox is scoped to its account and current policy UID.
 It can send to sessions it started. A coordinator can answer a Duet

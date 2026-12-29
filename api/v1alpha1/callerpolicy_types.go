@@ -9,6 +9,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.summon) || self.metadata.name == self.spec.summon.serviceAccount.replace('/', '.')",message="metadata.name must be the summon service account with the slash replaced by a dot"
+// +kubebuilder:validation:XValidation:rule="(self.metadata.name == 'claude-duet') == (has(self.spec.serviceAccount) && self.spec.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="metadata.name claude-duet is reserved for the Claude Duet service account and required for that account"
 type CallerPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -49,14 +50,17 @@ const (
 )
 
 // CallerPolicySpec is exactly one shape. The seven common front-door fields
-// have no defaults and are all present together. Claude Duet also sets a daily
-// start limit. Front-door effort and route rights are fixed by the API. A
+// have no defaults and are all present together. Claude Duet also sets start
+// limits. Front-door effort and route rights are fixed by the API. A
 // summon entry names its own effort.
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.serviceAccount) && has(self.mode) && has(self.profile) && has(self.models) && has(self.maxConcurrent) && has(self.maxTimeout) && has(self.maxWorkers) && !has(self.summon)) || (!has(self.serviceAccount) && !has(self.mode) && !has(self.profile) && !has(self.models) && !has(self.maxConcurrent) && !has(self.maxTimeout) && !has(self.maxWorkers) && has(self.summon))",message="exactly one of the front-door shape (serviceAccount, mode, profile, models, maxConcurrent, maxTimeout, maxWorkers) and summon"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.profile) || (self.serviceAccount == 'dev-env-system/dev-env-meatball' && self.profile == 'dev') || (self.serviceAccount == 'dev-env-system/dev-env-claude-duet' && self.profile == 'duet')",message="profile must match the front-door service account"
 // +kubebuilder:validation:XValidation:rule="has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="maxStartsPerDay is required for Claude Duet and refused for other callers"
-// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.models) || !self.models.exists(m, m == 'claude-fable-5-2')",message="Claude Duet models cannot include claude-fable-5-2"
+// +kubebuilder:validation:XValidation:rule="has(self.startWindow) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="startWindow is required for Claude Duet and refused for other callers"
+// +kubebuilder:validation:XValidation:rule="has(self.weeklyAllowanceCutoffPercent) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="weeklyAllowanceCutoffPercent is required for Claude Duet and refused for other callers"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.models) || self.models.all(m, m in ['claude-opus-5-6', 'gpt-6.3-astra', 'gpt-6.2-sol'])",message="Claude Duet models must be claude-opus-5-6, gpt-6.3-astra or gpt-6.2-sol"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-meatball' || !has(self.models) || self.models.all(m, m in ['claude-opus-5-5', 'gpt-6-astra', 'claude-fable-5-2'])",message="Meatball models must be claude-opus-5-5, gpt-6-astra or claude-fable-5-2"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxTimeout) || duration(self.maxTimeout) <= duration('3h')",message="Claude Duet maxTimeout is at most 3h"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxWorkers) || self.maxWorkers <= 2",message="Claude Duet maxWorkers is at most 2"
 type CallerPolicySpec struct {
@@ -80,7 +84,7 @@ type CallerPolicySpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=3
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:Enum=claude-opus-5-5;gpt-6-astra;claude-fable-5-2
+	// +kubebuilder:validation:items:Enum=claude-opus-5-5;gpt-6-astra;claude-fable-5-2;claude-opus-5-6;gpt-6.3-astra;gpt-6.2-sol
 	// +optional
 	Models []string `json:"models,omitempty"`
 	// +kubebuilder:validation:Minimum=1
@@ -102,9 +106,38 @@ type CallerPolicySpec struct {
 	// +optional
 	MaxStartsPerDay *int32 `json:"maxStartsPerDay,omitempty"`
 
+	// StartWindow is the local time window for Claude Duet's new sessions.
+	// +optional
+	StartWindow *CallerPolicyStartWindow `json:"startWindow,omitempty"`
+
+	// WeeklyAllowanceCutoffPercent bounds Claude Duet's new sessions using
+	// the selected provider's reported weekly use.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=95
+	// +optional
+	WeeklyAllowanceCutoffPercent *int32 `json:"weeklyAllowanceCutoffPercent,omitempty"`
+
 	// Summon is the contract for one summoning caller (DESIGN-064 6.4).
 	// +optional
 	Summon *CallerPolicySummon `json:"summon,omitempty"`
+}
+
+// CallerPolicyStartWindow is a daily interval, inclusive of From, exclusive
+// of To. A To earlier than From ends the interval on the next day.
+// +kubebuilder:validation:XValidation:rule="self.from != self.to",message="startWindow from and to must differ"
+type CallerPolicyStartWindow struct {
+	// +kubebuilder:validation:Enum=America/New_York
+	// +kubebuilder:validation:MaxLength=16
+	// +required
+	Timezone string `json:"timezone"`
+	// +kubebuilder:validation:Pattern=`^([01][0-9]|2[0-3]):[0-5][0-9]$`
+	// +kubebuilder:validation:MaxLength=5
+	// +required
+	From string `json:"from"`
+	// +kubebuilder:validation:Pattern=`^([01][0-9]|2[0-3]):[0-5][0-9]$`
+	// +kubebuilder:validation:MaxLength=5
+	// +required
+	To string `json:"to"`
 }
 
 // CallerPolicySummon is one policy for a summoning ServiceAccount. The object

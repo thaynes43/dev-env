@@ -138,6 +138,14 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 		}
 		return s.resolvePortalReader(ctx, id)
 	}
+	if ref == duetAccount {
+		// This reserved account only enters through its own policy.
+		c, err := s.resolveFrontDoorCaller(ctx, id)
+		if c != nil || err != nil {
+			return c, err
+		}
+		return nil, forbidden("Claude Duet CallerPolicy is unavailable")
+	}
 	switch {
 	case ref == s.Policy.Human:
 		return &caller{kind: kindHuman, identity: id, parent: ref}, nil
@@ -163,12 +171,9 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 		}
 	}
 	if _, ok := frontDoorCallers[ref]; ok {
-		p, err := s.readCallerPolicy(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		if p != nil {
-			return &caller{kind: kindPolicy, identity: id, parent: ref, policy: p}, nil
+		c, err := s.resolveFrontDoorCaller(ctx, id)
+		if c != nil || err != nil {
+			return c, err
 		}
 	}
 	p, err := s.readSummonPolicy(ctx, ref)

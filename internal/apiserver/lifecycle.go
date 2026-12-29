@@ -144,7 +144,7 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			}
 		}
 		if bounded != nil {
-			if err := s.admitCallerCapacityExcept(ctx, bounded, sess.UID); err != nil {
+			if err := s.admitCallerCapacityExcept(ctx, bounded, sess.Spec.Agent, sess.UID); err != nil {
 				s.createMu.Unlock()
 				return 0, nil, err
 			}
