@@ -66,6 +66,13 @@ pass for the proved shape above. Git-reported nested repositories without a
 proof still refuse. The controller reads the existing worktree refusals and
 bundle proof. A passing report can satisfy its existing volume-removal guard.
 
+The switch is off unless its value is `true`. The templates' top-level `env`
+reaches new session and hold pods. A profile's `env` or a Secret or ConfigMap
+referenced by its `envFrom` can also set the switch in a session pod because the
+variable is absent from `ReservedEnv`. Only haynes-ops can change those
+templates and sources. Turning on the switch is a haynes-ops change subject to
+the live-use approvals below.
+
 ## Live use requires a separate decision
 
 No live use is authorized by this design or its source PR. A retained volume
@@ -78,12 +85,10 @@ The controller's ordinary rescue command calls `agentd` by name and agentd calls
 can resolve to a program on the session volume. The code change for those paths
 requires a separate scope decision.
 
-The agentd switch defaults off when the variable is absent or has any value
-other than `true`. The templates' top-level `env` list reaches new session and
-hold pods. `agentd ctl rescue` reads the pod environment when it starts. An
-existing hold pod keeps its creation image and environment. The proposed route
-after approval is a pin and a template switch followed by a controlled resume
-and suspend on the same HOME, with the archive hold in effect through acceptance.
+`agentd ctl rescue` reads the pod environment when it starts. An existing hold
+pod keeps its creation image and environment. The proposed route after
+approval is a pin and a template switch followed by a controlled resume and
+suspend on the same HOME, with the archive hold in effect through acceptance.
 
 ## Test plan
 
@@ -99,11 +104,12 @@ and suspend on the same HOME, with the archive hold in effect through acceptance
   gitfiles.
   Exercise proof failures for listed children with foreign common storage,
   redirected or inconsistent Git top levels, a gitfile that points to a peer's
-  admin directory, a missing admin directory, inconsistent Git admin paths and
-  symlinked backlinks or gitfiles. Check duplicate registrations, tracked overlap,
-  prunable registrations with and without roots on disk, and a locked child whose
-  index cannot be read. Exercise unusual names and the 50 MiB limit and its next
-  byte.
+  admin directory, a copied admin directory outside the clone's worktree admin
+  root, a missing admin directory, inconsistent Git admin paths and symlinked
+  backlinks or gitfiles. Check duplicate registrations, tracked overlap,
+  prunable registrations with and without roots on disk, and a locked child
+  whose index cannot be read. Exercise unusual names and the 50 MiB limit and
+  its next byte.
 - Check that Git's ordinary untracked paths still stage while the switch is on.
   Replace a nested root or admin directory after discovery and check the refusal,
   including a change during the child's snapshot window.

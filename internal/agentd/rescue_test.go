@@ -535,9 +535,10 @@ func TestRescueRefusesRegisteredNestedWorktreeProof(t *testing.T) {
 		{"foreign commondir", "the nested worktree does not share this clone's Git directory"},
 		{"config.worktree redirect", "cannot verify Git's nested worktree top level"},
 		{"sibling admin directory", "cannot verify the nested worktree gitdir backlink"},
+		{"copied admin directory outside clone", "the nested worktree admin directory is outside this clone"},
 		{"symlinked backlink", "cannot verify the nested worktree gitdir backlink"},
 		{"symlinked gitfile", "the nested worktree needs a regular gitfile"},
-		{"missing admin directory", "the nested worktree admin directory is outside this clone"},
+		{"missing admin directory", "the nested worktree admin directory is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newNestedRescueRig(t)
@@ -560,6 +561,15 @@ func TestRescueRefusesRegisteredNestedWorktreeProof(t *testing.T) {
 			case "sibling admin directory":
 				sibling := rig.addNestedWorktree(t, parent, "sibling", "sibling")
 				writeFile(t, gitfile, string(rescueTestFile(t, filepath.Join(sibling, ".git"))))
+			case "copied admin directory outside clone":
+				copiedAdmin := filepath.Join(rig.g.root, "copied-admin")
+				if err := os.CopyFS(copiedAdmin, os.DirFS(admin)); err != nil {
+					t.Fatal(err)
+				}
+				// The copy retains the backlink. Its common directory still
+				// needs to resolve to the clone from the new location.
+				writeFile(t, filepath.Join(copiedAdmin, "commondir"), filepath.Join(parent, ".git")+"\n")
+				writeFile(t, gitfile, "gitdir: "+copiedAdmin+"\n")
 			case "symlinked backlink":
 				link = filepath.Join(admin, "gitdir")
 			case "symlinked gitfile":

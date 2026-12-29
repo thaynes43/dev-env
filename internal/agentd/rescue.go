@@ -452,6 +452,9 @@ func proveNestedWorktree(ctx context.Context, r Runner, s Settings, repo, parent
 		return proof, errors.New("the nested worktree needs a regular gitfile")
 	}
 	adminPath, err := rescueGitLink(path, target)
+	if isNotExist(err) {
+		return proof, errors.New("the nested worktree admin directory is missing")
+	}
 	adminRoot := filepath.Join(resolvedPath(filepath.Join(repo, ".git")), "worktrees")
 	if err != nil || filepath.Dir(adminPath) != adminRoot {
 		return proof, errors.New("the nested worktree admin directory is outside this clone")
