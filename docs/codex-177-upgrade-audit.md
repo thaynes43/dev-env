@@ -152,13 +152,14 @@ The 0.177.3 standalone snapshot used an empty HOME, version and schema
 commands, one loopback `exec --json` turn and the offline file-auth writer.
 The names-only check observed the same classes as the
 [0.169.1 qualification](codex-169-upgrade-audit.md#observed-top-level-names),
-plus these three files.
+plus the first three files below.
 
 | Observed name | Archive classification |
 | --- | --- |
 | `turn_metadata_1.sqlite` | Derived native turn cache, excluded |
 | `turn_metadata_1.sqlite-shm` | Cache sidecar, excluded |
 | `turn_metadata_1.sqlite-wal` | Cache sidecar, excluded |
+| `turn_metadata_1.sqlite-journal` | Cache rollback journal, excluded. Added 2026-12-29 (OP622), see below |
 
 The cache stages and indexes facts taken from committed thread items against
 their rollout positions. It may contain derived steering or search metadata.
@@ -169,6 +170,16 @@ stays on the retained HOME through package replacement. The layout and archive
 fixtures cover the exclusion and unknown names keep refusing export.
 [Cache writer](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server/src/turn_metadata/worker.rs) ·
 [Cache reader](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/app-server/src/turn_metadata/reader.rs)
+
+The rollback journal is a short-lived state of the same cache. SQLite writes a
+new database's header under a rollback journal before it switches to WAL. The
+cache writer is a background task, so a Codex process can end in between. That
+leaves the database with `-journal` and without `-shm` and `-wal`, as image CI
+saw on 2026-12-17. The journal holds only earlier pages of the cache, so it is
+excluded with it. The history databases match `<name>_*.sqlite*`, so a journal
+of theirs is exported with its database, which needs it for the rollback.
+[Database creation](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/state/src/sqlite/connection.rs) ·
+[Rollback journal](https://www.sqlite.org/tempfiles.html#rollback_journals)
 
 ## Qualification and delivery evidence
 
