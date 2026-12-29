@@ -96,6 +96,9 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
+The disposable proof showed that both Authentik browser logout and administrator deletion
+of the login session leave the refresh token usable. The rotated token's new access token
+still works at the front door.
 
 ## 5. Tools
 
@@ -335,8 +338,9 @@ with a fresh count.
 Step E has to show, against Authentik itself: no PKCE and `plain` refused, a wrong verifier
 refused, the second account refused, exact `aud`, `iss` and `sub`, `state` returned
 unchanged, a replayed refresh refused, a disabled account refused at its next refresh, and an
-enabled account whose mapping withholds the audience refused by the server. It also records
-what a plain Authentik logout does to the connection, for section 9.
+enabled account whose mapping withholds the audience refused by the server. The proof also
+checks re-enable, the access token's signed lifetime, and the server's independent owner pin.
+It records what browser logout and administrator session deletion do to refresh for section 9.
 If one of these fails, the design changes. The requirement does not.
 
 The new profile and the agent image that carries the new `agent-run` go in **one** templates

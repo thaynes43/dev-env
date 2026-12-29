@@ -25,6 +25,7 @@ type opwork struct {
 	path      string
 	tokenFile string
 	project   string
+	caller    callerConfig
 }
 
 // Only complete --guard-json emits this document, from opwork's guard itself.
@@ -48,14 +49,18 @@ type opworkFailure struct {
 func (e *opworkFailure) Error() string { return fmt.Sprintf("opwork exited %d", e.code) }
 
 func (o opwork) call(ctx context.Context, args ...string) (string, error) {
-	return o.run(ctx, false, args...)
+	return o.run(ctx, opworkOutputCap, false, "", args...)
 }
 
 func (o opwork) callStdout(ctx context.Context, args ...string) (string, error) {
-	return o.run(ctx, true, args...)
+	return o.run(ctx, opworkOutputCap, true, "", args...)
 }
 
-func (o opwork) run(ctx context.Context, stdoutOnly bool, args ...string) (string, error) {
+func (o opwork) callWithInput(ctx context.Context, input string, args ...string) (string, error) {
+	return o.run(ctx, opworkOutputCap, false, input, args...)
+}
+
+func (o opwork) run(ctx context.Context, stdoutLimit int, stdoutOnly bool, stdin string, args ...string) (string, error) {
 	if o.path == "" {
 		return "", errors.New("opwork is not configured")
 	}
@@ -68,9 +73,12 @@ func (o opwork) run(ctx context.Context, stdoutOnly bool, args ...string) (strin
 	defer cancel()
 	argv := append([]string{"--project=" + o.project}, args...)
 	cmd := exec.CommandContext(ctx, o.path, argv...)
-	cmd.Env = childEnv(o.tokenFile, o.project)
+	cmd.Env = o.childEnv()
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var stdout, stderr capBuffer
-	stdout.max, stderr.max = opworkOutputCap, opworkOutputCap
+	stdout.max, stderr.max = stdoutLimit, opworkOutputCap
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if err == nil && stdoutOnly {
@@ -115,12 +123,17 @@ func hasGuardJSON(args []string) bool {
 	return false
 }
 
-func childEnv(tokenFile, project string) []string {
+func (o opwork) childEnv() []string {
 	path := os.Getenv("PATH")
 	if path == "" {
 		path = "/usr/local/bin:/usr/bin:/bin"
 	}
-	env := []string{"PATH=" + path, "OPWORK_WRITE_ORIGIN=meatball", "OPWORK_SESSION=meatball", "OPWORK_AGENT=meatball", "OPWORK_TOKEN_FILE=" + tokenFile, "OPWORK_PROJECT=" + project}
+	caller := o.caller
+	if caller.name == "" {
+		caller = callers[meatball]
+	}
+	env := []string{"PATH=" + path, "OPWORK_WRITE_ORIGIN=" + caller.writeOrigin, "OPWORK_SESSION=" + caller.sessionLabel,
+		"OPWORK_AGENT=" + caller.sessionLabel, "OPWORK_TOKEN_FILE=" + o.tokenFile, "OPWORK_PROJECT=" + o.project}
 	for _, key := range []string{"HOME", "LANG", "LC_ALL", "TMPDIR", "TZ"} {
 		if value, ok := os.LookupEnv(key); ok && value != "" {
 			env = append(env, key+"="+value)

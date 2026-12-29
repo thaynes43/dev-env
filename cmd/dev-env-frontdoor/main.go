@@ -1,7 +1,4 @@
-// Command dev-env-frontdoor is Meatball's front-door MCP server (DESIGN-060).
-// It serves streamable HTTP at /mcp. The bearer token and the tracker
-// credential are files; neither is logged. The optional authority file is
-// Tom's standing instruction, re-read by standing_authority, and is not a credential.
+// Command dev-env-frontdoor serves the configured caller's MCP tools.
 package main
 
 import (
@@ -12,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"github.com/thaynes43/dev-env/internal/frontdoor"
@@ -35,8 +33,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-env-frontdoor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var cfg frontdoor.Config
+	fs.StringVar(&cfg.Caller, "caller", "meatball", "caller: meatball or claude-duet")
 	fs.StringVar(&cfg.Listen, "listen", ":8080", "listen address")
 	fs.StringVar(&cfg.BearerFile, "token-file", "", "file holding the one bearer token")
+	fs.StringVar(&cfg.OAuth.ResourceURL, "oauth-resource-url", "", "exact HTTPS MCP resource URL")
+	fs.StringVar(&cfg.OAuth.Issuer, "oauth-issuer", "", "exact HTTPS OAuth issuer URL")
+	fs.StringVar(&cfg.OAuth.ClientID, "oauth-client-id", "", "OAuth client ID")
+	fs.StringVar(&cfg.OAuth.Scope, "oauth-scope", "", "required OAuth access scope")
+	fs.StringVar(&cfg.OAuth.JWKSFile, "oauth-jwks-file", "", "local JWKS file with public signing keys")
+	fs.StringVar(&cfg.OAuth.SubjectSHA256, "oauth-subject-sha256", "", "SHA-256 of the permitted OAuth subject")
+	fs.StringVar(&cfg.OAuth.ClientRanges, "oauth-client-ranges", "", "comma-separated address ranges in CIDR notation")
+	fs.StringVar(&cfg.EnabledFile, "enabled-file", "", "file containing true to enable the OAuth front door")
 	fs.StringVar(&cfg.TrackerFile, "tracker-token-file", "", "file holding the tracker credential")
 	fs.StringVar(&cfg.OperatorTokenFile, "operator-token-file", "", "projected ServiceAccount token for the operator")
 	fs.StringVar(&cfg.APIURL, "api-url", "", "operator API URL")
@@ -49,6 +56,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(fs.Args()) != 0 {
 		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor takes no arguments")
+		return 2
+	}
+	if cfg.Caller != "meatball" && cfg.Caller != "claude-duet" {
+		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor: unknown front-door caller")
+		return 2
+	}
+	var disallowed bool
+	fs.Visit(func(f *flag.Flag) {
+		switch cfg.Caller {
+		case "meatball":
+			disallowed = disallowed || strings.HasPrefix(f.Name, "oauth-") || f.Name == "enabled-file"
+		case "claude-duet":
+			disallowed = disallowed || f.Name == "token-file" || f.Name == "authority-file"
+		}
+	})
+	if disallowed {
+		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor: flag incompatible with caller")
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

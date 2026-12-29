@@ -141,23 +141,37 @@ func (h *handler) callTool(ctx context.Context, name string, raw json.RawMessage
 	if err != nil {
 		return "", err
 	}
+	if a := requestAudit(ctx); a != nil {
+		for _, key := range []string{"id", "item", "epic"} {
+			if id, ok, _ := intArg(args, key); ok {
+				a.Item = id
+				break
+			}
+		}
+	}
 	switch name {
 	case "backlog_find":
 		return h.backlogFind(ctx, args)
 	case "backlog_show":
 		return h.backlogShow(ctx, args)
+	case "backlog_comment":
+		return h.backlogComment(ctx, args)
 	case "backlog_create":
 		return h.backlogCreate(ctx, args)
 	case "backlog_groom":
 		return h.backlogGroom(ctx, args)
 	case "backlog_order":
 		return h.backlogOrder(ctx, args)
+	case "backlog_status":
+		return h.backlogStatus(ctx, args)
 	case "backlog_close":
 		return h.backlogClose(ctx, args)
 	case "coordinator_start":
 		return h.coordinatorStart(ctx, args)
 	case "session_status":
 		return h.sessionStatus(ctx, args)
+	case "session_list":
+		return h.sessionList(ctx, args)
 	case "session_stop":
 		return h.sessionStop(ctx, args)
 	case "waiting_on_tom":
@@ -214,7 +228,11 @@ func (h *handler) backlogShow(ctx context.Context, args map[string]any) (string,
 	if err != nil || !ok {
 		return "", need(err, "id")
 	}
-	return h.work.call(ctx, "show", strconv.FormatInt(id, 10))
+	argv := []string{"show", strconv.FormatInt(id, 10)}
+	if h.oauth != nil {
+		argv = append(argv, "--comments", opt("output-limit", strconv.Itoa(opworkOutputCap)))
+	}
+	return h.work.call(ctx, argv...)
 }
 
 func (h *handler) backlogCreate(ctx context.Context, args map[string]any) (string, error) {
@@ -241,7 +259,8 @@ func (h *handler) backlogCreate(ctx context.Context, args map[string]any) (strin
 		return "", errors.New("title, scope or acceptance is empty, too long, or title spans lines")
 	}
 	sum := sha256.Sum256([]byte(strconv.FormatInt(epic, 10) + "\n" + title))
-	argv := []string{"create", opt("epic", strconv.FormatInt(epic, 10)), opt("subject", title), opt("source-key", fmt.Sprintf("meatball-%d-%x", epic, sum[:8])), opt("description", scope)}
+	prefix := h.callerSettings().sourcePrefix
+	argv := []string{"create", opt("epic", strconv.FormatInt(epic, 10)), opt("subject", title), opt("source-key", fmt.Sprintf("%s-%d-%x", prefix, epic, sum[:8])), opt("description", scope)}
 	if strings.TrimSpace(acceptance) != "" {
 		argv = append(argv, opt("acceptance", acceptance))
 	}
@@ -249,7 +268,11 @@ func (h *handler) backlogCreate(ctx context.Context, args map[string]any) (strin
 }
 
 func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string, error) {
-	if err := only(args, "id", "fields"); err != nil {
+	keys := []string{"id", "fields"}
+	if h.oauth != nil {
+		keys = append(keys, "lock")
+	}
+	if err := only(args, keys...); err != nil {
 		return "", err
 	}
 	id, ok, err := intArg(args, "id")
@@ -263,7 +286,17 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 	if err := only(fields, "description", "acceptance", "constraints"); err != nil {
 		return "", err
 	}
-	dir, err := os.MkdirTemp("", "frontdoor-")
+	root := ""
+	var lock int64
+	if h.oauth != nil {
+		root = os.Getenv("XDG_RUNTIME_DIR")
+		n, ok := args["lock"].(float64)
+		if !ok || n != math.Trunc(n) || n < 0 || n > 1<<53-1 {
+			return "", errors.New("lock must be a nonnegative whole number from backlog_show")
+		}
+		lock = int64(n)
+	}
+	dir, err := os.MkdirTemp(root, "frontdoor-")
 	if err != nil {
 		return "", errors.New("could not store the groom text")
 	}
@@ -278,6 +311,9 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 		if !present {
 			continue
 		}
+		if h.oauth != nil && (strings.Contains(text, "[redacted]") || strings.Contains(text, "[truncated]")) {
+			return "", fmt.Errorf("%s contains [redacted] or [truncated]. Groom replaces the whole field and would save the placeholder as text", name)
+		}
 		if strings.TrimSpace(text) == "" || len(text) > maxField {
 			return "", fmt.Errorf("%s is empty or too long", name)
 		}
@@ -291,7 +327,21 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 	if wrote == 0 {
 		return "", errors.New("groom needs description, acceptance, or constraints")
 	}
-	return h.work.call(ctx, argv...)
+	if h.oauth != nil {
+		item, err := h.duetEditableItem(ctx, id, false)
+		if err != nil {
+			return "", err
+		}
+		if *item.Lock != lock {
+			return "", errors.New("the item changed since backlog_show. Please read it again before grooming")
+		}
+		argv = append(argv, item.lockArg())
+	}
+	text, err := h.work.call(ctx, argv...)
+	if h.oauth != nil && err != nil && strings.HasPrefix(text, "CONFLICT:") {
+		return "", errors.New("the item changed since backlog_show. Please read it again before grooming")
+	}
+	return text, err
 }
 
 func (h *handler) backlogOrder(ctx context.Context, args map[string]any) (string, error) {
@@ -306,7 +356,18 @@ func (h *handler) backlogOrder(ctx context.Context, args map[string]any) (string
 	if err != nil || !ok || strings.TrimSpace(priority) == "" {
 		return "", need(err, "priority")
 	}
-	return h.work.call(ctx, "order", strconv.FormatInt(id, 10), opt("priority", priority))
+	argv := []string{"order", strconv.FormatInt(id, 10), opt("priority", priority)}
+	if h.oauth != nil {
+		item, err := h.duetEditableItem(ctx, id, false)
+		if err != nil {
+			return "", err
+		}
+		if strings.EqualFold(priority, item.Priority) {
+			return "priority: " + item.Priority, nil
+		}
+		argv = append(argv, item.lockArg())
+	}
+	return h.work.call(ctx, argv...)
 }
 
 func (h *handler) backlogClose(ctx context.Context, args map[string]any) (string, error) {
@@ -364,6 +425,9 @@ func (h *handler) coordinatorStart(ctx context.Context, args map[string]any) (st
 	}
 	// PrepareCoordinatorStart refuses a missing model before Execute talks to the operator.
 	in := agentrun.CoordinatorStartInput{Item: item, Repo: repo, Project: project, Model: strings.TrimSpace(model), Title: strings.TrimSpace(title), Hours: int(hours), Workers: int(workers)}
+	if h.oauth != nil {
+		return h.duetCoordinatorStart(ctx, in)
+	}
 	out, err := agentrun.ExecuteCoordinatorStart(ctx, h.op, in)
 	if err != nil {
 		return "", plainRefusal(err)
@@ -389,6 +453,9 @@ func (h *handler) sessionStatus(ctx context.Context, args map[string]any) (strin
 	in := agentrun.CoordinatorStatusInput{Name: name}
 	if hasItem {
 		in.Item = item
+	}
+	if h.oauth != nil {
+		return h.duetSessionStatus(ctx, in)
 	}
 	out, err := agentrun.ExecuteCoordinatorStatus(ctx, h.op, in)
 	if err != nil {
@@ -439,6 +506,9 @@ func (h *handler) sessionStop(ctx context.Context, args map[string]any) (string,
 	name, ok, err := strArg(args, "name")
 	if err != nil || !ok || strings.TrimSpace(name) == "" {
 		return "", need(err, "name")
+	}
+	if h.oauth != nil {
+		return h.duetSessionStop(ctx, name)
 	}
 	sess, err := agentrun.ExecuteCoordinatorStop(ctx, h.op, name)
 	if err != nil {
@@ -701,6 +771,9 @@ func writeField(dir, name, text string) (string, error) {
 }
 
 func (h *handler) parentWaiting(ctx context.Context, args map[string]any) (string, error) {
+	if h.oauth != nil {
+		return h.duetParentWaiting(ctx, args)
+	}
 	if err := onlyFixed(args, "limit", "continue"); err != nil {
 		return "", err
 	}
@@ -722,7 +795,7 @@ func (h *handler) parentWaiting(ctx context.Context, args map[string]any) (strin
 	if err != nil {
 		return "", plainRefusal(err)
 	}
-	return formatParentWaiting(list), nil
+	return formatParentWaiting(list, false), nil
 }
 
 func (h *handler) parentRead(ctx context.Context, args map[string]any) (string, error) {
@@ -737,7 +810,13 @@ func (h *handler) parentRead(ctx context.Context, args map[string]any) (string, 
 	if err != nil {
 		return "", plainRefusal(err)
 	}
-	return formatParentRecord(msg.InboxMetadata, msg.Text), nil
+	if h.oauth != nil && (msg.Name != name ||
+		(!isDuetNoteParty(msg.CallerSender) && !isDuetNoteParty(msg.CallerRecipient)) ||
+		(msg.Kind == apiv1.InboxKindReply && msg.CallerRecipient != nil && !h.duetReplyMatches(ctx, msg.InboxMetadata))) {
+		return "", errors.New("refused: no verified note matched the name")
+	}
+	auditSession(ctx, msg.Sender.Name)
+	return formatParentRecord(msg.InboxMetadata, msg.Text, h.oauth != nil), nil
 }
 
 func (h *handler) parentAnswer(ctx context.Context, args map[string]any) (string, error) {
@@ -760,7 +839,8 @@ func (h *handler) parentAnswer(ctx context.Context, args map[string]any) (string
 	if err != nil {
 		return "", plainRefusal(err)
 	}
-	return formatParentRecord(result.Message, text), nil
+	auditSession(ctx, result.Message.Recipient.Name)
+	return formatParentRecord(result.Message, text, h.oauth != nil), nil
 }
 
 func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, error) {
@@ -768,7 +848,7 @@ func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, 
 		return "", err
 	}
 	session, ok, err := strArg(args, "session")
-	if err != nil || !ok || !parentSessionOK(session) {
+	if err != nil || !ok || !parentSessionOK(session) || h.oauth != nil && !duetSessionNameOK(session) {
 		return "", errors.New("parent_send requires a session name")
 	}
 	key, keyOK, err := strArg(args, "key")
@@ -779,14 +859,28 @@ func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, 
 	if err != nil || !textOK || !parentTextOK(text) {
 		return "", errors.New("parent_send requires 1 to 16384 UTF-8 bytes")
 	}
+	var recipientUID string
+	if h.oauth != nil {
+		s, err := h.op.Get(ctx, session)
+		if err != nil || !ownsDuetSession(s, session) {
+			return "", errors.New("refused: no session owned by this caller matches the name")
+		}
+		recipientUID = s.UID
+		auditSession(ctx, session)
+	}
 	result, err := h.op.SendParentNote(ctx, apiv1.TellParentRequest{Session: session, Key: key, Text: text})
 	if err != nil {
 		return "", plainRefusal(err)
 	}
-	return formatParentRecord(result.Message, text), nil
+	if h.oauth != nil && (!isDuetNoteParty(result.Message.CallerSender) || !isPlainParentNote(result.Message) ||
+		!parentNoteNameOK(result.Message.Name) || result.Message.UID == "" ||
+		result.Message.Recipient.Name != session || result.Message.Recipient.UID != recipientUID) {
+		return "", errors.New("the operator did not confirm a message to this session")
+	}
+	return formatParentRecord(result.Message, text, h.oauth != nil), nil
 }
 
-func formatParentWaiting(list apiv1.InboxList) string {
+func formatParentWaiting(list apiv1.InboxList, duet bool) string {
 	var b strings.Builder
 	if len(list.Items) == 0 {
 		if list.Continue != "" {
@@ -800,33 +894,51 @@ func formatParentWaiting(list apiv1.InboxList) string {
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(&b, "name: %s\nkind: %s\nage: %s\n", item.Name, parentKindLabel(item.Kind), parentAge(item.CreatedAt))
+		if duet && item.InReplyTo != nil {
+			fmt.Fprintf(&b, "inReplyTo: %s\ninReplyToUID: %s\n", item.InReplyTo.Name, item.InReplyTo.UID)
+		}
 	}
 	if list.Continue != "" && parentCursorOK(list.Continue) {
-		fmt.Fprintf(&b, "continue: %s\n", list.Continue)
+		label := "continue"
+		if duet {
+			label = "reply_continue"
+		}
+		fmt.Fprintf(&b, "%s: %s\n", label, list.Continue)
 	}
 	return b.String()
 }
 
-func formatParentRecord(m apiv1.InboxMetadata, text string) string {
+func formatParentRecord(m apiv1.InboxMetadata, text string, duet bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "name: %s\nkind: %s\n", m.Name, parentKindLabel(m.Kind))
-	writeParentParty(&b, "sender", m.Sender, m.CallerSender)
-	writeParentParty(&b, "recipient", m.Recipient, m.CallerRecipient)
+	if duet {
+		fmt.Fprintf(&b, "uid: %s\n", m.UID)
+	}
+	writeParentParty(&b, "sender", m.Sender, m.CallerSender, duet)
+	writeParentParty(&b, "recipient", m.Recipient, m.CallerRecipient, duet)
 	if m.InReplyTo != nil && m.InReplyTo.Name != "" {
 		fmt.Fprintf(&b, "inReplyTo: %s\n", m.InReplyTo.Name)
+		if duet {
+			fmt.Fprintf(&b, "inReplyToUID: %s\n", m.InReplyTo.UID)
+		}
 	}
 	b.WriteByte('\n')
 	b.WriteString(text)
 	return b.String()
 }
 
-func writeParentParty(b *strings.Builder, label string, session apiv1.TaskClaimOwner, caller *apiv1.InboxCaller) {
+func writeParentParty(b *strings.Builder, label string, session apiv1.TaskClaimOwner, caller *apiv1.InboxCaller, duet bool) {
+	var value string
 	if caller != nil {
-		fmt.Fprintf(b, "%s: %s\n", label, caller.ServiceAccount)
-		return
+		value = caller.ServiceAccount
+	} else if session.Name != "" {
+		value = session.Namespace + "/" + session.Name
 	}
-	if session.Name != "" {
-		fmt.Fprintf(b, "%s: %s/%s\n", label, session.Namespace, session.Name)
+	if value != "" {
+		if duet {
+			value = otherCallerPattern.ReplaceAllString(value, "[redacted]")
+		}
+		fmt.Fprintf(b, "%s: %s\n", label, value)
 	}
 }
 
