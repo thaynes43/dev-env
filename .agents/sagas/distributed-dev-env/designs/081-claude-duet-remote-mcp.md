@@ -157,7 +157,8 @@ other's account. Proposed values:
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, and `claude-sonnet-5-6` for cheaper work. No Fable: its quota is shared with Tom. No Codex yet: see *Model login* | operator |
 | Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses. Resuming a worker counts as a start here | operator |
+| Spending | a daily and a weekly budget in dollars for all of Duet, counted before each model call, and a monthly limit on the Console workspace. A spent budget refuses starts and model calls. The amounts are proposed in section 9 with measured use behind them | model gate and operator; Anthropic for the month |
+| Weekly plan allowance | does not apply to Claude here, because the key is not on the plan. The 70 % cutoff stays in the policy for a later Codex | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
@@ -202,12 +203,12 @@ models it may use, adds the real credential, and forwards only model calls to An
 When a session is stopped, its calls stop within 15 seconds. This is the pattern in
 [Anthropic's deployment guide](https://code.claude.com/docs/en/agent-sdk/secure-deployment).
 
-The gate's credential is Duet's own, never the fleet's. Tom chooses which kind (section 9):
-
-| Kind | Cost | Withdrawing it alone |
-| --- | --- | --- |
-| A Claude Console API key in its own workspace, with a spend limit | billed per token, on top of the plan | documented, at once |
-| A separate `claude setup-token` | inside Tom's plan | not documented; users report mixed results. Anthropic's terms are written for people using Claude Code itself, and do not plainly cover a stored token that a gate adds |
+The gate's credential is a Claude Console API key in a workspace of its own, never the fleet's
+login. It is documented, can be withdrawn alone at any time, and the workspace has its own
+monthly spend limit. It is **billed per token, on top of Tom's plan**; the monthly API credits
+in a Max or Ultra plan do not cover Claude Code. The gate also keeps a daily and a weekly
+budget in dollars. A `claude setup-token` was considered and dropped: Anthropic documents
+neither this use nor how to withdraw one (Meatball, OP1582 #15529).
 
 Codex has a single login, owned by the keeper, for all sessions. Codex models stay off for Duet
 until it has a login of its own and a gate for it. That is a later story.
