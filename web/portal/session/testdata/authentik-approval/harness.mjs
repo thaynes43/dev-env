@@ -281,8 +281,17 @@ export async function sessionCookieIsTransient(page) {
 export async function browserLogout(page) {
   await browserStep('complete the Authentik browser logout flow', async () => {
     const query = new URLSearchParams({ next: '/proof/logged-out' });
-    await page.goto('/if/flow/default-invalidation-flow/?' + query, { waitUntil: 'commit' });
-    // The default logout flow redirects after removing the authenticated session.
-    await page.waitForURL(url => url.pathname === '/proof/logged-out');
+    const flow = new URL('/if/flow/default-invalidation-flow/?' + query, page.url());
+    const shell = await page.request.get(flow.href, { maxRedirects: 0 });
+    requireProof(shell.status() === 200, `logout interface returned HTTP ${shell.status()}`);
+    // Use Chrome's cookie jar and the same executor request the flow shell makes.
+    const executor = '/api/v3/flows/executor/default-invalidation-flow/?' +
+      new URLSearchParams({ query: query.toString() });
+    const response = await page.request.get(executor, {
+      headers: { Referer: flow.href }, maxRedirects: 0,
+    });
+    requireProof(response.status() === 200, `logout executor returned HTTP ${response.status()}`);
+    const result = await response.json();
+    requireProof(result.component === 'xak-flow-redirect', 'logout did not complete the invalidation flow');
   });
 }
