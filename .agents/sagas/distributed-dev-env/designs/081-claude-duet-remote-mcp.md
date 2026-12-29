@@ -238,6 +238,10 @@ it has to review it.
   git takes effect within about two minutes of the reconcile. Coordinators already running
   continue until they are suspended or reach their hours; section 9 has the full stop.
   Disconnecting the connector in Claude also ends its use.
+- **Logging out is not an off switch.** After Tom logs out of Authentik, or an administrator
+  deletes that login session, Claude's connection keeps refreshing (measured in CI, PR 1386).
+  What ends it: the switch, disconnecting in Claude, or disabling the account. Section 9 tells
+  Tom this.
 
 ## 8. Network and pod
 
