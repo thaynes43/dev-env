@@ -49,11 +49,13 @@ const (
 	jointForeign   = "another session's unrelated note"
 	jointBoardText = "fixture board comment"
 	jointScope     = "fixture joint scope"
+	jointDaily     = int64(20_000_000_000)
+	jointWeekly    = int64(100_000_000_000)
 )
 
 func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 	dir := t.TempDir()
-	j := newJointOperator(t, filepath.Join(dir, "board.json"))
+	j := newJointOperator(t, filepath.Join(dir, "board.json"), filepath.Join(dir, "enabled"))
 	p := newDuetProofOn(t, dir, j.http, j.duetToken, nil)
 	boardPath := installDuetOpworkFixture(t, p)
 	token := p.login().AccessToken
@@ -107,11 +109,13 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 	j.setTime(1, 6, 59)
 	deniedStart(41, 0, "outside the start window")
 	j.setTime(1, 7, 0)
-	j.allowance("70")
-	deniedStart(41, 0, "reached the 70 percent cutoff")
-	j.allowance("")
-	deniedStart(41, 0, "has no claude weekly allowance reading")
-	j.allowance("30")
+	j.modelBudget(&jointModelSpend{Daily: jointDaily, Weekly: jointDaily})
+	deniedStart(41, 0, "daily model budget")
+	j.modelBudget(&jointModelSpend{Weekly: jointWeekly})
+	deniedStart(41, 0, "weekly model budget")
+	j.modelBudget(nil)
+	deniedStart(41, 0, "model ledger is unavailable")
+	j.modelBudget(&jointModelSpend{})
 	start := func(id int) *v1alpha1.AgentSession {
 		t.Helper()
 		result := tool("coordinator_start", startArgs(id), false, "name: duet-")
@@ -312,7 +316,7 @@ func startJointEnv(t *testing.T) *testenv.Env {
 	return env
 }
 
-func newJointOperator(t *testing.T, boardPath string) *jointOperator {
+func newJointOperator(t *testing.T, boardPath, enabledFile string) *jointOperator {
 	t.Helper()
 	env := startJointEnv(t)
 	scheme := runtime.NewScheme()
@@ -370,7 +374,8 @@ func newJointOperator(t *testing.T, boardPath string) *jointOperator {
 	})
 	j.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: jointSystem, Name: "dev-env-duet-starts"},
 		Data: map[string]string{duet: `{"schema":"dev-env.duet-starts.v1","clock":"1970-01-01T00:00:00Z","charges":[],"resumes":[]}`}})
-	j.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: apiserver.SessionAllowanceNamespace, Name: apiserver.SessionAllowanceName}})
+	j.modelBudget(&jointModelSpend{})
+	writeFile(t, enabledFile, "true\n")
 	doc, err := os.ReadFile("../templates/testdata/templates.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -384,6 +389,7 @@ func newJointOperator(t *testing.T, boardPath string) *jointOperator {
 	}})
 	operator := (&apiserver.Server{
 		Client: k8s, Live: k8s, Auth: apiserver.TokenReviewer{Client: k8s}, Log: logr.Discard(), Now: j.time,
+		ModelGate: apiserver.ModelGateConfig{URL: "https://gate.example.invalid", EnabledFile: enabledFile, Daily: jointDaily, Weekly: jointWeekly},
 		Policy:    apiserver.Policy{SessionNamespace: jointSessions, SessionServiceAccount: controller.ServiceAccountName},
 		Templates: apiserver.TemplatesFrom(k8s, tmpl), Shelf: jointRescueReservation{root: t.TempDir()},
 		Projects: &apiserver.CatalogBinding{Key: catalog, CloneOwner: "thaynes43"}, PrivateProjectTasks: true,
@@ -453,20 +459,21 @@ func (j *jointOperator) charges() int {
 	return len(ledger.Charges)
 }
 
-func (j *jointOperator) allowance(percent string) {
+type jointModelSpend struct {
+	Daily  int64 `json:"daily"`
+	Weekly int64 `json:"weekly"`
+}
+
+func (j *jointOperator) modelBudget(spend *jointModelSpend) {
 	j.t.Helper()
 	var cm corev1.ConfigMap
-	j.get(client.ObjectKey{Namespace: apiserver.SessionAllowanceNamespace, Name: apiserver.SessionAllowanceName}, &cm)
-	cm.Data = nil
-	if percent != "" {
-		now := j.time()
-		reading := apiserver.StoredSessionReading{Session: "fixture-account-reading", Source: protocol.AllowanceSourceOf("claude"),
-			ReadAt: now, ReportedAt: now,
-			Windows: []protocol.AllowanceWindow{{Minutes: protocol.WeeklyAllowanceMinutes, UsedPercent: percent, ResetsAt: now.Add(time.Hour)}},
-		}
-		cm.Data = map[string]string{"claude.json": string(mustJSON(j.t, map[string]any{
-			"schema": apiserver.SessionAllowanceSchema, "provider": "claude", "readings": []apiserver.StoredSessionReading{reading},
-		}))}
+	j.get(client.ObjectKey{Namespace: jointSystem, Name: "dev-env-duet-starts"}, &cm)
+	if spend == nil {
+		delete(cm.Data, "model-gate")
+	} else {
+		cm.Data["model-gate"] = string(mustJSON(j.t, map[string]any{
+			"schema": "dev-env.duet-models.v1", "clock": j.time(), "spend": spend, "calls": []json.RawMessage{},
+		}))
 	}
 	if err := j.k8s.Update(j.t.Context(), &cm); err != nil {
 		j.t.Fatal(err)
