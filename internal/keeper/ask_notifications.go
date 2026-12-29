@@ -32,9 +32,8 @@ const (
 
 var errAskNotifications = errors.New("ask notifications unavailable")
 
-// AskNotificationOptions is independent of login notice windows. Empty
-// Window permits all hours; a configured window is the ALLOWED local
-// delivery window. Q-255-02 still holds activation, even with source present.
+// AskNotificationOptions is independent of login notice windows. An empty
+// Window permits all hours. A configured window limits delivery to those local hours.
 type AskNotificationOptions struct {
 	Enabled        bool
 	PortalOrigin   string
