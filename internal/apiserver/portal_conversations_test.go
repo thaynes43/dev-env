@@ -46,6 +46,9 @@ func TestPortalConversationTargetAndUnsupportedAgent(t *testing.T) {
 	if err != nil || status != http.StatusOK || !ok || out.Projection.State != "unavailable" || len(out.Projection.Turns) != 0 || len(ex.cmds) != 1 || !strings.Contains(ex.cmds[0], "--expected-pod-uid pod-a") || !strings.Contains(ex.cmds[0], "--expected-session-uid uid-a") {
 		t.Fatal("old agent compatibility or UID fence failed")
 	}
+	if !strings.Contains(ex.cmds[0], ": /usr/local/bin/agentd ctl portal-conversation ") {
+		t.Fatalf("portal conversation did not run the image's agentd: %q", ex.cmds[0])
+	}
 }
 
 func TestPortalConversationDefaultOff(t *testing.T) {

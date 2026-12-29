@@ -67,10 +67,11 @@ func TestCodexRemoteStopUnnamedMatchesMain(t *testing.T) {
 				writeFile(t, filepath.Join(r.s.ReposDir(), "demo", ".git", "config"), "fake")
 				wantRunner := &fakeRunner{}
 				want, wantErr := mainRescueBeforeRemoteStop(context.Background(), wantRunner, r.s, sess.Name, rescueNow, RescueOptions{StopAgent: true})
-				// The image Git path is the only deliberate change to the recorded calls.
+				// Ordinary rescue now pins Git and disables fsmonitor and hooks.
 				for i := range wantRunner.calls {
 					if wantRunner.calls[i].Name == "git" {
 						wantRunner.calls[i].Name = "/usr/bin/git"
+						wantRunner.calls[i].Args = append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, wantRunner.calls[i].Args...)
 					}
 				}
 				wantReads := append([]string(nil), reads...)

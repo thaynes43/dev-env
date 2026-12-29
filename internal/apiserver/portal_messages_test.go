@@ -49,6 +49,9 @@ func TestPortalMessageScopeAndTransport(t *testing.T) {
 	if err != nil || status != http.StatusOK || !ok || receipt.TransportStatus != apiv1.PortalTransportDelivered || receipt.ResolvedPodUID != "pod-a" || len(ex.cmds) != 1 {
 		t.Fatal("valid scoped delivery did not complete")
 	}
+	if !strings.Contains(ex.cmds[0], ": /usr/local/bin/agentd ctl deliver ") {
+		t.Fatalf("portal delivery did not run the image's agentd: %q", ex.cmds[0])
+	}
 	if !strings.Contains(ex.cmds[0], "--expected-session-uid uid-a") || !strings.Contains(ex.cmds[0], "--expected-pod-uid pod-a") {
 		t.Fatal("delivery lacked immutable target fences")
 	}
