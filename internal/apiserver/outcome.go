@@ -15,7 +15,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/summonoutcome"
 )
 
-// reportOutcome is exclusively the summoned session's own pod-bound report.
+// reportOutcome accepts a summoned or confined session's own pod-bound report.
 // resolveSession checks the token/pod/controller chain; every live read below
 // repeats the heartbeat's Session UID fence, including after a CAS conflict.
 func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {

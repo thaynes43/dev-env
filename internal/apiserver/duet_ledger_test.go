@@ -46,10 +46,23 @@ func currentDuetLedger(t *testing.T, f *fixture) (*corev1.ConfigMap, duetLedger)
 	return cm, entry
 }
 
+type duetFixtureShelf struct {
+	fakeShelf
+	reserve func(context.Context, string) (bool, error)
+}
+
+func (s *duetFixtureShelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, error) {
+	if s.reserve == nil {
+		return true, nil
+	}
+	return s.reserve(ctx, name)
+}
+
 func readyDuetFixture(t *testing.T, p *v1alpha1.CallerPolicy) *fixture {
 	t.Helper()
 	f := meatballFixture(t, p)
 	bindDuetFixture(t, f)
+	f.srv.Shelf = &duetFixtureShelf{}
 	installDuetLedger(t, f)
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 	return f
@@ -61,6 +74,7 @@ func liveDuetFixture(t *testing.T, p *v1alpha1.CallerPolicy) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	f := meatballFixture(t)
+	f.srv.Shelf = &duetFixtureShelf{}
 	c, err := client.NewWithWatch(envConfig(t), client.Options{Scheme: testScheme})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +113,7 @@ func secondDuetReplica(f *fixture) *fixture {
 	other := *f
 	other.srv = &Server{
 		Client: f.srv.Client, Live: f.srv.Live, Auth: f.srv.Auth, Policy: f.srv.Policy,
-		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log,
+		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log, Shelf: f.srv.Shelf,
 	}
 	other.h = other.srv.Handler()
 	return &other

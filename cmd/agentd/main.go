@@ -426,11 +426,11 @@ func shelfCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 	fs.SetOutput(io.Discard)
 	session := fs.String("session", "", "")
 	wantArgs := 0
-	if args[0] == "hold-rescue" {
+	if args[0] == "hold-rescue" || args[0] == "reserve-rescue-dir" {
 		wantArgs = 1
 	}
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != wantArgs || (args[0] != "rescues" && *session != "") {
-		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl rescues [--session S] | ctl hold-rescue <session>/<stamp> | ctl prune (the request on stdin)\n", binaryName)
+		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl rescues [--session S] | ctl hold-rescue <session>/<stamp> | ctl reserve-rescue-dir <session> | ctl prune (the request on stdin)\n", binaryName)
 		return exitUsage
 	}
 	s, err := agentd.LoadSettings(getenv)
@@ -444,6 +444,13 @@ func shelfCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		res, err := agentd.HoldRescue(s, fs.Arg(0), time.Now())
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: hold-rescue: %v\n", binaryName, err)
+			return exitFailure
+		}
+		out = res
+	case "reserve-rescue-dir":
+		res, err := agentd.ReserveRescueDirectory(s, fs.Arg(0))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: reserve-rescue-dir: %v\n", binaryName, err)
 			return exitFailure
 		}
 		out = res
@@ -848,7 +855,7 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return decisionCtl(ctx, args, stdin, stdout, stderr, getenv)
 		case "context-publish", "context-read", "context-list":
 			return contextCtl(ctx, args, stdin, stdout, stderr, getenv)
-		case "rescues", "prune", "hold-rescue":
+		case "rescues", "prune", "hold-rescue", "reserve-rescue-dir":
 			return shelfCtl(args, stdin, stdout, stderr, getenv)
 		case "rescue-verify":
 			return rescueVerifyCtl(ctx, args[1:], stdout, stderr, getenv)

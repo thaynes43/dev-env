@@ -342,8 +342,10 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		}
 	}
 	noKube := profile.KubernetesAccess == templates.KubernetesAccessNone
-	if s.Spec.Confined && (!noKube || profile.ServiceAccount != "") {
-		return nil, sessionInvalidError{errors.New("confined sessions require an ordinary profile with kubernetesAccess: none")}
+	if s.Spec.Confined {
+		if err := validateConfinedPodInputs(s, t, profile); err != nil {
+			return nil, err
+		}
 	}
 	intent := s
 	if hold {
@@ -452,16 +454,18 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			},
 		}})
 	}
-	env = append(env, t.Env...)
 	envFrom := []corev1.EnvFromSource{}
-	if !hold {
-		env = append(env, profile.Env...)
-		if !s.Spec.Confined {
+	if s.Spec.Confined {
+		env = append(env, confinedTemplateEnv(s, t, profile, hold)...)
+	} else {
+		env = append(env, t.Env...)
+		if !hold {
+			env = append(env, profile.Env...)
 			envFrom = append(envFrom, profile.EnvFrom...)
-		}
-		// The remote block is a remote agent pod's alone (DESIGN-064 6.3).
-		if remoteProfileContent(s, hold) && profile.Remote != nil {
-			env = append(env, profile.Remote.Env...)
+			// The remote block is a remote agent pod's alone (DESIGN-064 6.3).
+			if remoteProfileContent(s, hold) && profile.Remote != nil {
+				env = append(env, profile.Remote.Env...)
+			}
 		}
 	}
 	if noKube {
@@ -473,13 +477,6 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		env = append(env, corev1.EnvVar{Name: protocol.KubernetesAccessEnv, Value: templates.KubernetesAccessNone})
 	}
 	if s.Spec.Confined {
-		env = slices.DeleteFunc(env, func(e corev1.EnvVar) bool {
-			switch e.Name {
-			case "OPWORK_TOKEN_FILE", "OPWORK_TOKEN", "OPENPROJECT_TOKEN", "OPENPROJECT_API_TOKEN":
-				return true
-			}
-			return false
-		})
 		env = append(env, corev1.EnvVar{Name: protocol.ConfinedEnv, Value: "true"})
 	}
 	// Only the controller's pod-build decision may supply this value. With no
@@ -533,62 +530,59 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		args = append(args, HoldArgs...)
 	}
 
-	volumes := []corev1.Volume{
-		{Name: "home", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: HomeClaimName(s.Name)}}},
-		{Name: "shared", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: t.SharedClaim}}},
-		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &tmpLimit}}},
-		{Name: "grants", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: ptr.To(resource.MustParse(grantsSizeLimit))}}},
-		{Name: "api-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
-			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-				Audience: APITokenAudience, ExpirationSeconds: ptr.To[int64](apiTokenSeconds), Path: "token",
-			}}},
-		}}},
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: "home", MountPath: templates.HomePath},
-		{Name: "shared", MountPath: templates.SharedPath},
-		{Name: "tmp", MountPath: templates.TmpPath},
-		{Name: "grants", MountPath: protocol.GrantsDir},
-		{Name: "api-token", MountPath: templates.APITokenDir, ReadOnly: true},
-	}
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
 	if s.Spec.Confined {
-		// A broker grant has no credential storage on this pod.
-		volumes = slices.DeleteFunc(volumes, func(v corev1.Volume) bool { return v.Name == "grants" })
-		mounts = slices.DeleteFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == "grants" })
-	}
-	if s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) {
-		// Canary/pilot coordination is API-only. Never expose the cross-session scratch PVC.
-		volumes = slices.DeleteFunc(volumes, func(v corev1.Volume) bool { return v.Name == "shared" })
-		mounts = slices.DeleteFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == "shared" })
-	}
-	if s.Spec.CommonRules != nil {
-		volumes = append(volumes, corev1.Volume{Name: "session-input", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{DefaultMode: ptr.To[int32](0444), Items: []corev1.DownwardAPIVolumeFile{{Path: "session.json", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations['" + protocol.SessionInputAnnotation + "']"}}}}}})
-		mounts = append(mounts, corev1.VolumeMount{Name: "session-input", MountPath: "/opt/dev-env/session", ReadOnly: true})
-	}
-	if s.Spec.Workspace != nil {
-		for i := range env {
-			if env[i].Name == templates.WorkspaceIDEnv {
-				env[i].Value = t.Workspace.ID
+		volumes, mounts = confinedStorage(s, t, profile, tmpLimit, hold)
+	} else {
+		volumes = []corev1.Volume{
+			{Name: "home", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: HomeClaimName(s.Name)}}},
+			{Name: "shared", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: t.SharedClaim}}},
+			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &tmpLimit}}},
+			{Name: "grants", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: ptr.To(resource.MustParse(grantsSizeLimit))}}},
+			operatorTokenVolume(),
+		}
+		mounts = []corev1.VolumeMount{
+			{Name: "home", MountPath: templates.HomePath},
+			{Name: "shared", MountPath: templates.SharedPath},
+			{Name: "tmp", MountPath: templates.TmpPath},
+			{Name: "grants", MountPath: protocol.GrantsDir},
+			{Name: "api-token", MountPath: templates.APITokenDir, ReadOnly: true},
+		}
+		if s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) {
+			// Canary/pilot coordination is API-only. Never expose the cross-session scratch PVC.
+			volumes = slices.DeleteFunc(volumes, func(v corev1.Volume) bool { return v.Name == "shared" })
+			mounts = slices.DeleteFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == "shared" })
+		}
+		if s.Spec.CommonRules != nil {
+			volumes = append(volumes, corev1.Volume{Name: "session-input", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{DefaultMode: ptr.To[int32](0444), Items: []corev1.DownwardAPIVolumeFile{{Path: "session.json", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations['" + protocol.SessionInputAnnotation + "']"}}}}}})
+			mounts = append(mounts, corev1.VolumeMount{Name: "session-input", MountPath: "/opt/dev-env/session", ReadOnly: true})
+		}
+		if s.Spec.Workspace != nil {
+			for i := range env {
+				if env[i].Name == templates.WorkspaceIDEnv {
+					env[i].Value = t.Workspace.ID
+				}
+			}
+			volumes = append(volumes, corev1.Volume{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: t.Workspace.Claim}}})
+			for _, sub := range []string{"repos", "codex", "work"} {
+				mounts = append(mounts, corev1.VolumeMount{Name: "workspace", MountPath: templates.HomePath + "/" + sub, SubPath: sub})
+			}
+			mounts = append(mounts, corev1.VolumeMount{Name: "workspace", MountPath: templates.WorkspaceMetadataPath, SubPath: "metadata"})
+		}
+		templateMounts := append([]templates.Mount{}, t.Mounts...)
+		for _, m := range profile.Mounts {
+			if !hold || m.Path == rescueGitHubMountPath {
+				templateMounts = append(templateMounts, m)
 			}
 		}
-		volumes = append(volumes, corev1.Volume{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: t.Workspace.Claim}}})
-		for _, sub := range []string{"repos", "codex", "work"} {
-			mounts = append(mounts, corev1.VolumeMount{Name: "workspace", MountPath: templates.HomePath + "/" + sub, SubPath: sub})
+		if remoteProfileContent(s, hold) && profile.Remote != nil {
+			templateMounts = append(templateMounts, profile.Remote.Mounts...)
 		}
-		mounts = append(mounts, corev1.VolumeMount{Name: "workspace", MountPath: templates.WorkspaceMetadataPath, SubPath: "metadata"})
-	}
-	templateMounts := append([]templates.Mount{}, t.Mounts...)
-	for _, m := range profile.Mounts {
-		if !hold || m.Path == rescueGitHubMountPath {
-			templateMounts = append(templateMounts, m)
+		for _, m := range templateMounts {
+			volumes = append(volumes, templateVolume(m))
+			mounts = append(mounts, corev1.VolumeMount{Name: m.Name, MountPath: m.Path, ReadOnly: true})
 		}
-	}
-	if remoteProfileContent(s, hold) && profile.Remote != nil {
-		templateMounts = append(templateMounts, profile.Remote.Mounts...)
-	}
-	for _, m := range templateMounts {
-		volumes = append(volumes, templateVolume(m))
-		mounts = append(mounts, corev1.VolumeMount{Name: m.Name, MountPath: m.Path, ReadOnly: true})
 	}
 
 	annotations := sessionAnnotations(s)

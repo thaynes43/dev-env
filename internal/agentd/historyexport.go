@@ -856,7 +856,7 @@ func planRescue(s Settings, o HistoryExportOptions) (*protocol.HistoryGit, error
 	if session != o.Session {
 		return nil, protocol.HistoryErrorf(protocol.HistoryErrInvalid, "", "rescue %s is not Session %s's", o.Rescue, o.Session)
 	}
-	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
+	if err := sessionRescueMounted(s, session); err != nil {
 		return nil, protocol.HistoryErrorf(protocol.HistoryErrIO, "", "%v", err)
 	}
 	dir := protocol.RescueDir(session, stamp)

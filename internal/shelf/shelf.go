@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -63,6 +64,12 @@ func (s *Shelf) Pod(ctx context.Context) (string, error) {
 	var best *corev1.Pod
 	for i := range pods.Items {
 		p := &pods.Items[i]
+		// Session profiles may supply labels, but a Session executor never
+		// serves the shared shelf, even if it has the shelf's label.
+		owner := metav1.GetControllerOf(p)
+		if owner != nil && owner.Kind == "AgentSession" {
+			continue
+		}
 		if p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !ready(p) {
 			continue
 		}
@@ -102,6 +109,23 @@ func (s *Shelf) Hold(ctx context.Context, id string) (protocol.HoldResult, error
 	var res protocol.HoldResult
 	err := s.run(ctx, []string{"agentd", "ctl", "hold-rescue", id}, nil, &res)
 	return res, err
+}
+
+// ReserveRescueDirectory atomically claims a new confined Session's shelf
+// subPath. The shelf creates it as the agent UID before any pod can mount it.
+func (s *Shelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, error) {
+	if s == nil || s.Reader == nil || s.Exec == nil {
+		return false, ErrNoShelf
+	}
+	if !protocol.ValidSessionName(name) {
+		return false, errors.New("invalid rescue session name")
+	}
+	var result protocol.RescueDirectoryReservation
+	err := s.run(ctx, []string{"agentd", "ctl", "reserve-rescue-dir", name}, nil, &result)
+	if err == nil && result.Session != name {
+		err = errors.New("the shelf answered for a different rescue directory")
+	}
+	return result.Created && err == nil, err
 }
 
 // Prune is `agentd ctl prune` in the shelf, with the request on stdin.

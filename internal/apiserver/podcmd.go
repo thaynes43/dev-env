@@ -53,11 +53,17 @@ func (s *Server) runningPod(ctx context.Context, sess *v1alpha1.AgentSession) (*
 	err := s.Live.Get(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Name}, &pod)
 	switch {
 	case apierrors.IsNotFound(err):
+		if sess.Spec.Confined {
+			return nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s has no agent pod (phase %s); its log was local to the pod", sess.Name, firstOf(string(sess.Status.Phase), "not observed yet"))
+		}
 		return nil, newError(http.StatusConflict, apiv1.CodeConflict,
 			"session %s has no pod (phase %s); its log is kept on the shared volume at logs/%s.log", sess.Name, firstOf(string(sess.Status.Phase), "not observed yet"), sess.Name)
 	case err != nil:
 		return nil, fromKubeError(err, "pod "+sess.Name)
 	case !metav1.IsControlledBy(&pod, sess) || pod.Labels[v1alpha1.LabelHold] == "true":
+		if sess.Spec.Confined {
+			return nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s has no agent pod; its log was local to the pod", sess.Name)
+		}
 		return nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s has no pod of its own running an agent; its log is kept on the shared volume at logs/%s.log", sess.Name, sess.Name)
 	case !pod.DeletionTimestamp.IsZero() || pod.Status.Phase != corev1.PodRunning || !podIsReady(&pod):
 		return nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s's pod is not running (%s)", sess.Name, pod.Status.Phase)

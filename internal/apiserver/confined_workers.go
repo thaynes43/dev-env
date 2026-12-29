@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/summonledger"
 )
@@ -38,7 +39,7 @@ func (hold duetWorkerHold) valid(clock time.Time) bool {
 }
 
 func (hold duetWorkerHold) observed(sessions duetSessions, now time.Time) bool {
-	sess := sessions[hold.Name]
+	sess := sessions.sessions[hold.Name]
 	if sess != nil && hold.ResumeUID != "" {
 		return sess.UID != hold.ResumeUID || sess.ResourceVersion != hold.ResumeRV || now.Sub(hold.At) >= duetSlotTimeout
 	}
@@ -65,8 +66,8 @@ func (e duetLedger) checkWorkerCapacity(parent *v1alpha1.AgentSession, held duet
 		}
 		used++
 	}
-	for _, sess := range sessions {
-		if confinedChild(parent, sess) && sess.UID != held.ResumeUID && duetUnfinished(sess) {
+	for _, sess := range sessions.sessions {
+		if confinedChild(parent, sess) && sess.UID != held.ResumeUID && sessions.unfinished(sess) {
 			used++
 		}
 	}
@@ -94,8 +95,8 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 		now := s.now().UTC()
 		entry.observe(sessions, now)
 		if req.IdempotencyKey != "" {
-			for _, child := range sessions {
-				if confinedChild(c.session, child) && duetUnfinished(child) && child.Labels[v1alpha1.LabelIdempotencyKey] == req.IdempotencyKey {
+			for _, child := range sessions.sessions {
+				if confinedChild(c.session, child) && sessions.unfinished(child) && child.Labels[v1alpha1.LabelIdempotencyKey] == req.IdempotencyKey {
 					if child.Annotations[v1alpha1.AnnotationRequestHash] != sess.Annotations[v1alpha1.AnnotationRequestHash] {
 						return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet worker start")
 					}
@@ -120,9 +121,9 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 		if err := s.admitCreateDirect(ctx, c, sess); err != nil {
 			return 0, nil, err
 		}
-		name, err := duetSessionName(sess.Spec.Repo, now, entry, sessions)
-		if err != nil {
-			return 0, nil, err
+		name := protocol.ConfinedSessionName(attempt)
+		if sessions.sessions[name] != nil {
+			return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session name is already in use")
 		}
 		sess.Name, hold.Name = name, name
 		if err := refuseReservedSessionName(name); err != nil {
@@ -143,6 +144,11 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 			return 0, nil, err
 		}
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
+		if err := s.reserveConfinedRescueDirectory(writeCtx, sess.Name); err != nil {
+			cancel()
+			s.settleDuetWorker(ctx, attempt)
+			return 0, nil, err
+		}
 		err = s.createWithCallerCap(writeCtx, sess, c)
 		cancel()
 		if err == nil || definiteSessionWriteRefusal(err) {
@@ -172,7 +178,7 @@ func (s *Server) patchDuetWorkerResume(ctx context.Context, parent, orig, next *
 		if err != nil {
 			return err
 		}
-		current := sessions[orig.Name]
+		current := sessions.sessions[orig.Name]
 		if current == nil || !confinedChild(parent, current) {
 			return confinedDenied()
 		}

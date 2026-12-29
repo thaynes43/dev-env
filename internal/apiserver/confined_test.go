@@ -416,3 +416,83 @@ func TestConfinedWorkerConcurrentAdmissionUsesLedger(t *testing.T) {
 		t.Fatalf("worker added a coordinator charge or kept a settled hold: %+v", ledger)
 	}
 }
+
+func TestConfinedSlotsRequireObservedPodStop(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		name := "coordinator"
+		if worker {
+			name = "worker"
+		}
+		t.Run(name, func(t *testing.T) {
+			policy := duetPolicy()
+			policy.Spec.MaxConcurrent = 1
+			f := readyDuetFixture(t, policy)
+			rootReq := duetRequest()
+			rootReq.Limits.MaxWorkers = ptr.To(int32(1))
+			root := createDuet(t, f, rootReq)
+			target := root
+			creator := tokDuet
+			var next any = duetRequest()
+			if worker {
+				bindCatalogFixture(t, f)
+				creator = bindDuetSessionPod(t, f, root.Name)
+				target = createConfinedWorker(t, f, creator)
+				next = duetWorkerRequest()
+			}
+			token := bindDuetSessionPod(t, f, target.Name)
+			var pod corev1.Pod
+			if err := f.c.Get(t.Context(), client.ObjectKey{Namespace: sessionNS, Name: target.Name}, &pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Spec.Containers = []corev1.Container{{Name: controller.ContainerName}, {Name: "sidecar"}}
+			f.mustUpdate(&pod)
+			f.runPod(target.Name)
+			status := protocol.Status{Session: target.Name}
+			status.Agent.State = protocol.AgentExited
+			wantStatus(t, f.do(http.MethodPost, apiv1.SessionPath(target.Name)+"/heartbeat", token, status), 200)
+			if f.session(target.Name).Status.Agent.Status != protocol.AgentExited {
+				t.Fatal("the fixture did not store the terminal-looking heartbeat")
+			}
+			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, creator, next), 429, apiv1.CodeLimitExceeded)
+			wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(target.Name), creator, nil), 202)
+			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, creator, next), 429, apiv1.CodeLimitExceeded)
+			if err := f.c.Get(t.Context(), client.ObjectKeyFromObject(&pod), &pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status.Phase = corev1.PodFailed
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+				{Name: controller.ContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}},
+				{Name: "sidecar", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			}
+			f.mustStatus(&pod)
+			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, creator, next), 429, apiv1.CodeLimitExceeded)
+			pod.Status.ContainerStatuses[1].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+			f.mustStatus(&pod)
+			wantStatus(t, f.do(http.MethodPost, apiv1.SessionsPath, creator, next), 201)
+		})
+	}
+}
+
+func TestConfinedCreateRequiresAFreeRescueDirectory(t *testing.T) {
+	f := readyDuetFixture(t, duetPolicy())
+	var reserved []string
+	f.srv.Shelf = &duetFixtureShelf{reserve: func(_ context.Context, name string) (bool, error) {
+		reserved = append(reserved, name)
+		return len(reserved) > 1, nil
+	}}
+	req := duetRequest()
+	req.IdempotencyKey = "coordinator-1"
+	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), 409, apiv1.CodeConflict)
+	if len(sessionsIn(t, f)) != 0 {
+		t.Fatal("a Session was created over an existing rescue path")
+	}
+	started := createDuet(t, f, req)
+	if len(reserved) != 2 || reserved[0] == reserved[1] || reserved[1] != started.Name {
+		t.Fatalf("retry did not reserve a fresh name: %v", reserved)
+	}
+	f.srv.Shelf = nil
+	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), 503, apiv1.CodeUnavailable)
+	if len(sessionsIn(t, f)) != 1 {
+		t.Fatal("a Session was created with no usable shelf")
+	}
+}

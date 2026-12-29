@@ -75,8 +75,6 @@ var reservedVolumeNames = []string{"home", "shared", "tmp", "api-token", "grants
 // omitted when unused to preserve legacy Pod bytes; they are reserved in
 // explicit template env, but not masked in envFrom.
 var ReservedEnv = []string{
-	protocol.KubernetesAccessEnv,
-	protocol.ConfinedEnv,
 	homeguard.Env,
 	protocol.StartDeadlineEnv,
 	"AGENTD_ENABLE_RETAINED_COMMON_RULES",
@@ -739,7 +737,7 @@ func validateEnv(where string, env []corev1.EnvVar, seen map[string]bool) []erro
 		switch {
 		case !envName.MatchString(e.Name):
 			errs = append(errs, fmt.Errorf("%s: %q is not a variable name", where, e.Name))
-		case slices.Contains(ReservedEnv, e.Name):
+		case slices.Contains(ReservedEnv, e.Name), e.Name == protocol.KubernetesAccessEnv, e.Name == protocol.ConfinedEnv:
 			errs = append(errs, fmt.Errorf("%s: %s is set by the operator", where, e.Name))
 		case slices.Contains(forbiddenEnv, e.Name):
 			errs = append(errs, fmt.Errorf("%s: %s may not be set in a session pod (DESIGN-001 6.2)", where, e.Name))

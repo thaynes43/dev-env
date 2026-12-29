@@ -41,6 +41,9 @@ func bindDuetFixture(t *testing.T, f *fixture) {
 	profile := f.tmpl.Profiles["dev"]
 	profile.KubernetesAccess = templates.KubernetesAccessNone
 	f.tmpl.Profiles["duet"] = profile
+	if f.srv.Shelf == nil {
+		f.srv.Shelf = &duetFixtureShelf{}
+	}
 	id := saIdentity(duetAccount)
 	id.PodName, id.PodUID = "duet-front-door", "duet-front-door-pod"
 	f.auth[tokDuet] = id

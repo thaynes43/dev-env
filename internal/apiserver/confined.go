@@ -133,3 +133,21 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 	}
 	return s.checkConfinedProfile(ctx)
 }
+
+func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string) error {
+	shelf, ok := s.Shelf.(interface {
+		ReserveRescueDirectory(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet requires a shelf that can reserve rescue directories")
+	}
+	created, err := shelf.ReserveRescueDirectory(ctx, name)
+	if err != nil {
+		s.Log.Error(err, "reserve Claude Duet rescue directory", "session", name)
+		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "could not reserve a Claude Duet rescue directory")
+	}
+	if !created {
+		return newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet rescue directory already exists")
+	}
+	return nil
+}

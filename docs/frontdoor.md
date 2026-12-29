@@ -430,11 +430,14 @@ parent notes to send back.
 
 Only a confined coordinator can start workers. Worker starts are task-only
 and use `duet`, the live Duet policy's model, hours and allowance checks, and
-the coordinator's worker cap. The ledger also reserves worker slots across
-operator replicas. Removing the Duet CallerPolicy stops new creates and
-bounded resumes. Running sessions continue to report, and authorized
-callers can still read and suspend them. Duet's own front-door token loses
-access while its policy is absent.
+the coordinator's worker cap. The ledger reserves slots across operator
+replicas. A heartbeat cannot release a slot. The operator checks whether
+the executor pod is gone or every container in a terminal pod has stopped.
+A running Session that can still get a pod continues to hold a slot.
+Removing the Duet CallerPolicy stops new creates and bounded resumes.
+Running sessions can still report heartbeats and outcomes. Authorized
+session callers can still read and suspend them. Duet's front-door token
+loses access while the policy is absent.
 
 The `duet` profile requires `kubernetesAccess: none`. Agent and hold pods
 keep the projected operator token. They omit the Kubernetes API
@@ -442,3 +445,23 @@ ServiceAccount projection, and agentd skips kubeconfig refresh. Confined
 pods omit profile-wide environment imports and grant storage. Both
 `opwork` and `opwork-mcp` exit immediately with one line. Configure the
 profile and network policy without OpenProject credentials or reach.
+
+Each confined session's name is generated from its create attempt. Before
+creating the Session, the operator asks the dedicated shelf to reserve its
+rescue path. The shelf creates a private directory under its own UID. An
+existing path or unavailable shelf refuses the create. Agent and hold pods
+mount only that directory from the shelf, under a small private `~/.shared`
+emptyDir. The shelf and the pods must run under the same UID. The kubelet's
+nested mount and the actual claim's write permissions need a live check
+before use.
+
+Rescue and history export check the dedicated mount. A failed rescue keeps
+HOME. The ordinary shelf verifies, archives and prunes through the same
+rescue paths. Session pods never serve as shelf executors. Logs are local
+to the pod. After it goes, `agent-run log` reports that the log was local
+to the pod.
+
+Confined task pods take only the reviewed configuration mounts. A Codex
+task can use only the keeper's access-only model projection. The profile's
+GitHub mount is limited to `gh_token` from `dev-env-duet-gh-token`.
+The separate GitHub delivery order provisions that read-only credential.

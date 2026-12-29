@@ -28,6 +28,17 @@ const MinPruneAge = 24 * time.Hour
 // with -2, -3 and so on for a later rescue in the same minute (D-48).
 var rescueName = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}(-[0-9]+)?$`)
 
+var confinedAttempt = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+// ConfinedSessionName derives the separate name space used for shelf
+// reservations. An invalid attempt gives no name.
+func ConfinedSessionName(attempt string) string {
+	if !confinedAttempt.MatchString(attempt) {
+		return ""
+	}
+	return "duet-" + strings.ReplaceAll(attempt, "-", "")
+}
+
 // ValidSessionName reports whether name can be a session's: an RFC 1123 label
 // of at most 63 characters.
 func ValidSessionName(name string) bool {
@@ -215,4 +226,11 @@ type DropLogResult struct {
 	Removed bool `json:"removed"`
 	// Bytes is the removed file's size; 0 when nothing was removed.
 	Bytes int64 `json:"bytes"`
+}
+
+// RescueDirectoryReservation is returned by the dedicated shelf after trying
+// to create one session directory. An occupied path is never overwritten.
+type RescueDirectoryReservation struct {
+	Session string `json:"session"`
+	Created bool   `json:"created"`
 }

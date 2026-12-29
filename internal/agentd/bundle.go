@@ -45,6 +45,30 @@ var sharedIsMounted = func(shared, home string) error {
 	return nil
 }
 
+// sessionRescueMounted verifies the durable mount before bundle creation or
+// export. In a confined pod the parent is emptyDir, so checking only that
+// parent would accept a bundle that disappears when kubelet deletes the pod.
+func sessionRescueMounted(s Settings, session string) error {
+	if s.Getenv == nil || s.Getenv(protocol.ConfinedEnv) != "true" {
+		return sharedIsMounted(s.SharedDir, s.Home)
+	}
+	if !protocol.ValidSessionName(session) {
+		return errors.New("invalid session rescue directory")
+	}
+	root := filepath.Join(s.SharedDir, protocol.RescueRoot)
+	dir := filepath.Join(root, session)
+	for _, p := range []string{root, dir} {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() {
+			return errors.New("the confined session's rescue directory is not mounted")
+		}
+	}
+	if err := sharedIsMounted(dir, s.SharedDir); err != nil {
+		return fmt.Errorf("the confined session's rescue directory is not mounted: %w", err)
+	}
+	return nil
+}
+
 // writeBundles is D-10 step 2 (D-48). For each clone with unpushed refs it
 // writes one git bundle of those refs, thin against origin's default branch,
 // into rescue/<session>/<name>/<clone>.bundle on the shared volume, checks it
@@ -72,7 +96,7 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		fail("no session name (AGENTD_SESSION), so no rescue directory to write to")
 		return
 	}
-	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
+	if err := sessionRescueMounted(s, rep.Session); err != nil {
 		fail(err.Error())
 		return
 	}

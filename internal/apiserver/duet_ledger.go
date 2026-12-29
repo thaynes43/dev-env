@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,7 +32,7 @@ const (
 	duetSlotTimeout   = 15 * time.Minute
 	duetLedgerBytes   = 64 << 10
 	duetLedgerRetries = 8
-	duetCreateAttempt = v1alpha1.LabelPrefix + "duet-create-attempt"
+	duetCreateAttempt = v1alpha1.AnnotationDuetCreateAttempt
 
 	duetPending = "pending"
 	duetUnknown = "unknown"
@@ -175,18 +176,83 @@ func (s *Server) writeDuetLedger(ctx context.Context, cm *corev1.ConfigMap, entr
 	}
 }
 
-type duetSessions map[string]*v1alpha1.AgentSession
+type duetSessions struct {
+	sessions map[string]*v1alpha1.AgentSession
+	pods     map[string]*corev1.Pod
+}
 
 func (s *Server) listDuetAdmissionSessions(ctx context.Context) (duetSessions, error) {
 	var list v1alpha1.AgentSessionList
 	if err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
-		return nil, fromKubeError(err, "count Claude Duet sessions")
+		return duetSessions{}, fromKubeError(err, "count Claude Duet sessions")
 	}
-	sessions := make(duetSessions, len(list.Items))
+	sessions := duetSessions{sessions: make(map[string]*v1alpha1.AgentSession, len(list.Items))}
 	for i := range list.Items {
-		sessions[list.Items[i].Name] = &list.Items[i]
+		sessions.sessions[list.Items[i].Name] = &list.Items[i]
+	}
+	var pods corev1.PodList
+	if err := s.Live.List(ctx, &pods, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
+		return duetSessions{}, fromKubeError(err, "check Claude Duet executor pods")
+	}
+	sessions.pods = make(map[string]*corev1.Pod, len(pods.Items))
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if session := sessions.sessions[pod.Name]; session != nil && session.Spec.Confined && metav1.IsControlledBy(pod, session) {
+			sessions.pods[pod.Name] = pod
+		}
 	}
 	return sessions, nil
+}
+
+func (observed duetSessions) unfinished(sess *v1alpha1.AgentSession) bool {
+	if !sess.Spec.Confined {
+		return duetUnfinished(sess)
+	}
+	if pod := observed.pods[sess.Name]; pod != nil {
+		return !duetExecutorTerminated(pod)
+	}
+	// A running Session with no Pod can still get an executor. Keep its
+	// reservation across the initial launch and any replacement.
+	return sess.Spec.OperatingMode != v1alpha1.OperatingModeSuspended &&
+		sess.DeletionTimestamp.IsZero() && sess.Status.ArchivedAt == nil && sess.Status.Phase != v1alpha1.PhaseArchived
+}
+
+func duetExecutorTerminated(pod *corev1.Pod) bool {
+	// Container status alone may describe a container between restarts. A
+	// terminal Pod will never restart its containers.
+	if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
+		return false
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return false
+	}
+	return duetContainersTerminated(pod.Spec.Containers, pod.Status.ContainerStatuses) &&
+		duetContainersTerminated(pod.Spec.InitContainers, pod.Status.InitContainerStatuses) &&
+		duetEphemeralTerminated(pod)
+}
+
+func duetContainersTerminated(containers []corev1.Container, statuses []corev1.ContainerStatus) bool {
+	for _, container := range containers {
+		if !duetContainerTerminated(container.Name, statuses) {
+			return false
+		}
+	}
+	return true
+}
+
+func duetEphemeralTerminated(pod *corev1.Pod) bool {
+	for _, container := range pod.Spec.EphemeralContainers {
+		if !duetContainerTerminated(container.Name, pod.Status.EphemeralContainerStatuses) {
+			return false
+		}
+	}
+	return true
+}
+
+func duetContainerTerminated(name string, statuses []corev1.ContainerStatus) bool {
+	return slices.ContainsFunc(statuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == name && status.State.Terminated != nil
+	})
 }
 
 func (ch duetCharge) matches(sess *v1alpha1.AgentSession) bool {
@@ -215,14 +281,14 @@ func (e *duetLedger) observe(sessions duetSessions, now time.Time) {
 			continue
 		}
 		switch {
-		case ch.matches(sessions[ch.Name]):
+		case ch.matches(sessions.sessions[ch.Name]):
 			ch.State = duetCreated
 		case e.Clock.Sub(ch.At) >= duetSlotTimeout:
 			ch.State = duetFailed
 		}
 	}
 	e.Resumes = slices.DeleteFunc(e.Resumes, func(hold duetResume) bool {
-		sess := sessions[hold.Name]
+		sess := sessions.sessions[hold.Name]
 		// A different resourceVersion or UID fences the old patch. If the
 		// original record is unchanged, no successful resume was observed.
 		return (sess != nil && (sess.UID != hold.UID || sess.ResourceVersion != hold.RV)) ||
@@ -241,8 +307,8 @@ func (e duetLedger) checkCapacity(sessions duetSessions, except types.UID, limit
 			used++
 		}
 	}
-	for _, sess := range sessions {
-		if sess.Spec.Parent == duetAccount && (except == "" || sess.UID != except) && duetUnfinished(sess) {
+	for _, sess := range sessions.sessions {
+		if sess.Spec.Parent == duetAccount && (except == "" || sess.UID != except) && sessions.unfinished(sess) {
 			used++
 		}
 	}

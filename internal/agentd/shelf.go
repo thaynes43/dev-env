@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
@@ -72,6 +74,40 @@ func ListRescues(s Settings, session string) (protocol.RescueList, error) {
 		return a.ID > b.ID
 	})
 	return list, nil
+}
+
+// ReserveRescueDirectory gives kubelet an existing subPath owned by the
+// shelf's user, the same UID as the confined agent. Existing paths, including
+// empty directories and symlinks, are collisions.
+func ReserveRescueDirectory(s Settings, name string) (protocol.RescueDirectoryReservation, error) {
+	result := protocol.RescueDirectoryReservation{Session: name}
+	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
+		return result, errors.New("a confined pod cannot reserve shelf directories")
+	}
+	if !protocol.ValidSessionName(name) {
+		return result, errors.New("invalid rescue session name")
+	}
+	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
+		return result, err
+	}
+	dir := filepath.Join(s.SharedDir, protocol.RescueRoot)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return result, err
+	}
+	fd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return result, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	err = unix.Mkdirat(fd, name, 0o700)
+	switch {
+	case err == nil:
+		result.Created = true
+	case errors.Is(err, fs.ErrExist):
+	default:
+		return result, err
+	}
+	return result, nil
 }
 
 // readRescue describes one rescue directory. Its problems go in the entry's

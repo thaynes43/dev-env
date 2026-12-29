@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -70,9 +70,9 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		if err := entry.checkCapacity(sessions, "", policy.Spec.MaxConcurrent); err != nil {
 			return 0, nil, err
 		}
-		name, err := duetSessionName(sess.Spec.Repo, now, entry, sessions)
-		if err != nil {
-			return 0, nil, err
+		name := protocol.ConfinedSessionName(attempt)
+		if sessions.sessions[name] != nil {
+			return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session name is already in use")
 		}
 		sess.Name = name
 		if err := refuseReservedSessionName(name); err != nil {
@@ -110,8 +110,8 @@ func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash s
 		return newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet start")
 	}
 	var found *v1alpha1.AgentSession
-	for _, sess := range sessions {
-		if sess.Spec.Parent != duetAccount || sess.Labels[v1alpha1.LabelIdempotencyKey] != label || !duetUnfinished(sess) {
+	for _, sess := range sessions.sessions {
+		if sess.Spec.Parent != duetAccount || sess.Labels[v1alpha1.LabelIdempotencyKey] != label || !sessions.unfinished(sess) {
 			continue
 		}
 		if found == nil || sess.CreationTimestamp.After(found.CreationTimestamp.Time) ||
@@ -136,26 +136,13 @@ func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash s
 	return nil, nil
 }
 
-func duetSessionName(repo string, now time.Time, entry duetLedger, sessions duetSessions) (string, error) {
-	free := func(name string) bool {
-		return sessions[name] == nil && !slices.ContainsFunc(entry.Charges, func(ch duetCharge) bool {
-			return ch.Name == name
-		}) && !slices.ContainsFunc(entry.Workers, func(hold duetWorkerHold) bool { return hold.Name == name })
-	}
-	base := generatedName(repo, now)
-	if free(base) {
-		return base, nil
-	}
-	for i := 2; i <= nameAttempts; i++ {
-		if name := fmt.Sprintf("%s-%d", base, i); free(name) {
-			return name, nil
-		}
-	}
-	return "", newError(http.StatusConflict, apiv1.CodeConflict, "no free Claude Duet session name after %s-%d; try again", base, nameAttempts)
-}
-
 func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, ch duetCharge) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
+	if err := s.reserveConfinedRescueDirectory(writeCtx, sess.Name); err != nil {
+		cancel()
+		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
+		return err
+	}
 	err := s.createWithCallerCap(writeCtx, sess, c)
 	cancel()
 	switch {

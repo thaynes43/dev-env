@@ -77,3 +77,70 @@ func TestTaskRescueAndResumeWithoutKubernetesProjection(t *testing.T) {
 		t.Fatal("task needed the Kubernetes ServiceAccount projection")
 	}
 }
+
+func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
+	rig := newRescueRig(t)
+	const session = "demo-1006-170000"
+	name := filepath.Join(rig.s.SharedDir, protocol.RescueRoot, session)
+	if err := os.MkdirAll(name, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rig.s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
+	writeFile(t, filepath.Join(rig.ws.Worktree, "work.txt"), "private fixture work\n")
+	sharedIsMounted = func(dir, parent string) error {
+		if dir == name && parent == rig.s.SharedDir {
+			return errors.New("the rescue subPath is on scratch")
+		}
+		return nil
+	}
+	failed := rig.rescue(t)
+	if failed.OK || failed.Bundle == nil || !strings.Contains(failed.Bundle.Error, "rescue directory is not mounted") {
+		t.Fatalf("rescue did not refuse scratch as durable storage: %+v", failed.Bundle)
+	}
+	if entries, err := os.ReadDir(name); err != nil || len(entries) != 0 {
+		t.Fatalf("rescue wrote work to scratch: %+v, %v", entries, err)
+	}
+	checked := false
+	sharedIsMounted = func(dir, parent string) error {
+		checked = checked || (dir == name && parent == rig.s.SharedDir)
+		return nil
+	}
+	saved := rig.rescue(t)
+	if !checked || !saved.OK || saved.Bundle == nil || !strings.HasPrefix(saved.Bundle.Manifest, "rescue/"+session+"/") {
+		t.Fatalf("rescue failed on the dedicated mount: %+v", saved.Bundle)
+	}
+	sharedIsMounted = func(string, string) error { return nil }
+	list, err := ListRescues(rig.s, session)
+	if err != nil || len(list.Rescues) != 1 || list.Rescues[0].Error != "" {
+		t.Fatalf("existing shelf format did not read the confined rescue: %+v, %v", list, err)
+	}
+}
+
+func TestShelfReservesOnlyANewRescueDirectory(t *testing.T) {
+	s := shelfDir(t)
+	const session = "duet-fixture"
+	claim, err := ReserveRescueDirectory(s, session)
+	if err != nil || !claim.Created || claim.Session != session {
+		t.Fatalf("reserve: %+v, %v", claim, err)
+	}
+	dir := filepath.Join(s.SharedDir, protocol.RescueRoot, session)
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("reservation did not create a private directory: %v, %v", fi, err)
+	}
+	again, err := ReserveRescueDirectory(s, session)
+	if err != nil || again.Created {
+		t.Fatalf("a previously reserved empty directory was reused: %+v, %v", again, err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(s.SharedDir, protocol.RescueRoot, "existing-link")); err != nil {
+		t.Fatal(err)
+	}
+	link, err := ReserveRescueDirectory(s, "existing-link")
+	if err != nil || link.Created {
+		t.Fatalf("a symlink counted as a free path: %+v, %v", link, err)
+	}
+	s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
+	if _, err := ReserveRescueDirectory(s, "other"); err == nil {
+		t.Fatal("confined container accepted a shelf reservation")
+	}
+}

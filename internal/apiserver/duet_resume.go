@@ -27,7 +27,7 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 		if err != nil {
 			return err
 		}
-		current := sessions[hold.Name]
+		current := sessions.sessions[hold.Name]
 		if current == nil || current.UID != hold.UID || current.ResourceVersion != hold.RV {
 			return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("agentsessions").GroupResource(), hold.Name,
 				newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session changed during resume admission"))

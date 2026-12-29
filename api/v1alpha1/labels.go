@@ -43,6 +43,8 @@ const (
 	AnnotationRepo = LabelPrefix + "repo"
 	// AnnotationProjectSnapshot is authored only by the accepted catalog resolver.
 	AnnotationProjectSnapshot = LabelPrefix + "project-snapshot"
+	// AnnotationDuetCreateAttempt binds a confined Session to its shelf reservation.
+	AnnotationDuetCreateAttempt = LabelPrefix + "duet-create-attempt"
 	// AnnotationCaller is a summoned session's CallerPolicy, also too long for
 	// a label value.
 	AnnotationCaller = LabelPrefix + "caller"

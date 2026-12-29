@@ -1218,6 +1218,9 @@ func (r *Reconciler) taskCleanupArchived(ctx context.Context, v *expiryView, obs
 // does not keep the HOME: the shelf's 30-day prune is the fallback
 // (DESIGN-061 3.1).
 func (r *Reconciler) taskDropLog(ctx context.Context, v *expiryView, hold *corev1.Pod) {
+	if v.s.Spec.Confined {
+		return // Confined task logs live on the executor Pod's emptyDir.
+	}
 	tr, ok := r.Rescuer.(TaskCleanupRescuer)
 	if !ok || hold.Status.Phase != corev1.PodRunning {
 		log.FromContext(ctx).Info("the task clean-up leaves the log copy to the shelf's prune", "pod", hold.Name)
