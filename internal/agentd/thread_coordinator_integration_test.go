@@ -78,6 +78,7 @@ func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 			capture := configureCoordinatorNativeFixture(t, &s, &d, f)
 
 			api := coordinatorIntegrationServer(t, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID)
+			api.ThreadTitles = explicitTitle != ""
 			api.Exec = coordinatorLocalExec(func(ctx context.Context, request CodexThreadRequest) apiv1.ThreadLaunchResult {
 				return startCodexThread(ctx, s, sess, request, d)
 			})

@@ -4578,3 +4578,45 @@ func TestResourceResizeSchema(t *testing.T) {
 		t.Fatalf("unchanged overrides prevented resume: %v", err)
 	}
 }
+
+func TestSessionResourceReadingSchema(t *testing.T) {
+	at := metav1.NowMicro()
+	for _, tc := range []struct {
+		name  string
+		field string
+		edit  func(*v1alpha1.AgentStatus)
+	}{
+		{name: "valid", edit: func(*v1alpha1.AgentStatus) {}},
+		{"negative memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.CurrentBytes = -1 }},
+		{"unlimited memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = 0 }},
+		{"huge memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = v1alpha1.MaxSessionResourceReading + 1 }},
+		{"empty HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes = nil }},
+		{"invalid HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = 101 }},
+		{"negative HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = -1 }},
+		{"huge HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Total = v1alpha1.MaxSessionResourceReading + 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := remoteSession()
+			if err := k8s.Create(ctx(t), s); err != nil {
+				t.Fatal(err)
+			}
+			s.Status.Agent = &v1alpha1.AgentStatus{
+				PodUID: "agent-pod", SessionMemory: &v1alpha1.SessionMemoryStatus{LimitBytes: 4 << 30, ObservedAt: at},
+				HomeHeadroom: &v1alpha1.HomeHeadroomStatus{ObservedAt: at, Bytes: &v1alpha1.HomeHeadroomFigure{Total: 100, Available: 50}},
+			}
+			tc.edit(s.Status.Agent)
+			err := k8s.Status().Update(ctx(t), s)
+			if tc.field != "" {
+				wantInvalid(t, err, tc.field)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := get(t, s).Status.Agent
+			if a.SessionMemory == nil || a.HomeHeadroom == nil {
+				t.Fatal("sample pruned")
+			}
+		})
+	}
+}

@@ -63,8 +63,8 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	if err := s.admitCodexHost(ctx, &sess, nil, false); err != nil {
 		return 0, nil, err
 	}
-	if sess.Labels[templates.CoordinatorIdentityLabel] != "" && !s.Policy.NamedCoordinatorSessionEligible(&sess) {
-		return 0, nil, forbidden("The session is not eligible to run as its named coordinator identity.")
+	if refusal := s.namedCoordinatorResizeRefusal(&sess); refusal != "" {
+		return 0, nil, forbidden("%s", refusal)
 	}
 	if _, err := s.callerForBoundedResume(ctx, &sess); err != nil {
 		return 0, nil, err
@@ -87,6 +87,13 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return s.requestHomeResize(ctx, &sess, claim, req.Home, c)
 	}
 	return s.requestSizeResize(ctx, &sess, string(claim.UID), v1alpha1.SizeClass(req.Size), c)
+}
+
+func (s *Server) namedCoordinatorResizeRefusal(sess *v1alpha1.AgentSession) string {
+	if sess.Labels[templates.CoordinatorIdentityLabel] != "" && !s.Policy.NamedCoordinatorSessionEligible(sess) {
+		return "The session is not eligible to run as its named coordinator identity."
+	}
+	return ""
 }
 
 func decodeResizeRequest(w http.ResponseWriter, r *http.Request) (apiv1.ResizeSessionRequest, error) {
@@ -316,13 +323,40 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 	return &apiv1.HomeResize{Storage: h.Storage, State: string(h.State), Reason: h.Reason}
 }
 
-func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
-	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
-	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {
-		claim, beforeProvisioning, missing := s.sessionHomeClaim(ctx, sess)
-		if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
-			v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess, claim, beforeProvisioning)
+func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session, includeSizing bool) {
+	if includeSizing {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, fleetPodListTimeout)
+		defer cancel()
+	}
+	legacyHome := sess.Spec.Resources != nil || sess.HasResizeHomeRecord()
+	legacyRequested := legacyHome && (sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil)
+	var claim *corev1.PersistentVolumeClaim
+	var beforeProvisioning, missing bool
+	if includeSizing || legacyHome {
+		claim, beforeProvisioning, missing = s.sessionHomeClaim(ctx, sess)
+	}
+	var pods []corev1.Pod
+	if includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
+	var tmpl *templates.Templates
+	if includeSizing || legacyRequested {
+		tmpl, _ = s.codexHostTemplates(ctx)
+	}
+	if includeSizing {
+		pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
+		sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
+		sizing.ResizeAdvice = s.resourceResizeAdvice(ctx, sess, sizing, claim)
+		v.ResourceSizing = sizing
+		if legacyRequested {
+			v.RequestedResources, v.RequestedResourcesUnknown = sizing.Requested, why
 		}
+	} else if legacyRequested {
+		v.RequestedResources, v.RequestedResourcesUnknown = sessionRequestedResources(tmpl, sess, claim, beforeProvisioning)
+	}
+	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
+	if legacyHome {
 		if sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
 			v.HomeClaim = homeClaimResources(claim)
 		}
@@ -331,14 +365,13 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	}
 
-	if s.Live == nil || sess.UID == "" {
+	if !includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
+	if len(pods) == 0 || !metav1.IsControlledBy(&pods[0], sess) {
 		return
 	}
-	var pod corev1.Pod
-	if s.Live.Get(ctx, client.ObjectKeyFromObject(sess), &pod) != nil || !metav1.IsControlledBy(&pod, sess) {
-		return
-	}
-	switch size := v1alpha1.SizeClass(pod.Labels[v1alpha1.LabelSize]); size {
+	switch size := v1alpha1.SizeClass(pods[0].Labels[v1alpha1.LabelSize]); size {
 	case v1alpha1.SizeS, v1alpha1.SizeM, v1alpha1.SizeL:
 		if size != sess.NextPodSize() {
 			v.PodSize = string(size)
@@ -346,9 +379,8 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	}
 }
 
-func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, beforeProvisioning bool) (*apiv1.RequestedResources, string) {
-	tmpl, err := s.codexHostTemplates(ctx)
-	if err != nil {
+func sessionRequestedResources(tmpl *templates.Templates, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, beforeProvisioning bool) (*apiv1.RequestedResources, string) {
+	if tmpl == nil {
 		return nil, "The resource templates could not be read."
 	}
 	resolved, err := tmpl.EffectiveResources(sess)
@@ -366,21 +398,36 @@ func (s *Server) sessionHomeClaim(ctx context.Context, sess *v1alpha1.AgentSessi
 	if s.Live == nil || sess.UID == "" {
 		return nil, false, false
 	}
+	var home corev1.PersistentVolumeClaim
+	err := s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
+	if apierrors.IsNotFound(err) {
+		return s.observedSessionHomeClaim(sess, nil)
+	}
+	if err != nil {
+		return nil, false, false
+	}
+	return s.observedSessionHomeClaim(sess, &home)
+}
+
+// observedSessionHomeClaim checks a claim from a successful read. A nil
+// claim here means missing in the snapshot, not an unreadable snapshot.
+func (s *Server) observedSessionHomeClaim(sess *v1alpha1.AgentSession, home *corev1.PersistentVolumeClaim) (claim *corev1.PersistentVolumeClaim, beforeProvisioning, missing bool) {
+	if sess.UID == "" {
+		return nil, false, false
+	}
 	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 	if err != nil {
 		return nil, false, false
 	}
-	var home corev1.PersistentVolumeClaim
-	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
-	if apierrors.IsNotFound(err) {
+	if home == nil {
 		// A missing claim can be initial intent only when there is no prior binding.
 		initial := !sess.HasResizeHomeRecord() && sess.Status.PrivateHistory == nil && sess.Status.CodexRemoteStop == nil && binding == nil
 		return nil, initial, true
 	}
-	if err != nil || !controller.MatchesSessionHome(sess, &home) || (binding != nil && string(home.UID) != binding.PVCUID) {
+	if !controller.MatchesSessionHome(sess, home) || (binding != nil && string(home.UID) != binding.PVCUID) {
 		return nil, false, false
 	}
-	return &home, false, false
+	return home, false, false
 }
 
 func homeClaimResources(claim *corev1.PersistentVolumeClaim) *apiv1.HomeClaimResources {

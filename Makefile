@@ -14,6 +14,13 @@ GO ?= go
 GO_PARALLELISM ?= 2
 NICE ?= nice -n 19
 
+# Go's soft memory limit for golangci-lint alone. --concurrency limits its CPU use
+# and not its memory: without a limit it peaks at 4.3 to 4.5 GiB here, more than a
+# whole size S session (4 GiB) has. With 2GiB it peaks at 2.0 to 2.1 GiB and finds
+# the same (OP1553, measured 2026-12-28 at 301e1104). It needs about 2 GiB, so less
+# saves nothing. If lint gets slow as the code grows, raise this. Empty lifts it.
+LINT_GOMEMLIMIT ?= 2GiB
+
 # Per-package go test timeout (go's default is 10m). ci.yml caps the whole Test
 # job at 30 minutes, including checkout, setup and compile, and the whole make
 # test takes about 20 minutes there, so a package timeout of 30m could never fire
@@ -140,7 +147,7 @@ check-layout: ## Fail if a Go package under api/, cmd/, internal/ or scripts/ ha
 
 .PHONY: lint
 lint: $(GOLANGCI_LINT) ## Run golangci-lint.
-	$(NICE) $(GOLANGCI_LINT) run --concurrency $(GO_PARALLELISM) ./...
+	GOMEMLIMIT=$(LINT_GOMEMLIMIT) $(NICE) $(GOLANGCI_LINT) run --concurrency $(GO_PARALLELISM) ./...
 
 # The envtest suites (internal/testenv) start a real kube-apiserver and etcd per
 # package. Both inherit GOMAXPROCS and the nice level from go test, and -p caps

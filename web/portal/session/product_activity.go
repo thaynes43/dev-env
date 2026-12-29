@@ -659,6 +659,9 @@ func sessionsPage(sessions []apiv1.PortalSessionSummary, complete bool, freshnes
 		// row; every session counts in the stats and breakdowns below.
 		if (i < maxListedSessions && i != drop) || i == selected {
 			row := sessionRow(e.s, now)
+			if i == selected {
+				row.Sections = append(row.Sections, resourceSizingSection(e.s.ResourceSizing))
+			}
 			row.ID = id
 			page.Groups[e.group].Rows = append(page.Groups[e.group].Rows, row)
 			usage.Rows = append(usage.Rows, usageRow)
@@ -731,6 +734,21 @@ func sessionsPage(sessions []apiv1.PortalSessionSummary, complete bool, freshnes
 	}
 	page.Usage = usage
 	return page
+}
+
+func resourceSizingSection(sizing *apiv1.ResourceSizing) portal.ProductSection {
+	section := portal.ProductSection{Title: "Resources"}
+	if sizing == nil || sizing.Unavailable {
+		section.Fields = []portal.ProductField{{Label: "Resource sizing", Value: "Unknown"}}
+		return section
+	}
+	for _, row := range sizing.Rows() {
+		section.Fields = append(section.Fields, portal.ProductField{Label: row.Label, Value: row.Value})
+	}
+	if sizing.Configured != nil && sizing.Configured.TmpLimit != "" {
+		section.Note = apiv1.TmpCapNote
+	}
+	return section
 }
 
 // DecodeUsageView decodes one operator session page into the Usage view.
