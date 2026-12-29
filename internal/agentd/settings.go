@@ -49,6 +49,8 @@ type Settings struct {
 	// SharedDir is the dev-env-shared mount (AGENTD_SHARED_DIR, default
 	// ~/.shared, D-22): memory/, rescue/, logs/.
 	SharedDir string
+	// ConfinedRescueDir is the shelf's dedicated rescue mount. It has no default.
+	ConfinedRescueDir string
 	// WorkspaceID is operator-owned and empty for private session workspaces.
 	WorkspaceID string
 	// PodUID comes from the downward API, never a persisted PID or hostname.
@@ -155,6 +157,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		GitUserName:          or("AGENTD_GIT_USER_NAME", "haynes-dev-bot[bot]"),
 		GitUserEmail:         or("AGENTD_GIT_USER_EMAIL", "304655321+haynes-dev-bot[bot]@users.noreply.github.com"),
 		SharedDir:            or("AGENTD_SHARED_DIR", filepath.Join(home, ".shared")),
+		ConfinedRescueDir:    getenv(protocol.ConfinedRescueDirEnv),
 		WorkspaceID:          getenv("AGENTD_WORKSPACE_ID"),
 		PodUID:               getenv("DEV_ENV_POD_UID"),
 		CodexCoordinatorHost: getenv(protocol.CodexCoordinatorHostEnv),

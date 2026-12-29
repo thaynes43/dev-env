@@ -119,6 +119,9 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 	if req.CanaryID != "" {
 		return nil, invalid(fieldError("canaryID", "canaries use the fixed ID-only create route"))
 	}
+	if err := refuseConfinedSessionName(req.Name); err != nil {
+		return nil, err
+	}
 	if req.Name != "" || req.Lane != "" {
 		return nil, forbidden("name and lane are for summoning callers, by their CallerPolicy (DESIGN-001 3.7), which arrive in plan 10")
 	}

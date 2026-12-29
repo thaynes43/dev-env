@@ -80,7 +80,7 @@ func TestTaskRescueAndResumeWithoutKubernetesProjection(t *testing.T) {
 
 func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 	rig := newRescueRig(t)
-	const session = "demo-1006-170000"
+	const session = "duet-00000000000040008000000000000001"
 	name := filepath.Join(rig.s.SharedDir, protocol.RescueRoot, session)
 	if err := os.MkdirAll(name, 0o700); err != nil {
 		t.Fatal(err)
@@ -93,7 +93,10 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 		}
 		return nil
 	}
-	failed := rig.rescue(t)
+	failed, err := Rescue(t.Context(), rig.r, rig.s, session, rescueNow, RescueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if failed.OK || failed.Bundle == nil || !strings.Contains(failed.Bundle.Error, "rescue directory is not mounted") {
 		t.Fatalf("rescue did not refuse scratch as durable storage: %+v", failed.Bundle)
 	}
@@ -105,12 +108,17 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 		checked = checked || (dir == name && parent == rig.s.SharedDir)
 		return nil
 	}
-	saved := rig.rescue(t)
+	saved, err := Rescue(t.Context(), rig.r, rig.s, session, rescueNow, RescueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !checked || !saved.OK || saved.Bundle == nil || !strings.HasPrefix(saved.Bundle.Manifest, "rescue/"+session+"/") {
 		t.Fatalf("rescue failed on the dedicated mount: %+v", saved.Bundle)
 	}
-	sharedIsMounted = func(string, string) error { return nil }
-	list, err := ListRescues(rig.s, session)
+	shelf := shelfDir(t)
+	fakeConfinedClaim(t, &shelf)
+	shelf.ConfinedRescueDir = rig.s.SharedDir
+	list, err := ListConfinedRescues(shelf, session)
 	if err != nil || len(list.Rescues) != 1 || list.Rescues[0].Error != "" {
 		t.Fatalf("existing shelf format did not read the confined rescue: %+v, %v", list, err)
 	}
@@ -118,12 +126,13 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 
 func TestShelfReservesOnlyANewRescueDirectory(t *testing.T) {
 	s := shelfDir(t)
+	fakeConfinedClaim(t, &s)
 	const session = "duet-00000000000040008000000000000001"
 	claim, err := ReserveRescueDirectory(s, session)
 	if err != nil || !claim.Created || claim.Session != session {
 		t.Fatalf("reserve: %+v, %v", claim, err)
 	}
-	dir := filepath.Join(s.SharedDir, protocol.RescueRoot, session)
+	dir := filepath.Join(s.ConfinedRescueDir, protocol.RescueRoot, session)
 	fi, err := os.Lstat(dir)
 	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("reservation did not create a private directory: %v, %v", fi, err)
@@ -132,7 +141,7 @@ func TestShelfReservesOnlyANewRescueDirectory(t *testing.T) {
 	if err != nil || again.Created {
 		t.Fatalf("a previously reserved empty directory was reused: %+v, %v", again, err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(s.SharedDir, protocol.RescueRoot, "duet-00000000000040008000000000000002")); err != nil {
+	if err := os.Symlink(t.TempDir(), filepath.Join(s.ConfinedRescueDir, protocol.RescueRoot, "duet-00000000000040008000000000000002")); err != nil {
 		t.Fatal(err)
 	}
 	link, err := ReserveRescueDirectory(s, "duet-00000000000040008000000000000002")

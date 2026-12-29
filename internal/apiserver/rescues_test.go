@@ -110,6 +110,30 @@ func TestListRescues(t *testing.T) {
 	wantError(t, f.do(http.MethodGet, apiv1.RescuesPath, tokHuman, nil), http.StatusServiceUnavailable, apiv1.CodeUnavailable)
 }
 
+func TestOrdinaryRestoreRefusesConfinedSource(t *testing.T) {
+	const name = "duet-0123456789abcdef0123456789abcdef"
+	const stamp = "20261001-1200"
+	f := newFixture(t)
+	sh := &fakeShelf{list: protocol.RescueList{Rescues: []protocol.RescueEntry{
+		rescueEntry(name, stamp, true, map[string][]string{"haynes-ops": {"refs/heads/agent/" + name}}),
+	}}}
+	f.srv.Shelf = sh
+	req := task()
+	req.Restore = name + "/" + stamp
+	err := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req), http.StatusUnprocessableEntity, apiv1.CodeInvalid)
+	if !strings.Contains(err.Message, "manual recovery") || len(sh.held) != 0 {
+		t.Fatalf("restore attempted to hold a confined rescue: %+v %v", err, sh.held)
+	}
+
+	// A pre-fence ordinary Session with that spelling still restores from
+	// the ordinary shelf while its Session exists.
+	f.sessionPod(name, "full", 0)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req), http.StatusCreated)
+	if len(sh.held) != 1 || sh.held[0] != req.Restore {
+		t.Fatalf("legacy rescue did not use the ordinary shelf: %v", sh.held)
+	}
+}
+
 func TestCreateRestore(t *testing.T) {
 	const old = "haynes-ops-1001-090000"
 	f := newFixture(t)

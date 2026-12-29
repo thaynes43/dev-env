@@ -8,13 +8,19 @@ import (
 	"time"
 )
 
-// What the shelf (D-67) and the operator exchange: the list of rescues on the
-// shared volume, and a prune. The shelf is a pod that mounts only the shared
-// volume and runs `agentd shelf`; the operator reaches it by exec.
+// The shelf and operator exchange rescue lists and prune requests by exec.
+// The shelf reads ordinary data from the shared claim and confined data from
+// the dedicated claim.
 
 // LogsRoot is the shared volume's directory of session logs (D-65):
 // logs/<session>.log.
 const LogsRoot = "logs"
+
+// ConfinedRescueClaim is the only claim used by the confined pod's rescue mount.
+const ConfinedRescueClaim = "dev-env-duet-rescue"
+
+// ConfinedRescueDirEnv is set only in the shelf, to the root of its dedicated mount.
+const ConfinedRescueDirEnv = "AGENTD_CONFINED_RESCUE_DIR"
 
 // ShelfLockFile is the lock on the shared volume's root that a prune and a
 // restore's hold take, so neither runs halfway through the other (D-67).
@@ -74,6 +80,9 @@ type RescueEntry struct {
 	Name    string `json:"name"`
 	// Dir is rescue/<session>/<name>, relative to the shared volume's root.
 	Dir string `json:"dir"`
+	// Confined and GoneAt describe the shelf's retention for a confined rescue.
+	Confined bool       `json:"confined,omitempty"`
+	GoneAt   *time.Time `json:"goneAt,omitempty"`
 	// CreatedAt is the manifest's, or the directory's modification time for a
 	// rescue that wrote no manifest.
 	CreatedAt time.Time `json:"createdAt"`
@@ -238,4 +247,24 @@ type DropLogResult struct {
 type RescueDirectoryReservation struct {
 	Session string `json:"session"`
 	Created bool   `json:"created"`
+}
+
+// ConfinedPruneRequest is the shelf's two-pass prune. A nil Candidates
+// observes and records absences. A non-nil slice allows removal after the
+// operator has taken a fresh Keep list.
+type ConfinedPruneRequest struct {
+	PruneRequest
+	Candidates []ConfinedPruneCandidate `json:"candidates"`
+}
+
+// ConfinedPruneCandidate identifies the directory and the shelf's own record.
+type ConfinedPruneCandidate struct {
+	Session string    `json:"session"`
+	Inode   uint64    `json:"inode"`
+	GoneAt  time.Time `json:"goneAt"`
+}
+
+type ConfinedPruneReport struct {
+	PruneReport
+	Candidates []ConfinedPruneCandidate `json:"candidates,omitempty"`
 }

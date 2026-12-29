@@ -213,6 +213,15 @@ func dedupSorted(s []string) []string {
 // for the lock or hashes. It writes nothing but the shelf's lock file, when
 // that is absent, and needs no git.
 func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVerifyResult, error) {
+	return verifyRescue(ctx, s, id, false)
+}
+
+// VerifyConfinedRescue verifies a confined bundle from the shelf's own claim.
+func VerifyConfinedRescue(ctx context.Context, s Settings, id string) (protocol.RescueVerifyResult, error) {
+	return verifyRescue(ctx, s, id, true)
+}
+
+func verifyRescue(ctx context.Context, s Settings, id string, confined bool) (protocol.RescueVerifyResult, error) {
 	res := protocol.RescueVerifyResult{Version: protocol.RescueVerifyVersion, ID: id}
 	var session, name string
 	if id != "" {
@@ -221,7 +230,16 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 			return res, err
 		}
 	}
-	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
+	if confined {
+		root, err := confinedShelfRoot(s)
+		if err != nil {
+			return res, err
+		}
+		if id != "" && !protocol.IsConfinedSessionName(session) {
+			return res, errors.New("invalid confined rescue session name")
+		}
+		s.SharedDir = root
+	} else if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
 		return res, err
 	}
 	total, free, err := sharedSpace(s.SharedDir)
@@ -233,11 +251,13 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 		res.OK = true
 		return res, nil
 	}
-	unlock, err := lockShelfShared(ctx, s)
-	if err != nil {
-		return res, err
+	if !confined {
+		unlock, err := lockShelfShared(ctx, s)
+		if err != nil {
+			return res, err
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	dir := protocol.RescueDir(session, name)
 	res.Manifest = path.Join(dir, protocol.ManifestFile)
@@ -258,7 +278,6 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 			return refuse(protocol.RescueVerifyBundleMissing, "%s is not a directory", relShared(s, d))
 		}
 	}
-	confined := protocol.IsConfinedSessionName(session)
 	var data []byte
 	if confined {
 		_, data, err = readConfinedManifest(s.SharedDir, session, name)

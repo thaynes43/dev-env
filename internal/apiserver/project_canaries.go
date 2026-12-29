@@ -57,6 +57,9 @@ func (s *Server) createProjectCanary(ctx context.Context, w http.ResponseWriter,
 		return 0, nil, invalid(fieldError("canaryID", "accepted source changed before canary create"))
 	}
 	sess.Name = key.Name
+	if err := refuseConfinedSessionName(sess.Name); err != nil {
+		return 0, nil, err
+	}
 	if err := refuseReservedSessionName(sess.Name); err != nil {
 		return 0, nil, err
 	}

@@ -46,9 +46,14 @@ func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			r := newHistoryRig(t)
 			r.o.Session, r.o.Rescue = session, id
-			home := r.s
-			dir := putConfinedRescue(t, home, session, stamp)
-			other := putRescue(t, home, "ordinary-session", "20260829-1200", shelfNow.Add(-40*24*time.Hour), true)
+			shelf := shelfDir(t)
+			fakeConfinedClaim(t, &shelf)
+			// The pod keeps its normal scratch path; the shelf sees the same
+			// fixture contents at its dedicated claim mount.
+			shelf.ConfinedRescueDir = r.s.SharedDir
+			other := putRescue(t, shelf, "ordinary-session", "20260829-1200", shelfNow.Add(-40*24*time.Hour), true)
+			r.s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
+			dir := putConfinedRescue(t, r.s, session, stamp)
 			keep := filepath.Join(other, "demo.bundle")
 			original, err := os.ReadFile(keep)
 			if err != nil {
@@ -59,12 +64,14 @@ func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 			content.Session.Name = session
 			payload := putInput(t, r, content)
 			baseline := newArchiveRig(t, r)
+			baseline.a.SharedDir, baseline.a.ConfinedRescueDir, baseline.a.Confined = shelf.SharedDir, shelf.ConfinedRescueDir, true
 			if _, err := baseline.a.Put(bytes.NewReader(payload), "fixture-operator"); err != nil {
 				t.Fatalf("archive did not accept the valid confined bundle: %v", err)
 			}
 			ar := newArchiveRig(t, r)
-			if result, err := VerifyRescue(t.Context(), home, id); err != nil || !result.OK {
-				t.Fatalf("ordinary shelf verifier could not verify the confined fixture: %+v, %v", result, err)
+			ar.a.SharedDir, ar.a.ConfinedRescueDir, ar.a.Confined = shelf.SharedDir, shelf.ConfinedRescueDir, true
+			if result, err := VerifyConfinedRescue(t.Context(), shelf, id); err != nil || !result.OK {
+				t.Fatalf("shelf verifier could not verify the confined fixture: %+v, %v", result, err)
 			}
 
 			bundle := filepath.Join(dir, "demo.bundle")
@@ -101,30 +108,34 @@ func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 				}
 			}
 
-			list, err := ListRescues(home, "")
-			if err != nil || len(list.Rescues) != 2 {
+			list, err := ListRescues(shelf, "")
+			if err != nil || len(list.Rescues) != 1 || list.Rescues[0].Session != "ordinary-session" {
 				t.Fatalf("a confined entry affected the general shelf list: %+v, %v", list, err)
+			}
+			list, err = ListConfinedRescues(shelf, session)
+			if err != nil || len(list.Rescues) != 1 {
+				t.Fatalf("expected the confined entry: %+v, %v", list, err)
 			}
 			for _, e := range list.Rescues {
 				if e.Session == session && (e.Manifest != nil || e.Error == "") {
 					t.Fatalf("list trusted the confined entry: %+v", e)
 				}
 			}
-			if hold, err := HoldRescue(home, id, shelfNow); err == nil || hold.Found {
+			if hold, err := HoldConfinedRescue(shelf, id); err == nil || hold.Found {
 				t.Fatalf("hold accepted the untrusted rescue: %+v, %v", hold, err)
 			}
-			if _, err := PlanHistoryExport(home, r.o); err == nil {
+			if _, err := PlanHistoryExport(r.s, r.o); err == nil {
 				t.Fatal("history export accepted the untrusted rescue")
 			}
 
 			// Verify and restore use only the manifest's named inputs. Extra
 			// files are neither read nor part of their result.
 			if fixture != "many files" {
-				if verified, err := VerifyRescue(t.Context(), home, id); err != nil || verified.OK {
+				if verified, err := VerifyConfinedRescue(t.Context(), shelf, id); err != nil || verified.OK {
 					t.Fatalf("task cleanup accepted the untrusted rescue: %+v, %v", verified, err)
 				}
 				runner := &fakeRunner{}
-				if _, err := restoreRescue(t.Context(), runner, home, protocol.Session{Restore: id, Repo: "demo"}, home.Home, ""); err == nil || len(runner.lines()) != 0 {
+				if _, err := restoreRescue(t.Context(), runner, shelf, protocol.Session{Restore: id, Repo: "demo"}, shelf.Home, ""); err == nil || len(runner.lines()) != 0 {
 					t.Fatalf("restore gave an untrusted filesystem entry to git: %v, %v", err, runner.lines())
 				}
 				if _, err := ar.a.Put(bytes.NewReader(payload), "fixture-operator"); err == nil {
@@ -136,14 +147,14 @@ func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 			}
 
 			age(t, dir, shelfNow.Add(-40*24*time.Hour))
-			report, err := Prune(home, protocol.PruneRequest{OlderThan: "720h", Keep: []string{"ordinary-session"}}, shelfNow)
+			report, err := Prune(shelf, protocol.PruneRequest{OlderThan: "720h", Keep: []string{"ordinary-session"}}, shelfNow)
 			if err != nil || report.Kept != 1 {
 				t.Fatalf("a confined directory interrupted prune: %+v, %v", report, err)
 			}
 			if after, err := os.ReadFile(keep); err != nil || !bytes.Equal(original, after) {
 				t.Fatalf("prune touched the other rescue: %v", err)
 			}
-			report, err = Prune(home, protocol.PruneRequest{OlderThan: "720h"}, shelfNow)
+			report, err = Prune(shelf, protocol.PruneRequest{OlderThan: "720h"}, shelfNow)
 			if err != nil {
 				t.Fatal(err)
 			}

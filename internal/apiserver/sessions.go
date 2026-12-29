@@ -67,6 +67,9 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 	if err := decoder.Decode(&req); err != nil {
 		return 0, nil, bodyError(err, maxCreateBody)
 	}
+	if err := refuseConfinedSessionName(req.Name); err != nil {
+		return 0, nil, err
+	}
 	var keys map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &keys)
 	for key := range keys {

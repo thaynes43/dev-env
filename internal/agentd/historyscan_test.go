@@ -342,7 +342,8 @@ func TestHistoryExportScanCatchesWrites(t *testing.T) {
 // they read, hash or stat.
 var archiveCallsOutside = map[string]bool{
 	"sharedIsMounted": true, "openHistoryFile": true, "openHistoryFileLinks": true, "readHistoryDir": true,
-	"newBlockHasher": true, "hashHistoryFile": true,
+	"confinedShelfSettings": true, // checks the mount and selects a root without writing
+	"newBlockHasher":        true, "hashHistoryFile": true,
 }
 
 // openWriteFlags are the open flags that let a call write.

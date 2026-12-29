@@ -102,7 +102,7 @@ Commands:
                            repository) and is neither a ~/repos clone nor a
                            worktree of one: "stray repository PATH" in the
                            report's strictHome.
-  ctl rescue-verify [--id <session>/<stamp>] [--timeout D]
+  ctl rescue-verify [--id <session>/<stamp>] [--confined] [--timeout D]
                            In the shelf (DESIGN-061): print the shared volume's
                            free and total bytes as JSON; with --id, also
                            re-hash every bundle of that rescue against its
@@ -425,12 +425,13 @@ func shelfCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 	fs := flag.NewFlagSet("ctl "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	session := fs.String("session", "", "")
+	confined := fs.Bool("confined", false, "")
 	wantArgs := 0
-	if args[0] == "hold-rescue" || args[0] == "reserve-rescue-dir" {
+	if args[0] == "hold-rescue" || args[0] == "reserve-confined-rescue-dir" {
 		wantArgs = 1
 	}
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != wantArgs || (args[0] != "rescues" && *session != "") {
-		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl rescues [--session S] | ctl hold-rescue <session>/<stamp> | ctl reserve-rescue-dir <session> | ctl prune (the request on stdin)\n", binaryName)
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != wantArgs || (args[0] != "rescues" && *session != "") || (*confined && args[0] != "hold-rescue" && (args[0] != "rescues" || *session == "")) {
+		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl rescues [--session S] [--confined] | ctl hold-rescue [--confined] <session>/<stamp> | ctl reserve-confined-rescue-dir <session> | ctl prune (the request on stdin)\n", binaryName)
 		return exitUsage
 	}
 	s, err := agentd.LoadSettings(getenv)
@@ -441,21 +442,31 @@ func shelfCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 	var out any
 	switch args[0] {
 	case "hold-rescue":
-		res, err := agentd.HoldRescue(s, fs.Arg(0), time.Now())
+		hold := func(s agentd.Settings, id string) (protocol.HoldResult, error) {
+			return agentd.HoldRescue(s, id, time.Now())
+		}
+		if *confined {
+			hold = agentd.HoldConfinedRescue
+		}
+		res, err := hold(s, fs.Arg(0))
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: hold-rescue: %v\n", binaryName, err)
 			return exitFailure
 		}
 		out = res
-	case "reserve-rescue-dir":
+	case "reserve-confined-rescue-dir":
 		res, err := agentd.ReserveRescueDirectory(s, fs.Arg(0))
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s: reserve-rescue-dir: %v\n", binaryName, err)
+			_, _ = fmt.Fprintf(stderr, "%s: reserve-confined-rescue-dir: %v\n", binaryName, err)
 			return exitFailure
 		}
 		out = res
 	case "rescues":
-		list, err := agentd.ListRescues(s, *session)
+		listRescues := agentd.ListRescues
+		if *confined {
+			listRescues = agentd.ListConfinedRescues
+		}
+		list, err := listRescues(s, *session)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: rescues: %v\n", binaryName, err)
 			return exitFailure
@@ -481,6 +492,39 @@ func shelfCtl(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(out); err != nil {
+		return exitFailure
+	}
+	return exitOK
+}
+
+// confinedPruneCtl receives one phase of the operator's confined prune.
+func confinedPruneCtl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: agentd ctl prune-confined-rescues (request on stdin)")
+		return exitUsage
+	}
+	var req protocol.ConfinedPruneRequest
+	data, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	if err == nil {
+		err = json.Unmarshal(data, &req)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: prune-confined-rescues: %v\n", binaryName, err)
+		return exitUsage
+	}
+	s, err := agentd.LoadSettings(getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", binaryName, err)
+		return exitFailure
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	rep, err := agentd.PruneConfined(ctx, s, req, time.Now())
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: prune-confined-rescues: %v\n", binaryName, err)
+		return exitFailure
+	}
+	if err := json.NewEncoder(stdout).Encode(rep); err != nil {
 		return exitFailure
 	}
 	return exitOK
@@ -514,7 +558,7 @@ const rescueVerifyTimeout = 50 * time.Second
 // maxRescueVerifyTimeout bounds --timeout.
 const maxRescueVerifyTimeout = 30 * time.Minute
 
-// rescueVerifyCtl is `ctl rescue-verify [--id <session>/<stamp>] [--timeout D]`
+// rescueVerifyCtl is `ctl rescue-verify [--id <session>/<stamp>] [--confined] [--timeout D]`
 // in the shelf (DESIGN-061 section 3). It prints one JSON document. Exit 0:
 // ok. Exit 1 with the document on stdout: a refusal (bundle_missing,
 // bundle_mismatch). Exit 1 with nothing on stdout: a failure, said on stderr,
@@ -523,6 +567,7 @@ func rescueVerifyCtl(ctx context.Context, args []string, stdout, stderr io.Write
 	fs := flag.NewFlagSet("ctl rescue-verify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := fs.String("id", "", "")
+	confined := fs.Bool("confined", false, "")
 	timeout := fs.Duration("timeout", rescueVerifyTimeout, "")
 	err := fs.Parse(args)
 	idSet := false
@@ -544,7 +589,11 @@ func rescueVerifyCtl(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	res, err := agentd.VerifyRescue(ctx, s, *id)
+	verify := agentd.VerifyRescue
+	if *confined {
+		verify = agentd.VerifyConfinedRescue
+	}
+	res, err := verify(ctx, s, *id)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: rescue-verify: %v\n", binaryName, err)
 		return exitFailure
@@ -855,8 +904,10 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return decisionCtl(ctx, args, stdin, stdout, stderr, getenv)
 		case "context-publish", "context-read", "context-list":
 			return contextCtl(ctx, args, stdin, stdout, stderr, getenv)
-		case "rescues", "prune", "hold-rescue", "reserve-rescue-dir":
+		case "rescues", "prune", "hold-rescue", "reserve-confined-rescue-dir":
 			return shelfCtl(args, stdin, stdout, stderr, getenv)
+		case "prune-confined-rescues":
+			return confinedPruneCtl(ctx, args[1:], stdin, stdout, stderr, getenv)
 		case "rescue-verify":
 			return rescueVerifyCtl(ctx, args[1:], stdout, stderr, getenv)
 		case "drop-log":

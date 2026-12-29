@@ -135,9 +135,9 @@ Duet's own claim, and is refused while one of its coordinators is live on that i
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
 
-**Stop.** `session_stop` asks the operator to suspend the coordinator and its workers.
-It returns `stopping`. `session_status` shows `Suspended` once the tree stops and
-includes the coordinator's rescue result. The front door then writes one comment on the session's
+**Stop.** `session_stop` asks the operator to suspend: rescue first, then the pod goes, and
+the volume stays. It returns `stopping` and does not claim success. `session_status` shows
+`Suspended` and the rescue result. The front door then writes one comment on the session's
 item. The platform's usual retention applies afterwards (ADR-020).
 
 ## 6. Identity and limits
@@ -178,20 +178,6 @@ so stopping one leaves nothing running. The operator does not trust what a confi
 about itself. An executor pod holds its slot by owner UID until Kubernetes shows it gone
 or stopped, even if the Session record is gone. Rescue-only hold pods use no executor slot.
 The operator suspends a session that passes its hours, whatever its heartbeat reports.
-
-The operator measures hours from the Kubernetes Session creation time. A suspend or
-resume leaves that clock in place. It cuts a worker's timeout to the coordinator's
-remaining time and refuses the start without a charge when less than ten minutes
-remain. A confined session is suspended at its limit plus ten minutes of grace.
-Rescue of a running executor has two minutes to finish. If the rescue fails or times
-out, the operator records the failure, stops the pod and keeps HOME. The pod also
-carries a kubelet deadline in case the controller is interrupted.
-
-The coordinator is marked suspended before its workers. Each worker carries the
-coordinator run it was admitted under, so even a late create from the old run cannot
-get a pod after the coordinator resumes. The controller retries partial failures
-and publishes progress in `ConfinedWorkersStopped`. An authorized resume of the
-coordinator starts only that session.
 
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
@@ -244,7 +230,10 @@ the open web. It can waste its budget, write poor code or tell Duet untrue thing
 and their volumes are kept; no other session's rescue is touched. The claim's size does not
 limit the number of files. The shelf removes a confined session's whole directory once its
 Session has been gone for the prune age, by a time the shelf recorded itself, whatever the
-directory contains. Merging
+directory contains. It refreshes the live list before removing anything. Ordinary sessions
+cannot start from a confined bundle. A person can verify and copy the bundle through the shelf
+and fetch its refs into a private clone. See the [confined rescue runbook](../../../../docs/confined-rescue.md).
+Merging
 stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
 it has to review it.
 
@@ -314,8 +303,7 @@ start, message, reply and stop.
 2. Turn the publish route off. Nothing more reaches a `duet/` branch.
 3. Suspend Duet's running coordinators, which suspends their workers. Their volumes stay.
 4. Remove the `duet` Kustomization from git, which prunes the route, pod, policy and network
-   rules. Without the policy the operator refuses every start, publish and resume in
-   Duet's tree. An authorized suspend still works.
+   rules. Without the policy the operator refuses every start and resume in Duet's tree.
 5. Remove the operator's write token for `duet/` branches, and the Authentik blueprint
    entries with `state: absent`.
 

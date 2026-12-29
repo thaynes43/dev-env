@@ -84,6 +84,11 @@ func (s *Server) admitCodexHost(ctx context.Context, sess *v1alpha1.AgentSession
 // createAdmittedSession is the final write boundary for every API-created
 // AgentSession, including fixed-name canaries, standby and summoned dispatch.
 func (s *Server) createAdmittedSession(ctx context.Context, sess *v1alpha1.AgentSession, opts ...client.CreateOption) error {
+	if !sess.Spec.Confined {
+		if err := refuseConfinedSessionName(sess.Name); err != nil {
+			return err
+		}
+	}
 	if err := s.admitCodexHost(ctx, sess, nil, true); err != nil {
 		return err
 	}

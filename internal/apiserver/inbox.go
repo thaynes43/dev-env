@@ -429,6 +429,9 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	if err := s.inboxReadFence(ctx, c, project, recipient); err != nil {
 		return 0, nil, err
 	}
+	if c.kind == kindConfined && len(views) == 0 {
+		next = ""
+	}
 	list := apiv1.InboxList{Items: views, Continue: next}
 	if thread {
 		list.View = apiv1.InboxViewThread

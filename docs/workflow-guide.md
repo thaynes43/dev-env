@@ -448,6 +448,7 @@ A headless `-p` task runs its prompt once. `msg` applies to a local TUI session;
 
 Follow transitions with `show`/`list`; `reap` returning does not mean cleanup has
 already finished. An archived session is restored into a new session, not resumed.
+Claude Duet sessions use [manual rescue recovery](confined-rescue.md).
 
 **Suspending a Codex host (DESIGN-067 slice c1, source only).** The operator
 setting `--codex-remote-stop-hosts` is a strict list of up to 16 unique exact

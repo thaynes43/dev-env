@@ -54,14 +54,6 @@ func ListRescues(s Settings, session string) (protocol.RescueList, error) {
 		if session != "" && sd.Name() != session {
 			continue
 		}
-		if protocol.IsConfinedSessionName(sd.Name()) {
-			entries, err := confinedRescueEntries(s, sd.Name())
-			if err != nil {
-				list.Unrecognized = append(list.Unrecognized, rel)
-			}
-			list.Rescues = append(list.Rescues, entries...)
-			continue
-		}
 		rescues, err := os.ReadDir(filepath.Join(root, sd.Name()))
 		if err != nil {
 			return list, err
@@ -74,14 +66,18 @@ func ListRescues(s Settings, session string) (protocol.RescueList, error) {
 			list.Rescues = append(list.Rescues, readRescue(s, sd.Name(), rd.Name()))
 		}
 	}
-	sort.SliceStable(list.Rescues, func(i, j int) bool {
-		a, b := list.Rescues[i], list.Rescues[j]
+	sortRescues(list.Rescues)
+	return list, nil
+}
+
+func sortRescues(entries []protocol.RescueEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.After(b.CreatedAt)
 		}
 		return a.ID > b.ID
 	})
-	return list, nil
 }
 
 // ReserveRescueDirectory gives kubelet an existing subPath owned by the
@@ -95,10 +91,15 @@ func ReserveRescueDirectory(s Settings, name string) (protocol.RescueDirectoryRe
 	if !protocol.IsConfinedSessionName(name) {
 		return result, errors.New("invalid confined rescue session name")
 	}
-	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
+	root, err := confinedShelfRoot(s)
+	if err != nil {
 		return result, err
 	}
-	dir := filepath.Join(s.SharedDir, protocol.RescueRoot)
+	// A pre-fence ordinary rescue with this name owns the old namespace.
+	if legacy, err := legacyOrdinaryRescue(s, name); legacy || err != nil {
+		return result, err
+	}
+	dir := filepath.Join(root, protocol.RescueRoot)
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return result, err
 	}
@@ -235,13 +236,7 @@ func Prune(s Settings, req protocol.PruneRequest, now time.Time) (protocol.Prune
 		}
 		p := protocol.PrunedPath{Path: e.Dir, Session: e.Session, Age: age.Round(time.Minute).String(), Bytes: e.Bytes}
 		if !req.DryRun {
-			var err error
-			if protocol.IsConfinedSessionName(e.Session) {
-				err = removeConfinedRescue(s, e)
-			} else {
-				err = removeDir(filepath.Join(s.SharedDir, filepath.FromSlash(e.Dir)))
-			}
-			if err != nil {
+			if err := removeDir(filepath.Join(s.SharedDir, filepath.FromSlash(e.Dir))); err != nil {
 				rep.Errors = append(rep.Errors, e.Dir+": "+err.Error())
 				continue
 			}
@@ -318,9 +313,6 @@ func HoldRescue(s Settings, id string, now time.Time) (protocol.HoldResult, erro
 		return protocol.HoldResult{}, err
 	}
 	defer unlock()
-	if protocol.IsConfinedSessionName(session) {
-		return holdConfinedRescue(s, session, name, now)
-	}
 	abs := filepath.Join(s.SharedDir, filepath.FromSlash(protocol.RescueDir(session, name)))
 	fi, err := os.Lstat(abs)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -367,11 +359,9 @@ func restoreRescue(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 		return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
 	}
 	abs := filepath.Join(s.SharedDir, filepath.FromSlash(dir))
-	var m protocol.RescueManifest
-	if protocol.IsConfinedSessionName(source) {
-		m, _, err = readConfinedManifest(s.SharedDir, source, stamp)
-	} else {
-		m, err = readManifest(filepath.Join(abs, protocol.ManifestFile))
+	m, err := readManifest(filepath.Join(abs, protocol.ManifestFile))
+	if errors.Is(err, fs.ErrNotExist) && protocol.IsConfinedSessionName(source) {
+		return "", fmt.Errorf("restore %s: a confined rescue needs manual recovery from the shelf", sess.Restore)
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("restore %s: no manifest at %s: the rescue is gone or never finished", sess.Restore, path.Join(dir, protocol.ManifestFile))
@@ -398,14 +388,7 @@ func restoreRescue(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 	if rel, err := filepath.Rel(abs, file); err != nil || b.File == "" || strings.HasPrefix(rel, "..") || rel == "." {
 		return "", fmt.Errorf("restore %s: the manifest's bundle %q is not inside %s", sess.Restore, b.File, dir)
 	}
-	if protocol.IsConfinedSessionName(source) {
-		local, clean, err := stageConfinedRestore(ctx, s, b)
-		if err != nil {
-			return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
-		}
-		defer clean()
-		file = local
-	} else if err := checkBundleFile(file, b.Size, b.SHA256); err != nil {
+	if err := checkBundleFile(file, b.Size, b.SHA256); err != nil {
 		return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
 	}
 	if _, err := s.git(ctx, r, clone, "bundle", "verify", "--quiet", file); err != nil {
