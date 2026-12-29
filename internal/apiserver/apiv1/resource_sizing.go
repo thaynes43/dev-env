@@ -3,10 +3,9 @@ package apiv1
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
-
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // ResourceSizing is the opt-in projection used by show, fleet and the portal.
@@ -171,15 +170,46 @@ func (m *MemoryReading) InUseText(withLimit bool) string {
 	return usageText(m.WorkingSetBytes, m.LimitBytes, withLimit, binarySize)
 }
 
-// LimitMatches allows for memory.max rounding by less than one 4096-byte page.
+// LimitMatches compares the cgroup limit with a canonical, whole-byte resource
+// quantity, allowing for rounding by less than one 4096-byte page.
 func (m *MemoryReading) LimitMatches(quantity string) bool {
-	q, err := resource.ParseQuantity(quantity)
-	if m == nil || m.LimitBytes <= 0 || err != nil || q.Sign() <= 0 {
+	if m == nil || m.LimitBytes <= 0 || len(quantity) == 0 || len(quantity) > 32 {
 		return false
 	}
+	scale := 1.0
+	if strings.HasSuffix(quantity, "i") {
+		if len(quantity) < 3 {
+			return false
+		}
+		unit := strings.IndexByte("KMGTPE", quantity[len(quantity)-2])
+		if unit < 0 {
+			return false
+		}
+		scale = math.Ldexp(1, 10*(unit+1))
+		quantity = quantity[:len(quantity)-2]
+	} else if unit := strings.IndexByte("kMGTPE", quantity[len(quantity)-1]); unit >= 0 {
+		scale = math.Pow10(3 * (unit + 1))
+		quantity = quantity[:len(quantity)-1]
+	}
+	// The operator bounds readings below the range where a float64 loses
+	// whole-byte precision. Canonical quantities use integer mantissas.
+	value, err := strconv.ParseFloat(quantity, 64)
+	bytes := value * scale
 	const pageBytes = 4096
-	difference := q.Value() - m.LimitBytes
-	return difference > -pageBytes && difference < pageBytes
+	return err == nil && bytes > 0 && math.Trunc(bytes) == bytes && math.Abs(bytes-float64(m.LimitBytes)) < pageBytes
+}
+
+// LimitText uses a whole binary unit when that represents the limit exactly.
+func (m *MemoryReading) LimitText() string {
+	if m == nil || m.LimitBytes <= 0 {
+		return "Unknown"
+	}
+	for _, unit := range binaryUnits {
+		if m.LimitBytes >= unit.bytes && m.LimitBytes%unit.bytes == 0 {
+			return fmt.Sprintf("%d%s", m.LimitBytes/unit.bytes, strings.TrimSuffix(unit.name, "B"))
+		}
+	}
+	return binarySize(m.LimitBytes)
 }
 
 // FreeBytesText formats available HOME bytes and their share of the filesystem.
@@ -215,11 +245,13 @@ func usageText(amount, total int64, withTotal bool, format func(int64) string) s
 	return fmt.Sprintf("%s (%d%%)", value, amount*100/total)
 }
 
+var binaryUnits = [...]struct {
+	bytes int64
+	name  string
+}{{1 << 50, "PiB"}, {1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}}
+
 func binarySize(n int64) string {
-	for _, unit := range []struct {
-		bytes int64
-		name  string
-	}{{1 << 50, "PiB"}, {1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
+	for _, unit := range binaryUnits {
 		if n >= unit.bytes {
 			return fmt.Sprintf("%.1f %s", float64(n)/float64(unit.bytes), unit.name)
 		}

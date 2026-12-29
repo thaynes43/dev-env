@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -82,7 +80,7 @@ func fleetMemoryLimitText(requested, configured, enacted string, reading *apiv1.
 		case reading.LimitMatches(requested):
 			enacted = requested
 		default:
-			enacted = resource.NewQuantity(reading.LimitBytes, resource.BinarySI).String()
+			enacted = reading.LimitText()
 		}
 	}
 	return fleetLimitText(requested, configured, enacted)
