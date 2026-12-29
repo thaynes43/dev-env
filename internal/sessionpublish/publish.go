@@ -29,18 +29,15 @@ type Publisher struct {
 	client    *http.Client
 }
 
-// New returns nil when both operator flags are off. The credential is read on
+// New returns nil unless both operator flags are set. The credential is read on
 // each publish so a mounted Secret can rotate without an operator restart.
 func New(tokenFile, repositories string) (*Publisher, error) {
-	if tokenFile == "" && repositories == "" {
+	if tokenFile == "" || repositories == "" {
 		return nil, nil
 	}
 	repos, err := Repositories(repositories)
 	if err != nil {
 		return nil, err
-	}
-	if tokenFile == "" || len(repos) == 0 {
-		return nil, errors.New("publishing requires both the token file and repository list")
 	}
 	return &Publisher{
 		tokenFile: tokenFile,

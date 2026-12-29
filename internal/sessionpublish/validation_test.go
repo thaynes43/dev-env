@@ -9,6 +9,18 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
+func TestPublisherNeedsBothFlags(t *testing.T) {
+	for _, args := range [][2]string{{"", ""}, {"token-file", ""}, {"", testRepo}} {
+		publisher, err := New(args[0], args[1])
+		if err != nil || publisher != nil {
+			t.Fatalf("publish must stay off with an incomplete configuration: %v", err)
+		}
+	}
+	if publisher, err := New("token-file", "example/*"); err == nil || publisher != nil {
+		t.Fatal("publish accepted a repository wildcard")
+	}
+}
+
 func TestPublishRejectsProtectedAndCollidingPaths(t *testing.T) {
 	for _, paths := range [][]string{
 		{"/absolute"}, {"a/../b"}, {"a//b"}, {"a/./b"}, {"a\\b"},
