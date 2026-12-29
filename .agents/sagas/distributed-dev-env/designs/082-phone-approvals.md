@@ -31,12 +31,22 @@ The phone itself gave no record, so the first row is a strong inference, not a t
 | --- | --- | --- |
 | Pushover | No. Its API documents a link and, for emergency messages, an acknowledgement. No approve or deny buttons are documented. An acknowledgement means "seen" and must never count as approval | Keep it to deliver the link |
 | Home-screen web app with web push | No. iOS supports web push for web apps added to the Home Screen (16.4 and later), but Safari has no notification action buttons. A tap can open one exact page | **Recommended** |
-| Native iPhone app | Yes. iOS lets an app's notification button require the phone to be unlocked | The only secure way to decide on the notification. Needs an Apple developer account, a push key, signing and upkeep. Later, if one tap plus Face ID is not enough |
-| Home Assistant app | Yes, with buttons that can require unlock | Rejected, as in DESIGN-001 D-26: the tap returns as a Home Assistant event, and agents hold a tool that can fire events, so an agent could forge an approval |
+| Native iPhone app | Yes. iOS lets an app's notification button require the phone to be unlocked. Unlocking is not proof to the server, so the app must also sign the exact request | The only route here that can decide securely on the notification. Needs an Apple developer account, a push key, signing and upkeep. Later, if one tap plus Face ID is not enough |
+| Home Assistant app | Yes, with buttons that can require unlock. Tom already has the app | Not for approving. See below |
 | Claude app question | In the app, yes. It works away from home today | Good for a Claude session's own questions. The answer passes through the agent, so it is the agent's word, not proof of Tom (R-03, D-88). It does not serve Codex |
 | GitHub app | In the app | Right for updates that are pull requests. Tom's GitHub approval is already the record (OP512). OP614 lists them. No change here |
 
 Sources, read 2026-12-29: [Pushover API](https://pushover.net/api), [WebKit on web push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/), [WebKit on declarative web push](https://webkit.org/blog/16535/meet-declarative-web-push/), [browser support data for notification actions](https://github.com/mdn/browser-compat-data/blob/main/api/Notification.json), [Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/), [Claude Code Remote Control](https://code.claude.com/docs/en/remote-control), [Apple on unlock-required notification actions](https://developer.apple.com/documentation/usernotifications/unnotificationactionoptions/authenticationrequired), [GitHub notifications](https://docs.github.com/en/subscriptions-and-notifications/get-started/configuring-notifications).
+
+**Home Assistant, looked at again on 2026-12-29.** Its event names the user (`context.user_id`), so a check could refuse an event fired by the agents' own account. That is not enough:
+
+- Agents hold Home Assistant tools that fire events and change automations. Home Assistant itself would then decide what counts as Tom's approval, and agents can change Home Assistant.
+- Nothing in the event is signed by the phone over the exact request, so the broker could not tell a real tap from a made-up one.
+- Its web address is on the home network only, so whether a button works away from home is unverified.
+
+It would become safe only if the phone signed the request itself, which its documentation does not offer. Which account the agents' tools use was not checked. It could carry the same link as Pushover, which gains nothing.
+
+On an Apple Watch a double tap can run the first harmless button of a notification. If a native app is ever built, its first button must be Review, never Approve.
 
 So a push that holds the whole approval needs a native app. The web app gets to: tap, read, Approve, Face ID.
 
@@ -70,7 +80,7 @@ With Face ID (stage 3), the server makes a random challenge, keeps it with the A
 | --- | --- | --- |
 | 1. Honest link | The push says it opens on the home network. A failed sign-in leads back to the same request | No |
 | 2. Decision page | The page in section 4 without Face ID, on the current host and sign-in. The push link opens it | No new authority or route. Normal review and release |
-| 3. Fluid away from home | The page opens anywhere, with no login screen in normal use, and Face ID on Approve | Yes, section 7 A, B and C |
+| 3. Fluid away from home, without a VPN | The page opens anywhere, with no login screen in normal use, and Face ID on Approve | Yes, section 7 A, B and C |
 | 4. Own push | The web app on the Home Screen sends its own push. Pushover stays as the fallback until the phone test passes | Yes, section 7 D |
 | 5. Native app | Approve on the notification | Yes. Only if stage 4 is not enough |
 
@@ -78,11 +88,36 @@ With Face ID (stage 3), the server makes a random challenge, keeps it with the A
 
 Nothing here is started.
 
-**A. How the phone reaches it away from home.** Recommended: a home VPN on the phone that turns itself on when he leaves home Wi-Fi. dev-env stays off the internet. Whether his phone or router has one set up is unknown. The other way is a public address that serves only the decision page behind Authentik. That needs no VPN, but puts an approval page on the internet: a new host, tunnel entry, route, sign-in callback and network policy.
+**A. A narrow public address for the decision page.** Tom said on 2026-10-15, about work items, as Meatball recorded it on OP219 (15436):
 
-**B. Staying signed in.** A sign-in flow for this one app that remembers the phone, for example for 30 days. Changing the shared Authentik flow instead would change every household app, so this does not do that. It should go live only together with C.
+> "Yes not for the public though just for users of my lab auth'd by Authentik. I want to be able to manage work items on the go without VPN like when I'm on my work network"
 
-**C. Face ID on Approve.** A passkey for this app, registered once. It adds a check. It adds a stored public key and a one-time setup on the phone.
+That was about OpenProject, which has had a public address behind Authentik since then. It is not consent for this one, but it rules out a home VPN as the lasting answer. The exact proposal:
+
+| Part | Proposal |
+| --- | --- |
+| Host | One new name under `haynesnetwork.com`, for example `approve.haynesnetwork.com`. The portal stays on the home network |
+| Served | One request page, its answer, the list of open requests, sign-in and callback, and the web app's own files. Every other path is refused by the server and again by the route |
+| Not served | Sessions, conversations, usage, sending messages, launching, claims |
+| Process | A separate deployment of the portal image that mounts only what these routes need. A fault in the portal's larger surface is then not on the internet |
+| Sign-in | Its own Authentik application, limited to the group that may use the portal today |
+| Limits | The existing limit on sign-in starts, plus a limit on answers |
+| Network | The tunnel and the external Traefik reach only this service. It reaches only Authentik, its database and the operator |
+| Source change | The portal fixes its host in code (`web/portal/session/production.go`), so a second allowed host is a reviewed code change |
+| Undo | Remove the route. The home-network portal keeps working |
+
+What it costs: anyone on the internet can reach the sign-in page of a service that approves access. Section 5 and C are what stand behind it.
+
+**B. Staying signed in.** One Authentik change: a sign-in flow for this one application that remembers the phone, for example for 30 days. The shared flow stays as it is.
+
+- The page's own session still ends with the 5-minute access token (`web/portal/session/engine.go`). It renews the way it does today, by a redirect through Authentik. While Authentik remembers the phone, that should return at once with no screen. This must be shown with a real Authentik before it is relied on.
+- There is no refresh token, so there is no new token to own.
+- An answer sent after the session ended is refused and not kept. The page returns to the same request, and Tom decides again.
+- Side effect: Authentik's sign-in is shared. In the browser or web app where it is remembered, other household apps that use Authentik would also open without a new sign-in.
+
+Group membership is still checked live at every read and answer, so removing a person works at once. B goes live only together with C.
+
+**C. Face ID on Approve.** A passkey for this app only. It adds a check to every approval. It costs one setup on the phone and one stored public key. Setup must happen after a full sign-in, and adding or replacing a passkey must notify Tom, because whoever adds a passkey can approve.
 
 **D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
 
@@ -92,6 +127,7 @@ Each stage records source, tested, installed and accepted separately.
 
 - **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
 - **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI, cold and with the phone remembered. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
 - **Installed:** the running image digest and a read of the live page.
 - **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
 
