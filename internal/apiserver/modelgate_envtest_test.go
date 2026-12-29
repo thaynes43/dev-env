@@ -525,7 +525,7 @@ func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
 			}
 			close(start)
 			a, b := <-statuses, <-statuses
-			if !(a == 200 && b == 429 || a == 429 && b == 200) || p.upCalls.Load() != 1 {
+			if min(a, b) != http.StatusOK || max(a, b) != http.StatusTooManyRequests || p.upCalls.Load() != 1 {
 				t.Fatalf("last-budget race yielded HTTP %d and %d with %d upstream calls", a, b, p.upCalls.Load())
 			}
 			_, entry, err := p.f.srv.readModelLedger(t.Context())

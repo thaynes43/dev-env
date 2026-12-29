@@ -12,7 +12,7 @@ import (
 
 const maxBody = 4 << 20
 
-var invalidRequest = errors.New("invalid or unsupported Claude Messages request")
+var errInvalidRequest = errors.New("invalid or unsupported Claude Messages request")
 
 type requestOptions struct {
 	model     string
@@ -48,8 +48,9 @@ func podBearer(r *http.Request) string {
 
 func validCredential(value string, maxLen int) bool {
 	return value != "" && len(value) <= maxLen && strings.IndexFunc(value, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			r == '.' || r == '_' || r == '-')
+		allowed := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '_' || r == '-'
+		return !allowed
 	}) == -1
 }
 
@@ -57,12 +58,12 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	var obj map[string]any
 	strict, err := kjson.UnmarshalStrict(raw, &obj)
 	if err != nil || len(strict) != 0 || !utf8.Valid(raw) || len(obj) == 0 {
-		return requestOptions{}, invalidRequest
+		return requestOptions{}, errInvalidRequest
 	}
 	opts := requestOptions{count: path == CountPath}
 	opts.model, _ = obj["model"].(string)
 	if !validCredential(opts.model, 128) {
-		return requestOptions{}, invalidRequest
+		return requestOptions{}, errInvalidRequest
 	}
 	for key, value := range obj {
 		switch key {
@@ -72,45 +73,45 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 			opts.metadata = true
 		case "system":
 			if !validSystem(value) {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 		case "max_tokens":
 			tokens, ok := value.(int64)
 			if !ok || tokens <= 0 || tokens > MaxOutputTokens || opts.count {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 			opts.maxOutput = tokens
 		case "stream":
 			stream, ok := value.(bool)
 			if !ok || opts.count {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 			opts.stream = stream
 		case "messages":
 			if !validMessages(value) {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 		case "tools":
 			if !clientTools(value) {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 		case "output_config":
 			out, ok := value.(map[string]any)
 			if !ok || !onlyKeys(out, "effort") {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 		case "service_tier":
 			if tier, ok := value.(string); !ok || tier != "standard_only" {
-				return requestOptions{}, invalidRequest
+				return requestOptions{}, errInvalidRequest
 			}
 		default:
 			// This also refuses speed, inference_geo, mcp_servers,
 			// container, safeguards and future unpriced API options.
-			return requestOptions{}, invalidRequest
+			return requestOptions{}, errInvalidRequest
 		}
 	}
 	if !opts.count && opts.maxOutput == 0 || obj["messages"] == nil {
-		return requestOptions{}, invalidRequest
+		return requestOptions{}, errInvalidRequest
 	}
 	opts.betas, err = compatibleBetas(header.Values("Anthropic-Beta"))
 	if err != nil {
@@ -223,7 +224,7 @@ func compatibleBetas(values []string) (string, error) {
 				"fine-grained-tool-streaming-2025-05-14", "token-counting-2024-11-01":
 				forwarded = append(forwarded, beta)
 			default:
-				return "", invalidRequest
+				return "", errInvalidRequest
 			}
 		}
 	}

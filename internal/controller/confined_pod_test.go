@@ -319,14 +319,14 @@ func TestConfinedModelGateURLIsExecutorOnly(t *testing.T) {
 	tmpl := exampleTemplates(t)
 	sess := taskSession()
 	bindConfinedPodFixture(sess, "00000000-0000-4000-8000-000000000001")
-	sess.Spec.Profile = "dev"
+	sess.Spec.Profile, sess.Spec.Model = "dev", "claude-opus-5-6"
 	profile := tmpl.Profiles["dev"]
 	profile.KubernetesAccess = templates.KubernetesAccessNone
 	profile.Mounts = nil
 	tmpl.Profiles["dev"] = profile
 	const url = "https://model-gate.example.invalid"
 	r := &Reconciler{ModelGateURL: url}
-	pod, err := r.sessionPod(sess, tmpl, nil)
+	pod, err := r.sessionPod(sess, tmpl, r.resolveCodexHost(sess, tmpl))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,8 @@ func TestConfinedModelGateURLIsExecutorOnly(t *testing.T) {
 	if envOf(hold.Spec.Containers[0], "ANTHROPIC_BASE_URL") != nil {
 		t.Fatal("a hold pod received a model gate URL")
 	}
-	ordinary, err := r.sessionPod(taskSession(), exampleTemplates(t), nil)
+	ordinarySession, ordinaryTemplates := taskSession(), exampleTemplates(t)
+	ordinary, err := r.sessionPod(ordinarySession, ordinaryTemplates, r.resolveCodexHost(ordinarySession, ordinaryTemplates))
 	if err != nil {
 		t.Fatal(err)
 	}

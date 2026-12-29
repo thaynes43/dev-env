@@ -86,7 +86,7 @@ func readAPIKey(path string) (string, error) {
 	raw, err := tokenfile.Read(path, 512)
 	key := strings.TrimSpace(string(raw))
 	if err != nil || !strings.HasPrefix(key, "sk-ant-api") || !validCredential(key, 512) {
-		return "", errors.New("Claude Console API key unavailable")
+		return "", errors.New("the Claude Console API key is unavailable")
 	}
 	return key, nil
 }
