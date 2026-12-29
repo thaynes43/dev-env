@@ -6,6 +6,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 project="approval-proof-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 scratch="${RUNNER_TEMP:?}/$project"
 export DOCKER_CONFIG="$scratch/docker"
+export APPROVAL_AUTHENTIK_IMAGE="${APPROVAL_AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server:2026.8.5@sha256:602227a86455d6772e3d16b7d852713c4f864f40df5df894abd1285bb53979a5}"
 compose=(docker compose --env-file /dev/null --file compose.yaml --project-name "$project")
 
 remove_stack() {
@@ -49,5 +50,6 @@ if ! "${compose[@]}" up --detach >"$scratch/compose-up" 2>&1; then
   exit 1
 fi
 server=$("${compose[@]}" ps --quiet server)
+printf 'Authentik image: %s\n' "$APPROVAL_AUTHENTIK_IMAGE"
 upstream=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
 timeout --kill-after=10s 11m node proof.mjs "$scratch" "$upstream" "$project"
