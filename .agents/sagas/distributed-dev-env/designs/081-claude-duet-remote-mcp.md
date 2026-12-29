@@ -135,9 +135,9 @@ Duet's own claim, and is refused while one of its coordinators is live on that i
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
 
-**Stop.** `session_stop` asks the operator to suspend the coordinator and its workers.
-It returns `stopping`. `session_status` shows `Suspended` once the tree stops and
-includes the coordinator's rescue result. The front door then writes one comment on the session's
+**Stop.** `session_stop` asks the operator to suspend: rescue first, then the pod goes, and
+the volume stays. It returns `stopping` and does not claim success. `session_status` shows
+`Suspended` and the rescue result. The front door then writes one comment on the session's
 item. The platform's usual retention applies afterwards (ADR-020).
 
 ## 6. Identity and limits
@@ -156,8 +156,8 @@ other's account. Proposed values:
 | Limit | Value | Enforced by |
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
-| Coordinator start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses | operator |
+| Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
+| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses. Resuming a worker counts as a start here | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
@@ -178,20 +178,6 @@ so stopping one leaves nothing running. The operator does not trust what a confi
 about itself: a slot is free only when the operator sees the pod gone or ended, and the
 operator suspends a session that passes its hours, whatever its heartbeat reports.
 
-The operator measures hours from the Kubernetes Session creation time. A suspend or
-resume leaves that clock in place. It cuts a worker's timeout to the coordinator's
-remaining time and refuses the start without a charge when less than ten minutes
-remain. A confined session is suspended at its limit plus ten minutes of grace.
-Rescue of a running executor has two minutes to finish. If the rescue fails or times
-out, the operator records the failure, stops the pod and keeps HOME. The pod also
-carries a kubelet deadline in case the controller is interrupted.
-
-The coordinator is marked suspended before its workers. Each worker carries the
-coordinator run it was admitted under, so even a late create from the old run cannot
-get a pod after the coordinator resumes. The controller retries partial failures
-and publishes progress in `ConfinedWorkersStopped`. An authorized resume of the
-coordinator starts only that session.
-
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
 | Other sessions: message, read, log, suspend, resume, reap | only its own direct children; its parent only through parent notes; nobody else | operator, positive route list |
@@ -199,7 +185,7 @@ coordinator starts only that session.
 | Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
 | `kubectl`, `flux`, exec, Secrets | the pod's one projected token has the `dev-env-operator` audience, which the Kubernetes API refuses. It serves parent notes, workers and publishing. There is no API-server token | pod template |
-| The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | only its own rescue directory is mounted. The operator never runs shelf work in a confined pod | pod template and operator |
+| The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | not mounted at all. Confined rescues have their own claim, `dev-env-duet-rescue`, with a fixed size, and a pod sees only its own directory there. The operator never runs shelf work in a confined pod | pod template and operator |
 | Any other volume, mount or token | refused unless it is on the confined pod's positive list | operator |
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
 | Merge, push, change a workflow, enable auto-merge, comment as the bot | its GitHub token is read-only | GitHub |
@@ -235,9 +221,11 @@ code. It may then start only read-only or design work until a reviewed alternati
 
 **What remains.** A confined session holds its model login, as every session does, and has
 the open web. It can waste its budget, write poor code or tell Duet untrue things. It can also fill
-its rescue directory, which shares the capacity of the shared volume. Only the cluster's
-general warning for a filling volume and the prune of old rescues limit that. A failed
-rescue raises the same critical alert as for any session. Merging
+`dev-env-duet-rescue`. Then rescues in Duet's own trees fail, with the usual critical alert,
+and their volumes are kept; no other session's rescue is touched. The claim's size does not
+limit the number of files. The shelf removes a confined session's whole directory once its
+Session has been gone for the prune age, by a time the shelf recorded itself, whatever the
+directory contains. Merging
 stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
 it has to review it.
 
@@ -307,10 +295,15 @@ start, message, reply and stop.
 2. Turn the publish route off. Nothing more reaches a `duet/` branch.
 3. Suspend Duet's running coordinators, which suspends their workers. Their volumes stay.
 4. Remove the `duet` Kustomization from git, which prunes the route, pod, policy and network
-   rules. Without the policy the operator refuses every start, publish and resume in
-   Duet's tree. An authorized suspend still works.
+   rules. Without the policy the operator refuses every start and resume in Duet's tree.
 5. Remove the operator's write token for `duet/` branches, and the Authentik blueprint
    entries with `state: absent`.
+
+**Before an operator is rolled back** to a version without the fence, no confined Session may
+exist and the `duet` profile must be out of the templates. That older operator ignores the
+mark, so it would give a confined session ordinary rights, and it cannot read a template with
+`kubernetesAccess`, which stops pod builds for every session. So: steps 1 to 4, rescue and
+reap the confined sessions, remove the profile, then change the operator pin.
 
 The CRD change is additive and stays. The start ledger stays, so a later return cannot begin
 with a fresh count.
@@ -323,10 +316,11 @@ with a fresh count.
 | B. Front door: OAuth mode, Duet tool list, brief, audit, switch, and the private proof with a throwaway issuer | dev-env | review, CI. Inert until deployed |
 | C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
 | C2. Worker totals, worker deadline, and suspend of the whole tree | dev-env | after C. Review, CI |
+| C3. A separate, fixed-size claim for confined rescues, and removal of what a gone session left there | dev-env | after C. Review, CI |
 | D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. That workflow change is on `main` before the route is switched on |
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
 | F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
-| F2. Manifests: pod, policy, start ledger, network, route, blueprint, profile | haynes-ops | held draft |
+| F2. Manifests: pod, policy, start ledger, network, route, blueprint, rescue claim and its shelf mount, profile | haynes-ops | held draft. The profile change lands only after the operator that can read it runs |
 | G. Tom's approval | | section 9 |
 | H. Install and live acceptance | haynes-ops | after G |
 
