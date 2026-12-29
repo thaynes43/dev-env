@@ -45,6 +45,11 @@ func TestDuetReservedCommentMarkersNeverReachOpwork(t *testing.T) {
 func newDuetOpworkProof(t *testing.T) (*duetProof, string) {
 	t.Helper()
 	p := newDuetProof(t)
+	return p, installDuetOpworkFixture(t, p)
+}
+
+func installDuetOpworkFixture(t *testing.T, p *duetProof) string {
+	t.Helper()
 	source, err := filepath.Abs("../../images/agent/tools/openproject/opwork.py")
 	if err != nil {
 		t.Fatal(err)
@@ -58,16 +63,18 @@ func newDuetOpworkProof(t *testing.T) (*duetProof, string) {
 		strconv.Quote(fixture) + ", " + strconv.Quote(source) + ", " + strconv.Quote(path) +
 		"]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
 	writeFile(t, p.cfg.Opwork, script)
-	return p, path
+	return path
 }
 
 type duetProofBoard struct {
-	Item       map[string]any `json:"item"`
-	Comments   []string       `json:"comments"`
-	Patches    int            `json:"patches"`
-	PatchLocks []int          `json:"patch_locks"`
-	Race       bool           `json:"race"`
-	Status     string         `json:"status"`
+	Item        map[string]any `json:"item"`
+	Comments    []string       `json:"comments"`
+	Patches     int            `json:"patches"`
+	PatchLocks  []int          `json:"patch_locks"`
+	Race        bool           `json:"race"`
+	Status      string         `json:"status"`
+	Created     map[string]any `json:"created,omitempty"`
+	Invocations []string       `json:"invocations,omitempty"`
 }
 
 func readDuetProofBoard(t *testing.T, path string) duetProofBoard {

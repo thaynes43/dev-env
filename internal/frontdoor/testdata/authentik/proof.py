@@ -373,15 +373,15 @@ class SignIn:
         response = browser.request(self.authorize_url + "?" + urlencode(params))
         return response, state, nonce
 
-    def code(self, consent_required=False):
+    def code(self, expected_consents=None):
         response, state, nonce = self.authorization(self.owner)
         result = self.owner.follow_flow(response)
         require(len(result) == 3 and result[0] == CALLBACK, "expected an authorization code callback")
         _, params, consents = result
         require("error" not in params and len(params.get("code", [])) == 1, "no authorization code")
         require(params.get("state") == [state], "state changed at the callback")
-        if consent_required:
-            require(consents == 1, "first sign-in did not require explicit consent")
+        if expected_consents is not None:
+            require(consents == expected_consents, "sign-in showed an unexpected number of consent prompts")
         return params["code"][0], nonce
 
     def denied(self, browser, method, redirect=CALLBACK):
@@ -532,6 +532,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         require(claims.get("aud") == audience, "access token audience changed")
         require(claims.get("azp") == CLIENT, "access token azp changed")
         require(claims.get("sub") == signin.subject, "access token subject changed")
+        require(isinstance(claims.get("jti"), str) and claims["jti"].strip(), "access token has no jti")
         require(set(claims.get("scope", "").split()) == set(SCOPES), "access token scope changed")
         issued, expires = claims.get("iat"), claims.get("exp")
         require(type(issued) is int and type(expires) is int and 0 < expires - issued <= 300,
@@ -539,7 +540,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         return claims
 
     def initial_sign_in():
-        code, nonce = signin.code(consent_required=True)
+        code, nonce = signin.code(expected_consents=1)
         grant = signin.exchange(code)
         return code, nonce, grant
 
@@ -640,6 +641,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         access = grant["access_token"]
         original_refresh = grant["refresh_token"]
         case("exact signed access token claims", lambda: access_claims(access, [CLIENT, RESOURCE]))
+        case("second sign-in uses the saved consent", lambda: signin.code(expected_consents=0))
         case("signed ID token has nonce and is refused as a bearer",
              lambda: id_token_denied(grant["id_token"], nonce))
         case("real front door calls stub opwork",

@@ -20,3 +20,10 @@ func TestCallerRefusesFlagsFromOtherModeEvenWhenEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestDuetModelFlagIsUnavailableToTheBearerMode(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"--duet-models="}, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "flag incompatible with caller") {
+		t.Fatal("the bearer caller accepted the OAuth model flag")
+	}
+}

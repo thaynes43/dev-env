@@ -12,6 +12,7 @@ import (
 )
 
 type auditEntry struct {
+	ID            string    `json:"audit_id"`
 	Time          time.Time `json:"time"`
 	Caller        string    `json:"caller"`
 	SubjectSHA256 string    `json:"subject_sha256,omitempty"`

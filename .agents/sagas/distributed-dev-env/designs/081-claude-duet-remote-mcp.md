@@ -166,7 +166,7 @@ other's account. Proposed values:
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
 | Worker starts a day | 12 in any 24 hours, for all of Duet's coordinators together, from the same ledger and by the same rules | operator |
 | Coordinator starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
-| Board writes and messages | 60 an hour | front door, in memory |
+| Board writes and messages | 60 an hour after argument validation. A restart resets the limit | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
 
 **A coordinator must not hold what Duet may not.** A coordinator is an agent with a shell.
@@ -247,9 +247,10 @@ it has to review it.
 
 ## 7. Audit, redaction and the off switch
 
-- **Audit.** One JSON line per request, refused ones included: time, caller `claude-duet`,
+- **Audit.** One JSON line per request, refused ones included: audit ID, time, caller `claude-duet`,
   hashed subject and token ID, tool, item or session, outcome, duration and Cloudflare ray.
-  Never a token, an argument's text or a result. OpenProject shows the `claude-duet` user
+  Never a token, an argument's text or a result. Server diagnostics use the same audit ID.
+  OpenProject shows the `claude-duet` user
   and the operator logs its account.
 - **Redaction.** Everything returned passes one scrubber: OpenProject, GitHub, Anthropic and
   OpenAI token shapes, JWTs, PEM private keys and bearer headers. It is a net, not proof:

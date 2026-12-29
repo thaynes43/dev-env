@@ -3,6 +3,7 @@ package frontdoor
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
@@ -41,8 +42,8 @@ func (h *handler) duetParentWaiting(ctx context.Context, args map[string]any) (s
 	if !has {
 		limit = 20
 	}
-	if limit > 100 {
-		return "", errors.New("limit must be between 1 and 100")
+	if limit > duetNotesMaximum {
+		return "", fmt.Errorf("limit must be between %d and %d", positiveMinimum, duetNotesMaximum)
 	}
 	cursor, has, err := strArg(args, "continue")
 	if err != nil || has && !parentCursorOK(cursor) {

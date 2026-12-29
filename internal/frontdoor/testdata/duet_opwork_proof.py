@@ -4,9 +4,11 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 
 opwork = runpy.run_path(sys.argv[1])
@@ -96,12 +98,49 @@ class MCPFixture(Fixture):
         row.update(self.board["item"])
         status = self.board.get("status") or "In progress"
         row["_links"]["status"] = {"title": status, "href": "/api/v3/statuses/%d" % (self.statuses.index(status) + 1)}
+        if row.pop("priority", None) == "High":
+            row["_links"]["priority"] = {"title": "High", "href": "/api/v3/priorities/3"}
         return row
 
     def request(self, method, path, payload=None):
         item = self.board["item"]
+        identifier = item.get("id", 41)
+        item_url = "/api/v3/work_packages/%d" % identifier
+        board_url = "/api/v3/projects/haynes-engineering/work_packages"
+        if method == "GET" and path.startswith(board_url + "?"):
+            filters = json.loads(parse_qs(urlsplit(path).query)["filters"][0])
+            rows = [self.item(), self.epic()]
+            if self.board.get("created"):
+                rows.append(self.board["created"])
+            for clause in filters:
+                if "parent" in clause:
+                    wanted = clause["parent"]["values"][0]
+                    rows = [row for row in rows if row["_links"].get("parent", {}).get("href") == "/api/v3/work_packages/" + wanted]
+                if "subjectOrId" in clause:
+                    wanted = clause["subjectOrId"]["values"][0].casefold()
+                    rows = [row for row in rows if wanted in row["subject"].casefold() or wanted == str(row["id"])]
+            return 200, {"total": len(rows), "_embedded": {"elements": rows}}
+        if method == "POST" and path == board_url:
+            assert not self.board.get("created")
+            assert payload["customField6"].startswith("claude-duet-")
+            assert "Origin: claude-duet" in payload["customField11"]["raw"]
+            row = dict(payload, id=42, lockVersion=0)
+            row["_links"]["project"] = {"href": "/api/v3/projects/haynes-engineering"}
+            row["_links"]["type"]["title"] = "Story"
+            row["_links"]["status"]["title"] = "Ungroomed"
+            row["_links"]["priority"] = {"href": "/api/v3/priorities/2", "title": "Normal"}
+            self.board["created"] = row
+            return 201, {"id": 42}
+        if path == "/api/v3/work_packages/42":
+            return 200, self.board["created"]
+        if path == "/api/v3/work_packages/40":
+            return 200, self.epic()
+        if path == "/api/v3/types":
+            return 200, {"_embedded": {"elements": [{"id": 1, "name": "Story"}]}}
+        if method == "GET" and path == item_url:
+            return 200, self.item()
         if method == "PATCH":
-            assert path == "/api/v3/work_packages/41"
+            assert path == item_url
             self.board["patches"] += 1
             self.board["patch_locks"] = (self.board.get("patch_locks") or []) + [payload["lockVersion"]]
             if self.board["race"]:
@@ -115,17 +154,19 @@ class MCPFixture(Fixture):
             if "status" in payload.get("_links", {}):
                 status_id = int(payload["_links"]["status"]["href"].rsplit("/", 1)[-1])
                 self.board["status"] = self.statuses[status_id - 1]
+            if "priority" in payload.get("_links", {}):
+                assert payload["_links"]["priority"]["href"] == "/api/v3/priorities/3"
+                item["priority"] = "High"
             if payload.get("customField2") == "claude-duet" and self.board["status"] == "In progress":
-                self.path.with_name("claim-41").write_text(str(item["lockVersion"]))
+                self.path.with_name("claim-%d" % identifier).write_text(str(item["lockVersion"]))
             return 200, self.item()
         if method == "POST":
-            assert path == "/api/v3/work_packages/41/activities"
+            assert path == item_url + "/activities"
             raw = payload["comment"]["raw"]
             assert raw.startswith("**[claude-duet]** ") and "\nOrigin: claude-duet\n" in raw
             self.board["comments"].append(raw)
             return 201, {"id": len(self.board["comments"])}
-        if path in ("/api/v3/work_packages/41/activities",
-                    "/api/v3/work_packages/41/activities?pageSize=100&offset=1"):
+        if path in (item_url + "/activities", item_url + "/activities?pageSize=100&offset=1"):
             rows = [{"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": raw}}
                     for n, raw in enumerate(self.board["comments"], 1)]
             return 200, {"total": len(rows), "_embedded": {"elements": rows}}
@@ -136,9 +177,19 @@ class MCPFixture(Fixture):
             return 200, statuses[int(path.rsplit("/", 1)[-1]) - 1]
         return super().request(method, path, payload)
 
+    def epic(self):
+        row = super().item()
+        row.update(id=40, subject="Fixture epic")
+        row["_links"]["type"] = {"title": "Epic", "href": "/api/v3/types/2"}
+        return row
+
 
 if len(sys.argv) > 2:
     fixture = MCPFixture(Path(sys.argv[2]))
+    assert all(os.environ.get(var) == "claude-duet" for var in ("OPWORK_SESSION", "OPWORK_AGENT", "OPWORK_WRITE_ORIGIN"))
+    assert Path(os.environ["OPWORK_TOKEN_FILE"]).read_text().strip() == "fixture-tracker-credential"
+    assert not any(key == "KUBECONFIG" or key.startswith("KUBERNETES_") or key == "GH_TOKEN" for key in os.environ)
+    fixture.board.setdefault("invocations", []).append(sys.argv[4])
     code = opwork["main"](sys.argv[3:], Tracker(fixture.request, Unavailable), Unavailable)
     fixture.path.write_text(json.dumps(fixture.board))
     sys.exit(code)

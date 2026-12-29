@@ -2,6 +2,8 @@ package frontdoor
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,7 +69,22 @@ type duetProof struct {
 
 func newDuetProof(t *testing.T) *duetProof {
 	t.Helper()
+	return newDuetProofWithModels(t, nil)
+}
+
+func newDuetProofWithModels(t *testing.T, models []string) *duetProof {
+	t.Helper()
 	dir := t.TempDir()
+	operator := newProofOperator(t, dir)
+	tlsOp := httptest.NewTLSServer(operator)
+	t.Cleanup(tlsOp.Close)
+	p := newDuetProofOn(t, dir, tlsOp, "fixture-operator-credential", models)
+	p.operator = operator
+	return p
+}
+
+func newDuetProofOn(t *testing.T, dir string, tlsOp *httptest.Server, operatorToken string, models []string) *duetProof {
+	t.Helper()
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 	t.Setenv("no_proxy", "127.0.0.1,localhost")
@@ -78,12 +96,9 @@ func newDuetProof(t *testing.T) *duetProof {
 	t.Cleanup(mcp.Close)
 	resource := "https://" + mcp.Listener.Addr().String() + mcpPath
 	issuer := newThrowawayIssuer(t, resource)
-	operator := newProofOperator(t, dir)
-	tlsOp := httptest.NewTLSServer(operator)
-	t.Cleanup(tlsOp.Close)
 
 	writeFile(t, filepath.Join(dir, "tracker"), "fixture-tracker-credential\n")
-	writeFile(t, filepath.Join(dir, "operator"), "fixture-operator-credential\n")
+	writeFile(t, filepath.Join(dir, "operator"), operatorToken+"\n")
 	writeFile(t, filepath.Join(dir, "ca.pem"), string(pem.EncodeToMemory(&pem.Block{
 		Type: "CERTIFICATE", Bytes: tlsOp.Certificate().Raw,
 	})))
@@ -97,6 +112,7 @@ func newDuetProof(t *testing.T) *duetProof {
 	}
 	cfg := Config{
 		Caller: duet, EnabledFile: filepath.Join(dir, "enabled"), TrackerFile: filepath.Join(dir, "tracker"),
+		DuetModels:        models,
 		OperatorTokenFile: filepath.Join(dir, "operator"), APIURL: tlsOp.URL, CAFile: filepath.Join(dir, "ca.pem"), Opwork: stub,
 		OAuth: OAuthConfig{
 			ResourceURL: resource, Issuer: issuer.issuerURL(), ClientID: issuerClientID, Scope: duetScope,
@@ -112,9 +128,10 @@ func newDuetProof(t *testing.T) *duetProof {
 		t.Fatal(err)
 	}
 	t.Cleanup(op.Close)
+	h.log = log.New(io.Discard, "", 0)
 	mcp.Config.Handler = h
 	mcp.StartTLS()
-	return &duetProof{t: t, mcp: mcp, issuer: issuer, operator: operator, cfg: cfg, h: h, logs: logs, dir: dir}
+	return &duetProof{t: t, mcp: mcp, issuer: issuer, cfg: cfg, h: h, logs: logs, dir: dir}
 }
 
 type proofResponse struct {
@@ -427,6 +444,55 @@ func (p *duetProof) assertTokenRefusals() {
 		p.t.Fatalf("rotated JWKS was not read from disk: HTTP %d", res.status)
 	}
 	writeFile(p.t, p.cfg.OAuth.JWKSFile, i.jwks(p.t, i.jwk()))
+}
+
+func TestDuetRejectsAmbiguousAuthAndIneligibleKeys(t *testing.T) {
+	p := newDuetProof(t)
+	i := p.issuer
+	token := i.sign(t, i.signer, nil)
+	p.challenge(p.http(http.MethodPost, mcpPath, token, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, func(r *http.Request) {
+		r.Header.Add("Authorization", "Bearer "+token)
+	}), true)
+
+	encryption := i.jwk()
+	encryption.Use = "enc"
+	writeFile(t, p.cfg.OAuth.JWKSFile, i.jwks(t, encryption))
+	p.challenge(p.rpc(token, "ping", nil), true)
+
+	weak, err := rsa.GenerateKey(rand.Reader, 1536)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := i.jwk()
+	key.Key = &weak.PublicKey
+	writeFile(t, p.cfg.OAuth.JWKSFile, i.jwks(t, key))
+	p.challenge(p.rpc(i.sign(t, fixtureSigner(t, jose.RS256, weak, key.KeyID), nil), "ping", nil), true)
+}
+
+func TestDuetNotesRequireAPartyAndTheOriginalRecipient(t *testing.T) {
+	p := newDuetProof(t)
+	token := p.login().AccessToken
+	p.wantTool(token, "parent_send", map[string]any{
+		"session": "duet-coord", "key": "original", "text": "fixture original",
+	}, false, proofNoteName(1))
+	foreign := apiv1.InboxMessage{InboxMetadata: apiv1.InboxMetadata{
+		Name: proofNoteName(93), UID: "foreign-note", Kind: apiv1.InboxKindPlain,
+		Sender: proofSessionParty("first-other"), Recipient: proofSessionParty("second-other"),
+	}, Text: "fixture foreign payload"}
+	p.operator.answerProofNote(1, apiv1.InboxMessageRef{Name: proofNoteName(1), UID: "sent-uid-1"})
+	p.operator.mu.Lock()
+	wrong := p.operator.replies[0]
+	wrong.Name = proofNoteName(94)
+	wrong.Sender = proofSessionParty("another-duet-coord")
+	p.operator.replies = append(p.operator.replies, foreign, wrong)
+	p.operator.mu.Unlock()
+	for _, note := range []apiv1.InboxMessage{foreign, wrong} {
+		p.wantTool(token, "parent_read", map[string]any{"name": note.Name}, true, "no verified note")
+	}
+	listed := p.wantTool(token, "parent_waiting", nil, false, proofNoteName(21))
+	if strings.Contains(listed, wrong.Name) {
+		t.Fatal("a reply from a different recipient appeared as a matched reply")
+	}
 }
 
 func (p *duetProof) assertTransportRefusals(token string) {
@@ -744,7 +810,7 @@ func (o *proofOperator) snapshot() ([]string, []apiv1.CreateSessionRequest) {
 }
 
 func TestDuetPrivateToolProof(t *testing.T) {
-	p := newDuetProof(t)
+	p := newDuetProofWithModels(t, []string{"claude-opus-5-6", "gpt-6.3-astra", "gpt-6.2-sol"})
 	token := p.login().AccessToken
 	p.assertToolList(token)
 	p.assertBoardWrites(token)
@@ -799,7 +865,8 @@ func (p *duetProof) assertToolList(token string) {
 			p.t.Errorf("unexpected tool or annotations for %q", tool.Name)
 		}
 		delete(expected, tool.Name)
-		if readOnly := tool.Annotations["readOnlyHint"]; readOnly == isDuetWrite(tool.Name) {
+		readOnly := slices.Contains([]string{"backlog_find", "backlog_show", "session_status", "session_list", "parent_waiting", "parent_read", "waiting_on_tom"}, tool.Name)
+		if tool.Annotations["readOnlyHint"] != readOnly {
 			p.t.Errorf("wrong readOnlyHint for %s", tool.Name)
 		}
 	}
@@ -880,7 +947,7 @@ func (p *duetProof) assertSessions(token string) {
 	for item, model := range map[int]string{1: "claude-opus-5-6", 11: "gpt-6.3-astra", 14: "gpt-6.2-sol"} {
 		start(item, model, 3, false, fmt.Sprintf("duet-started-%d", item))
 	}
-	start(18, "gpt-6.2-sol", 4, true, "fixture operator hours refusal", "Item #18 is unclaimed again")
+	start(18, "gpt-6.2-sol", 4, true, "hours must be between 1 and 3")
 	start(1, "claude-fable-5-2", 3, true, "--model must be")
 
 	p.operator.mu.Lock()
@@ -921,7 +988,7 @@ func (p *duetProof) assertSessions(token string) {
 	start(19, "gpt-6.2-sol", 3, false, "duet-started-19")
 
 	_, created = p.operator.snapshot()
-	if len(created) != 11 {
+	if len(created) != 10 {
 		p.t.Fatalf("unexpected coordinator creates: %d", len(created))
 	}
 	for _, req := range created {
@@ -1042,11 +1109,17 @@ func (p *duetProof) assertWriteLimitAndSwitch(token string) {
 	p.h.writes.mu.Lock()
 	soFar := len(p.h.writes.admitted)
 	p.h.writes.mu.Unlock()
-	if soFar != 43 {
-		p.t.Fatalf("write tools charged %d attempts, want 43", soFar)
+	for range writeBudget {
+		p.wantTool(token, "backlog_comment", nil, true, "id is required")
+	}
+	p.h.writes.mu.Lock()
+	afterInvalid := len(p.h.writes.admitted)
+	p.h.writes.mu.Unlock()
+	if afterInvalid != soFar {
+		p.t.Fatal("invalid arguments used the write budget")
 	}
 	for n := soFar; n < writeBudget-1; n++ {
-		p.wantTool(token, "backlog_comment", nil, true, "id is required")
+		p.wantTool(token, "backlog_comment", map[string]any{"id": 1, "text": "fill write budget"}, false, "comment recorded")
 	}
 	p.wantTool(token, "backlog_comment", map[string]any{"id": 1, "text": "sixtieth write"}, false, "comment recorded")
 	before := p.workCalls()

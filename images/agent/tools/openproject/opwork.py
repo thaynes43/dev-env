@@ -525,9 +525,13 @@ def activity_page(t, wp_id):
     return rows, total <= len(rows)
 
 
+def remote_checkpoint_candidate(activity):
+    comment = text_of(activity.get("comment"))
+    return not comment.startswith("**[claude-duet]** ") and CHECKIN_MARKER in comment
+
+
 def latest_checkpoint(acts):
-    candidates = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))
-                  and not text_of(x.get("comment")).startswith("**[claude-duet]** ")]
+    candidates = [x for x in acts if remote_checkpoint_candidate(x)]
     if not candidates:
         return {}, None, None, "absent"
     try:
@@ -786,12 +790,9 @@ def duet_identity(value):
 
 
 def duet_show_comments(t, w, output_limit):
-    def excerpt(value, limit):
-        if len(value) <= limit:
-            return value
-        while limit > 0 and not (value[limit].isspace() or value[limit - 1].isspace()):
-            limit -= 1
-        return value[:limit] + " [truncated]"
+    def quote(value, limit):
+        # Cutting an excerpt can expose the start of an unrecognized credential.
+        return json.dumps(value if len(value) <= limit else "[truncated]", ensure_ascii=False)
 
     out = [line(w), "  source-key: " + duet_identity(text_of(w.get(SOURCE_KEY))),
            "  repos: " + text_of(w.get(REPOS))]
@@ -812,8 +813,8 @@ def duet_show_comments(t, w, output_limit):
     comments.sort(key=lambda a: (str(a.get("createdAt", "")), positive_id(a.get("id")) or 0), reverse=True)
     for act in comments[:10]:
         who = duet_identity(act.get("_links", {}).get("user", {}).get("title") or "unknown")
-        row = "  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), excerpt(who, 80),
-                                   excerpt(text_of(act["comment"]).replace("\n", " "), 280))
+        text = text_of(act["comment"])
+        row = "  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), quote(who, 80), quote(text, 280))
         size += len(row.encode("utf-8")) + 1
         if size > output_limit:
             complete = False
@@ -1306,7 +1307,7 @@ def flush_note(t, path, rec):
             raise Fail("Incomplete history; cannot safely deduplicate %s" % ("checkpoint" if structured else "note"), 6)
         if structured:
             created = utc_time(rec.get("created"))
-            checkpoints = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))]
+            checkpoints = [x for x in acts if remote_checkpoint_candidate(x)]
             if not created or any(not utc_time(x.get("createdAt")) or utc_time(x.get("createdAt")) >= created for x in checkpoints):
                 raise Fail("Checkpoint may be superseded by newer or unordered history; retained for manual review", 6)
         body = rec.get("body") or ("**[%s]** %s\n\n(opwork:note=%s)" % (rec["session"], rec["text"], token) if structured else

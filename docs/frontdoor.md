@@ -536,6 +536,7 @@ and the operator's `duet` session profile.
 | `--oauth-issuer` | Exact HTTPS issuer from the access token. Preserve its trailing slash if present. |
 | `--oauth-client-id` | Registered OAuth client ID. |
 | `--oauth-scope` | `dev-env-duet`. |
+| `--duet-models` | Comma-separated full model IDs for coordinator starts. The default is `claude-opus-5-6,claude-sonnet-5-6`. |
 | `--oauth-jwks-file` | Local JWKS with public signing keys and unique key IDs. |
 | `--oauth-subject-sha256` | SHA-256 of the allowed subject, as 64 hexadecimal characters. |
 | `--oauth-client-ranges` | Comma-separated client CIDRs. |
@@ -580,12 +581,15 @@ backend. Tracker writes use the `claude-duet` origin and session label. Story
 source keys start with `claude-duet-`.
 
 `backlog_show` includes the item's lock and the full scope, acceptance and
-constraints. The comment view shows up to ten comments with bounded excerpts.
+constraints. The comment view shows up to ten comments. It quotes each
+comment as a JSON string and omits text that exceeds the per-comment limit.
 If the output cap would cut a board field, the call fails and names the field.
 Use the observed lock as `lock` in `backlog_groom`. If the item changed, read
 it again before grooming. Groom replaces the whole field. It refuses text
 containing `[redacted]` or `[truncated]` to avoid saving display placeholders.
-Titles, fields, comments and notes can mention Meatball.
+Titles, fields, comments and notes can mention Meatball. Board comments reject
+`opwork:` in any letter case and `Structured checkpoint` at the start after
+whitespace. The check-in reader ignores comments from the Duet envelope.
 
 Editable items are open, free of holds, and either unowned or owned by Duet or
 a session it started. `backlog_status` allows `Ungroomed`, `In progress` and
@@ -605,9 +609,12 @@ Setting `Ungroomed` with `backlog_status` releases a claim held by Duet or
 one of its coordinators. An item with a live Duet coordinator keeps its
 claim.
 
-Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The
-operator applies the start window and the weekly, daily, hour and worker
-limits. Its reason for a refusal is returned to Duet. The coordinator's
+Duet can request a model advertised in `coordinator_start`. It offers
+Claude Opus and Claude Sonnet by default. The front door accepts 1 to 3
+hours and 1 to 2 workers. The operator applies the model preset, including
+high effort for Sonnet. It also applies the
+start window and the weekly, daily, hour and worker limits. Its structured
+refusal message is returned to Duet. The coordinator's
 brief carries the subject, full scope, acceptance, constraints and
 repositories as JSON inside a marked data block. If a field would exceed the
 operator's 64 KiB prompt limit, the call names it and refuses before claiming
@@ -618,7 +625,8 @@ delivers through `agent-run publish`, which is separate work.
 `parent_waiting` has two lists. Unanswered notes use `continue`. Replies to
 Duet's messages use `reply_continue` and are checked against the original
 caller note's name, UID and recipient. `parent_read` includes the same
-correlation with the reply text.
+correlation with the reply text, which is displayed as a JSON string. The
+waiting lists display metadata only.
 
 `session_stop` requests suspend and returns `stopping` after the operator
 acknowledges the request. It records one tracker comment and reports the
@@ -627,13 +635,19 @@ suspend and comment outcomes separately. Check `session_status` for
 
 The process admits four simultaneous tool calls for up to 90 seconds each.
 The rolling limit is 60 write calls per hour, including the board, start,
-stop and messaging tools. A refusal includes the earliest retry time.
+stop and messaging tools. Argument validation comes before the limit check.
+A refusal includes the earliest retry time. A process restart resets this limit.
 
-Each Duet HTTP request has one JSON audit line. It records the caller, time,
+Each Duet HTTP request has one JSON audit line. It records its audit ID, caller, time,
 outcome, duration, fixed tool name, item or verified session, and a validated
 Cloudflare ray when available. Verified subject and token IDs are hashed.
-Token, argument and result text stay out of the log. Tool output redacts
-credential shapes including bearer headers, JWTs and private keys.
+Token, argument and result text stay out of the audit line. Operator transport
+errors, unrecognized answers and authentication failures have one public
+message. Tracker diagnostics stay on the server. `waiting_on_tom` reports a
+failed backend as an incomplete result. Server diagnostics use the request's
+audit ID and redact credentials. Tool output redacts known credential shapes
+including bearer headers, JWTs and private keys. Redaction is a safety net.
+It cannot guarantee a secret pasted into a board item or note stays private.
 
 OAuth and transport details follow the
 [MCP 2025-11-25 authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)

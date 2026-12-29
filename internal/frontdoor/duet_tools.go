@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,40 +19,79 @@ import (
 
 const duetAccount = "dev-env-system/dev-env-claude-duet"
 
+const DefaultDuetModels = "claude-opus-5-6,claude-sonnet-5-6"
+
+const (
+	positiveMinimum    = 1
+	workItemMaximum    = 1_000_000_000
+	duetLockMaximum    = 1<<53 - 1
+	duetHoursMaximum   = 3
+	duetWorkersMaximum = 2
+	duetNotesMaximum   = 100
+)
+
 var (
 	sessionNamePattern  = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 	duetWorkingStatuses = []string{"Ungroomed", "In progress", "In review"}
-	duetTools           = buildDuetTools()
 )
 
-func buildDuetTools() []map[string]any {
+func duetModelList(configured []string) ([]string, error) {
+	if configured == nil {
+		return strings.Split(DefaultDuetModels, ","), nil
+	}
+	models := make([]string, 0, len(configured))
+	for _, model := range configured {
+		model = strings.TrimSpace(model)
+		if !agentrun.KnownDuetCoordinatorModel(model) || slices.Contains(models, model) {
+			return nil, errors.New("Duet models must be distinct, supported full model IDs")
+		}
+		models = append(models, model)
+	}
+	if len(models) == 0 {
+		return nil, errors.New("Duet needs at least one supported model")
+	}
+	return models, nil
+}
+
+func buildDuetTools(models []string) []map[string]any {
 	legacy := make(map[string]map[string]any, len(frontDoorTools))
 	for _, entry := range frontDoorTools {
 		legacy[entry["name"].(string)] = entry
 	}
 	var tools []map[string]any
-	reuse := func(name string) {
-		tools = append(tools, legacy[name])
+	id := integerBounds(positiveMinimum, workItemMaximum)
+	reuse := func(name string, idKeys ...string) {
+		entry := legacy[name]
+		if len(idKeys) > 0 {
+			entry = maps.Clone(entry)
+			schema := maps.Clone(entry["inputSchema"].(map[string]any))
+			properties := maps.Clone(legacyProperties(entry))
+			for _, key := range idKeys {
+				properties[key] = id
+			}
+			schema["properties"] = properties
+			entry["inputSchema"] = schema
+		}
+		tools = append(tools, entry)
 	}
 	add := func(entry map[string]any) {
 		tools = append(tools, entry)
 	}
-	id := map[string]any{"type": "integer", "minimum": 1}
 	text := map[string]any{"type": "string"}
-	reuse("backlog_find")
+	reuse("backlog_find", "epic")
 	add(tool("backlog_show", "Read one work item with its lock, full scope, acceptance and constraints, and a bounded comment view.",
 		hints(true, false, true, false), map[string]any{"id": id}, []string{"id"}))
 	add(tool("backlog_comment", "Add a Claude Duet comment to any item in the project.",
 		hints(false, false, false, false), map[string]any{"id": id, "text": text}, []string{"id", "text"}))
 	add(tool("backlog_create", "Create a story under an epic. Search for an existing story first.",
-		hints(false, false, true, false), legacyProperties(legacy["backlog_create"]), []string{"epic", "title", "scope"}))
+		hints(false, false, true, false), map[string]any{"epic": id, "title": text, "scope": text, "acceptance": text}, []string{"epic", "title", "scope"}))
 	add(tool("backlog_groom", "Replace scope, acceptance, or constraints on an editable item using the lock from backlog_show.",
 		hints(false, true, false, false), map[string]any{
-			"id": id, "lock": map[string]any{"type": "integer", "minimum": 0},
+			"id": id, "lock": integerBounds(0, duetLockMaximum),
 			"fields": legacyProperties(legacy["backlog_groom"])["fields"],
 		}, []string{"id", "lock", "fields"}))
 	add(tool("backlog_order", "Set priority on an editable item.",
-		hints(false, true, true, false), legacyProperties(legacy["backlog_order"]), []string{"id", "priority"}))
+		hints(false, true, true, false), map[string]any{"id": id, "priority": text}, []string{"id", "priority"}))
 	add(tool("backlog_status", "Set a working status on an editable item. Ungroomed releases your claim when there is no live coordinator.",
 		hints(false, true, true, false), map[string]any{
 			"id": id, "status": map[string]any{"type": "string", "enum": duetWorkingStatuses},
@@ -58,11 +99,11 @@ func buildDuetTools() []map[string]any {
 	add(tool("coordinator_start", "Claim an editable item and start a coordinator. Refuses an item with a live coordinator.",
 		hints(false, true, false, true), map[string]any{
 			"item": id, "repo": text, "project": text, "title": text,
-			"model":   map[string]any{"type": "string", "enum": []string{"claude-opus-5-6", "gpt-6.3-astra", "gpt-6.2-sol"}},
-			"hours":   map[string]any{"type": "integer", "minimum": 1, "maximum": 3},
-			"workers": map[string]any{"type": "integer", "minimum": 1, "maximum": 2},
+			"model":   map[string]any{"type": "string", "enum": models},
+			"hours":   integerBounds(positiveMinimum, duetHoursMaximum),
+			"workers": integerBounds(positiveMinimum, duetWorkersMaximum),
 		}, []string{"item", "model", "hours", "workers"}))
-	reuse("session_status")
+	reuse("session_status", "item")
 	add(tool("session_list", "List sessions Claude Duet started, including their current state.",
 		hints(true, false, true, false), map[string]any{}, nil))
 	add(tool("session_stop", "Request suspension and rescue for one of your sessions and record the request on its item.",
@@ -70,7 +111,7 @@ func buildDuetTools() []map[string]any {
 	reuse("parent_send")
 	add(tool("parent_waiting", "List unanswered notes and a separate page of matched replies from your sessions.",
 		hints(true, false, true, false), map[string]any{
-			"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+			"limit":          integerBounds(positiveMinimum, duetNotesMaximum),
 			"continue":       map[string]any{"type": "string", "maxLength": parentContinuationMax},
 			"reply_continue": map[string]any{"type": "string", "maxLength": parentContinuationMax},
 		}, nil))
@@ -78,6 +119,10 @@ func buildDuetTools() []map[string]any {
 	reuse("parent_answer")
 	reuse("waiting_on_tom")
 	return tools
+}
+
+func integerBounds(minimum, maximum int) map[string]any {
+	return map[string]any{"type": "integer", "minimum": minimum, "maximum": maximum}
 }
 
 func legacyProperties(entry map[string]any) map[string]any {
@@ -123,6 +168,9 @@ func (h *handler) duetEditableItem(ctx context.Context, id int64, withContext bo
 		return duetItem{}, errors.New("refused: the item has another owner")
 	}
 	sess, err := h.op.Get(ctx, owner[1])
+	if errors.Is(err, agentrun.ErrOperatorAnswerUnavailable) {
+		return duetItem{}, err
+	}
 	if err != nil || !ownsDuetSession(sess, owner[1]) {
 		return duetItem{}, errors.New("refused: the item has another owner")
 	}
@@ -162,6 +210,12 @@ func (h *handler) backlogComment(ctx context.Context, args map[string]any) (stri
 	if len(text) > parentTextLimit {
 		return "", errors.New("comment is too long")
 	}
+	if err := checkDuetComment(text); err != nil {
+		return "", err
+	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	return h.duetComment(ctx, id, text)
 }
 
@@ -176,6 +230,9 @@ func (h *handler) backlogStatus(ctx context.Context, args map[string]any) (strin
 	status, ok, err := strArg(args, "status")
 	if err != nil || !ok || !slices.Contains(duetWorkingStatuses, status) {
 		return "", errors.New("status must be Ungroomed, In progress, or In review")
+	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
 	}
 	release := status == "Ungroomed"
 	if release {
@@ -236,8 +293,33 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 	if !duetSessionNameOK(name) {
 		return "", errors.New("refused: no session owned by this caller matches the name")
 	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	out, err := agentrun.ExecuteCoordinatorStatus(ctx, h.op, agentrun.CoordinatorStatusInput{Name: name})
-	if err != nil || !ownsDuetSession(out.Session, name) {
+	var suspendErr error
+	var refusal *agentrun.OperatorRefusal
+	stateRead := true
+	if errors.As(err, &refusal) && refusal.Status == http.StatusForbidden {
+		// Policy removal turns off GET but leaves the ownership-checked stop
+		// route available. Attribute a comment only from its verified receipt.
+		out, err = h.op.SuspendCoordinator(ctx, name)
+		if errors.As(err, &refusal) && refusal.Status == http.StatusForbidden {
+			return "", errors.New("refused: no session owned by this caller matches the name")
+		}
+		if err != nil {
+			return "", err
+		}
+		stateRead = false
+	} else {
+		if err != nil {
+			return "", err
+		}
+		if ownsDuetSession(out.Session, name) && out.Item > 0 {
+			_, suspendErr = h.op.SuspendCoordinator(ctx, name)
+		}
+	}
+	if !ownsDuetSession(out.Session, name) {
 		return "", errors.New("refused: no session owned by this caller matches the name")
 	}
 	auditSession(ctx, name)
@@ -247,7 +329,6 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 	if a := requestAudit(ctx); a != nil {
 		a.Item = out.Item
 	}
-	suspendErr := h.op.SuspendCoordinator(ctx, name)
 	state := "stopping"
 	note := "Requested suspend and rescue for session " + name + "."
 	if suspendErr != nil {
@@ -259,7 +340,11 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 	if commentErr != nil {
 		comment = "not confirmed"
 	}
-	return fmt.Sprintf("name: %s\nstate: %s\ntracker comment: %s", name, state, comment), errors.Join(suspendErr, commentErr)
+	text := fmt.Sprintf("name: %s\nstate: %s\ntracker comment: %s", name, state, comment)
+	if !stateRead {
+		text += "\nThe session state could not be read back."
+	}
+	return text, errors.Join(suspendErr, commentErr)
 }
 
 func formatRescue(s apiv1.Session) string {

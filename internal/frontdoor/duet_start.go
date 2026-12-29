@@ -17,6 +17,9 @@ func (h *handler) duetCoordinatorStart(ctx context.Context, in agentrun.Coordina
 	if err != nil {
 		return "", err
 	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	if _, busy := h.starts.LoadOrStore(in.Item, struct{}{}); busy {
 		return "", errors.New("a coordinator start or claim release is already in progress for this item. Check session_list")
 	}
@@ -24,7 +27,7 @@ func (h *handler) duetCoordinatorStart(ctx context.Context, in agentrun.Coordina
 
 	live, err := h.liveDuetCoordinator(ctx, req.IdempotencyKey)
 	if err != nil {
-		return "", plainRefusal(err)
+		return "No daily start was used.", err
 	}
 	if live != "" {
 		auditSession(ctx, live)

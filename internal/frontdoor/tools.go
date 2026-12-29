@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -258,6 +259,9 @@ func (h *handler) backlogCreate(ctx context.Context, args map[string]any) (strin
 	if strings.ContainsAny(title, "\r\n") || len(title) > 255 || len(scope) > maxField || len(acceptance) > maxField {
 		return "", errors.New("title, scope or acceptance is empty, too long, or title spans lines")
 	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256([]byte(strconv.FormatInt(epic, 10) + "\n" + title))
 	prefix := h.callerSettings().sourcePrefix
 	argv := []string{"create", opt("epic", strconv.FormatInt(epic, 10)), opt("subject", title), opt("source-key", fmt.Sprintf("%s-%d-%x", prefix, epic, sum[:8])), opt("description", scope)}
@@ -291,7 +295,7 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 	if h.oauth != nil {
 		root = os.Getenv("XDG_RUNTIME_DIR")
 		n, ok := args["lock"].(float64)
-		if !ok || n != math.Trunc(n) || n < 0 || n > 1<<53-1 {
+		if !ok || n != math.Trunc(n) || n < 0 || n > duetLockMaximum {
 			return "", errors.New("lock must be a nonnegative whole number from backlog_show")
 		}
 		lock = int64(n)
@@ -328,6 +332,9 @@ func (h *handler) backlogGroom(ctx context.Context, args map[string]any) (string
 		return "", errors.New("groom needs description, acceptance, or constraints")
 	}
 	if h.oauth != nil {
+		if err := h.admitDuetWrite(ctx); err != nil {
+			return "", err
+		}
 		item, err := h.duetEditableItem(ctx, id, false)
 		if err != nil {
 			return "", err
@@ -359,6 +366,9 @@ func (h *handler) backlogOrder(ctx context.Context, args map[string]any) (string
 	argv := []string{"order", strconv.FormatInt(id, 10), opt("priority", priority)}
 	if h.oauth != nil {
 		if err := checkDuetComment(priority); err != nil {
+			return "", err
+		}
+		if err := h.admitDuetWrite(ctx); err != nil {
 			return "", err
 		}
 		item, err := h.duetEditableItem(ctx, id, false)
@@ -429,6 +439,15 @@ func (h *handler) coordinatorStart(ctx context.Context, args map[string]any) (st
 	// PrepareCoordinatorStart refuses a missing model before Execute talks to the operator.
 	in := agentrun.CoordinatorStartInput{Item: item, Repo: repo, Project: project, Model: strings.TrimSpace(model), Title: strings.TrimSpace(title), Hours: int(hours), Workers: int(workers)}
 	if h.oauth != nil {
+		if !slices.Contains(h.duetModels, in.Model) {
+			return "", errors.New("--model must be one of the configured Claude Duet models")
+		}
+		if hours > duetHoursMaximum {
+			return "", fmt.Errorf("hours must be between %d and %d", positiveMinimum, duetHoursMaximum)
+		}
+		if workers > duetWorkersMaximum {
+			return "", fmt.Errorf("workers must be between %d and %d", positiveMinimum, duetWorkersMaximum)
+		}
 		return h.duetCoordinatorStart(ctx, in)
 	}
 	out, err := agentrun.ExecuteCoordinatorStart(ctx, h.op, in)
@@ -579,6 +598,20 @@ func (h *handler) waitingOnTom(ctx context.Context, args map[string]any) (string
 	}
 	var b strings.Builder
 	asks, err := h.op.ListAsks(ctx)
+	if h.oauth != nil {
+		askErr := err
+		if askErr != nil {
+			b.WriteString("Could not list operator Asks.\n")
+		} else {
+			b.WriteString(formatAsks(asks))
+		}
+		text, trackerErr := h.work.call(ctx, "search", "--status=Needs approval,Needs answer")
+		if trackerErr != nil {
+			b.WriteString("Could not list held tracker items.\n")
+		}
+		b.WriteString(text)
+		return b.String(), errors.Join(askErr, trackerErr)
+	}
 	switch {
 	case err == nil:
 		b.WriteString(formatAsks(asks))
@@ -737,7 +770,7 @@ func intArg(args map[string]any, key string) (int64, bool, error) {
 		return 0, false, nil
 	}
 	number, ok := value.(float64)
-	if !ok || number != math.Trunc(number) || number < 1 || number > 1_000_000_000 {
+	if !ok || number != math.Trunc(number) || number < positiveMinimum || number > workItemMaximum {
 		return 0, true, fmt.Errorf("%s must be a positive whole number", key)
 	}
 	return int64(number), true, nil
@@ -838,6 +871,9 @@ func (h *handler) parentAnswer(ctx context.Context, args map[string]any) (string
 	if err != nil || !textOK || !parentTextOK(text) {
 		return "", errors.New("parent_answer requires 1 to 16384 UTF-8 bytes")
 	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	result, err := h.op.AnswerParentNote(ctx, name, apiv1.AnswerParentRequest{Key: key, Text: text})
 	if err != nil {
 		return "", plainRefusal(err)
@@ -862,9 +898,15 @@ func (h *handler) parentSend(ctx context.Context, args map[string]any) (string, 
 	if err != nil || !textOK || !parentTextOK(text) {
 		return "", errors.New("parent_send requires 1 to 16384 UTF-8 bytes")
 	}
+	if err := h.admitDuetWrite(ctx); err != nil {
+		return "", err
+	}
 	var recipientUID string
 	if h.oauth != nil {
 		s, err := h.op.Get(ctx, session)
+		if errors.Is(err, agentrun.ErrOperatorAnswerUnavailable) {
+			return "", err
+		}
 		if err != nil || !ownsDuetSession(s, session) {
 			return "", errors.New("refused: no session owned by this caller matches the name")
 		}
@@ -926,7 +968,13 @@ func formatParentRecord(m apiv1.InboxMetadata, text string, duet bool) string {
 		}
 	}
 	b.WriteByte('\n')
-	b.WriteString(text)
+	if duet {
+		quoted, _ := json.Marshal(scrubDuet(text, ""))
+		b.WriteString("text: ")
+		b.Write(quoted)
+	} else {
+		b.WriteString(text)
+	}
 	return b.String()
 }
 

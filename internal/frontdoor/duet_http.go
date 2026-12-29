@@ -11,7 +11,7 @@ import (
 
 func (h *handler) serveDuet(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	audit := &auditEntry{Time: now.UTC(), Caller: duet, Outcome: "internal_error"}
+	audit := &auditEntry{ID: newSession(), Time: now.UTC(), Caller: duet, Outcome: "internal_error"}
 	defer audit.log(h.auditLog, r)
 	state, err := tokenfile.Read(h.enabledFile, 5)
 	if err != nil || (string(state) != "true" && string(state) != "true\n") {

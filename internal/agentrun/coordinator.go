@@ -209,11 +209,19 @@ func ExecuteCoordinatorStatus(ctx context.Context, door SessionDoor, in Coordina
 	if err != nil {
 		return CoordinatorOutcome{}, err
 	}
-	if item == 0 && strings.HasPrefix(sess.IdempotencyKey, "coordinator-") {
-		id, _, _ := strings.Cut(strings.TrimPrefix(sess.IdempotencyKey, "coordinator-"), "-")
-		item, _ = strconv.ParseInt(id, 10, 64)
+	if item == 0 {
+		item = coordinatorItem(sess.IdempotencyKey)
 	}
 	return CoordinatorOutcome{Item: item, Session: sess}, nil
+}
+
+func coordinatorItem(key string) int64 {
+	if remainder, ok := strings.CutPrefix(key, "coordinator-"); ok {
+		id, _, _ := strings.Cut(remainder, "-")
+		item, _ := strconv.ParseInt(id, 10, 64)
+		return item
+	}
+	return 0
 }
 
 // ExecuteCoordinatorStop reaps one session by name. An invalid name is refused

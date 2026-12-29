@@ -55,6 +55,7 @@ type Config struct {
 	Listen            string
 	BearerFile        string
 	OAuth             OAuthConfig
+	DuetModels        []string
 	EnabledFile       string
 	TrackerFile       string
 	OperatorTokenFile string
@@ -116,18 +117,20 @@ func newHTTPServer(addr string, h http.Handler, logger *log.Logger) *http.Server
 }
 
 type handler struct {
-	caller        callerConfig
-	bearerFile    string
-	authorityFile string
-	enabledFile   string
-	oauth         *oauthVerifier
-	auditLog      *log.Logger
-	writes        writeLimit
-	starts        sync.Map // item ID to in-flight Duet start
-	op            *agentrun.Operator
-	work          opwork
-	log           *log.Logger
-	slots         chan struct{}
+	caller            callerConfig
+	bearerFile        string
+	authorityFile     string
+	enabledFile       string
+	oauth             *oauthVerifier
+	duetModels        []string
+	auditLog          *log.Logger
+	writes            writeLimit
+	starts            sync.Map // item ID to in-flight Duet start
+	op                *agentrun.Operator
+	operatorTokenFile string
+	work              opwork
+	log               *log.Logger
+	slots             chan struct{}
 }
 
 func listenAddr(listen string) string {
@@ -152,6 +155,7 @@ func newHandler(cfg Config, logger *log.Logger) (*handler, *agentrun.Operator, e
 		cfg.Project = defaultProject
 	}
 	var oauth *oauthVerifier
+	var models []string
 	if caller.name == duet {
 		if cfg.BearerFile != "" || cfg.AuthorityFile != "" {
 			return nil, nil, errors.New("claude-duet refuses a bearer token file or a standing authority file")
@@ -163,12 +167,17 @@ func newHandler(cfg Config, logger *log.Logger) (*handler, *agentrun.Operator, e
 			return nil, nil, errors.New("claude-duet requires the haynes-engineering tracker project")
 		}
 		var err error
+		models, err = duetModelList(cfg.DuetModels)
+		if err != nil {
+			return nil, nil, err
+		}
+		caller.tools = buildDuetTools(models)
 		oauth, err = newOAuthVerifier(cfg.OAuth)
 		if err != nil {
 			return nil, nil, err
 		}
 	} else {
-		if cfg.OAuth != (OAuthConfig{}) || cfg.EnabledFile != "" {
+		if cfg.OAuth != (OAuthConfig{}) || cfg.EnabledFile != "" || cfg.DuetModels != nil {
 			return nil, nil, errors.New("this caller refuses OAuth and enabled-file settings")
 		}
 		if cfg.BearerFile == "" || cfg.TrackerFile == "" {
@@ -187,16 +196,18 @@ func newHandler(cfg Config, logger *log.Logger) (*handler, *agentrun.Operator, e
 		return nil, nil, err
 	}
 	h := &handler{
-		caller:        caller,
-		bearerFile:    cfg.BearerFile,
-		authorityFile: cfg.AuthorityFile,
-		enabledFile:   cfg.EnabledFile,
-		oauth:         oauth,
-		auditLog:      log.New(logger.Writer(), "", 0),
-		op:            op,
-		work:          opwork{path: cfg.Opwork, tokenFile: cfg.TrackerFile, project: cfg.Project, caller: caller},
-		log:           logger,
-		slots:         make(chan struct{}, toolSlots),
+		caller:            caller,
+		bearerFile:        cfg.BearerFile,
+		authorityFile:     cfg.AuthorityFile,
+		enabledFile:       cfg.EnabledFile,
+		oauth:             oauth,
+		duetModels:        models,
+		auditLog:          log.New(logger.Writer(), "", 0),
+		op:                op,
+		operatorTokenFile: cfg.OperatorTokenFile,
+		work:              opwork{path: cfg.Opwork, tokenFile: cfg.TrackerFile, project: cfg.Project, caller: caller},
+		log:               logger,
+		slots:             make(chan struct{}, toolSlots),
 	}
 	return h, op, nil
 }
@@ -472,16 +483,13 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 		redact := func(text string) string { return scrub(text, bearer) }
 		if h.oauth != nil {
 			redact = func(text string) string { return scrubDuet(text, bearer) }
-			if isDuetWrite(call.Name) {
-				if retry := h.writes.take(time.Now()); !retry.IsZero() {
-					auditOutcome(ctx, "rate_limited")
-					return toolError("hourly write limit reached. Try again at " + retry.UTC().Format(time.RFC3339Nano)), nil, ""
-				}
-			}
+			ctx = h.withDuetDiagnostics(ctx, bearer)
 		}
 		text, err := h.callTool(ctx, call.Name, call.Arguments)
 		if err != nil {
-			auditOutcome(ctx, "tool_error")
+			if audit := requestAudit(ctx); audit == nil || audit.Outcome != "rate_limited" {
+				auditOutcome(ctx, "tool_error")
+			}
 			msg := redact(err.Error())
 			if text != "" {
 				msg = redact(text + "\n" + err.Error())

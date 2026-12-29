@@ -1,6 +1,8 @@
 package frontdoor
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -41,12 +43,12 @@ func (l *writeLimit) take(now time.Time) time.Time {
 	return time.Time{}
 }
 
-func isDuetWrite(name string) bool {
-	switch name {
-	case "backlog_comment", "backlog_create", "backlog_groom", "backlog_order", "backlog_status",
-		"coordinator_start", "session_stop", "parent_send", "parent_answer":
-		return true
-	default:
-		return false
+func (h *handler) admitDuetWrite(ctx context.Context) error {
+	if h.oauth != nil {
+		if retry := h.writes.take(time.Now()); !retry.IsZero() {
+			auditOutcome(ctx, "rate_limited")
+			return errors.New("hourly write limit reached. Try again at " + retry.UTC().Format(time.RFC3339Nano))
+		}
 	}
+	return nil
 }

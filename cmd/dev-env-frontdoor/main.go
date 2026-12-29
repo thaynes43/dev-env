@@ -33,6 +33,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-env-frontdoor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var cfg frontdoor.Config
+	var duetModels string
 	fs.StringVar(&cfg.Caller, "caller", "meatball", "caller: meatball or claude-duet")
 	fs.StringVar(&cfg.Listen, "listen", ":8080", "listen address")
 	fs.StringVar(&cfg.BearerFile, "token-file", "", "file holding the one bearer token")
@@ -44,6 +45,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.OAuth.SubjectSHA256, "oauth-subject-sha256", "", "SHA-256 of the permitted OAuth subject")
 	fs.StringVar(&cfg.OAuth.ClientRanges, "oauth-client-ranges", "", "comma-separated address ranges in CIDR notation")
 	fs.StringVar(&cfg.EnabledFile, "enabled-file", "", "file containing true to enable the OAuth front door")
+	fs.StringVar(&duetModels, "duet-models", frontdoor.DefaultDuetModels, "comma-separated full model IDs for Claude Duet coordinator starts")
 	fs.StringVar(&cfg.TrackerFile, "tracker-token-file", "", "file holding the tracker credential")
 	fs.StringVar(&cfg.OperatorTokenFile, "operator-token-file", "", "projected ServiceAccount token for the operator")
 	fs.StringVar(&cfg.APIURL, "api-url", "", "operator API URL")
@@ -66,7 +68,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Visit(func(f *flag.Flag) {
 		switch cfg.Caller {
 		case "meatball":
-			disallowed = disallowed || strings.HasPrefix(f.Name, "oauth-") || f.Name == "enabled-file"
+			disallowed = disallowed || strings.HasPrefix(f.Name, "oauth-") || f.Name == "enabled-file" || f.Name == "duet-models"
 		case "claude-duet":
 			disallowed = disallowed || f.Name == "token-file" || f.Name == "authority-file"
 		}
@@ -74,6 +76,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if disallowed {
 		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor: flag incompatible with caller")
 		return 2
+	}
+	if cfg.Caller == "claude-duet" {
+		cfg.DuetModels = strings.Split(duetModels, ",")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

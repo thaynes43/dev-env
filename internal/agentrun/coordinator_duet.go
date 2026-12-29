@@ -30,6 +30,21 @@ type DuetWorkItem struct {
 	Repositories string `json:"repositories"`
 }
 
+func duetCoordinatorAgent(model string) string {
+	switch model {
+	case "claude-opus-5-6", "claude-sonnet-5-6":
+		return "claude"
+	case "gpt-6.3-astra", "gpt-6.2-sol":
+		return "codex"
+	default:
+		return ""
+	}
+}
+
+// KnownDuetCoordinatorModel reports whether the front door can prepare a
+// request for the model. The live CallerPolicy still applies its effort preset.
+func KnownDuetCoordinatorModel(model string) bool { return duetCoordinatorAgent(model) != "" }
+
 // PrepareDuetCoordinatorStart validates the Duet request. The front door
 // attaches the brief from the item snapshot after checking for a live session.
 func PrepareDuetCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionRequest, error) {
@@ -37,13 +52,9 @@ func PrepareDuetCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionR
 	if err != nil {
 		return apiv1.CreateSessionRequest{}, err
 	}
-	agent := "claude"
-	switch in.Model {
-	case "claude-opus-5-6":
-	case "gpt-6.3-astra", "gpt-6.2-sol":
-		agent = "codex"
-	default:
-		return apiv1.CreateSessionRequest{}, usageError("--model must be claude-opus-5-6, gpt-6.3-astra or gpt-6.2-sol")
+	agent := duetCoordinatorAgent(in.Model)
+	if agent == "" {
+		return apiv1.CreateSessionRequest{}, usageError("--model must be a supported Claude Duet model")
 	}
 	if in.Hours < 1 || in.Workers < 1 || int64(in.Workers) > math.MaxInt32 {
 		return apiv1.CreateSessionRequest{}, usageError("--hours and --workers must be positive whole numbers")
@@ -121,17 +132,23 @@ func (o *Operator) CreateDuetCoordinator(ctx context.Context, req apiv1.CreateSe
 	one := coordinatorCreateConn(o.conn)
 	status, _, raw, err := o.app.sendWithHeaders(withCoordinatorLimits(ctx), &one, http.MethodPost, one.url+apiv1.SessionsPath, payload)
 	if err != nil {
+		if ctx.Value(operatorDiagnosticsKey{}) != nil {
+			return result, safeOperatorError(ctx, status, nil, err)
+		}
 		return result, errors.New("the operator did not confirm the start")
 	}
 	if status == http.StatusOK || status == http.StatusCreated {
-		if json.Unmarshal(raw, &result.Session) != nil {
-			return result, errors.New("the operator's start confirmation was unreadable")
+		if decodeErr := json.Unmarshal(raw, &result.Session); decodeErr != nil {
+			return result, safeOperatorError(ctx, status, raw, fmt.Errorf("the operator's start confirmation was unreadable: %w", decodeErr))
+		}
+		if result.Session.Name == "" {
+			return result, safeOperatorError(ctx, status, raw, errors.New("the operator start confirmation has no session"))
 		}
 		return result, nil
 	}
 	var response apiv1.ErrorResponse
 	if status < 400 || json.Unmarshal(raw, &response) != nil || response.Error.Code == "" {
-		return result, fmt.Errorf("the operator answered HTTP %d without a readable start result", status)
+		return result, safeOperatorError(ctx, status, raw, refusal(&one, status, raw))
 	}
 	result.Reason = response.Error.Reason
 	switch result.Reason {
@@ -143,14 +160,14 @@ func (o *Operator) CreateDuetCoordinator(ctx context.Context, req apiv1.CreateSe
 		// unclassified timeout or server error cannot confirm a refusal.
 		result.Refused = status < 500 && status != http.StatusConflict && status != http.StatusRequestTimeout
 	}
-	return result, refusal(&one, status, raw)
+	return result, safeOperatorError(ctx, status, raw, refusal(&one, status, raw))
 }
 
 // SuspendCoordinator requests a suspend once. The returned session is an
 // acknowledgement from the operator, not a completed rescue.
-func (o *Operator) SuspendCoordinator(ctx context.Context, name string) error {
+func (o *Operator) SuspendCoordinator(ctx context.Context, name string) (CoordinatorOutcome, error) {
 	if !projectName.MatchString(name) {
-		return usageError("coordinator suspend takes one valid session name")
+		return CoordinatorOutcome{}, usageError("coordinator suspend takes one valid session name")
 	}
 	transport := *o.conn.http
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -159,10 +176,10 @@ func (o *Operator) SuspendCoordinator(ctx context.Context, name string) error {
 	var session apiv1.Session
 	status, err := o.app.callOnce(ctx, &one, http.MethodPost, apiv1.SessionSuspendPath(url.PathEscape(name)), nil, &session)
 	if err != nil {
-		return parentOperatorError(status, err)
+		return CoordinatorOutcome{}, parentOperatorError(ctx, status, err)
 	}
 	if (status != http.StatusAccepted && status != http.StatusOK) || session.Name != name {
-		return fail(ExitUnconfirmed, "the operator did not confirm the suspend request")
+		return CoordinatorOutcome{}, safeOperatorError(ctx, status, nil, fail(ExitUnconfirmed, "the operator did not confirm the suspend request"))
 	}
-	return nil
+	return CoordinatorOutcome{Item: coordinatorItem(session.IdempotencyKey), Session: session}, nil
 }

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const opworkTimeout = 90 * time.Second
@@ -18,6 +19,9 @@ const opworkOutputCap = 24_000
 
 // opapiToken is the OpenProject token shape. It is stripped from tool text.
 var opapiToken = regexp.MustCompile(`opapi-[0-9A-Za-z]{16,}`)
+
+// Keep a plain opwork error line only when it has no address, host, URL or path.
+var trackerLocation = regexp.MustCompile(`(?i)(?:\bhost\b\s*[:=]|[/\\]|\blocalhost\b|\b[[:alnum:]_-]+(?:\.[[:alnum:]_-]+)+\b|\b[[:alnum:]_-]+:[0-9]+\b|[0-9a-f]*::[0-9a-f:]*|\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}\b)`)
 
 // opwork runs the tracker CLI with a fixed argument vector. The credential
 // stays in the file named by tokenFile; it is not an argument and not logged.
@@ -81,6 +85,9 @@ func (o opwork) run(ctx context.Context, stdoutLimit int, stdoutOnly bool, stdin
 	stdout.max, stderr.max = stdoutLimit, opworkOutputCap
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if o.caller.name == duet {
+		return duetOpworkOutput(ctx, err, stdout, stderr, stdoutOnly)
+	}
 	if err == nil && stdoutOnly {
 		if stdout.truncated {
 			return "", errors.New("opwork stdout was truncated")
@@ -109,6 +116,44 @@ func (o opwork) run(ctx context.Context, stdoutLimit int, stdoutOnly bool, stdin
 		return text, failure
 	}
 	return text, errors.New("opwork could not be started")
+}
+
+func duetOpworkOutput(ctx context.Context, err error, stdout, stderr capBuffer, stdoutOnly bool) (string, error) {
+	if err == nil {
+		if stdout.truncated {
+			// The discarded bytes might contain the rest of a credential.
+			if stdoutOnly {
+				return "", errors.New("opwork stdout was truncated")
+			}
+			return "[truncated]", nil
+		}
+		if stdoutOnly {
+			return stdout.String(), nil
+		}
+		return strings.TrimRight(stdout.String(), "\n"), nil
+	}
+	detail := stderr.String()
+	if stderr.truncated {
+		detail = "[truncated]"
+	}
+	reportDuetTrackerError(ctx, fmt.Errorf("%w\n%s", err, detail))
+	if ctx.Err() != nil {
+		return "", errors.New("opwork timed out")
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return "", errors.New("opwork could not be started")
+	}
+	line := strings.TrimSpace(detail)
+	if last := strings.LastIndexByte(line, '\n'); last >= 0 {
+		line = strings.TrimSpace(line[last+1:])
+	}
+	if !stderr.truncated && strings.HasPrefix(line, "CONFLICT:") {
+		line = "CONFLICT: the item changed"
+	} else if stderr.truncated || len(line) > 512 || trackerLocation.MatchString(stripDuetZeroWidth(line)) || strings.IndexFunc(line, unicode.IsControl) >= 0 {
+		line = ""
+	}
+	return line, &opworkFailure{code: exit.ExitCode()}
 }
 
 func hasGuardJSON(args []string) bool {
