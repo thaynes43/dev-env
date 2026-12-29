@@ -99,7 +99,7 @@ DESCRIPTION = "description"
 MARKDOWN = (DESCRIPTION, ACCEPT, CONSTRAINTS, PROVENANCE)
 FIELD_NAMES = {DESCRIPTION: "description", ACCEPT: "acceptance", CONSTRAINTS: "constraints", PROVENANCE: "provenance"}
 HOLDS = ("Needs answer", "Needs approval", "Paused")  # an explicit hold or pause stays one without --force
-DUET_HOLDS = (*HOLDS, "On hold")
+DUET_HOLDS = frozenset(name.casefold() for name in (*HOLDS, "On hold"))
 RELATIONS = ("relates", "follows", "precedes", "blocks", "blocked")
 REVERSE = {"follows": "precedes", "precedes": "follows", "blocks": "blocked", "blocked": "blocks", "relates": "relates"}
 PARENT_OF = {"Epic": "Saga", "Story": "Epic"}
@@ -409,7 +409,7 @@ class Tracker:
         rows = self.get("/api/v3/statuses")["_embedded"]["elements"]
         matches = [row for row in rows if row.get("name") == name]
         if (len(matches) != 1 or matches[0].get("isClosed") is not False
-                or not positive_id(matches[0].get("id")) or name in DUET_HOLDS):
+                or not positive_id(matches[0].get("id")) or name.casefold() in DUET_HOLDS):
             raise Fail("REFUSED: the destination is not a working status. Nothing was sent.", 3)
         return matches[0]["id"]
 
@@ -758,13 +758,17 @@ def duet_edit_state(t, w):
     if status.get("id") != status_id or status.get("name") != link.get("title") or type(status.get("isClosed")) is not bool:
         raise Fail("Cannot verify the item's status.", 3)
     return json.dumps({"id": w["id"], "lockVersion": w["lockVersion"], "owner": text_of(w.get(OWNER)),
-                       "status": status["name"], "hold": status["name"] in DUET_HOLDS, "closed": status["isClosed"],
+                       "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
                        "priority": w["_links"].get("priority", {}).get("title", "")})
 
 
 def duet_show_comments(t, w):
     def excerpt(value, limit):
-        return value if len(value) <= limit else value[:limit] + " [truncated]"
+        if len(value) <= limit:
+            return value
+        while limit > 0 and not (value[limit].isspace() or value[limit - 1].isspace()):
+            limit -= 1
+        return value[:limit] + " [truncated]"
 
     out = [excerpt(line(w), 600)]
     for label, field, limit in (("source-key", SOURCE_KEY, 150), ("repos", REPOS, 180),
@@ -773,7 +777,7 @@ def duet_show_comments(t, w):
         out.append("  %s: %s" % (label, excerpt(text_of(w.get(field)), limit)))
     activities, complete = activity_page(t, w["id"])
     comments = [a for a in activities if text_of(a.get("comment"))]
-    comments.sort(key=lambda a: (str(a.get("createdAt", "")), str(a.get("id", ""))), reverse=True)
+    comments.sort(key=lambda a: (str(a.get("createdAt", "")), positive_id(a.get("id")) or 0), reverse=True)
     for act in comments[:10]:
         who = act.get("_links", {}).get("user", {}).get("title") or "unknown"
         out.append("  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), excerpt(who, 80),

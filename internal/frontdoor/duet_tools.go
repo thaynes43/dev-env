@@ -37,7 +37,7 @@ func buildDuetTools() []map[string]any {
 	id := map[string]any{"type": "integer", "minimum": 1}
 	text := map[string]any{"type": "string"}
 	reuse("backlog_find")
-	add(tool("backlog_show", "Read one work item, including scope, acceptance, constraints, and recent comments.",
+	add(tool("backlog_show", "Read one work item, including scope, acceptance, constraints, and a bounded comment view.",
 		hints(true, false, true, false), map[string]any{"id": id}, []string{"id"}))
 	add(tool("backlog_comment", "Add a Claude Duet comment to any item in the project.",
 		hints(false, false, false, false), map[string]any{"id": id, "text": text}, []string{"id", "text"}))

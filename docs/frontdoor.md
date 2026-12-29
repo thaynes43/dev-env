@@ -1,4 +1,6 @@
-# Meatball's front door
+# Dev-env front door
+
+## Meatball
 
 `dev-env-frontdoor` is the MCP server Meatball calls. It serves streamable HTTP
 at `POST /mcp` and speaks JSON-RPC. This page is the behaviour. The design is
@@ -400,7 +402,7 @@ a session it started. `backlog_status` allows `Ungroomed`, `In progress` and
 edit uses the lock from the ownership and hold check. A race returns a conflict.
 
 `coordinator_start` checks the item immediately before creating the session.
-The coordinator's first action is to claim the item in OpenProject. If the
+The coordinator's first action is to claim the item using the observed lock. If the
 claim fails, the coordinator stops without changing the item and tells its
 parent. A race can consume one start. The claim guard prevents two owners.
 Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The

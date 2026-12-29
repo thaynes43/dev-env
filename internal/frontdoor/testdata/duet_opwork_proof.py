@@ -1,0 +1,116 @@
+"""Exercise the real opwork command paths against a local in-memory tracker."""
+
+import contextlib
+import copy
+import io
+import json
+import runpy
+import sys
+
+
+opwork = runpy.run_path(sys.argv[1])
+Tracker = opwork["Tracker"]
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Fixture:
+    def __init__(self):
+        self.calls = []
+        self.foreign = False
+        self.lock = 9
+        self.state = "In progress"
+        self.closed_destination = False
+
+    def item(self):
+        return {
+            "id": 41, "lockVersion": self.lock, "subject": "fixture story",
+            "description": {"raw": "fixture description " * 500},
+            "_links": {
+                "type": {"title": "Story"},
+                "project": {"href": "/api/v3/projects/" + ("foreign" if self.foreign else "haynes-engineering")},
+                "status": {"href": "/api/v3/statuses/1", "title": self.state},
+                "priority": {"href": "/api/v3/priorities/2", "title": "Normal"},
+            },
+        }
+
+    def request(self, method, path, payload=None):
+        self.calls.append((method, path, copy.deepcopy(payload)))
+        if method == "PATCH":
+            assert path == "/api/v3/work_packages/41"
+            if payload["lockVersion"] != self.lock:
+                return 409, {}
+            assert payload["_links"]["status"]["href"] == "/api/v3/statuses/2"
+            self.lock += 1
+            self.state = "In review"
+            return 200, self.item()
+        if path == "/api/v3/work_packages/41":
+            return 200, self.item()
+        if path == "/api/v3/projects/haynes-engineering":
+            return 200, {"identifier": "haynes-engineering"}
+        if path == "/api/v3/statuses/1":
+            return 200, {"id": 1, "name": self.state, "isClosed": False}
+        if path == "/api/v3/priorities":
+            return 200, {"_embedded": {"elements": [{"id": 3, "name": "High"}]}}
+        if path == "/api/v3/statuses":
+            return 200, {"_embedded": {"elements": [
+                {"id": 2, "name": "In review", "isClosed": self.closed_destination},
+            ]}}
+        if path == "/api/v3/work_packages/41/activities?pageSize=100&offset=1":
+            rows = [
+                {"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": "fixture comment %02d" % n}}
+                for n in range(1, 13)
+            ]
+            return 200, {"total": 101, "_embedded": {"elements": rows}}
+        raise AssertionError("unexpected tracker request: %s %s" % (method, path))
+
+    def run(self, *args):
+        self.calls.clear()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = opwork["main"](args, Tracker(self.request, Unavailable), Unavailable)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+
+fixture = Fixture()
+code, out, _ = fixture.run("show", "41", "--edit-state")
+assert code == 0
+snapshot = json.loads(out)
+assert snapshot == {"id": 41, "lockVersion": 9, "owner": "", "priority": "Normal",
+                    "status": "In progress", "hold": False, "closed": False}
+fixture.state = "On Hold"
+code, out, _ = fixture.run("show", "41", "--edit-state")
+assert code == 0 and json.loads(out)["hold"] is True
+fixture.state = "In progress"
+
+# A changed item must never acquire a new lock before the board write.
+fixture.lock = 10
+code, _, err = fixture.run("order", "41", "--priority=High", "--expect-lock=9")
+assert code == 3 and "CONFLICT" in err
+assert [(method, path) for method, path, _ in fixture.calls] == [
+    ("GET", "/api/v3/priorities"), ("PATCH", "/api/v3/work_packages/41"), ("GET", "/api/v3/work_packages/41"),
+]
+assert fixture.calls[1][2]["lockVersion"] == 9
+
+fixture.closed_destination = True
+code, _, _ = fixture.run("status", "41", "In review", "--expect-lock=10")
+assert code == 3 and all(method == "GET" for method, _, _ in fixture.calls)
+fixture.closed_destination = False
+code, out, _ = fixture.run("status", "41", "In review", "--expect-lock=10")
+assert code == 0 and "status set" in out
+assert [(method, path) for method, path, _ in fixture.calls] == [
+    ("GET", "/api/v3/statuses"), ("PATCH", "/api/v3/work_packages/41"), ("GET", "/api/v3/work_packages/41"),
+]
+assert fixture.calls[1][2]["lockVersion"] == 10
+
+fixture.foreign = True
+code, _, err = fixture.run("comment", "41", "fixture comment")
+assert code == 3 and "not in project" in err
+assert all(method == "GET" for method, _, _ in fixture.calls)
+fixture.foreign = False
+code, out, _ = fixture.run("show", "41", "--comments")
+assert code == 0 and len(out) < 24_000
+assert out.count("fixture comment") == 10 and "fixture comment 12" in out
+assert "fixture comment 01" not in out and "more activities or comments" in out

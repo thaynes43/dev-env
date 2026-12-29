@@ -58,6 +58,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor takes no arguments")
 		return 2
 	}
+	if cfg.Caller != "meatball" && cfg.Caller != "claude-duet" {
+		_, _ = fmt.Fprintln(stderr, "dev-env-frontdoor: unknown front-door caller")
+		return 2
+	}
 	var disallowed bool
 	fs.Visit(func(f *flag.Flag) {
 		switch cfg.Caller {

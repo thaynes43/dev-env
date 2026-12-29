@@ -2,6 +2,7 @@ package frontdoor
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -73,4 +74,14 @@ func supportedDuetProtocol(version string) bool {
 	default:
 		return false
 	}
+}
+
+func negotiateDuet(params json.RawMessage) string {
+	var requested struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if json.Unmarshal(params, &requested) == nil && supportedDuetProtocol(requested.ProtocolVersion) {
+		return requested.ProtocolVersion
+	}
+	return "2025-11-25"
 }

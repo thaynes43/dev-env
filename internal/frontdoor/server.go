@@ -401,12 +401,8 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 	switch method {
 	case "initialize":
 		if h.oauth != nil {
-			protocol := negotiate(params)
-			if !supportedDuetProtocol(protocol) {
-				protocol = "2025-11-25"
-			}
 			return map[string]any{
-				"protocolVersion": protocol,
+				"protocolVersion": negotiateDuet(params),
 				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 				"serverInfo":      map[string]any{"name": "dev-env-frontdoor", "version": version.Get().Version},
 				"instructions":    caller.instructions,
@@ -453,6 +449,9 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 			}
 		}
 		if !known {
+			if a := requestAudit(ctx); a != nil {
+				a.Tool = "unknown"
+			}
 			auditOutcome(ctx, "unknown_tool")
 			return nil, &rpcError{-32602, "unknown tool"}, ""
 		}
@@ -474,7 +473,7 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 			if isDuetWrite(call.Name) {
 				if retry := h.writes.take(time.Now()); !retry.IsZero() {
 					auditOutcome(ctx, "rate_limited")
-					return toolError("hourly write limit reached; try again at " + retry.UTC().Format(time.RFC3339)), nil, ""
+					return toolError("hourly write limit reached; try again at " + retry.UTC().Format(time.RFC3339Nano)), nil, ""
 				}
 			}
 		}

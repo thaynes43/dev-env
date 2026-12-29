@@ -412,9 +412,12 @@ func (h *handler) coordinatorStart(ctx context.Context, args map[string]any) (st
 	// PrepareCoordinatorStart refuses a missing model before Execute talks to the operator.
 	in := agentrun.CoordinatorStartInput{Item: item, Repo: repo, Project: project, Model: strings.TrimSpace(model), Title: strings.TrimSpace(title), Hours: int(hours), Workers: int(workers)}
 	if h.oauth != nil {
-		out, err := agentrun.ExecuteDuetCoordinatorStart(ctx, h.op, in, func(ctx context.Context) error {
-			_, err := h.duetEditableItem(ctx, item)
-			return err
+		out, err := agentrun.ExecuteDuetCoordinatorStart(ctx, h.op, in, func(ctx context.Context) (int64, error) {
+			snapshot, err := h.duetEditableItem(ctx, item)
+			if err != nil {
+				return 0, err
+			}
+			return *snapshot.Lock, nil
 		})
 		if err != nil {
 			return "", plainRefusal(err)

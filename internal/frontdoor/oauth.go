@@ -16,6 +16,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
 
@@ -66,8 +67,7 @@ func newOAuthVerifier(cfg OAuthConfig) (*oauthVerifier, error) {
 	if err != nil || len(subject) != sha256.Size {
 		return nil, errors.New("OAuth subject SHA-256 must be 64 hexadecimal characters")
 	}
-	v := &oauthVerifier{cfg: cfg, origin: "https://" + resource.Host}
-	v.metadata = v.origin + metadataPath
+	v := &oauthVerifier{cfg: cfg, origin: originOf(resource), metadata: "https://" + resource.Host + metadataPath}
 	copy(v.subject[:], subject)
 	for raw := range strings.SplitSeq(cfg.ClientRanges, ",") {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
@@ -84,7 +84,7 @@ func newOAuthVerifier(cfg OAuthConfig) (*oauthVerifier, error) {
 
 func httpsURL(text string) (*url.URL, error) {
 	u, err := url.Parse(text)
-	if err != nil || !strings.HasPrefix(text, "https://") || u.Hostname() == "" ||
+	if err != nil || !strings.HasPrefix(text, "https://") || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
 		u.User != nil || strings.ContainsAny(text, "?#\\ \"") || u.String() != text {
 		return nil, errors.New("invalid HTTPS URL")
 	}
@@ -94,6 +94,10 @@ func httpsURL(text string) (*url.URL, error) {
 		}
 	}
 	return u, nil
+}
+
+func originOf(u *url.URL) string {
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443")
 }
 
 func readSigningKeys(path string) (map[string]*rsa.PublicKey, error) {
@@ -137,7 +141,14 @@ func (v *oauthVerifier) allowsAddress(r *http.Request) bool {
 
 func (v *oauthVerifier) allowsOrigin(r *http.Request) bool {
 	values := r.Header.Values("Origin")
-	return len(values) == 0 || len(values) == 1 && values[0] == v.origin
+	if len(values) == 0 {
+		return true
+	}
+	if len(values) != 1 {
+		return false
+	}
+	u, err := httpsURL(values[0])
+	return err == nil && u.EscapedPath() == "" && originOf(u) == v.origin
 }
 
 func (v *oauthVerifier) challenge(presented bool) string {
@@ -177,9 +188,12 @@ func (v *oauthVerifier) authenticate(r *http.Request, now time.Time) (string, *j
 	}
 	var claims jwt.Claims
 	var access struct {
-		Client string          `json:"azp"`
-		Scope  string          `json:"scope"`
-		Actor  json.RawMessage `json:"act"`
+		Client    string          `json:"azp"`
+		Scope     string          `json:"scope"`
+		Actor     json.RawMessage `json:"act"`
+		Issued    *float64        `json:"iat"`
+		Expires   *float64        `json:"exp"`
+		NotBefore json.RawMessage `json:"nbf"`
 	}
 	if err := parsed.Claims(key, &claims, &access); err != nil {
 		return "", nil
@@ -187,11 +201,12 @@ func (v *oauthVerifier) authenticate(r *http.Request, now time.Time) (string, *j
 	subject := sha256.Sum256([]byte(claims.Subject))
 	if access.Actor != nil || claims.Subject == "" || subtle.ConstantTimeCompare(subject[:], v.subject[:]) != 1 ||
 		access.Client != v.cfg.ClientID || !slices.Contains(strings.Split(access.Scope, " "), v.cfg.Scope) ||
-		claims.Expiry == nil || claims.IssuedAt == nil {
+		access.Expires == nil || access.Issued == nil ||
+		(access.NotBefore != nil && claims.NotBefore == nil) {
 		return "", nil
 	}
-	life := claims.Expiry.Time().Sub(claims.IssuedAt.Time())
-	if life <= 0 || life > maxTokenLife || (claims.NotBefore != nil && claims.NotBefore.Time().After(claims.Expiry.Time())) {
+	life := *access.Expires - *access.Issued
+	if life <= 0 || life > maxTokenLife.Seconds() || (claims.NotBefore != nil && claims.NotBefore.Time().After(claims.Expiry.Time())) {
 		return "", nil
 	}
 	if err := claims.ValidateWithLeeway(jwt.Expected{

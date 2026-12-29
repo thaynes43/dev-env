@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -108,9 +109,9 @@ func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateS
 	if in.Model == "" {
 		return apiv1.CreateSessionRequest{}, usageError("--model is required; name the full model ID Tom chose")
 	}
-	agent, profile, brief := "claude", "dev", coordinatorBriefTemplate
+	agent, profile := "claude", "dev"
 	if duet {
-		profile, brief = "duet", duetCoordinatorBriefTemplate
+		profile = "duet"
 		switch in.Model {
 		case "claude-opus-5-6":
 		case "gpt-6.3-astra", "gpt-6.2-sol":
@@ -127,10 +128,13 @@ func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateS
 			return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-opus-5-6, claude-fable-5-2 or %s", protocol.CodexDriverModel)
 		}
 	}
-	if in.Hours < 1 || (!duet && in.Hours > 4) {
+	if duet && (in.Hours < 1 || in.Workers < 1 || int64(in.Workers) > math.MaxInt32) {
+		return apiv1.CreateSessionRequest{}, usageError("--hours and --workers must be positive whole numbers")
+	}
+	if !duet && (in.Hours < 1 || in.Hours > 4) {
 		return apiv1.CreateSessionRequest{}, usageError("--hours must be from 1 to 4 (whole hours)")
 	}
-	if in.Workers < 1 || (!duet && in.Workers > 4) || in.Workers > 1_000_000_000 {
+	if !duet && (in.Workers < 1 || in.Workers > 4) {
 		return apiv1.CreateSessionRequest{}, usageError("--workers must be from 1 to 4")
 	}
 	if (in.Repo == "") == (in.Project == "") {
@@ -150,12 +154,15 @@ func prepareCoordinatorStart(in CoordinatorStartInput, duet bool) (apiv1.CreateS
 		return apiv1.CreateSessionRequest{}, usageError("title: %s", sessiontitle.Explain(reason))
 	}
 	workerCap := int32(in.Workers)
-	return apiv1.CreateSessionRequest{
+	req := apiv1.CreateSessionRequest{
 		Repo: in.Repo, Project: in.Project, Agent: agent, Model: in.Model, Title: title, Mode: "task", Profile: profile, Size: "M",
-		Prompt:         fmt.Sprintf(brief, strconv.FormatInt(in.Item, 10), strconv.Itoa(in.Hours), strconv.Itoa(in.Workers), duetPublishInstruction),
 		Limits:         &apiv1.Limits{Timeout: fmt.Sprintf("%dh", in.Hours), MaxWorkers: &workerCap},
 		IdempotencyKey: key,
-	}, nil
+	}
+	if !duet {
+		req.Prompt = fmt.Sprintf(coordinatorBriefTemplate, strconv.FormatInt(in.Item, 10), strconv.Itoa(in.Hours), strconv.Itoa(in.Workers))
+	}
+	return req, nil
 }
 
 // ExecuteCoordinatorStart is the shared start: look up the caller's retained
@@ -168,26 +175,13 @@ func ExecuteCoordinatorStart(ctx context.Context, door SessionDoor, in Coordinat
 	return executeCoordinatorStart(ctx, door, in.Item, req, nil)
 }
 
-// ExecuteDuetCoordinatorStart checks the item after the session lookup and
-// immediately before any create. The coordinator still has to claim the item.
-func ExecuteDuetCoordinatorStart(ctx context.Context, door SessionDoor, in CoordinatorStartInput, check func(context.Context) error) (CoordinatorOutcome, error) {
-	req, err := prepareCoordinatorStart(in, true)
-	if err != nil {
-		return CoordinatorOutcome{}, err
-	}
-	if check == nil {
-		return CoordinatorOutcome{}, errors.New("coordinator start requires a tracker check")
-	}
-	return executeCoordinatorStart(ctx, door, in.Item, req, check)
-}
-
-func executeCoordinatorStart(ctx context.Context, door SessionDoor, item int64, req apiv1.CreateSessionRequest, check func(context.Context) error) (CoordinatorOutcome, error) {
+func executeCoordinatorStart(ctx context.Context, door SessionDoor, item int64, req apiv1.CreateSessionRequest, check func(context.Context, *apiv1.CreateSessionRequest) error) (CoordinatorOutcome, error) {
 	existing, err := findCoordinator(ctx, door, req.IdempotencyKey)
 	if err != nil {
 		return CoordinatorOutcome{}, err
 	}
 	if check != nil {
-		if err := check(ctx); err != nil {
+		if err := check(ctx, &req); err != nil {
 			return CoordinatorOutcome{}, err
 		}
 	}

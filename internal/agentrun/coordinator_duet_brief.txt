@@ -1,4 +1,4 @@
-Your first act is to run opwork claim %[1]s in project haynes-engineering.
+Your first act is to run opwork claim %[1]s --expect-lock %[5]s in project haynes-engineering.
 If the tracker refuses the claim or you cannot confirm it, stop, change nothing,
 and tell your parent using agent-run parent tell. The item may have changed
 between the parent's check and this session starting.
