@@ -119,3 +119,30 @@ func TestHeartbeatResourceReadingsStayWholeAcrossConcurrentPatch(t *testing.T) {
 		})
 	}
 }
+
+func TestHeartbeatResourceReadingClockSkew(t *testing.T) {
+	f := newFixture(t)
+	const name = "reading-skew"
+	token := f.sessionPod(name, "full", 0)
+	path := protocol.HeartbeatPath(name)
+	send := func(offset time.Duration) *v1alpha1.AgentStatus {
+		t.Helper()
+		beat := status(name)
+		beat.SessionMemory, beat.HomeHeadroom = fixtureResourceReadings(f.now.Add(offset))
+		w := f.do(http.MethodPost, path, token, beat)
+		got := f.session(name).Status.Agent
+		if w.Code != http.StatusOK || got == nil || got.LastHeartbeat == nil || !got.LastHeartbeat.Time.Equal(f.now) {
+			t.Fatalf("clock skew blocked liveness: %d %s", w.Code, w.Body.String())
+		}
+		return got
+	}
+	got := send(sessionAllowanceSkew - time.Millisecond)
+	if got.SessionMemory == nil || !got.SessionMemory.ObservedAt.Time.Equal(f.now) ||
+		got.HomeHeadroom == nil || !got.HomeHeadroom.ObservedAt.Time.Equal(f.now) {
+		t.Fatalf("readings were not clamped to receipt: %s", mustJSON(t, got))
+	}
+	got = send(sessionAllowanceSkew + time.Millisecond)
+	if got.SessionMemory != nil || got.HomeHeadroom != nil {
+		t.Fatalf("future readings beyond the allowance were stored: %s", mustJSON(t, got))
+	}
+}

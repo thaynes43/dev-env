@@ -106,9 +106,11 @@ func actualResources(now time.Time, status *v1alpha1.AgentStatus, pod *corev1.Po
 	if status == nil || status.PodUID != string(pod.UID) {
 		return out
 	}
-	started := runtime.State.Running.StartedAt.Time
+	started := runtime.State.Running.StartedAt.Time.Truncate(time.Second)
 	fresh := func(at time.Time) bool {
-		return freshSessionReading(at, now) && !at.Before(started)
+		// Kubernetes records the start at whole-second precision. A sample in
+		// the same second could belong to the container that just restarted.
+		return freshSessionReading(at, now) && at.Truncate(time.Second).After(started)
 	}
 	const bound = v1alpha1.MaxSessionResourceReading
 	if m := status.SessionMemory; m != nil && fresh(m.ObservedAt.Time) && m.CurrentBytes >= 0 &&

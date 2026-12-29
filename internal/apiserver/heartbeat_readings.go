@@ -15,7 +15,16 @@ import (
 const sessionReadingMaxAge = 3 * time.Minute
 
 func freshSessionReading(at, now time.Time) bool {
-	return !at.IsZero() && !at.After(now) && now.Sub(at) <= sessionReadingMaxAge
+	return !at.IsZero() && !at.After(now.Add(sessionAllowanceSkew)) && now.Sub(at) <= sessionReadingMaxAge
+}
+
+// reportedSessionReadingTime uses the same clock-skew budget as allowance
+// readings. The observer can be on a different node from agentd or the writer.
+func reportedSessionReadingTime(at, now time.Time) metav1.MicroTime {
+	if at.After(now) {
+		at = now
+	}
+	return metav1.NewMicroTime(at)
 }
 
 func heartbeatSessionMemory(raw json.RawMessage, now time.Time) *v1alpha1.SessionMemoryStatus {
@@ -31,7 +40,7 @@ func heartbeatSessionMemory(raw json.RawMessage, now time.Time) *v1alpha1.Sessio
 		return nil
 	}
 	return &v1alpha1.SessionMemoryStatus{
-		CurrentBytes: *reading.CurrentBytes, LimitBytes: reading.LimitBytes, ObservedAt: metav1.NewMicroTime(reading.ObservedAt),
+		CurrentBytes: *reading.CurrentBytes, LimitBytes: reading.LimitBytes, ObservedAt: reportedSessionReadingTime(reading.ObservedAt, now),
 	}
 }
 
@@ -61,7 +70,7 @@ func heartbeatHomeHeadroom(raw json.RawMessage, now time.Time) *v1alpha1.HomeHea
 	if bytes == nil && inodes == nil {
 		return nil
 	}
-	return &v1alpha1.HomeHeadroomStatus{ObservedAt: metav1.NewMicroTime(reading.ObservedAt), Bytes: bytes, Inodes: inodes}
+	return &v1alpha1.HomeHeadroomStatus{ObservedAt: reportedSessionReadingTime(reading.ObservedAt, now), Bytes: bytes, Inodes: inodes}
 }
 
 // withHeartbeatReadings writes every member of each sample, including nulls

@@ -168,7 +168,8 @@ func TestResourceSizingDoubtfulEvidence(t *testing.T) {
 		}, true, true, false, false},
 		{"expired samples", changeSampleTime(-3*time.Minute - time.Second), true, true, false, false},
 		{"freshness boundary", changeSampleTime(-3 * time.Minute), true, true, true, true},
-		{"future samples", changeSampleTime(time.Second), true, true, false, false},
+		{"reader clock behind", changeSampleTime(sessionAllowanceSkew - time.Millisecond), true, true, true, true},
+		{"future samples outside skew", changeSampleTime(sessionAllowanceSkew + time.Millisecond), true, true, false, false},
 		{"another pod", func(s *v1alpha1.AgentSession, _ *corev1.Pod, _ *corev1.PersistentVolumeClaim) {
 			s.Status.Agent.PodUID = "other-pod"
 		}, true, true, false, false},
@@ -176,6 +177,18 @@ func TestResourceSizingDoubtfulEvidence(t *testing.T) {
 			p.Status.ContainerStatuses[0].State.Running.StartedAt = *s.Status.Agent.LastHeartbeat
 			p.Status.ContainerStatuses[0].RestartCount = 1
 		}, true, true, false, false},
+		{"same second as container restart", func(s *v1alpha1.AgentSession, p *corev1.Pod, claim *corev1.PersistentVolumeClaim) {
+			started := s.Status.Agent.LastHeartbeat.Add(-time.Second)
+			p.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(started)
+			p.Status.ContainerStatuses[0].RestartCount = 1
+			changeSampleTime(-750*time.Millisecond)(s, p, claim)
+		}, true, true, false, false},
+		{"next second after container restart", func(s *v1alpha1.AgentSession, p *corev1.Pod, claim *corev1.PersistentVolumeClaim) {
+			started := s.Status.Agent.LastHeartbeat.Add(-time.Second)
+			p.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(started)
+			p.Status.ContainerStatuses[0].RestartCount = 1
+			changeSampleTime(0)(s, p, claim)
+		}, true, true, true, true},
 		{"unlimited cgroup", func(s *v1alpha1.AgentSession, _ *corev1.Pod, _ *corev1.PersistentVolumeClaim) {
 			s.Status.Agent.SessionMemory.LimitBytes = 0
 		}, true, true, false, true},

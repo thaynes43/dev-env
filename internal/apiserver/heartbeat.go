@@ -145,8 +145,9 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	if c.pod != nil {
 		sess.Status.Agent.PodUID = string(c.pod.UID)
 		if c.pod.UID != "" {
-			sess.Status.Agent.SessionMemory = heartbeatSessionMemory(body.SessionMemory, s.now())
-			sess.Status.Agent.HomeHeadroom = heartbeatHomeHeadroom(body.HomeHeadroom, s.now())
+			now := s.now()
+			sess.Status.Agent.SessionMemory = heartbeatSessionMemory(body.SessionMemory, now)
+			sess.Status.Agent.HomeHeadroom = heartbeatHomeHeadroom(body.HomeHeadroom, now)
 		}
 	}
 	if task := sess.Status.Agent.Task; task != nil && st.Agent.Task.ExitSource != nil {
