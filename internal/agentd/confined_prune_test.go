@@ -310,3 +310,35 @@ func TestConfinedPruneKeepsWorkingAfterBadDirectory(t *testing.T) {
 	requirePresent(t, filepath.Join(outside, "keep"))
 	requireAbsent(t, goodDir)
 }
+
+func TestConfinedPruneContinuesAcrossDirectoryPages(t *testing.T) {
+	s := shelfDir(t)
+	fakeConfinedClaim(t, &s)
+	const sessions = 90
+	var names []string
+	var dirs []string
+	for i := range sessions {
+		name, dir := reserveTestConfined(t, s, i+1)
+		names = append(names, name)
+		dirs = append(dirs, dir)
+	}
+	for range 8 {
+		if rep := confinedPrunePass(t, s, shelfNow, nil, nil, false); len(rep.Errors) != 0 {
+			t.Fatalf("recording absences: %+v", rep)
+		}
+	}
+	for i, name := range names {
+		requirePresent(t, filepath.Join(s.SharedDir, confinedPruneState, name))
+		if err := os.Remove(dirs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 8 {
+		if rep := confinedPrunePass(t, s, shelfNow, nil, nil, false); len(rep.Errors) != 0 {
+			t.Fatalf("dropping absent directories: %+v", rep)
+		}
+	}
+	for _, name := range names {
+		requireAbsent(t, filepath.Join(s.SharedDir, confinedPruneState, name))
+	}
+}

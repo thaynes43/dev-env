@@ -20,11 +20,12 @@ import (
 
 const (
 	confinedPruneState = ".duet-rescue-prune"
-	// One page each from the rescue root and the records, then at most
-	// this many entries from each eligible session on the second pass.
+	// One bounded page from each parent, then at most this many entries
+	// from each eligible session on the second pass.
 	confinedPageBytes  = 2048
+	confinedPageReads  = 2
 	confinedTreeWork   = 256
-	maxPruneCandidates = 96
+	maxPruneCandidates = 160
 )
 
 // PruneConfined uses shelf-owned records on the ordinary volume. The confined
@@ -187,32 +188,31 @@ func (p confinedPrune) page(dir *os.File, cursor string) ([]string, error) {
 	if _, err := unix.Seek(fd, offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	data := make([]byte, confinedPageBytes)
-	n, err := unix.ReadDirent(fd, data)
-	if err != nil {
-		return nil, err
-	}
-	_, _, names := unix.ParseDirent(data[:n], -1, nil)
-	if n == 0 && offset != 0 {
-		// Complete the sweep and start the next one at the first page.
-		if _, err := unix.Seek(fd, 0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		n, err = unix.ReadDirent(fd, data)
-		if err != nil {
-			return nil, err
-		}
-		_, _, names = unix.ParseDirent(data[:n], -1, nil)
-	}
-	if p.report.DryRun {
-		return names, nil
-	}
-	next, err := unix.Seek(fd, 0, io.SeekCurrent)
-	if err != nil || next == offset {
+	names, next, err := readConfinedPrunePage(fd)
+	if p.report.DryRun || err != nil || next == offset {
 		return names, err
 	}
 	_, _, err = writeDurable(file, bytes.NewBufferString(strconv.FormatInt(next, 10)))
 	return names, err
+}
+
+func readConfinedPrunePage(fd int) ([]string, int64, error) {
+	var names []string
+	data := make([]byte, confinedPageBytes)
+	for range confinedPageReads {
+		n, err := unix.ReadDirent(fd, data)
+		if err != nil {
+			return names, 0, err
+		}
+		if n == 0 {
+			// Begin the next sweep from the start. Reaching EOF in the
+			// same pass matters when a small directory gains new entries.
+			return names, 0, nil
+		}
+		_, _, names = unix.ParseDirent(data[:n], -1, names)
+	}
+	next, err := unix.Seek(fd, 0, io.SeekCurrent)
+	return names, next, err
 }
 
 func (p confinedPrune) stat(name string) (unix.Stat_t, error) {
