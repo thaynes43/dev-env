@@ -103,7 +103,7 @@ That was about OpenProject, which has had a public address behind Authentik sinc
 | Sign-in | Its own Authentik application, limited to the group that may use the portal today |
 | Limits | The existing limit on sign-in starts, plus a limit on answers |
 | Network | The tunnel and the external Traefik reach only this service. It reaches only Authentik, its database and the operator |
-| Source change | The portal fixes its host in code (`web/portal/session/production.go`), so a second allowed host is a reviewed code change |
+| Source change | The portal fixes its host, origin, callback, Authentik issuer and client ID in code (`web/portal/session/production.go`). The new host and its own Authentik application each need a reviewed code change there |
 | Undo | Remove the route. The home-network portal keeps working |
 
 What it costs: anyone on the internet can reach the sign-in page of a service that approves access. Section 5 and C are what stand behind it.
