@@ -19,6 +19,7 @@ type requestOptions struct {
 	maxOutput int64
 	stream    bool
 	count     bool
+	metadata  bool
 	betas     string
 }
 
@@ -65,8 +66,10 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	}
 	for key, value := range obj {
 		switch key {
-		case "model", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice", "cache_control", "metadata":
+		case "model", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice", "cache_control":
 			// These do not enable new upstream services or change pricing.
+		case "metadata":
+			opts.metadata = true
 		case "system":
 			if !validSystem(value) {
 				return requestOptions{}, invalidRequest

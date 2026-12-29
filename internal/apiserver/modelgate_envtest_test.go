@@ -257,6 +257,9 @@ func (p *modelProof) upstream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, _ := io.ReadAll(r.Body)
+	if bytes.Contains(body, []byte(`"metadata"`)) {
+		p.f.t.Error("caller-provided model attribution reached the provider")
+	}
 	w.Header().Set("Anthropic-Workspace-Id", proofWorkspace)
 	w.Header().Set("X-Api-Key", proofAPIKey)
 	w.Header().Set("Set-Cookie", proofAPIKey)
@@ -375,7 +378,8 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 		"X-Anthropic-Api-Key": {"another-fixture"}, "Cookie": {"key=fixture"}, "X-Arbitrary": {"fixture"},
 		"X-Claude-Code-Session-Id": {p.sessions[1].Name}, "Anthropic-Workspace-Id": {"wrkspc_spoof"},
 	}
-	reply := p.want(t, http.MethodPost, modelgate.MessagesPath+"?beta=true", p.tokens[0], goodModelBody, headers, 200)
+	spoof := strings.Replace(goodModelBody, "{", fmt.Sprintf(`{"metadata":{"user_id":%q},`, p.sessions[1].Name), 1)
+	reply := p.want(t, http.MethodPost, modelgate.MessagesPath+"?beta=true", p.tokens[0], spoof, headers, 200)
 	if !strings.Contains(reply, "synthetic-answer [redacted]") || !strings.Contains(reply, "message_stop") {
 		t.Fatal("gate did not relay the complete scrubbed stream")
 	}

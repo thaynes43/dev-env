@@ -192,6 +192,21 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	check.Model = opts.model
+	if opts.metadata {
+		// The pod cannot assign an upstream user ID. Preserve the other
+		// fields as raw JSON, including system block order and tool schemas.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			fail(http.StatusBadRequest, "invalid model request")
+			return
+		}
+		delete(fields, "metadata")
+		raw, err = json.Marshal(fields)
+		if err != nil {
+			fail(http.StatusBadRequest, "invalid model request")
+			return
+		}
+	}
 	key, err := readAPIKey(g.cfg.APIKeyFile)
 	if err != nil || !g.enabled() {
 		fail(http.StatusServiceUnavailable, "model gate unavailable")
