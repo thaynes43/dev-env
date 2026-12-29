@@ -110,11 +110,12 @@ func note(s apiv1.Session) string {
 
 func (a *app) show(ctx context.Context, args []string) error {
 	cmd := newCommand("show", outputJSON)
-	var once, asJSON, captured, authHistory bool
+	var once, asJSON, captured, authHistory, resources bool
 	cmd.fs.BoolVar(&once, "once", false, "")
 	cmd.fs.BoolVar(&asJSON, "json", false, "")
 	cmd.fs.BoolVar(&captured, "captured-usage", false, "")
 	cmd.fs.BoolVar(&authHistory, "claude-auth-history", false, "")
+	cmd.fs.BoolVar(&resources, "resources", false, "")
 	onceFlags, jsonFlags := 0, 0
 	for _, arg := range args {
 		if arg == "--once" || arg == "-once" || strings.HasPrefix(arg, "--once=") || strings.HasPrefix(arg, "-once=") {
@@ -130,6 +131,9 @@ func (a *app) show(ctx context.Context, args []string) error {
 	}
 	if len(pos) != 1 {
 		return usageError("show takes one session name; agent-run list shows them")
+	}
+	if resources && onceFlags != 0 {
+		return usageError("show --resources cannot be combined with --once")
 	}
 	if onceFlags != 0 && (onceFlags != 1 || jsonFlags != 1 || !once || !asJSON || !canaryName.MatchString(pos[0])) {
 		return usageError("show --once requires one valid DNS-label session name and explicit --json --once")
@@ -186,6 +190,11 @@ func (a *app) show(ctx context.Context, args []string) error {
 	}
 	if cmd.c.output == outputJSON {
 		s.ClaudeLoginState = nil
+		if !resources {
+			s.ResourceSizing = nil
+		} else if s.ResourceSizing == nil {
+			s.ResourceSizing = &apiv1.ResourceSizing{Unavailable: true}
+		}
 		return a.printJSON(s)
 	}
 	a.printSession(s)
@@ -243,7 +252,7 @@ func (a *app) printSession(s apiv1.Session) {
 	if s.PodSize != "" {
 		row("current pod size", "%s", s.PodSize)
 	}
-	if r := s.RequestedResources; r != nil {
+	if r := s.RequestedResources; r != nil && s.ResourceSizing == nil {
 		row("requested CPU", "%s request, %s limit", r.CPURequest, r.CPULimit)
 		row("requested memory", "%s request, %s limit", r.MemoryRequest, r.MemoryLimit)
 		row("requested /tmp", "%s", r.TmpLimit)
@@ -260,8 +269,10 @@ func (a *app) printSession(s apiv1.Session) {
 	if home := s.HomeClaim; home != nil && home.UnavailableReason != "" {
 		row("HOME claim", "%s", home.UnavailableReason)
 	} else if home != nil {
-		row("HOME claim request", "%s", firstOf(home.Request, "Unknown"))
-		row("HOME claim capacity", "%s", firstOf(home.Capacity, "Unknown"))
+		if s.ResourceSizing == nil {
+			row("HOME claim request", "%s", firstOf(home.Request, "Unknown"))
+			row("HOME claim capacity", "%s", firstOf(home.Capacity, "Unknown"))
+		}
 		if len(home.ResizeErrors) > 0 {
 			row("HOME expansion errors", "%s", strings.Join(home.ResizeErrors, ", "))
 		}
@@ -461,6 +472,8 @@ func (a *app) printSession(s apiv1.Session) {
 		row("condition", "%s=%s %s: %s", c.Type, c.Status, c.Reason, c.Message)
 	}
 	_ = tw.Flush()
+	a.printResourceSizing(s.ResourceSizing)
+	a.printResourceResizeAdvice(s.Name, s.Mode, s.ResourceSizing)
 	if s.Prompt != "" {
 		a.outf("prompt:\n")
 		for _, line := range strings.Split(strings.TrimRight(s.Prompt, "\n"), "\n") {
@@ -761,8 +774,9 @@ func taskCleanupStep(s apiv1.Session) (string, bool) {
 
 func (a *app) fleet(ctx context.Context, args []string) error {
 	cmd := newCommand("fleet", outputJSON)
-	var resources bool
+	var resources, resourceSizing bool
 	cmd.fs.BoolVar(&resources, "resources", false, "")
+	cmd.fs.BoolVar(&resourceSizing, "resource-sizing", false, "")
 	pos, err := cmd.parse(a, args)
 	if err != nil {
 		return err
@@ -778,14 +792,30 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 	if resources {
 		callCtx = withFleetResources(ctx)
 	}
+	showSizing := resourceSizing || (cmd.c.output == outputText && !resources)
+	var query url.Values
+	if showSizing {
+		query = url.Values{apiv1.SessionResizeQuery: {apiv1.SessionResizeV1}}
+	}
 	var f apiv1.Fleet
-	if _, err := a.call(callCtx, c, http.MethodGet, apiv1.FleetPath, nil, nil, &f); err != nil {
+	status, err := a.call(callCtx, c, http.MethodGet, apiv1.FleetPath, query, nil, &f)
+	if showSizing && status == http.StatusBadRequest && err != nil && strings.Contains(err.Error(), "GET /v1/fleet takes no query parameters") {
+		_, err = a.call(callCtx, c, http.MethodGet, apiv1.FleetPath, nil, nil, &f)
+	}
+	if err != nil {
 		return err
 	}
 	if resources {
 		fillAbsentFleetResources(&f)
 	}
 	if cmd.c.output == outputJSON {
+		for i := range f.Sessions {
+			if !resourceSizing {
+				f.Sessions[i].ResourceSizing = nil
+			} else if f.Sessions[i].ResourceSizing == nil {
+				f.Sessions[i].ResourceSizing = &apiv1.ResourceSizing{Unavailable: true}
+			}
+		}
 		return a.printJSON(f)
 	}
 	rev := f.Revision
@@ -824,22 +854,7 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		if s.LastHeartbeat != nil {
 			beat = age(now, *s.LastHeartbeat) + " ago"
 		}
-		var parts []string
-		if s.Reaping {
-			parts = append(parts, "reaping")
-		}
-		if s.Outdated {
-			parts = append(parts, "outdated")
-		}
-		if s.TaskResult != nil {
-			parts = append(parts, "task "+s.TaskResult.State)
-		}
-		if s.Phase == "Pending" && s.Pending != "" {
-			parts = append(parts, s.Pending)
-		}
-		if n := raiseNote(s.Raise); n != "" {
-			parts = append(parts, n)
-		}
+		parts := fleetSessionNotes(s)
 		if resources {
 			podUID, specNode, observed := formatFleetResources(s.Resources)
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Phase, dash(s.AgentState), dash(s.Node),
@@ -849,7 +864,32 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Phase, dash(s.AgentState), dash(s.Node),
 			beat, age(now, s.CreatedAt), strings.Join(parts, "; "))
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil || !showSizing {
+		return err
+	}
+	a.outf("\n")
+	for _, session := range f.Sessions {
+		if sizing := session.ResourceSizing; sizing != nil && !sizing.Unavailable {
+			return a.printSizedFleet(f.Sessions)
+		}
+	}
+	a.outf("Resource sizing: Unknown\n")
+	return nil
+}
+
+func (a *app) printResourceSizing(sizing *apiv1.ResourceSizing) {
+	if sizing == nil || sizing.Unavailable {
+		a.outf("Resource sizing: Unknown\n")
+		return
+	}
+	tw := a.table()
+	for _, row := range sizing.Rows() {
+		_, _ = fmt.Fprintf(tw, "%s:\t%s\n", row.Label, row.Value)
+	}
+	_ = tw.Flush()
+	if sizing.Configured != nil && sizing.Configured.TmpLimit != "" {
+		a.outf("%s\n", apiv1.TmpCapNote)
+	}
 }
 
 func fillAbsentFleetResources(f *apiv1.Fleet) {

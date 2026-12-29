@@ -281,6 +281,7 @@ type Session struct {
 	HomeClaim                 *HomeClaimResources `json:"homeClaim,omitempty"`
 	RequestedResources        *RequestedResources `json:"requestedResources,omitempty"`
 	RequestedResourcesUnknown string              `json:"requestedResourcesUnknown,omitempty"`
+	ResourceSizing            *ResourceSizing     `json:"resourceSizing,omitempty"`
 	// Raise is set only when the session carries a raise annotation
 	// (DESIGN-066). An unraised session omits it, so an older reader of
 	// show --json --once and usage export still accepts the view.
@@ -584,10 +585,16 @@ type PortalSessionSummary struct {
 	ObservedAt time.Time              `json:"observedAt"`
 	Freshness  string                 `json:"freshness"`
 	Activity   *PortalSessionActivity `json:"activity,omitempty"`
+	// ResourceSizing appears only for the selected UID on a resize view.
+	ResourceSizing *ResourceSizing `json:"resourceSizing,omitempty"`
 }
 
 // PortalViewActivity is the one value of the portal reader's view parameter.
 const PortalViewActivity = "activity"
+
+// PortalResourceSessionQuery selects the one session that gets sizing on an
+// opted-in portal inventory page.
+const PortalResourceSessionQuery = "sessionUID"
 
 // PortalSessionPageMaxBytes is the most the portal reads of one session page
 // of 50. A page with every activity field at its bound, task outcomes
@@ -771,7 +778,8 @@ type FleetSession struct {
 	// Resources is set only for a request that opted in with Dev-Env-Fleet:
 	// resources-v1. It is the bound Pod's configured spec. Nil means this
 	// response did not carry that observation.
-	Resources *FleetResources `json:"resources,omitempty"`
+	Resources      *FleetResources `json:"resources,omitempty"`
+	ResourceSizing *ResourceSizing `json:"resourceSizing,omitempty"`
 }
 
 // Fleet resource observation states and the request header that opts in.

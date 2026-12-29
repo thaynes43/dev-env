@@ -67,6 +67,8 @@ Reuse `fleet_resources.go`'s bounded live reads and Session/Pod UID ownership ch
 
 Extend the `?resize=v1` view to include resource sizing and use the same opt-in query on fleet. Text `show` and `fleet`, explicit JSON `show --resources` and `fleet --resource-sizing`, and authorized portal reads use it. Absent sizing details mean Unknown in text and unavailable for explicit JSON. Keep ordinary JSON, `show --json --once`, usage export and the existing fleet `--resources` payload unchanged. Reject `show --resources --once` before connecting. Only preset promotions change the existing `size` field.
 
+Fleet text keeps the session table, including sessions waiting for a pod. Below it, a resource table summarizes memory use and limit, CPU limit, HOME free space and resource marks in one row per bound pod. Put a Pending pod's scheduler reason there when the session table lacks it. If sizing is unavailable, print `Resource sizing: Unknown` below the session table. With `--resources`, the Pod spec view stays as before and `--resource-sizing` adds the sizing table below it. Text `show` and the portal put current use first, then compare the three sources per resource. Include the cgroup memory limit when it differs from the kubelet's limit by at least one page. Use binary units in the display and exact byte counts in JSON.
+
 ## 5. Capacity and warnings
 
 Under D-21, preflight reports the resolved requests and limits. Create reports any scheduler reason already available, and `agent-run show NAME -o text` shows later observations. Keep the existing non-preempting priority of −10 and check worker ephemeral-disk headroom before enabling larger `/tmp`. [D-21](001-dev-env-v2.md#73-capacity-the-scheduler-not-a-fleet-cap)
@@ -77,7 +79,9 @@ Start OP1480 with warning rules and unit fixtures against existing Prometheus se
 
 Use the same working-set measure in the resource views. Extend agentd's existing cgroup sampler to report `memory.current` less `inactive_file`, floored at zero, alongside `memory.max`. Preserve the Codex host pool signal. Store memory and the already reported HOME byte and inode `statfs` samples under `status.agent` for CLI and portal. `codex_stop_ack_policy_test.go` requires a policy comparison for every top-level status field, and that policy compares `status.agent` as a whole. Bind samples to the authenticated Pod UID and running container start, validate finite ranges and timestamps, and guard concurrent updates. Missing, stale or invalid measurements are Unknown.
 
-For new warnings and view indicators, propose memory at 85% and HOME below 15% free bytes or 10% free inodes for two consecutive fresh samples. HOME below 3% bytes or 2% inodes warns on the first fresh sample. Keep each warning tied to the current executor or claim, clear on recovery and expire evidence after three minutes. A higher limit helps with sustained use, and a runaway process can reach it before the two-sample warning fires. Keeping the session alive through a runaway child belongs to OP1482. [DESIGN-076](https://github.com/thaynes43/dev-env/pull/1345)
+Per OP1547 note 15235 (2026-12-29), use the existing one-minute allowance for clock skew. Clamp a sample ahead of the receiving operator's clock within that allowance to its receipt time. Apply the same allowance when another replica reads it. Use samples from after the container's start second, since Kubernetes records that start at whole-second precision.
+
+Per OP1547 note 15222 (2026-12-29), the read-only views use the current fresh sample. Mark memory at 85% or higher. Mark HOME below 15% available bytes or 10% available inodes, and mark it critical below 3% bytes or 2% inodes. Bind the evidence to the current executor and, for HOME, its claim. The mark clears when the current reading recovers or expires after three minutes. Deployed warning rules follow their own intervals and thresholds. Keeping the session alive through a runaway child belongs to OP1482. [DESIGN-076](https://github.com/thaynes43/dev-env/pull/1345)
 
 Meatball and the session owner read active rules in Prometheus/Grafana. The rule annotation names the Session and gives `agent-run show NAME -o text` to verify the live limit and see the action when the resource view is installed. Warnings also appear in CLI and portal resource views. The rules and views are read-only. Any later push notification requires an explicit routing decision.
 
@@ -92,6 +96,8 @@ agent-run resume example-session
 ```
 
 Show only the relevant resize line, tell the operator to wait for confirmed suspension before resize, and wait for any pending PVC write before resume. When growth is unavailable, print the reason and a command for inspection. Use `agent-run show NAME --resources` for memory and `df -h "$HOME"` or `df -i "$HOME"` from inside the session for HOME bytes or inodes. Inode shortage calls for identifying and reducing file count. Confirm filesystem behavior before recommending growth for inode pressure.
+
+A task's memory limit is fixed for its current run. For a task that can use a higher limit, show a capped `--memory` value for a new task. For a fixed launch or preservation contract, use the same refusal as the resize operation and give the inspection command.
 
 ## 6. Install and rollback
 

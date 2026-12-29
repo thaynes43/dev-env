@@ -1526,12 +1526,53 @@ type CodexHostMemoryStatus struct {
 	ObservedAt metav1.Time `json:"observedAt"`
 }
 
+// MaxSessionResourceReading bounds passive measurements to one pebibyte
+// for bytes and the same finite count for inodes.
+const MaxSessionResourceReading = 1 << 50
+
+// SessionMemoryStatus is the agent container's finite cgroup v2 measurement.
+type SessionMemoryStatus struct {
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1125899906842624
+	CurrentBytes int64 `json:"currentBytes"`
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1125899906842624
+	LimitBytes int64            `json:"limitBytes"`
+	ObservedAt metav1.MicroTime `json:"observedAt"`
+}
+
+// HomeHeadroomStatus is one statfs reading. Each dimension is optional.
+// +kubebuilder:validation:XValidation:rule="has(self.bytes) || has(self.inodes)",message="a HOME reading requires bytes or inodes"
+type HomeHeadroomStatus struct {
+	ObservedAt metav1.MicroTime `json:"observedAt"`
+	// +optional
+	Bytes *HomeHeadroomFigure `json:"bytes,omitempty"`
+	// +optional
+	Inodes *HomeHeadroomFigure `json:"inodes,omitempty"`
+}
+
+// HomeHeadroomFigure measures total space and space available to the agent.
+// +kubebuilder:validation:XValidation:rule="self.available <= self.total",message="available cannot exceed total"
+type HomeHeadroomFigure struct {
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1125899906842624
+	Total int64 `json:"total"`
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1125899906842624
+	Available int64 `json:"available"`
+}
+
 // AgentStatus is the agent's own state. The /v1 API copies it from agentd's
 // heartbeat (D-41, D-46); nothing else writes it.
 type AgentStatus struct {
 	// CodexHostMemory is known only for a measuring Codex remote host.
 	// +optional
 	CodexHostMemory *CodexHostMemoryStatus `json:"codexHostMemory,omitempty"`
+	// SessionMemory and HomeHeadroom are bound to PodUID from the same heartbeat.
+	// +optional
+	SessionMemory *SessionMemoryStatus `json:"sessionMemory,omitempty"`
+	// +optional
+	HomeHeadroom *HomeHeadroomStatus `json:"homeHeadroom,omitempty"`
 
 	// Status is the agent's state, agentd's: pending, busy, idle, waiting,
 	// exited, failed or interrupted. idle and waiting are Claude's own, for a
