@@ -6,7 +6,7 @@ name: Claude Code Review
 # themselves once required checks are green.
 #
 # Safe by construction: plain `pull_request` only (never pull_request_target),
-# so fork PRs get no secrets and skip; the job also skips drafts, bot-authored
+# so fork PRs get no secrets and skip; the job also skips drafts, Duet branches, bot-authored
 # dependency PRs and release-please's release PRs, and finishes green when
 # CLAUDE_CODE_OAUTH_TOKEN is not set. A release PR holds only the generated changelog
 # and manifest, and claude-code-action refuses a PR its bot author opened (it failed
@@ -32,6 +32,7 @@ jobs:
     name: Claude advisory review
     if: >-
       ${{ !github.event.pull_request.draft
+      && !startsWith(github.event.pull_request.head.ref, 'duet/')
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login != 'dependabot[bot]'
       && github.event.pull_request.user.login != 'renovate[bot]'

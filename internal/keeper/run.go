@@ -47,6 +47,7 @@ type Options struct {
 	// token alone, which is the command's default.
 	OpsGHTokenSecret types.NamespacedName
 	OpsGitHubApp     *GitHubApp
+	DuetGitHub       DuetGitHubOptions
 	// ProxmoxGrants is disabled by default; it does not enable the hw-ssh lease.
 	ProxmoxGrants ProxmoxGrantOptions
 	// HWSSHGrants leases the static hw-ssh key into a session pod (D-89); off by
@@ -98,15 +99,13 @@ type Options struct {
 // runnable (codexWorker), as the package doc says.
 func keeperJobs(o Options) []Job {
 	jobs := []Job{GitHubTokenJob("gh-token", o.GitHubApp, o.GHTokenSecret)}
-	if o.OpsGitHubApp == nil {
-		return jobs
+	if o.OpsGitHubApp != nil {
+		// Mint checks the issuer, signing key and installation rather than
+		// relying on directory names, which can be aliases.
+		o.OpsGitHubApp.DistinctFrom = o.GitHubApp
+		jobs = append(jobs, GitHubTokenJob("ops-gh-token", o.OpsGitHubApp, o.OpsGHTokenSecret))
 	}
-	// Every ops mint refuses the dev bot's issuer, an issuer pair of different
-	// forms, the dev bot's signing key, and the dev bot's installation. A
-	// symlink of the dev directory has a different path, so validateOps
-	// cannot see it.
-	o.OpsGitHubApp.DistinctFrom = o.GitHubApp
-	return append(jobs, GitHubTokenJob("ops-gh-token", o.OpsGitHubApp, o.OpsGHTokenSecret))
+	return append(jobs, duetGitHubJobs(o)...)
 }
 
 // validateOps refuses an ops App that would mint a token for every repository
@@ -150,6 +149,9 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 		return errors.New("keeper: the namespace, the gh token Secret and the GitHub App are required")
 	}
 	if err := validateOps(o); err != nil {
+		return err
+	}
+	if err := ValidateDuetGitHub(o); err != nil {
 		return err
 	}
 	if o.ClaudeAuth.Enabled && (o.Namespace == o.GHTokenSecret.Namespace || (o.ClaudeAuth.LoginDir != "" && !filepath.IsAbs(o.ClaudeAuth.LoginDir))) {

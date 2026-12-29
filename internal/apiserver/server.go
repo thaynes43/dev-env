@@ -82,6 +82,7 @@ import (
 
 // Server holds the API's handlers and what they read and write.
 type Server struct {
+	SessionPublisher sessionPublisher
 	// CodexWorkbenchHosts is always enforced; an empty name permits none.
 	CodexWorkbenchHosts codexworkbench.Policy
 	// TitleRename names the sessions whose heartbeat answers carry a title.
@@ -411,6 +412,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 		http.MethodGet:    s.getSession,
 		http.MethodDelete: s.reapSession,
 	}}))
+	mux.Handle(apiv1.SessionPublishPattern, s.serve(route{methods: map[string]handler{http.MethodPost: s.publishSession}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/raise", s.serve(route{coordinator: false, methods: map[string]handler{
 		http.MethodGet:    s.getRaise,
 		http.MethodPost:   s.postRaise,

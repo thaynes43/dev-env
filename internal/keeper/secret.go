@@ -39,7 +39,11 @@ type SecretWriter struct {
 // Secret's files in one step, so a reader sees the old value or the new one,
 // never a mix. Other keys, labels and annotations are left as they are.
 func (w *SecretWriter) Write(ctx context.Context, secret types.NamespacedName, key string, value []byte, expiresAt, writtenAt time.Time) error {
-	patch, err := json.Marshal(map[string]any{
+	return w.write(ctx, secret, "", key, value, expiresAt, writtenAt)
+}
+
+func (w *SecretWriter) write(ctx context.Context, secret types.NamespacedName, secretType corev1.SecretType, key string, value []byte, expiresAt, writtenAt time.Time) error {
+	fields := map[string]any{
 		"metadata": map[string]any{
 			"annotations": map[string]string{
 				AnnotationExpiresAt: expiresAt.UTC().Format(time.RFC3339),
@@ -48,7 +52,13 @@ func (w *SecretWriter) Write(ctx context.Context, secret types.NamespacedName, k
 		},
 		// encoding/json writes []byte as base64, which is what data holds.
 		"data": map[string][]byte{key: value},
-	})
+	}
+	if secretType != "" {
+		// Kubernetes rejects a change to Secret.type. An unexpected target
+		// therefore refuses the entire patch without giving the keeper get.
+		fields["type"] = secretType
+	}
+	patch, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}

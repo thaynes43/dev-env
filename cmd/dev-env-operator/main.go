@@ -66,6 +66,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/scheduledwork/executor"
 	"github.com/thaynes43/dev-env/internal/sessiondirectory"
+	"github.com/thaynes43/dev-env/internal/sessionpublish"
 	"github.com/thaynes43/dev-env/internal/sessionraise"
 	"github.com/thaynes43/dev-env/internal/shelf"
 	"github.com/thaynes43/dev-env/internal/standby"
@@ -103,6 +104,7 @@ func main() {
 }
 
 type options struct {
+	sessionPublisher                 *sessionpublish.Publisher
 	rescueIncidentOwners             *controller.RescueIncidentOwners
 	coordinatorInstructionAgentImage string
 
@@ -247,6 +249,8 @@ func parseFlags(args []string) (options, error) {
 	}
 	var o options
 	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
+	publishToken := fs.String("session-publish-token-file", "", "mounted GitHub installation token for confined publishing")
+	publishRepos := fs.String("session-publish-repositories", "", "comma-separated GitHub owner/repository names approved for confined publishing")
 	rescueOwnersFile := fs.String("rescue-incident-owners-file", "", "optional deployment-owned bounded native rescue ownership acknowledgments; notification urgency only")
 	fs.Func("original-home-binding", "default-off exact original HOME JSON tuple; restricts existing lifecycle only", func(raw string) error {
 		if o.originalHome != nil {
@@ -890,7 +894,8 @@ func parseFlags(args []string) (options, error) {
 			return o, err
 		}
 	}
-	return o, nil
+	o.sessionPublisher, err = sessionpublish.New(*publishToken, *publishRepos)
+	return o, err
 }
 
 // reconcilerForOptions is the flag-derived controller configuration used by run
@@ -1309,6 +1314,9 @@ func run(args []string) error {
 			AggregateAllowanceReports:  aggregateReports,
 			SummonCreateKinds:          o.summonCreateKinds,
 			SummonedLanes:              o.summonedLanes,
+		}
+		if o.sessionPublisher != nil {
+			api.SessionPublisher = o.sessionPublisher
 		}
 		if o.codexHostSelect {
 			api.CodexHosts = &apiserver.CodexHostConfig{

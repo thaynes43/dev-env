@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 )
@@ -67,8 +68,9 @@ type Job struct {
 	// Name names the credential in logs and in the readiness check.
 	Name string
 	// Secret and Key are where the value goes.
-	Secret types.NamespacedName
-	Key    string
+	Secret     types.NamespacedName
+	Key        string
+	secretType corev1.SecretType
 	// Refresh produces the next value.
 	Refresh func(ctx context.Context) (Refreshed, error)
 }
@@ -195,7 +197,7 @@ func (k *Keeper) attempt(ctx context.Context, job Job) time.Duration {
 	defer cancel()
 	res, err := job.Refresh(actx)
 	if err == nil {
-		err = k.Writer.Write(actx, job.Secret, job.Key, []byte(res.Value.Reveal()), res.ExpiresAt, k.clock().Now())
+		err = k.Writer.write(actx, job.Secret, job.secretType, job.Key, []byte(res.Value.Reveal()), res.ExpiresAt, k.clock().Now())
 	}
 	if ctx.Err() != nil {
 		return 0 // shutting down; not a failure

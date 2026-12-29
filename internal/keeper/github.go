@@ -114,7 +114,8 @@ type GitHubApp struct {
 	// installation ids are the same. Equality and the different-forms check
 	// use the classified value: all digits is an app id, whichever file holds
 	// it. Path cleaning cannot see a symlink.
-	DistinctFrom *GitHubApp
+	DistinctFrom      *GitHubApp
+	exactRepositories []string // Full names that a confined token must return, including the installation owner.
 }
 
 // InstallationToken is what a mint returns.
@@ -208,17 +209,26 @@ func (a *GitHubApp) Mint(ctx context.Context) (InstallationToken, error) {
 	if resp.StatusCode != http.StatusCreated {
 		return InstallationToken{}, githubError(resp.StatusCode, raw)
 	}
-	// repositories, the selected-repo objects, is left out of this struct on
-	// purpose. The success log records repository_selection, not those names,
-	// and a value that is never stored cannot reach a log line.
 	var out struct {
 		Token               string            `json:"token"`
 		ExpiresAt           string            `json:"expires_at"`
 		Permissions         map[string]string `json:"permissions"`
 		RepositorySelection string            `json:"repository_selection"`
+		Repositories        []struct {
+			FullName string `json:"full_name"`
+		} `json:"repositories"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return InstallationToken{}, fmt.Errorf("the mint response is not JSON (%d bytes, not shown)", len(raw))
+	}
+	if len(a.exactRepositories) > 0 {
+		names := make([]string, 0, len(out.Repositories))
+		for _, repo := range out.Repositories {
+			names = append(names, repo.FullName)
+		}
+		if err := a.validateExactGitHubGrant(out.Permissions, names); err != nil {
+			return InstallationToken{}, err
+		}
 	}
 	tok := InstallationToken{
 		Token:               newSecretValue(out.Token),

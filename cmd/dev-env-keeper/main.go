@@ -126,6 +126,7 @@ type options struct {
 	opsGitHubAppDir  string
 	opsPermissions   map[string]string
 	opsRepositories  []string
+	duetGitHub       keeper.DuetGitHubOptions
 	interval         time.Duration
 	leaderElect      bool
 	metricsAddr      string
@@ -239,6 +240,10 @@ func parseFlags(args []string) (options, error) {
 		strings.Join([]string{keeper.AppFileClientID + " or " + keeper.AppFileAppID, keeper.AppFileInstallationID, keeper.AppFilePrivateKey}, ", "))
 	opsPerms := fs.String("ops-gh-token-permissions", defaultOpsPermissions(), "JSON permission set that down-scopes the ops token; default is v1's haynes-ops-bot set")
 	opsRepos := fs.String("ops-gh-token-repositories", "", "comma-separated repository names (not owner/name) the ops token may access; required with --enable-ops-gh-token")
+	fs.BoolVar(&o.duetGitHub.ReadEnabled, "enable-duet-gh-token", false, "mint the confined session's read-only GitHub token")
+	fs.StringVar(&o.duetGitHub.ReadRepositories, "duet-gh-token-repositories", "", "comma-separated GitHub owner/repository names for the Duet read token")
+	fs.BoolVar(&o.duetGitHub.PublishEnabled, "enable-session-publish-token", false, "mint the operator's confined publish token")
+	fs.StringVar(&o.duetGitHub.PublishRepositories, "session-publish-repositories", "", "comma-separated GitHub owner/repository names for the operator publish token")
 	fs.DurationVar(&o.interval, "refresh-interval", keeper.DefaultInterval, "longest wait between two mints; a token is also refreshed after two thirds of its life")
 	fs.BoolVar(&o.leaderElect, "leader-elect", true, "hold the keeper's Lease before refreshing anything (one owner per credential)")
 	fs.StringVar(&o.metricsAddr, "metrics-bind-address", ":8080", "address of the Prometheus metrics endpoint; 0 turns it off")
@@ -394,7 +399,7 @@ func parseFlags(args []string) (options, error) {
 			return o, errors.New("--ops-gh-token-repositories is required with --enable-ops-gh-token, so the token is limited to that list")
 		}
 	}
-	return o, nil
+	return o, keeper.ValidateDuetGitHub(o.keeperOptions(binaryName))
 }
 
 // keeperOptions is the keeper configuration the flags select. With the ops
@@ -402,6 +407,7 @@ func parseFlags(args []string) (options, error) {
 func (o options) keeperOptions(userAgent string) keeper.Options {
 	k := keeper.Options{
 		Namespace:     o.namespace,
+		DuetGitHub:    o.duetGitHub,
 		GHTokenSecret: types.NamespacedName{Namespace: o.secretNamespace, Name: o.ghTokenSecret},
 		GitHubApp: &keeper.GitHubApp{
 			Dir:         o.githubAppDir,
@@ -427,10 +433,10 @@ func (o options) keeperOptions(userAgent string) keeper.Options {
 		MetricsAddr: o.metricsAddr,
 		ProbeAddr:   o.probeAddr,
 	}
+	k.OpsGHTokenSecret = types.NamespacedName{Namespace: o.secretNamespace, Name: o.opsGHTokenSecret}
 	if !o.opsGHToken {
 		return k
 	}
-	k.OpsGHTokenSecret = types.NamespacedName{Namespace: o.secretNamespace, Name: o.opsGHTokenSecret}
 	k.OpsGitHubApp = &keeper.GitHubApp{
 		Dir:          o.opsGitHubAppDir,
 		APIURL:       o.githubAPIURL,

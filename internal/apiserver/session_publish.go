@@ -1,0 +1,93 @@
+package apiserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"unicode/utf8"
+
+	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/projectcatalog"
+	"github.com/thaynes43/dev-env/internal/sessionpublish"
+)
+
+type sessionPublisher interface {
+	Allows(repo string) bool
+	Publish(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
+}
+
+func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+	if c.kind != kindConfined || c.session == nil || r.PathValue("name") != c.session.Name {
+		return 0, nil, confinedDenied()
+	}
+	if s.SessionPublisher == nil {
+		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodePublishDisabled, "session publishing is disabled on this operator")
+	}
+	if err := s.AuthorizeConfinedPublish(ctx, c); err != nil {
+		return 0, nil, err
+	}
+	snapshot, err := projectcatalog.ParseSnapshot([]byte(c.session.Annotations[v1alpha1.AnnotationProjectSnapshot]))
+	if err != nil || snapshot.Selected().Name != c.session.Spec.Repo || c.session.Spec.Workspace != nil ||
+		!s.SessionPublisher.Allows(snapshot.Selected().GitHub) {
+		return 0, nil, forbidden("the session repository is outside the publish list")
+	}
+	var req apiv1.PublishRequest
+	if err := readPublishRequest(w, r, &req); err != nil {
+		return 0, nil, err
+	}
+	result, err := s.SessionPublisher.Publish(ctx, snapshot.Selected().GitHub, c.session.Name, string(c.session.UID), req,
+		func(ctx context.Context) error { return s.AuthorizeConfinedPublish(ctx, c) })
+	if err != nil {
+		return 0, nil, sessionPublishError(err)
+	}
+	return http.StatusOK, result, nil
+}
+
+func readPublishRequest(w http.ResponseWriter, r *http.Request, req *apiv1.PublishRequest) error {
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		return newError(http.StatusUnsupportedMediaType, apiv1.CodeUnsupportedMediaType, "the publish body must be application/json")
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, apiv1.MaxPublishRequest))
+	if err != nil {
+		var size *http.MaxBytesError
+		if errors.As(err, &size) {
+			return newError(http.StatusRequestEntityTooLarge, apiv1.CodeTooLarge, "the publish body exceeds its size limit")
+		}
+		return badRequest("could not read the publish body")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if !utf8.Valid(raw) || decoder.Decode(req) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+		return badRequest("the publish body is not a valid request")
+	}
+	return nil
+}
+
+func sessionPublishError(err error) *apiError {
+	var response *apiError
+	switch {
+	case errors.As(err, &response):
+		copy := *response
+		response = &copy
+	case errors.Is(err, sessionpublish.ErrInput):
+		response = invalid(fieldError("", "%s", err))
+	case errors.Is(err, sessionpublish.ErrRepo):
+		response = forbidden("%s", err)
+	case errors.Is(err, sessionpublish.ErrConflict):
+		response = newError(http.StatusConflict, apiv1.CodeConflict, "%s", err)
+	case errors.Is(err, sessionpublish.ErrUnknown):
+		response = newError(http.StatusBadGateway, apiv1.CodePublishUnknown, "the publish outcome is unknown. Retry only the identical intent")
+	default:
+		response = newError(http.StatusBadGateway, apiv1.CodeUnavailable, "%s", err)
+	}
+	var updated *sessionpublish.RefUpdated
+	if errors.As(err, &updated) {
+		response.body.Message += ". The branch was written at " + updated.Head
+	}
+	return response
+}

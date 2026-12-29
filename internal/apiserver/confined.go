@@ -42,7 +42,7 @@ func confinedCallerAllowed(c *caller, r *http.Request) error {
 			if isConfinedCoordinator(c.session) {
 				return nil
 			}
-		case apiv1.SessionsPath + "/{name}/heartbeat", apiv1.SessionsPath + "/{name}/outcome":
+		case apiv1.SessionsPath + "/{name}/heartbeat", apiv1.SessionsPath + "/{name}/outcome", apiv1.SessionPublishPattern:
 			if r.PathValue("name") == c.session.Name {
 				return nil
 			}
