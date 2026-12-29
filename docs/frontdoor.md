@@ -412,9 +412,15 @@ lock to match the one supplied by the caller. A race returns a conflict.
 
 `coordinator_start` refuses an item with a live coordinator. It reads the
 item and claims it as Claude Duet with the observed lock. The confirmed
-claim is required before the session create. If the operator refuses the
-create or its outcome is unknown, the claim stays with Duet. A retry checks
-again for a live session and uses a fresh item lock.
+claim is required before the session create. After a confirmed refusal, the
+server restores the previous owner and status with the lock returned by
+the claim. If the item changed, it leaves the newer board state in place.
+The reply reports whether a start was charged when the operator says so.
+When the outcome is unknown, the claim stays with Duet. Check
+`session_list` before trying again. A retry can use another daily start.
+Setting `Ungroomed` with `backlog_status` releases a claim held by Duet or
+one of its coordinators. An item with a live Duet coordinator keeps its
+claim.
 
 Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The
 operator applies the start window and the weekly, daily, hour and worker

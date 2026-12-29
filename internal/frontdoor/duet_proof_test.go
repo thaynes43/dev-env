@@ -471,19 +471,21 @@ func (p *duetProof) assertTransportRefusals(token string) {
 }
 
 type proofOperator struct {
-	t        *testing.T
-	dir      string
-	mu       sync.Mutex
-	calls    []string
-	created  []apiv1.CreateSessionRequest
-	sent     []apiv1.InboxMetadata
-	replies  []apiv1.InboxMessage
-	question apiv1.InboxMessage
-	policy   proofPolicy
-	now      time.Time
-	starts   int
-	readings map[string]proofAllowance
-	lost     bool
+	t           *testing.T
+	dir         string
+	mu          sync.Mutex
+	calls       []string
+	created     []apiv1.CreateSessionRequest
+	sent        []apiv1.InboxMetadata
+	replies     []apiv1.InboxMessage
+	question    apiv1.InboxMessage
+	policy      proofPolicy
+	now         time.Time
+	starts      int
+	readings    map[string]proofAllowance
+	lost        bool
+	liveItem    int
+	createReply func(http.ResponseWriter, apiv1.CreateSessionRequest)
 }
 
 type proofPolicy struct {
@@ -564,7 +566,13 @@ func (o *proofOperator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get(apiv1.FilterMine) != "true" {
 			o.t.Error("operator list omitted the mine filter")
 		}
-		writeJSON(w, http.StatusOK, apiv1.SessionList{Sessions: []apiv1.Session{sessions["duet-coord"], sessions["other-coord"], retired, live}})
+		mine := []apiv1.Session{sessions["duet-coord"], sessions["other-coord"], retired, live}
+		if o.liveItem != 0 {
+			active := proofSession("duet-active", duetAccount, o.liveItem)
+			active.Phase = "Running"
+			mine = append(mine, active)
+		}
+		writeJSON(w, http.StatusOK, apiv1.SessionList{Sessions: mine})
 	case r.Method == http.MethodPost && path == apiv1.SessionsPath:
 		var in apiv1.CreateSessionRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -653,6 +661,10 @@ func (o *proofOperator) createCoordinator(w http.ResponseWriter, in apiv1.Create
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if o.createReply != nil {
+		o.createReply(w, in)
+		return
+	}
 	zone, err := time.LoadLocation(o.policy.StartWindow.Timezone)
 	if err != nil {
 		o.t.Error(err)
@@ -661,26 +673,26 @@ func (o *proofOperator) createCoordinator(w http.ResponseWriter, in apiv1.Create
 	}
 	if local := o.now.In(zone).Format("15:04"); local < o.policy.StartWindow.From || local >= o.policy.StartWindow.To {
 		writeJSON(w, http.StatusTooManyRequests, apiv1.ErrorResponse{Error: apiv1.Error{
-			Code: apiv1.CodeLimitExceeded, Message: "Claude Duet starts are outside the start window; next opening is 07:00 (America/New_York)",
+			Code: apiv1.CodeLimitExceeded, Reason: apiv1.ReasonStartNotCharged, Message: "Claude Duet starts are outside the start window; next opening is 07:00 (America/New_York)",
 		}})
 		return
 	}
 	allowance, ok := o.readings[in.Agent]
 	if !ok || o.now.Sub(allowance.readAt) > 24*time.Hour {
 		writeJSON(w, http.StatusServiceUnavailable, apiv1.ErrorResponse{Error: apiv1.Error{
-			Code: apiv1.CodeUnavailable, Message: "Claude Duet " + in.Agent + " weekly allowance reading is older than 24 hours",
+			Code: apiv1.CodeUnavailable, Reason: apiv1.ReasonStartNotCharged, Message: "Claude Duet " + in.Agent + " weekly allowance reading is older than 24 hours",
 		}})
 		return
 	}
 	if allowance.used >= o.policy.WeeklyAllowanceCutoffPercent {
 		writeJSON(w, http.StatusTooManyRequests, apiv1.ErrorResponse{Error: apiv1.Error{
-			Code: apiv1.CodeLimitExceeded, Message: fmt.Sprintf("Claude Duet %s weekly allowance reached the %.0f percent cutoff", in.Agent, o.policy.WeeklyAllowanceCutoffPercent),
+			Code: apiv1.CodeLimitExceeded, Reason: apiv1.ReasonStartNotCharged, Message: fmt.Sprintf("Claude Duet %s weekly allowance reached the %.0f percent cutoff", in.Agent, o.policy.WeeklyAllowanceCutoffPercent),
 		}})
 		return
 	}
 	if o.starts >= o.policy.MaxStartsPerDay {
 		writeJSON(w, http.StatusTooManyRequests, apiv1.ErrorResponse{Error: apiv1.Error{
-			Code: apiv1.CodeLimitExceeded, Message: fmt.Sprintf("CallerPolicy permits at most %d starts in 24 hours", o.policy.MaxStartsPerDay),
+			Code: apiv1.CodeLimitExceeded, Reason: apiv1.ReasonStartNotCharged, Message: fmt.Sprintf("CallerPolicy permits at most %d starts in 24 hours", o.policy.MaxStartsPerDay),
 		}})
 		return
 	}
@@ -868,36 +880,36 @@ func (p *duetProof) assertSessions(token string) {
 	for item, model := range map[int]string{1: "claude-opus-5-6", 11: "gpt-6.3-astra", 14: "gpt-6.2-sol"} {
 		start(item, model, 3, false, fmt.Sprintf("duet-started-%d", item))
 	}
-	start(18, "gpt-6.2-sol", 4, true, "fixture operator hours refusal", "Item #18 remains claimed")
+	start(18, "gpt-6.2-sol", 4, true, "fixture operator hours refusal", "Item #18 is unclaimed again")
 	start(1, "claude-fable-5-2", 3, true, "--model must be")
 
 	p.operator.mu.Lock()
 	inside := p.operator.now
 	p.operator.now = inside.Add(14 * time.Hour)
 	p.operator.mu.Unlock()
-	start(15, "gpt-6.2-sol", 3, true, "outside the start window", "Item #15 remains claimed")
+	start(15, "gpt-6.2-sol", 3, true, "outside the start window", "Item #15 is unclaimed again")
 	p.operator.mu.Lock()
 	p.operator.now = inside
 	p.operator.mu.Unlock()
 	start(15, "gpt-6.2-sol", 3, false, "duet-started-15")
-	if !strings.Contains(p.workCalls(), "show 15 --edit-state --start-context --output-limit=65536\nclaim 15 --expect-lock=10") {
-		p.t.Fatal("the retry did not use the new lock while keeping Duet's claim")
+	if !strings.Contains(p.workCalls(), "restore-duet-claim 15 --expect-lock=10 --owner= --status=In progress\nshow 15 --edit-state --start-context --output-limit=65536\nclaim 15 --expect-lock=11") {
+		p.t.Fatal("the retry did not use the new lock after restoring Duet's claim")
 	}
 
 	p.operator.mu.Lock()
 	p.operator.readings["codex"] = proofAllowance{readAt: inside, used: 70}
 	p.operator.mu.Unlock()
-	start(16, "gpt-6.2-sol", 3, true, "weekly allowance reached the 70 percent cutoff", "Item #16 remains claimed")
+	start(16, "gpt-6.2-sol", 3, true, "weekly allowance reached the 70 percent cutoff", "Item #16 is unclaimed again")
 	p.operator.mu.Lock()
 	p.operator.readings["codex"] = proofAllowance{readAt: inside.Add(-25 * time.Hour)}
 	p.operator.mu.Unlock()
-	start(20, "gpt-6.2-sol", 3, true, "weekly allowance reading is older than 24 hours", "Item #20 remains claimed")
+	start(20, "gpt-6.2-sol", 3, true, "weekly allowance reading is older than 24 hours", "Item #20 is unclaimed again")
 	p.operator.mu.Lock()
 	p.operator.readings["codex"] = proofAllowance{readAt: inside}
 	starts := p.operator.starts
 	p.operator.starts = p.operator.policy.MaxStartsPerDay
 	p.operator.mu.Unlock()
-	start(17, "gpt-6.2-sol", 3, true, "at most 6 starts in 24 hours", "Item #17 remains claimed")
+	start(17, "gpt-6.2-sol", 3, true, "at most 6 starts in 24 hours", "Item #17 is unclaimed again")
 	p.operator.mu.Lock()
 	p.operator.starts = starts
 	p.operator.lost = true

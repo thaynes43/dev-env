@@ -34,6 +34,8 @@ case "$1:${2-}" in
         if [ -f "$dir/claim-$2" ]; then
             owner=claude-duet
             lock=$(cat "$dir/claim-$2")
+        elif [ -f "$dir/restore-$2" ]; then
+            lock=$(cat "$dir/restore-$2")
         fi
         printf '{"id":%s,"lockVersion":%s,"owner":"%s","status":"%s","priority":"Normal","hold":%s,"closed":%s' \
             "$2" "$lock" "$owner" "$status" "$held" "$closed"
@@ -46,6 +48,8 @@ case "$1:${2-}" in
         lock=9
         if [ -f "$dir/claim-$2" ]; then
             lock=$(cat "$dir/claim-$2")
+        elif [ -f "$dir/restore-$2" ]; then
+            lock=$(cat "$dir/restore-$2")
         fi
         if [ "$3" != "--expect-lock=$lock" ] || [ "$2" = 7 ]; then
             echo 'conflict: item changed' >&2
@@ -58,6 +62,14 @@ case "$1:${2-}" in
             exit 0
         fi
         printf '{"id":%s,"lockVersion":%s,"owner":"claude-duet","status":"In progress"}\n' "$2" "$lock"
+        ;;
+    restore-duet-claim:* )
+        lock=$(cat "$dir/claim-$2")
+        test "$3" = "--expect-lock=$lock"
+        test "$4:$5" = "--owner=:--status=In progress"
+        printf '%s\n' "$((lock + 1))" > "$dir/restore-$2"
+        rm "$dir/claim-$2"
+        echo 'previous owner and status restored (read back)'
         ;;
     groom:*|order:*|status:* )
         for arg in "$@"; do

@@ -102,6 +102,50 @@ func DuetCoordinatorPrompt(in CoordinatorStartInput, item DuetWorkItem) (string,
 	return "", errors.New("the coordinator's work item context is too large")
 }
 
+// DuetCreateResult records the operator's answer to the one-shot start.
+// Refused means the operator confirmed that this request created no session.
+type DuetCreateResult struct {
+	Session apiv1.Session
+	Refused bool
+	Reason  string
+}
+
+// CreateDuetCoordinator keeps the structured refusal reason so the front door
+// can decide whether it is safe to restore the board claim.
+func (o *Operator) CreateDuetCoordinator(ctx context.Context, req apiv1.CreateSessionRequest) (DuetCreateResult, error) {
+	var result DuetCreateResult
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return result, err
+	}
+	one := coordinatorCreateConn(o.conn)
+	status, _, raw, err := o.app.sendWithHeaders(withCoordinatorLimits(ctx), &one, http.MethodPost, one.url+apiv1.SessionsPath, payload)
+	if err != nil {
+		return result, errors.New("the operator did not confirm the start")
+	}
+	if status == http.StatusOK || status == http.StatusCreated {
+		if json.Unmarshal(raw, &result.Session) != nil {
+			return result, errors.New("the operator's start confirmation was unreadable")
+		}
+		return result, nil
+	}
+	var response apiv1.ErrorResponse
+	if status < 400 || json.Unmarshal(raw, &response) != nil || response.Error.Code == "" {
+		return result, fmt.Errorf("the operator answered HTTP %d without a readable start result", status)
+	}
+	result.Reason = response.Error.Reason
+	switch result.Reason {
+	case apiv1.ReasonStartNotCharged, apiv1.ReasonStartCharged:
+		result.Refused = true
+	case apiv1.ReasonStartUnknown:
+	default:
+		// A legacy conflict can refer to an in-flight or live start. An
+		// unclassified timeout or server error cannot confirm a refusal.
+		result.Refused = status < 500 && status != http.StatusConflict && status != http.StatusRequestTimeout
+	}
+	return result, refusal(&one, status, raw)
+}
+
 // SuspendCoordinator requests a suspend once. The returned session is an
 // acknowledgement from the operator, not a completed rescue.
 func (o *Operator) SuspendCoordinator(ctx context.Context, name string) error {
