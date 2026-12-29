@@ -373,13 +373,15 @@ and unfinished session limit before recording a charge. The charge survives
 suspension, reap, record cleanup and failed creates. The ledger retains its
 highest recorded clock value, so a clock rollback cannot free a start.
 
-A repeat with the same key and request uses the same charge. It returns the
-original session if the record still exists. After a confirmed create failure,
-the repeat can use that charge to retry. A repeat of an unconfirmed create
-returns its session when the operator can find it. While the outcome remains
-unknown, the operator keeps the concurrency slot reserved. Resumes take a
-concurrency slot without a daily charge. The ledger's resource version
-serializes these reservations across API replicas.
+Each create attempt that reaches the Session write has its own charge. A repeat
+with the same key and request returns an unfinished session without another
+charge. A repeat that attempts a new create takes a new charge, including
+after a suspension, record removal or unconfirmed create. An unconfirmed
+write reserves a concurrency slot. After 15 minutes, a live Session list
+read after the ledger can release the slot if it finds no matching write.
+The start remains charged. Resumes take a concurrency slot without a daily
+charge. The ledger's resource version serializes these reservations across
+API replicas.
 
 GitOps creates this ConfigMap once in `dev-env-system` and preserves its
 data through subsequent reconciles. Keep the object writable and preserve it

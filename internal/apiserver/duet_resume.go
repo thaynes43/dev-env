@@ -33,8 +33,9 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 				newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session changed during resume admission"))
 		}
 
-		entry.observe(sessions)
-		if slices.Contains(entry.Resumes, hold) {
+		entry.observe(sessions, s.now().UTC())
+		hold.At = entry.Clock
+		if slices.ContainsFunc(entry.Resumes, func(pending duetResume) bool { return pending.Name == hold.Name }) {
 			return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet resume for %s is unconfirmed; its capacity reservation is retained", hold.Name)
 		}
 		if err := entry.checkCapacity(sessions, hold.UID, policy.Spec.MaxConcurrent); err != nil {

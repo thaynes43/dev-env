@@ -25,10 +25,10 @@ const (
 // is held. A ledger conflict starts the checks again with fresh live reads.
 func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c *caller, sess *v1alpha1.AgentSession, req apiv1.CreateSessionRequest) (int, any, error) {
 	attempt := string(uuid.NewUUID())
-	id, hash := attempt, requestHash(req)
+	key, hash := "", requestHash(req)
 	if req.IdempotencyKey != "" {
 		digest := sha256.Sum256([]byte(c.parent + "\x00" + req.IdempotencyKey))
-		id = hex.EncodeToString(digest[:])
+		key = hex.EncodeToString(digest[:])
 		hash = sess.Annotations[v1alpha1.AnnotationRequestHash]
 	}
 	for range duetLedgerRetries {
@@ -45,27 +45,11 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 			return 0, nil, err
 		}
 		now := s.now().UTC()
-		ledgerNow := entry.Clock
-		if now.After(ledgerNow) {
-			ledgerNow = now
-		}
-		// A replay may be the first time we see a create whose response
-		// was lost. Record that resolution before returning the Session.
-		var pendingAttempt string
-		for _, ch := range entry.Charges {
-			if ch.ID == id && ch.State == duetPending {
-				pendingAttempt = ch.Attempt
-				break
-			}
-		}
-		entry.observe(sessions)
-		entry.prune(ledgerNow)
-
-		idx := slices.IndexFunc(entry.Charges, func(ch duetCharge) bool { return ch.ID == id })
-		if req.IdempotencyKey != "" {
-			if replay, err := duetCreateRetry(entry, idx, sessions, req.IdempotencyKey, hash); replay != nil || err != nil {
-				if replay != nil && pendingAttempt != "" && replay.Annotations[duetCreateAttempt] == pendingAttempt {
-					s.settleDuetCharge(ctx, pendingAttempt, duetCreated)
+		entry.observe(sessions, now)
+		if key != "" {
+			if replay, err := duetCreateRetry(entry, sessions, req.IdempotencyKey, key, hash); replay != nil || err != nil {
+				if replay != nil && replay.Annotations[duetCreateAttempt] != "" {
+					s.settleDuetCharge(ctx, replay.Annotations[duetCreateAttempt], duetCreated)
 				}
 				return createRetryResponse(w, replay, err)
 			}
@@ -80,21 +64,13 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 			return 0, nil, err
 		}
 
-		// Pending attempts outlive the time window for capacity accounting.
-		// Their daily charge is subject to the same clock rule as every other.
-		starts := 0
-		for _, ch := range entry.Charges {
-			if ledgerNow.Sub(ch.At) <= duetLedgerWindow {
-				starts++
-			}
-		}
-		if idx == -1 && starts >= int(*policy.Spec.MaxStartsPerDay) {
+		if len(entry.Charges) >= int(*policy.Spec.MaxStartsPerDay) {
 			return 0, nil, tooManyRequests("Claude Duet start ledger is full: CallerPolicy permits at most %d starts in 24 hours", *policy.Spec.MaxStartsPerDay)
 		}
 		if err := entry.checkCapacity(sessions, "", policy.Spec.MaxConcurrent); err != nil {
 			return 0, nil, err
 		}
-		name, err := duetSessionName(sess.Spec.Repo, now, entry, sessions, idx)
+		name, err := duetSessionName(sess.Spec.Repo, now, entry, sessions)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -109,13 +85,8 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		if err := checkAgentd(sess); err != nil {
 			return 0, nil, err
 		}
-		ch := duetCharge{ID: id, At: ledgerNow, Hash: hash, Name: name, Attempt: attempt, State: duetPending}
-		if idx >= 0 {
-			ch.At = entry.Charges[idx].At
-			entry.Charges[idx] = ch
-		} else {
-			entry.Charges = append(entry.Charges, ch)
-		}
+		ch := duetCharge{ID: attempt, At: entry.Clock, Key: key, Hash: hash, Name: name, Attempt: attempt, State: duetPending}
+		entry.Charges = append(entry.Charges, ch)
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
 			if apierrors.IsConflict(err) {
 				continue
@@ -134,43 +105,42 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 	return 0, nil, duetLedgerUnavailable("is busy")
 }
 
-func duetCreateRetry(entry duetLedger, idx int, sessions duetSessions, key, hash string) (*v1alpha1.AgentSession, error) {
-	if idx >= 0 {
-		ch := entry.Charges[idx]
-		if ch.Hash != hash {
-			return nil, newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet start")
-		}
-		switch ch.State {
-		case duetPending:
-			return nil, duetCreateUnconfirmed(ch.Name)
-		case duetCreated:
-			if sess := sessions[ch.Name]; ch.matches(sess) {
-				return sess, nil
-			}
-			return nil, newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key already started Claude Duet session %s, whose record was removed", ch.Name)
-		}
+func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash string) (*v1alpha1.AgentSession, error) {
+	conflict := func() error {
+		return newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet start")
 	}
-	// A live keyed record remains a replay even after its charge ages out.
+	var found *v1alpha1.AgentSession
 	for _, sess := range sessions {
-		if sess.Spec.Parent != duetAccount || sess.Labels[v1alpha1.LabelIdempotencyKey] != key {
+		if sess.Spec.Parent != duetAccount || sess.Labels[v1alpha1.LabelIdempotencyKey] != label || !duetUnfinished(sess) {
 			continue
 		}
-		if sess.Annotations[v1alpha1.AnnotationRequestHash] != hash {
-			return nil, newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet start")
+		if found == nil || sess.CreationTimestamp.After(found.CreationTimestamp.Time) ||
+			(sess.CreationTimestamp.Equal(&found.CreationTimestamp) && sess.Name > found.Name) {
+			found = sess
 		}
-		return sess, nil
+	}
+	if found != nil {
+		if found.Annotations[v1alpha1.AnnotationRequestHash] != hash {
+			return nil, conflict()
+		}
+		return found, nil
+	}
+	for _, ch := range entry.Charges {
+		if ch.pendingKey(key) {
+			if ch.Hash != hash {
+				return nil, conflict()
+			}
+			return nil, duetCreateUnconfirmed(ch.Name)
+		}
 	}
 	return nil, nil
 }
 
-func duetSessionName(repo string, now time.Time, entry duetLedger, sessions duetSessions, idx int) (string, error) {
+func duetSessionName(repo string, now time.Time, entry duetLedger, sessions duetSessions) (string, error) {
 	free := func(name string) bool {
 		return sessions[name] == nil && !slices.ContainsFunc(entry.Charges, func(ch duetCharge) bool {
-			return ch.State == duetPending && ch.Name == name
+			return ch.Name == name
 		})
-	}
-	if idx >= 0 && free(entry.Charges[idx].Name) {
-		return entry.Charges[idx].Name, nil
 	}
 	base := generatedName(repo, now)
 	if free(base) {
@@ -199,6 +169,7 @@ func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSessi
 		}
 		return fromKubeError(err, "create Claude Duet session")
 	default:
+		s.settleDuetCharge(ctx, ch.Attempt, duetUnknown)
 		s.Log.Error(err, "Claude Duet session create unconfirmed", "session", ch.Name)
 		return duetCreateUnconfirmed(ch.Name)
 	}
@@ -208,14 +179,13 @@ func duetCreateUnconfirmed(name string) *apiError {
 	return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet start for %s is unconfirmed; its charge and capacity reservation are retained", name)
 }
 
-// Settling only changes whether an attempt occupies a concurrency slot. It
-// cannot erase or refresh the daily charge, even if the create was rejected.
+// Settling records the write outcome without changing the daily charge.
 func (s *Server) settleDuetCharge(ctx context.Context, attempt, state string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)
 	defer cancel()
 	s.finishDuetAdmission(ctx, func(entry *duetLedger) bool {
 		idx := slices.IndexFunc(entry.Charges, func(current duetCharge) bool {
-			return current.Attempt == attempt && current.State == duetPending
+			return current.Attempt == attempt && current.holdsSlot() && current.State != state
 		})
 		if idx == -1 {
 			return false

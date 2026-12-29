@@ -28,11 +28,13 @@ const (
 	duetLedgerKey     = "claude-duet"
 	duetLedgerSchema  = "dev-env.duet-starts.v1"
 	duetLedgerWindow  = 24 * time.Hour
+	duetSlotTimeout   = 15 * time.Minute
 	duetLedgerBytes   = 64 << 10
 	duetLedgerRetries = 8
 	duetCreateAttempt = v1alpha1.LabelPrefix + "duet-create-attempt"
 
 	duetPending = "pending"
+	duetUnknown = "unknown"
 	duetCreated = "created"
 	duetFailed  = "failed"
 )
@@ -40,6 +42,7 @@ const (
 type duetCharge struct {
 	ID      string    `json:"id"`
 	At      time.Time `json:"at"`
+	Key     string    `json:"key,omitempty"`
 	Hash    string    `json:"hash"`
 	Name    string    `json:"name"`
 	Attempt string    `json:"attempt"`
@@ -52,6 +55,7 @@ type duetResume struct {
 	Name string    `json:"name"`
 	UID  types.UID `json:"uid"`
 	RV   string    `json:"resourceVersion"`
+	At   time.Time `json:"at,omitzero"`
 }
 
 type duetLedger struct {
@@ -76,12 +80,13 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 		if !summonledger.DispatchIDPattern.MatchString(ch.ID) || ids[ch.ID] ||
 			ch.At.IsZero() || ch.At.After(entry.Clock) || !duetRequestHash.MatchString(ch.Hash) ||
 			len(validation.IsDNS1123Label(ch.Name)) != 0 ||
-			!summonledger.DispatchIDPattern.MatchString(ch.Attempt) {
+			!summonledger.DispatchIDPattern.MatchString(ch.Attempt) ||
+			(ch.Key != "" && !duetRequestHash.MatchString(ch.Key)) {
 			return entry, malformed
 		}
 		ids[ch.ID] = true
 		switch ch.State {
-		case duetPending:
+		case duetPending, duetUnknown:
 			if pendingNames[ch.Name] {
 				return entry, malformed
 			}
@@ -91,11 +96,15 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 			return entry, malformed
 		}
 	}
-	for _, hold := range entry.Resumes {
-		if len(validation.IsDNS1123Label(hold.Name)) != 0 || hold.UID == "" || hold.RV == "" || pendingNames[hold.Name] {
+	for i, hold := range entry.Resumes {
+		if len(validation.IsDNS1123Label(hold.Name)) != 0 || hold.UID == "" || hold.RV == "" || hold.At.After(entry.Clock) || pendingNames[hold.Name] {
 			return entry, malformed
 		}
 		pendingNames[hold.Name] = true
+		if hold.At.IsZero() {
+			// Older ledgers did not timestamp resume holds. Use the last saved clock.
+			entry.Resumes[i].At = entry.Clock
+		}
 	}
 	return entry, nil
 }
@@ -176,34 +185,50 @@ func (ch duetCharge) matches(sess *v1alpha1.AgentSession) bool {
 	return sess != nil && sess.Spec.Parent == duetAccount && sess.Annotations[duetCreateAttempt] == ch.Attempt
 }
 
-// Read the ledger before listing sessions. Every in-flight write is then
-// visible as either a reservation or a matching Session. If the other writer
-// changed the ledger after we read it, our update conflicts.
-func (e *duetLedger) observe(sessions duetSessions) {
+func (ch duetCharge) holdsSlot() bool {
+	return ch.State == duetPending || ch.State == duetUnknown
+}
+
+func (ch duetCharge) pendingKey(key string) bool {
+	// Legacy keyed charges stored the key digest as their ID.
+	return key != "" && ch.State == duetPending && (ch.Key == key || ch.ID == key)
+}
+
+// Read the ledger before listing sessions. Release an unseen attempt only
+// after its write window has closed. A concurrent ledger change conflicts
+// with the optimistic update that uses this observation.
+func (e *duetLedger) observe(sessions duetSessions, now time.Time) {
+	if now.After(e.Clock) {
+		e.Clock = now
+	}
 	for i := range e.Charges {
 		ch := &e.Charges[i]
-		if ch.State == duetPending && ch.matches(sessions[ch.Name]) {
+		if !ch.holdsSlot() {
+			continue
+		}
+		switch {
+		case ch.matches(sessions[ch.Name]):
 			ch.State = duetCreated
+		case e.Clock.Sub(ch.At) >= duetSlotTimeout:
+			ch.State = duetFailed
 		}
 	}
 	e.Resumes = slices.DeleteFunc(e.Resumes, func(hold duetResume) bool {
 		sess := sessions[hold.Name]
-		return sess == nil || sess.UID != hold.UID || sess.ResourceVersion != hold.RV
+		// A different resourceVersion or UID fences the old patch. If the
+		// original record is unchanged, no successful resume was observed.
+		return (sess != nil && (sess.UID != hold.UID || sess.ResourceVersion != hold.RV)) ||
+			e.Clock.Sub(hold.At) >= duetSlotTimeout
 	})
-}
-
-func (e *duetLedger) prune(now time.Time) {
-	e.Clock = now
 	e.Charges = slices.DeleteFunc(e.Charges, func(ch duetCharge) bool {
-		// A pending create can still land. Age alone cannot release its slot.
-		return ch.State != duetPending && now.Sub(ch.At) > duetLedgerWindow
+		return !ch.holdsSlot() && e.Clock.Sub(ch.At) > duetLedgerWindow
 	})
 }
 
 func (e duetLedger) checkCapacity(sessions duetSessions, except types.UID, limit int32) error {
 	used := len(e.Resumes)
 	for _, ch := range e.Charges {
-		if ch.State == duetPending {
+		if ch.holdsSlot() {
 			used++
 		}
 	}

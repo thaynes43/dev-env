@@ -151,7 +151,7 @@ func TestDuetDailyLedgerSurvivesReapsAndRestart(t *testing.T) {
 	}
 	req := duetRequest()
 	req.IdempotencyKey = "start-1"
-	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusConflict, apiv1.CodeConflict)
+	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
 
 	// A rollback cannot free a charge, and exactly 24 hours is still in
 	// the window. Only the next instant allows charges to be pruned.
@@ -254,30 +254,58 @@ func updateDuetLedgerFixture(f *fixture, cm *corev1.ConfigMap) {
 	}
 }
 
+func TestDuetKeyReplaysOnlyUnfinishedSessions(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remove=%t", remove), func(t *testing.T) {
+			f := readyDuetFixture(t, duetPolicy())
+			req := duetRequest()
+			req.IdempotencyKey = "coordinator-1"
+			names := map[string]bool{}
+			for i := 1; i <= 6; i++ {
+				name := createDuet(t, f, req).Name
+				if names[name] {
+					t.Fatalf("start %d reused session %s", i, name)
+				}
+				names[name] = true
+				replay := f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
+				wantStatus(t, replay, http.StatusOK)
+				if got := decode[apiv1.Session](t, replay).Name; got != name {
+					t.Fatalf("replay got %s, want %s", got, name)
+				}
+				_, ledger := currentDuetLedger(t, f)
+				if len(ledger.Charges) != i || ledger.Charges[i-1].Name != name {
+					t.Fatalf("start %d and its replay did not add exactly one charge: %+v", i, ledger)
+				}
+				if remove {
+					retireDuetSession(t, f, name)
+				} else {
+					wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(name), tokDuet, nil), http.StatusAccepted)
+				}
+			}
+			e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+			if !strings.Contains(e.Message, "6 starts in 24 hours") {
+				t.Fatal(e.Message)
+			}
+		})
+	}
+}
+
 func TestDuetIdempotencyAndFailedCreates(t *testing.T) {
 	for _, mode := range []string{"definite refusal", "unknown committed", "unknown absent"} {
 		t.Run(mode, func(t *testing.T) {
-			p := duetPolicy()
-			p.Spec.MaxStartsPerDay = ptr.To(int32(1))
-			f := readyDuetFixture(t, p)
+			f := readyDuetFixture(t, duetPolicy())
 			ctx := context.Background()
-			var writes int
 			f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					writes++
-					if writes == 1 && mode == "definite refusal" {
+					switch mode {
+					case "definite refusal":
 						return apierrors.NewBadRequest("fixture create rejected")
+					case "unknown committed":
+						if err := c.Create(ctx, obj, opts...); err != nil {
+							return err
+						}
 					}
-					if writes == 1 && mode == "unknown absent" {
-						return context.DeadlineExceeded
-					}
-					if err := c.Create(ctx, obj, opts...); err != nil {
-						return err
-					}
-					if writes == 1 {
-						return context.DeadlineExceeded
-					}
-					return nil
+					return context.DeadlineExceeded
 				},
 			})
 			req := duetRequest()
@@ -290,41 +318,73 @@ func TestDuetIdempotencyAndFailedCreates(t *testing.T) {
 			if len(charged.Charges) != 1 {
 				t.Fatal("failed or unknown create did not retain a charge")
 			}
+			f.srv.Client = f.c
 			other := secondDuetReplica(f)
-			wantError(t, other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
-			changed := req
-			changed.Prompt = "different request"
-			wantError(t, other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, changed), http.StatusConflict, apiv1.CodeConflict)
-			want := http.StatusCreated
-			switch mode {
-			case "unknown committed":
-				want = http.StatusOK
+			want, charges := http.StatusCreated, 2
+			if mode == "unknown committed" {
+				want, charges = http.StatusOK, 1
 				if err := f.c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}}); err != nil {
 					t.Fatal(err)
 				}
-			case "unknown absent":
-				want = http.StatusServiceUnavailable
 			}
 			retry := other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
 			wantStatus(t, retry, want)
-			if mode == "unknown absent" {
-				if writes != 1 || len(sessionsIn(t, f)) != 0 {
-					t.Fatal("a retry dispatched another create before reconciling the unknown outcome")
+			made := decode[apiv1.Session](t, retry)
+			replayed := other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
+			wantStatus(t, replayed, http.StatusOK)
+			if replay := decode[apiv1.Session](t, replayed); made.Name != replay.Name || len(sessionsIn(t, f)) != 1 {
+				t.Fatal("idempotent retry did not return the original session")
+			}
+			changed := req
+			changed.Prompt = "different request"
+			wantError(t, other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, changed), http.StatusConflict, apiv1.CodeConflict)
+			_, after := currentDuetLedger(t, f)
+			if len(after.Charges) != charges || after.Charges[0].ID != charged.Charges[0].ID || !after.Charges[0].At.Equal(charged.Charges[0].At) ||
+				after.Charges[charges-1].State != duetCreated || after.Charges[charges-1].Name != made.Name {
+				t.Fatalf("unexpected charges after repeat: %+v", after)
+			}
+		})
+	}
+}
+
+func TestDuetUnconfirmedSlotExpiry(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%t", resume), func(t *testing.T) {
+			p := duetPolicy()
+			p.Spec.MaxConcurrent = 1
+			f := readyDuetFixture(t, p)
+			req := duetRequest()
+			req.IdempotencyKey = "coordinator-1"
+			var name string
+			if resume {
+				name = createDuet(t, f, req).Name
+				wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(name), tokDuet, nil), http.StatusAccepted)
+			}
+			f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
+				Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+					return context.DeadlineExceeded
+				},
+				Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+					return context.DeadlineExceeded
+				},
+			})
+			if resume {
+				res := f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil)
+				if res.Code < 500 {
+					t.Fatalf("unconfirmed resume returned %d %s", res.Code, res.Body)
 				}
 			} else {
-				made := decode[apiv1.Session](t, retry)
-				replayed := other.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
-				wantStatus(t, replayed, http.StatusOK)
-				if replay := decode[apiv1.Session](t, replayed); made.Name != replay.Name || len(sessionsIn(t, f)) != 1 {
-					t.Fatal("idempotent retry did not return the original session")
-				}
+				wantStatus(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusServiceUnavailable)
 			}
-			_, after := currentDuetLedger(t, f)
-			if len(after.Charges) != 1 || after.Charges[0].ID != charged.Charges[0].ID || !after.Charges[0].At.Equal(charged.Charges[0].At) {
-				t.Fatalf("same key changed the charge: %+v", after)
-			}
-			if mode != "unknown absent" && after.Charges[0].State != duetCreated {
-				t.Fatal("confirmed replay left a pending reservation that would survive a reap")
+			f.srv.Client = f.c
+			start := f.now
+			f.now = start.Add(duetSlotTimeout - time.Nanosecond)
+			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+			f.now = start.Add(duetSlotTimeout)
+			createDuet(t, f, req)
+			_, ledger := currentDuetLedger(t, f)
+			if len(ledger.Charges) != 2 || !ledger.Charges[0].At.Equal(start) || ledger.Charges[0].holdsSlot() || len(ledger.Resumes) != 0 {
+				t.Fatalf("expiry must free the slot and keep the start charge: %+v", ledger)
 			}
 		})
 	}
