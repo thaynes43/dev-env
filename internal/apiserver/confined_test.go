@@ -284,6 +284,7 @@ func TestConfinedDefaultDenyWalksTheMux(t *testing.T) {
 	// Enumerate grants independently of confinedCallerAllowed.
 	confined := map[string]string{
 		apiv1.SessionsPath: "GET, POST", apiv1.SessionsPath + "/{name}": "GET",
+		apiv1.SessionPublishPattern:              "POST",
 		apiv1.SessionsPath + "/{name}/heartbeat": "POST", apiv1.SessionsPath + "/{name}/outcome": "POST",
 		apiv1.SessionsPath + "/{name}/log": "GET", apiv1.SessionsPath + "/{name}/messages": "POST",
 		apiv1.SessionsPath + "/{name}/suspend": "POST", apiv1.SessionsPath + "/{name}/resume": "POST",

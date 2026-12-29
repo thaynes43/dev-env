@@ -30,7 +30,7 @@ var (
 	intentID    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	commitID    = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$`)
-	shortName   = regexp.MustCompile(`^[a-z0-9_-]+~[0-9]+(?:\.[a-z0-9_-]+)?$`)
+	shortName   = regexp.MustCompile(`~[0-9]+(?:\.|$)`)
 	deviceName  = regexp.MustCompile(`^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)`)
 	sessionName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -98,6 +98,9 @@ func Validate(req apiv1.PublishRequest) error {
 		if forbiddenPath(fold(file.Path)) {
 			return fmt.Errorf("publish file %d has a protected path", i+1)
 		}
+		if err := checkTokens([]byte(file.Path)); err != nil {
+			return err
+		}
 		if file.Delete {
 			if file.Mode != "" || file.Content != nil {
 				return errors.New("a deletion cannot include a mode or content")
@@ -114,10 +117,8 @@ func Validate(req apiv1.PublishRequest) error {
 		if file.Mode == modeLink && (len(*file.Content) == 0 || len(*file.Content) > apiv1.MaxPublishPath) {
 			return errors.New("publish symlink target is empty or too long")
 		}
-		for _, data := range [][]byte{[]byte(file.Path), *file.Content} {
-			if err := checkTokens(data); err != nil {
-				return err
-			}
+		if err := checkTokens(*file.Content); err != nil {
+			return err
 		}
 	}
 	if req.Key != IntentKey(req) {

@@ -234,6 +234,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.inbox(ctx, rest)
 	case "parent":
 		return a.parent(ctx, rest)
+	case "publish":
+		return a.publish(ctx, rest)
 	case "instruction":
 		return a.instruction(ctx, rest)
 	case "directory":
@@ -322,7 +324,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 }
 
 // commands are the words agent-run takes first, built or not yet.
-var commands = []string{"run", "preflight", "rc", "thread", "codex-host", "coordinator", "list", "inbox", "instruction", "directory", "canary", "show", "title", "raise", "usage", "usage-source", "usage-export", "log", "msg", "reap", "suspend", "resume", "rescue", "history", "grant", "budget", "mcp", "pages-mcp", "breakglass", "declare-activity", "maintenance", "pages", "remind", "schedule", "fleet", "version", "help", "attach", "detach", "login", "pair", "auth", "keeper-login", "prune", "sweep", "codex-remote"}
+var commands = []string{"run", "preflight", "rc", "thread", "codex-host", "coordinator", "list", "inbox", "publish", "instruction", "directory", "canary", "show", "title", "raise", "usage", "usage-source", "usage-export", "log", "msg", "reap", "suspend", "resume", "rescue", "history", "grant", "budget", "mcp", "pages-mcp", "breakglass", "declare-activity", "maintenance", "pages", "remind", "schedule", "fleet", "version", "help", "attach", "detach", "login", "pair", "auth", "keeper-login", "prune", "sweep", "codex-remote"}
 
 // nearestCommand is the command within two edits of word, or "". The
 // distance must also be shorter than the command, so a short repository name

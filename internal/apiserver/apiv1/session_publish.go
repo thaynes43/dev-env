@@ -8,6 +8,7 @@ const (
 	MaxPublishRequest     = 3 << 20
 	MaxPublishTitle       = 256
 	MaxPublishBody        = 16 << 10
+	CodePublishRefused    = "PublishRefused"
 	CodePublishDisabled   = "PublishDisabled"
 	CodePublishUnknown    = "PublishUnknown"
 )

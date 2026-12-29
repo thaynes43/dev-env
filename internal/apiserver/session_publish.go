@@ -83,7 +83,7 @@ func sessionPublishError(err error) *apiError {
 	case errors.Is(err, sessionpublish.ErrUnknown):
 		response = newError(http.StatusBadGateway, apiv1.CodePublishUnknown, "the publish outcome is unknown. Retry only the identical intent")
 	default:
-		response = newError(http.StatusBadGateway, apiv1.CodeUnavailable, "%s", err)
+		response = newError(http.StatusBadGateway, apiv1.CodePublishRefused, "%s", err)
 	}
 	var updated *sessionpublish.RefUpdated
 	if errors.As(err, &updated) {
