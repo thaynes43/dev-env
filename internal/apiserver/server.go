@@ -135,9 +135,11 @@ type Server struct {
 	// parentWaits counts held waits on this Server. Each API replica has its own.
 	parentWaits    parentWaitSlots
 	confinedWrites confinedWriteLimiter
-	// ConfinedPageKey lets API replicas share confined list continuations.
-	ConfinedPageKey     []byte
-	confinedPageCursors confinedPageCursors
+	// Every API replica mounts the same operator-only TLS key.
+	ConfinedPageTLSKeyFile string
+	confinedPageCursors    confinedPageCursors
+	// A nil backend refuses all confined starts before charging.
+	ConfinedModelReady func(context.Context, v1alpha1.AgentKind) bool
 	// Tests may expire the held wait without sleeping. Connection deadlines
 	// still use holdResponse's wall clock.
 	parentWaitTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -582,11 +584,18 @@ func (s *Server) serve(rt route) protectedRoute {
 				return 0, err
 			}
 			duetStart = duetStart || create && c.kind == kindConfined
-			if err := s.limitConfinedWrite(w, c, r); err != nil {
-				return 0, err
+			if create {
+				if err := s.limitConfinedWrite(w, c, r); err != nil {
+					return 0, err
+				}
 			}
 			if err := confinedCallerAllowed(c, r); err != nil {
 				return 0, err
+			}
+			if !create {
+				if err := s.limitConfinedWrite(w, c, r); err != nil {
+					return 0, err
+				}
 			}
 			if err := coordinatorAllowed(c, rt.coordinator); err != nil {
 				return 0, err

@@ -65,6 +65,10 @@ func isConfinedCoordinator(sess *v1alpha1.AgentSession) bool {
 	return sess.IsConfinedCoordinator()
 }
 
+func wantsConfinedPodStopped(sess *v1alpha1.AgentSession) bool {
+	return sess.Spec.OperatingMode == v1alpha1.OperatingModeSuspended || !sess.DeletionTimestamp.IsZero()
+}
+
 func confinedChild(parent, child *v1alpha1.AgentSession) bool {
 	return parent.OwnsConfinedWorker(child)
 }
@@ -174,14 +178,23 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 	return nil
 }
 
+// The replacement model gate must affirm readiness before a start can
+// charge. No production path in this revision enables confined model use.
+func (s *Server) checkConfinedModel(ctx context.Context, agent v1alpha1.AgentKind) error {
+	if s.ConfinedModelReady == nil || !s.ConfinedModelReady(ctx, agent) {
+		return forbidden("Claude Duet cannot start %s: the replacement model gate is not ready", agent)
+	}
+	return nil
+}
+
 func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind) error {
 	if s.Templates != nil {
 		if t, err := s.Templates(ctx); err == nil && t != nil {
 			if _, p, err := t.Profile(duetProfile); err == nil && p.KubernetesAccess == templates.KubernetesAccessNone && p.ServiceAccount == "" {
-				if err := controller.CheckConfinedCredentials(p, agent); err != nil {
+				if err := controller.CheckConfinedCredentials(p); err != nil {
 					return forbidden("%v", err)
 				}
-				return nil
+				return s.checkConfinedModel(ctx, agent)
 			}
 		}
 	}

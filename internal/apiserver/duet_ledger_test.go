@@ -113,7 +113,7 @@ func secondDuetReplica(f *fixture) *fixture {
 	other := *f
 	other.srv = &Server{
 		Client: f.srv.Client, Live: f.srv.Live, Auth: f.srv.Auth, Policy: f.srv.Policy,
-		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log, Shelf: f.srv.Shelf,
+		Templates: f.srv.Templates, Now: f.srv.Now, Log: f.srv.Log, Shelf: f.srv.Shelf, ConfinedModelReady: f.srv.ConfinedModelReady,
 	}
 	other.h = other.srv.Handler()
 	return &other

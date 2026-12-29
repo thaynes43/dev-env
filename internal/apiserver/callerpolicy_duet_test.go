@@ -12,7 +12,6 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
-	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -41,8 +40,9 @@ func bindDuetFixture(t *testing.T, f *fixture) {
 	t.Helper()
 	profile := f.tmpl.Profiles["dev"]
 	profile.KubernetesAccess = templates.KubernetesAccessNone
-	profile.Mounts = []templates.Mount{{Name: "codex-access", Path: projectcanary.CodexAccessPath, Secret: projectcanary.CodexAccessSecret}}
+	profile.Mounts = nil
 	f.tmpl.Profiles["duet"] = profile
+	f.srv.ConfinedModelReady = func(context.Context, v1alpha1.AgentKind) bool { return true }
 	if f.srv.Shelf == nil {
 		f.srv.Shelf = &duetFixtureShelf{}
 	}

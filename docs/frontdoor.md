@@ -475,9 +475,9 @@ only direct children. Parent notes reach the recorded parent and its direct
 children. A worker can receive inbox messages from its parent and uses
 parent notes to send back.
 
-Only a confined coordinator can start workers. Worker starts are task-only
-and use `duet`, the live Duet policy's model, hours and allowance checks, and
-the coordinator's worker cap. The ledger reserves slots across operator
+Only a confined coordinator can start workers. Workers use the coordinator's
+repository and run as tasks on `duet`. The operator checks the live policy,
+model allowance and worker cap. The ledger reserves slots across operator
 replicas. A heartbeat cannot release a slot. The operator checks whether
 the executor pod is gone or every container in a terminal pod has stopped.
 A running Session that can still get a pod continues to hold a slot.
@@ -509,12 +509,17 @@ rescue paths. Session pods never serve as shelf executors. Logs are local
 to the pod. After it goes, `agent-run log` reports that the log was local
 to the pod.
 
-Confined Claude tasks use `CLAUDE_CODE_OAUTH_TOKEN` from
-`dev-env-duet-claude-secret`. A missing Secret leaves the pod waiting with
-a Kubernetes Secret reference error. Confined Codex starts require the
-reviewed `codex-access` projection. Omit that mount for a Claude-only profile.
-The profile must omit `gh-token`. Confined sessions clone public repositories
-over anonymous HTTPS and use the operator to publish.
+Confined starts are refused before charging until the replacement model
+gate is ready. The temporary confined Claude pod template names
+`dev-env-duet-claude-secret`. The follow-up model gate replaces that
+projection. The `duet` profile must omit `codex-access` and `gh-token`.
+Confined sessions clone public repositories over anonymous HTTPS and use
+the operator to publish.
+
+Confined inbox and parent note lists skip messages outside the caller's
+scope. They return their own continuation for the same session and list.
+The operator derives the cursor key from its existing TLS key. Start the
+list again if the cursor expires or the TLS key rotates.
 
 Shelf commands treat files inside a confined rescue directory as untrusted.
 Listing and pruning bound the work per directory so a bad rescue cannot hide

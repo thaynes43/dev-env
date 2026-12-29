@@ -224,7 +224,9 @@ func TestDuetWorkerUsesOwnProviderAndIgnoresStartHours(t *testing.T) {
 	bindCatalogFixture(t, f)
 	f.now = time.Date(2026, 10, 6, 2, 30, 0, 0, time.UTC) // 22:30 Eastern.
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
-	root := createDuet(t, f, duetRequest())
+	rootReq := duetRequest()
+	rootReq.Repo, rootReq.Project = "alias", "sample"
+	root := createDuet(t, f, rootReq)
 	token := bindDuetSessionPod(t, f, root.Name)
 	worker := duetWorkerRequest()
 	worker.Agent, worker.Model = "codex", "gpt-6.2-sol"
@@ -294,7 +296,9 @@ func TestDuetWorkerResumeChecksItsProviderWithoutChargingAgain(t *testing.T) {
 	f.now = time.Date(2026, 10, 6, 2, 30, 0, 0, time.UTC) // 22:30 Eastern.
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 	setDuetAllowance(t, f, "codex", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
-	root := createDuet(t, f, duetRequest())
+	rootReq := duetRequest()
+	rootReq.Repo, rootReq.Project = "alias", "sample"
+	root := createDuet(t, f, rootReq)
 	token := bindDuetSessionPod(t, f, root.Name)
 	worker := duetWorkerRequest()
 	worker.Agent, worker.Model = "codex", "gpt-6.2-sol"

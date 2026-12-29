@@ -50,7 +50,7 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 		if err := s.Live.Get(ctx, key, &sess); err != nil {
 			return 0, nil, fromKubeError(err, "session "+key.Name)
 		}
-		if sess.UID != c.session.UID {
+		if sess.UID != c.session.UID || c.kind == kindConfined && wantsConfinedPodStopped(&sess) {
 			return 0, nil, forbidden("session %s was replaced; the pod belongs to the earlier one", key.Name)
 		}
 		if sess.Spec.Caller == "" && !confinedOwnReport(c, &sess) {

@@ -13,7 +13,6 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
-	"github.com/thaynes43/dev-env/internal/projectcanary"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
@@ -63,16 +62,7 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 				volume.Projected.Sources[0].ServiceAccountToken.Path != "token" {
 				t.Fatal("confined pod needs exactly the operator-audience token")
 			}
-		case "codex-access":
-			if isHoldPod(pod) {
-				t.Fatal("a confined hold pod has a model credential")
-			}
-			secret, key, mount := "dev-env-codex-live", "access.json", "/opt/dev-env/codex-access"
-			if volume.Secret == nil || volume.Secret.SecretName != secret || len(volume.Secret.Items) != 1 ||
-				volume.Secret.Items[0].Key != key || volume.Secret.Items[0].Path != key {
-				t.Fatalf("unreviewed credential in %s", volume.Name)
-			}
-			wantMounts[volume.Name] = mount
+
 		default:
 			mount, ok := configPaths[volume.Name]
 			if !ok || volume.ConfigMap == nil || volume.ConfigMap.Name != "dev-env-"+volume.Name {
@@ -167,7 +157,6 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				}}},
 			}
 			profile.Mounts = []templates.Mount{
-				{Name: "codex-access", Path: projectcanary.CodexAccessPath, Secret: projectcanary.CodexAccessSecret},
 				{Name: "hw-ssh", Path: "/opt/fixture", Secret: "fixture"},
 			}
 			tmpl.Profiles["dev"] = profile
@@ -182,10 +171,12 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				}
 				return
 			}
-			profile.Mounts = append(profile.Mounts, templates.Mount{Name: "gh-token", Path: "/creds", Secret: "fixture"})
-			tmpl.Profiles["dev"] = profile
-			if _, err := build.pod(); err == nil || !strings.Contains(err.Error(), "gh-token") {
-				t.Fatalf("GitHub token mount accepted: %v", err)
+			for _, name := range []string{"gh-token", "codex-access"} {
+				profile.Mounts = []templates.Mount{{Name: name, Path: "/creds", Secret: "fixture"}}
+				tmpl.Profiles["dev"] = profile
+				if _, err := build.pod(); err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("%s mount accepted: %v", name, err)
+				}
 			}
 			profile.Mounts = nil
 			tmpl.Profiles["dev"] = profile
@@ -258,7 +249,7 @@ func TestConfinedWorkerBindingSurvivesOnlyOnItsExecutor(t *testing.T) {
 	}
 }
 
-func TestConfinedCodexProjectGetsAPod(t *testing.T) {
+func TestConfinedCodexPodNeverGetsTheFleetLogin(t *testing.T) {
 	s := taskSession()
 	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000003")
 	s.Spec.Agent, s.Spec.Model, s.Spec.Effort = v1alpha1.AgentCodex, "gpt-6.2-sol", "max"
@@ -277,9 +268,7 @@ func TestConfinedCodexProjectGetsAPod(t *testing.T) {
 	}
 	s.Annotations[v1alpha1.AnnotationProjectSnapshot] = string(raw)
 	tmpl := exampleTemplates(t)
-	tmpl.Profiles["duet"] = templates.Profile{KubernetesAccess: "none", Mounts: []templates.Mount{
-		{Name: "codex-access", Path: projectcanary.CodexAccessPath, Secret: projectcanary.CodexAccessSecret},
-	}}
+	tmpl.Profiles["duet"] = templates.Profile{KubernetesAccess: "none"}
 	pod, err := buildPod(s, tmpl, "https://operator.example.invalid", true)
 	if err != nil {
 		t.Fatal(err)
@@ -291,8 +280,8 @@ func TestConfinedCodexProjectGetsAPod(t *testing.T) {
 	gate := envOf(executor, "AGENTD_ENABLE_CODEX_TASKS")
 	doc, err := protocol.ParseSession([]byte(se.Value))
 	if err != nil || string(doc.ProjectSnapshot) != string(raw) || gate == nil || gate.Value != "true" ||
-		access == nil || access.Value != projectcanary.CodexAccessPath+"/access.json" {
-		t.Fatalf("managed Codex lost the admitted project or access-only login: %v", err)
+		access != nil {
+		t.Fatalf("managed Codex lost the admitted project or received a fleet login: %v", err)
 	}
 }
 

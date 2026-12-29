@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -28,42 +30,51 @@ type confinedPageCursors struct {
 	err  error
 }
 
-// ReadConfinedPageKey loads the same random 32 bytes on each operator
-// replica so either replica can continue a page started by the other.
-func ReadConfinedPageKey(path string) ([]byte, error) {
+// Use the operator's TLS Secret as input to a purpose-separated HKDF. Read
+// the mounted file so certificate-key rotation also rotates continuations.
+func confinedPageKeyFromTLS(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, errors.New("the confined page cursor key file is unreadable")
+		return nil, errors.New("the operator cursor key source is unreadable")
 	}
 	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() != 32 {
-		return nil, errors.New("the confined page cursor key file must contain 32 raw bytes")
+	const limit = 32 << 10
+	if err != nil || !st.Mode().IsRegular() || st.Size() < 32 || st.Size() > limit {
+		return nil, errors.New("the operator cursor key source is invalid")
 	}
-	key, err := io.ReadAll(io.LimitReader(f, 33))
-	if err != nil || len(key) != 32 {
-		return nil, errors.New("the confined page cursor key file must contain 32 raw bytes")
+	source, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(source) < 32 || len(source) > limit {
+		return nil, errors.New("the operator cursor key source is invalid")
 	}
-	return key, nil
+	return hkdf.Key(sha256.New, source, nil, "dev-env operator confined inbox cursor v1", 32)
+}
+
+func buildConfinedPageCipher(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
 func (s *Server) confinedPageCipher() (cipher.AEAD, error) {
+	if s.ConfinedPageTLSKeyFile != "" {
+		key, err := confinedPageKeyFromTLS(s.ConfinedPageTLSKeyFile)
+		if err != nil {
+			return nil, err
+		}
+		return buildConfinedPageCipher(key)
+	}
 	cursors := &s.confinedPageCursors
 	cursors.once.Do(func() {
-		key := s.ConfinedPageKey
-		if len(key) == 0 {
-			key = make([]byte, 32)
-			if _, err := rand.Read(key); err != nil {
-				cursors.err = err
-				return
-			}
-		}
-		block, err := aes.NewCipher(key)
-		if err != nil {
+		// Test handlers and API instances without TLS use a local key.
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
 			cursors.err = err
 			return
 		}
-		cursors.aead, cursors.err = cipher.NewGCMWithRandomNonce(block)
+		cursors.aead, cursors.err = buildConfinedPageCipher(key)
 	})
 	return cursors.aead, cursors.err
 }
@@ -81,15 +92,15 @@ func (s *Server) confinedInboxPage(ctx context.Context, scope, cursor string, li
 	}
 	if cursor != "" {
 		if len(cursor) > maxConfinedCursor {
-			return nil, "", badRequest("invalid or expired confined inbox continuation")
+			return nil, "", badRequest("invalid or expired confined inbox continuation. Start the list again")
 		}
 		sealed, err := base64.RawURLEncoding.DecodeString(cursor)
 		if err != nil {
-			return nil, "", badRequest("invalid or expired confined inbox continuation")
+			return nil, "", badRequest("invalid or expired confined inbox continuation. Start the list again")
 		}
 		plain, err := aead.Open(nil, nil, sealed, []byte(scope))
 		if err != nil || len(plain) <= 8 || !s.now().Before(time.Unix(int64(binary.BigEndian.Uint64(plain)), 0)) {
-			return nil, "", badRequest("invalid or expired confined inbox continuation")
+			return nil, "", badRequest("invalid or expired confined inbox continuation. Start the list again")
 		}
 		raw = string(plain[8:])
 	}

@@ -29,6 +29,9 @@ func confinedGitCommand(s Settings, args ...string) Cmd {
 		"--no-pager",
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
+		"-c", "core.untrackedCache=false",
+		"-c", "core.splitIndex=false",
+		"-c", "core.sparseCheckout=false",
 		"-c", "core.attributesFile=/dev/null",
 		"-c", "core.askPass=",
 		"-c", "credential.helper=",
@@ -149,8 +152,10 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 				kept = append(kept, line)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(common, "packed-refs"), []byte(strings.Join(kept, "\n")+"\n"), 0o600); err != nil {
-			return err
+		if len(kept) != 0 {
+			if err := os.WriteFile(filepath.Join(common, "packed-refs"), []byte(strings.Join(kept, "\n")+"\n"), 0o600); err != nil {
+				return err
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return errConfinedGit
@@ -194,7 +199,7 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 			path = filepath.Join(admin, path)
 		}
 		wt := filepath.Dir(path)
-		if filepath.Base(path) != ".git" || wt == repo || !insideCodexStopHome(g.s.Home, wt) || g.trees[wt].gitDir != "" {
+		if filepath.Base(path) != ".git" || wt == repo || strings.ContainsAny(wt, "\r\n") || !insideCodexStopHome(g.s.Home, wt) || g.trees[wt].gitDir != "" {
 			return errConfinedGit
 		}
 		back, err := boundedHostFile(path, 4096, false)
@@ -264,6 +269,15 @@ func (g *confinedRescueGit) prepareTree(ctx context.Context, path, src, dst, ori
 	for entry := range bytes.SplitSeq(out.Stdout, []byte{0}) {
 		if bytes.HasPrefix(entry, []byte("160000 ")) {
 			return fmt.Errorf("%w: submodule index", errConfinedGit)
+		}
+	}
+	flags, err := g.run(ctx, path, "", nil, "ls-files", "-v", "-z")
+	if err != nil {
+		return errConfinedGit
+	}
+	for entry := range bytes.SplitSeq(flags.Stdout, []byte{0}) {
+		if len(entry) > 0 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+			return fmt.Errorf("%w: index flags hide working tree changes", errConfinedGit)
 		}
 	}
 	// No filter driver from the original repo is available. Refuse active
@@ -412,9 +426,33 @@ func confinedAuthenticationError(err error) bool {
 	return false
 }
 
-// Boot has to register the actual Git worktree, unlike rescue. A new clone
-// starts from trusted inputs. On reuse, verify the existing Git metadata with
-// the positive configuration policy before each administrative command.
+func resumeConfinedRepo(ctx context.Context, r Runner, s Settings, sess protocol.Session, ws protocol.Workspace) (protocol.Workspace, Step) {
+	const step = "repo"
+	shadow, err := newConfinedRescueGit(ctx, r, s, []string{ws.Clone})
+	if err != nil {
+		return ws, newStep(step, nil, err)
+	}
+	defer shadow.close()
+	if _, ok := shadow.trees[ws.Worktree]; !ok {
+		return ws, newStep(step, nil, errors.New("the confined worktree needs recovery before it can resume"))
+	}
+	notes, err := ensureWorktree(ctx, shadow, s, ws, sess, nil)
+	if err != nil {
+		return ws, newStep(step, notes, err)
+	}
+	ws.Head, err = s.git(ctx, shadow, ws.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return ws, newStep(step, notes, errors.New("the confined worktree HEAD could not be verified"))
+	}
+	ws.Source, err = sessionTaskSource(s, sess)
+	if err != nil {
+		notes = append(notes, "WARN the task source record could not be verified")
+	}
+	return ws, newStep(step, notes, nil)
+}
+
+// Boot must register a new Git worktree. These commands work on a new
+// clone created by this same boot. Existing clones use the private view.
 type confinedBootGit struct {
 	Runner
 	s Settings

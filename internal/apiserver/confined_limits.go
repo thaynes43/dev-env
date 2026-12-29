@@ -20,8 +20,8 @@ type confinedWriteLimiter struct {
 }
 
 type confinedWrites struct {
-	heartbeat, outcome, create, other *rate.Limiter
-	lastSeen                          time.Time
+	heartbeat, outcome, create, child, other *rate.Limiter
+	lastSeen                                 time.Time
 }
 
 func (s *Server) limitConfinedWrite(w http.ResponseWriter, c *caller, r *http.Request) error {
@@ -59,6 +59,8 @@ func (s *Server) limitConfinedWrite(w http.ResponseWriter, c *caller, r *http.Re
 		bucket, interval, burst = &entry.outcome, 5*time.Second, 2
 	case apiv1.SessionsPath:
 		bucket, interval, burst = &entry.create, 5*time.Second, 16
+	case apiv1.SessionsPath + "/{name}/messages", apiv1.SessionsPath + "/{name}/resume", apiv1.SessionsPath + "/{name}/suspend":
+		bucket, interval, burst = &entry.child, time.Second, 32
 	}
 	if *bucket == nil {
 		*bucket = rate.NewLimiter(rate.Every(interval), burst)

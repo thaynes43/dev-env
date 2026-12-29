@@ -82,6 +82,9 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		return 0, nil, forbidden("session %s was replaced; the pod belongs to the earlier one", key.Name)
 	}
 	if c.kind == kindConfined {
+		if wantsConfinedPodStopped(&sess) {
+			return 0, nil, confinedDenied()
+		}
 		agent := sess.Status.Agent
 		if agent != nil && agent.PodUID == string(c.pod.UID) && agent.LastHeartbeat != nil &&
 			s.now().Before(agent.LastHeartbeat.Add(protocol.ConfinedHeartbeatInterval)) {
@@ -89,7 +92,13 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 	}
 	base := sess.DeepCopy()
-	receivedAt := metav1.NewTime(s.now().Truncate(time.Second))
+	now := s.now()
+	receivedAt := metav1.NewTime(now.Truncate(time.Second))
+	if c.kind == kindConfined && now.After(receivedAt.Time) {
+		// AgentStatus stores whole seconds. Round up so another API replica
+		// never admits the next beat early due to timestamp truncation.
+		receivedAt = metav1.NewTime(receivedAt.Add(time.Second))
+	}
 	// Old agentd and unreadable snapshots leave the last usable evidence in
 	// place. The pod's claim has no role in refresh or recovery decisions.
 	if sess.Spec.Agent == v1alpha1.AgentClaude && len(body.ClaudeAuthHistory) > 0 && len(body.ClaudeAuthHistory) <= protocol.ClaudeAuthHistoryMaxBytes {

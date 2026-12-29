@@ -169,8 +169,11 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 		if profile.KubernetesAccess != templates.KubernetesAccessNone {
 			return req, forbidden("confined sessions require the duet profile with no Kubernetes access")
 		}
-		if err := controller.CheckConfinedCredentials(profile, v1alpha1.AgentKind(agent)); err != nil {
+		if err := controller.CheckConfinedCredentials(profile); err != nil {
 			return req, forbidden("%v", err)
+		}
+		if err := s.checkConfinedModel(ctx, v1alpha1.AgentKind(agent)); err != nil {
+			return req, err
 		}
 	}
 	req.Effort = effort

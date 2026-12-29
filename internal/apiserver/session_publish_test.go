@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -118,5 +119,88 @@ func TestSessionPublishSerializesReplicasAndKeepsAnUnknownFence(t *testing.T) {
 	wantStatus(t, other.do(http.MethodPost, path, token, apiv1.PublishRequest{}), http.StatusOK)
 	if fence := f.session(root.Name).Annotations[sessionPublishFenceAnnotation]; fence != "" {
 		t.Fatal("confirmed publish did not release its reservation")
+	}
+}
+
+type publishStatusProbe struct {
+	publishProbe
+	read func(context.Context, string, string, string) (apiv1.PublishedPull, error)
+}
+
+func (p publishStatusProbe) Status(ctx context.Context, repo, session, uid string) (apiv1.PublishedPull, error) {
+	return p.read(ctx, repo, session, uid)
+}
+
+func TestConfinedPublishStatusIsLimitedToTheCallingSession(t *testing.T) {
+	f, root, token := confinedFixture(t)
+	child := createConfinedWorker(t, f, token)
+	childToken := bindDuetSessionPod(t, f, child.Name)
+	path := apiv1.SessionPublishPath(root.Name)
+	calls := 0
+	f.srv.SessionPublisher = publishStatusProbe{publishProbe: publishProbe{repo: "thaynes43/actual-source"},
+		read: func(_ context.Context, repo, name, uid string) (apiv1.PublishedPull, error) {
+			calls++
+			if repo != "thaynes43/actual-source" || name != root.Name || uid != root.UID {
+				t.Fatal("status used an identity or repository supplied by the request")
+			}
+			return apiv1.PublishedPull{State: "open", Checks: []apiv1.PublishedCheck{{Name: "CI", Conclusion: "success"}}}, nil
+		},
+	}
+	for _, caller := range []string{childToken, tokHuman, tokDuet, tokClient} {
+		wantStatus(t, f.do(http.MethodGet, path, caller, nil), 403)
+	}
+	result := f.do(http.MethodGet, path, token, nil)
+	wantStatus(t, result, 200)
+	pull := decode[apiv1.PublishedPull](t, result)
+	if calls != 1 || len(pull.Checks) != 1 || pull.Checks[0].Conclusion != "success" {
+		t.Fatalf("status did not return the bounded own pull data: %+v", pull)
+	}
+}
+
+func TestConfinedPublishLimitsAreSharedAndPerRun(t *testing.T) {
+	f, root, token := confinedFixture(t)
+	child := createConfinedWorker(t, f, token)
+	childToken := bindDuetSessionPod(t, f, child.Name)
+	other := secondDuetReplica(f)
+	writes := 0
+	probe := publishProbe{repo: "thaynes43/actual-source",
+		write: func(ctx context.Context, _, _, _ string, _ apiv1.PublishRequest, auth func(context.Context) error) (apiv1.PublishResult, error) {
+			writes++
+			return apiv1.PublishResult{Head: strings.Repeat("a", 40)}, auth(ctx)
+		},
+	}
+	f.srv.SessionPublisher, other.srv.SessionPublisher = probe, probe
+	publish := func(replica *fixture, session, token string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		reply := replica.do(http.MethodPost, apiv1.SessionPublishPath(session), token, apiv1.PublishRequest{Title: "Fixture"})
+		wantStatus(t, reply, want)
+		return reply
+	}
+	for i := range 6 {
+		if i%2 == 0 {
+			publish(f, root.Name, token, 200)
+		} else {
+			publish(other, root.Name, token, 200)
+		}
+	}
+	reply := publish(other, child.Name, childToken, 429)
+	if !strings.Contains(reply.Body.String(), "6 times per hour") || writes != 6 {
+		t.Fatalf("hourly limit was not global: %s, writes=%d", reply.Body, writes)
+	}
+	f.now = f.now.Add(time.Hour)
+	other.now = f.now
+	for range 6 {
+		publish(other, root.Name, token, 200)
+	}
+	f.now = f.now.Add(time.Hour)
+	other.now = f.now
+	reply = publish(f, root.Name, token, 429)
+	if !strings.Contains(reply.Body.String(), "12 times per run") || writes != 12 {
+		t.Fatalf("one run exceeded its budget: %s, writes=%d", reply.Body, writes)
+	}
+	publish(other, child.Name, childToken, 200)
+	_, ledger := currentDuetLedger(t, f)
+	if len(ledger.Publishes) != 13 {
+		t.Fatalf("publish budget did not persist confirmed attempts across replicas: %+v", ledger.Publishes)
 	}
 }

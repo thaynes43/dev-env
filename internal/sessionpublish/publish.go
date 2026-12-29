@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/thaynes43/dev-env/internal/agentd"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -93,7 +93,7 @@ func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req 
 }
 
 func publishFallbackNames(path string) (map[string]bool, error) {
-	fallbacks, err := agentd.CodexPublishingFallbacks(path)
+	fallbacks, err := protocol.CodexPublishingFallbacks(path)
 	if err != nil || len(fallbacks) > 128 {
 		return nil, errors.New("publishing needs a valid mounted agentd Codex configuration")
 	}

@@ -93,6 +93,7 @@ func PatchConfinedSuspend(ctx context.Context, c client.Client, s *v1alpha1.Agen
 		return nil, err
 	}
 	next := s.DeepCopy()
+	next.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
 	if err := c.Patch(ctx, next, client.RawPatch(types.JSONPatchType, body)); err != nil {
 		if apierrors.IsInvalid(err) {
 			return nil, apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("agentsessions").GroupResource(), s.Name, errors.New("the confined session changed before suspend"))

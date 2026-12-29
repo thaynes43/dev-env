@@ -207,7 +207,8 @@ func nextRescueRetry(s *v1alpha1.AgentSession, retry time.Duration) (time.Time, 
 // otherwise. It never deletes or archives anything.
 func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.AgentSession, obs *observation) (ctrl.Result, error) {
 	at, ok := transientRetryAt(s, r.holdRetry())
-	if confinedManualRescueRetry(s, obs.now) {
+	manual := confinedManualRescueRetry(s, obs.now)
+	if manual {
 		at, ok = obs.now, true
 	}
 	if !ok || s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || !s.DeletionTimestamp.IsZero() ||
@@ -240,10 +241,14 @@ func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.Agent
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	}
-	n := transientFailures(s)
-	obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only (transient failure %d in a row), so a hold pod runs it again (D-55): %s",
-		errTransientRetry, n, s.Status.Rescue.Message)
-	log.FromContext(ctx).Info("retrying a transiently failed rescue in a hold pod", "failures", n, "stamp", s.Status.Rescue.Stamp)
+	if manual {
+		obs.removalBlocked = errors.New("a person requested a retry on the kept confined HOME")
+	} else {
+		n := transientFailures(s)
+		obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only, so a hold pod runs it again (D-55): %s",
+			errTransientRetry, s.Status.Rescue.Message)
+		log.FromContext(ctx).Info("retrying a transiently failed rescue in a hold pod", "failures", n, "stamp", s.Status.Rescue.Stamp)
+	}
 	return ctrl.Result{}, r.startHoldPod(ctx, s, obs)
 }
 

@@ -460,7 +460,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	}
 	envFrom := []corev1.EnvFromSource{}
 	if s.Spec.Confined {
-		env = append(env, confinedTemplateEnv(s, t, profile, hold)...)
+		env = append(env, confinedTemplateEnv(t, profile)...)
 	} else {
 		env = append(env, t.Env...)
 		if !hold {
@@ -676,6 +676,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	}
 	if s.Spec.Confined && hold {
 		pod.Spec.RestartPolicy = corev1.RestartPolicyNever
+		pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](0)
 		setConfinedPodDeadline(pod, confinedRescueLimit+confinedHoldMargin)
 	}
 	if budgetBound(s) {

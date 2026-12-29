@@ -247,13 +247,16 @@ func configureSharedGitPolicy(ctx context.Context, r Runner, s Settings, clone s
 // only fetches. It returns the workspace and the boot step that reports it.
 func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Session) (protocol.Workspace, Step) {
 	const name = "repo"
-	if isConfined(s) {
-		r = confinedBootGit{Runner: r, s: s}
-	}
 	ws := protocol.Workspace{
 		Clone:    s.ClonePath(sess.Repo),
 		Worktree: s.WorktreePath(sess.Name),
 		Branch:   "agent/" + sess.Name,
+	}
+	if isConfined(s) {
+		if _, err := os.Lstat(filepath.Join(ws.Clone, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return resumeConfinedRepo(ctx, r, s, sess, ws)
+		}
+		r = confinedBootGit{Runner: r, s: s}
 	}
 	var privateProject *projectcatalog.Repository
 	var privateSnapshot projectcatalog.Snapshot
@@ -587,7 +590,7 @@ func cloneRepo(ctx context.Context, r Runner, s Settings, repo, dst string) (tim
 	// holds bootstrap's preserved staging or this session's own interrupted
 	// clone, which agentd cannot tell apart: neither is ever deleted here, and
 	// a human recovers it (DESIGN-006).
-	preserve := s.WorkspaceID != "" || s.PrivateProjectBootstrap
+	preserve := s.WorkspaceID != "" || s.PrivateProjectBootstrap || isConfined(s)
 	kind, recovery := "shared staging clone", ""
 	if s.WorkspaceID == "" {
 		kind, recovery = "staging clone", "; inspect it and remove it before another clone attempt"

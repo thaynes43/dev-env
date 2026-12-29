@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -114,93 +110,19 @@ func codexConfiguredInputs(s Settings) (string, []string, int, error) {
 	return codexConfiguredInputsAt(filepath.Join(s.CodexHome, "config.toml"))
 }
 
-type codexInstructionInputs struct {
-	Developer   string   `toml:"developer_instructions"`
-	Fallbacks   []string `toml:"project_doc_fallback_filenames"`
-	DocMaxBytes *int     `toml:"project_doc_max_bytes"`
-}
-
-type codexInstructionConfig struct {
-	codexInstructionInputs
-	Profile  string                            `toml:"profile"`
-	Profiles map[string]codexInstructionInputs `toml:"profiles"`
-}
-
-func readCodexInstructionConfig(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 256<<10 {
-		return nil, errors.New("native Codex configuration type or size is unconfirmed")
-	}
-	return io.ReadAll(io.LimitReader(f, (256<<10)+1))
-}
-
 func codexConfiguredInputsAt(path string) (string, []string, int, error) {
-	data, err := readCodexInstructionConfig(path)
+	data, err := protocol.ReadCodexInstructionConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil, 0, nil
 	}
 	if err != nil {
 		return "", nil, 0, errors.New("native Codex configuration is unreadable")
 	}
-	return codexConfiguredInputsBytes(data)
-}
-
-func decodeCodexInstructionConfig(data []byte) (codexInstructionConfig, error) {
-	var cfg codexInstructionConfig
-	if len(data) > 256<<10 || toml.Unmarshal(data, &cfg) != nil {
-		return cfg, errors.New("native Codex configuration is invalid or exceeds its bound")
-	}
-	if _, ok := cfg.Profiles[cfg.Profile]; cfg.Profile != "" && !ok {
-		return cfg, errors.New("native Codex configuration names an unknown profile")
-	}
-	return cfg, nil
-}
-
-// CodexPublishingFallbacks reads the same mounted Codex source used to
-// render agentd's configuration. Protect every configured profile.
-func CodexPublishingFallbacks(path string) ([]string, error) {
-	data, err := readCodexInstructionConfig(path)
-	if err != nil {
-		return nil, errors.New("the mounted agentd Codex configuration is unreadable")
-	}
-	cfg, err := decodeCodexInstructionConfig(data)
-	if err != nil {
-		return nil, err
-	}
-	fallbacks := protocol.CodexProjectFallbacks(cfg.Fallbacks)
-	for _, p := range cfg.Profiles {
-		fallbacks = append(fallbacks, p.Fallbacks...)
-	}
-	return fallbacks, nil
+	return protocol.DecodeCodexInstructionInputs(data)
 }
 
 func codexConfiguredInputsBytes(data []byte) (string, []string, int, error) {
-	cfg, err := decodeCodexInstructionConfig(data)
-	if err != nil {
-		return "", nil, 0, err
-	}
-	if cfg.Profile != "" {
-		p := cfg.Profiles[cfg.Profile]
-		if p.Developer != "" {
-			cfg.Developer = p.Developer
-		}
-		if p.DocMaxBytes != nil {
-			cfg.DocMaxBytes = p.DocMaxBytes
-		}
-		if p.Fallbacks != nil {
-			cfg.Fallbacks = p.Fallbacks
-		}
-	}
-	docMax := 0
-	if cfg.DocMaxBytes != nil {
-		docMax = *cfg.DocMaxBytes
-	}
-	return cfg.Developer, cfg.Fallbacks, docMax, nil
+	return protocol.DecodeCodexInstructionInputs(data)
 }
 
 var codexUnset = []string{
