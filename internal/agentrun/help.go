@@ -1182,7 +1182,7 @@ A 409 error envelope instead prints
 This command sends once; after an unconfirmed response, read agent-run show
 before retrying.
 `,
-	"show": `Usage: agent-run show <name> [-o json] [--claude-auth-history]
+	"show": `Usage: agent-run show <name> [-o json] [--resources] [--claude-auth-history]
        agent-run show <name> --json --once [--claude-auth-history]
 
 Shows one session: phase and node, the scheduler's reason while Pending, repo,
@@ -1191,6 +1191,10 @@ heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
 Size is the preset for the next regular pod. Show prints the current pod's
 size if it differs and reports the latest HOME resize request.
+Text shows requested, configured and actual CPU, memory and HOME, with the
+configured /tmp cap. /tmp shares node disk. Missing or stale measurements
+show as Unknown. Use --resources -o json for the resourceSizing view in JSON.
+--resources and --once cannot be combined.
 The text view shows the session's level and whether it may start sessions based
 on that level and any effective dispatch raise. An older operator reports Unknown.
 
@@ -1581,12 +1585,16 @@ producer drafts merged and installed. The portal
 and operator readers stay Unconfigured. See docs/alertmanager-pages-poc.md for
 limits and details.
 `,
-	"fleet": `Usage: agent-run fleet [--resources] [-o json]
+	"fleet": `Usage: agent-run fleet [--resources] [--resource-sizing] [-o json]
 
 Shows the fleet: the current template revision, how many sessions are in each
 phase, how many session pods each node runs, the sessions on an older revision,
 and every session that holds or waits for a pod, with the scheduler's reason for
 each that waits. It reports; it gates nothing.
+
+Text shows requested, configured and actual session resources. Use
+--resource-sizing -o json to include the same view in JSON. Missing or stale
+measurements show as Unknown.
 
 --resources asks for Dev-Env-Fleet: resources-v1 and adds the bound Pod UID,
 the Pod spec node, and each ordinary and init container's configured CPU and

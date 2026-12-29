@@ -2,14 +2,17 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/templates"
 )
 
 // fleet serves GET /v1/fleet: every session that holds or waits for a pod, the
@@ -18,7 +21,9 @@ import (
 // (D-21). Dev-Env-Fleet: resources-v1 also reports the bound Pod spec. Without
 // that header this handler does not list Pods.
 func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Request, _ *caller) (int, any, error) {
-	if len(r.URL.Query()) > 0 {
+	q := r.URL.Query()
+	sizing := len(q) == 1 && len(q[apiv1.SessionResizeQuery]) == 1 && q.Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
+	if len(q) > 0 && !sizing {
 		return 0, nil, badRequest("GET /v1/fleet takes no query parameters")
 	}
 	var list v1alpha1.AgentSessionList
@@ -26,19 +31,27 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 		return 0, nil, fromKubeError(err, "list sessions")
 	}
 	var resources map[string]*apiv1.FleetResources
-	if r.Header.Get(apiv1.FleetHeader) == apiv1.FleetResourcesV1 {
-		shown := make([]v1alpha1.AgentSession, 0, len(list.Items))
-		for i := range list.Items {
-			phase := phaseOf(&list.Items[i])
-			if phase == string(v1alpha1.PhaseSuspended) || phase == string(v1alpha1.PhaseArchived) {
-				continue
-			}
-			shown = append(shown, list.Items[i])
-		}
+	legacy := r.Header.Get(apiv1.FleetHeader) == apiv1.FleetResourcesV1
+	var pods []corev1.Pod
+	if legacy || sizing {
+		var reason string
 		var err error
-		resources, err = s.fleetPodResources(ctx, shown)
+		pods, reason, err = s.fleetPods(ctx)
 		if err != nil {
 			return 0, nil, err
+		}
+		if legacy {
+			shown := make([]v1alpha1.AgentSession, 0, len(list.Items))
+			for i := range list.Items {
+				if fleetVisible(&list.Items[i]) {
+					shown = append(shown, list.Items[i])
+				}
+			}
+			if reason == "" {
+				resources = bindFleetResources(s.now(), s.Policy.SessionNamespace, shown, pods)
+			} else {
+				resources = unknownFleetResources(shown, reason)
+			}
 		}
 	}
 	f := apiv1.Fleet{
@@ -47,10 +60,12 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 		Nodes:    []apiv1.FleetNode{},
 		Outdated: []string{},
 	}
+	var tmpl *templates.Templates
 	if s.Templates != nil {
 		if t, err := s.Templates(ctx); err != nil {
 			f.RevisionError = err.Error()
 		} else {
+			tmpl = t
 			f.Revision = t.Revision()
 		}
 	} else {
@@ -58,11 +73,14 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	}
 
 	nodes := map[string]int{}
+	readCtx, cancel := context.WithTimeout(ctx, fleetPodListTimeout)
+	defer cancel()
+	var sizings []*apiv1.ResourceSizing
 	for i := range list.Items {
 		sess := &list.Items[i]
 		phase := phaseOf(sess)
 		f.Phases[phase]++
-		if phase == string(v1alpha1.PhaseSuspended) || phase == string(v1alpha1.PhaseArchived) {
+		if !fleetVisible(sess) {
 			continue
 		}
 		v := view(sess, false)
@@ -84,12 +102,28 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 			}
 			fs.Resources = obs
 		}
+		if sizing {
+			pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
+			claim, initial, _ := s.sessionHomeClaim(readCtx, sess)
+			fs.ResourceSizing, _ = projectResourceSizing(s.now(), sess, pod, claim, tmpl, initial)
+			sizings = append(sizings, fs.ResourceSizing)
+		}
 		f.Sessions = append(f.Sessions, fs)
 		if fs.Node != "" {
 			nodes[fs.Node]++
 		}
 		if fs.Outdated {
 			f.Outdated = append(f.Outdated, fs.Name)
+		}
+	}
+	if sizing {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		if raw, err := json.Marshal(sizings); err != nil || len(raw) > fleetResourcesMaxBytes {
+			for i := range f.Sessions {
+				f.Sessions[i].ResourceSizing = &apiv1.ResourceSizing{Unavailable: true}
+			}
 		}
 	}
 	slices.SortFunc(f.Sessions, func(a, b apiv1.FleetSession) int {
@@ -104,4 +138,9 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	slices.SortFunc(f.Nodes, func(a, b apiv1.FleetNode) int { return strings.Compare(a.Name, b.Name) })
 	slices.Sort(f.Outdated)
 	return http.StatusOK, f, nil
+}
+
+func fleetVisible(sess *v1alpha1.AgentSession) bool {
+	phase := phaseOf(sess)
+	return phase != string(v1alpha1.PhaseSuspended) && phase != string(v1alpha1.PhaseArchived)
 }

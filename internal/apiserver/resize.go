@@ -317,11 +317,18 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 }
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
+	readCtx, cancel := context.WithTimeout(ctx, sessionResourceReadTimeout)
+	defer cancel()
+	claim, beforeProvisioning, missing := s.sessionHomeClaim(readCtx, sess)
+	pods := s.readResourcePod(readCtx, sess)
+	pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
+	tmpl, _ := s.codexHostTemplates(readCtx)
+	sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
+	v.ResourceSizing = sizing
 	v.HomeResize = homeResizeView(sess.Spec.HomeResize)
 	if sess.Spec.Resources != nil || sess.HasResizeHomeRecord() {
-		claim, beforeProvisioning, missing := s.sessionHomeClaim(ctx, sess)
 		if sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil {
-			v.RequestedResources, v.RequestedResourcesUnknown = s.sessionRequestedResources(ctx, sess, claim, beforeProvisioning)
+			v.RequestedResources, v.RequestedResourcesUnknown = sizing.Requested, why
 		}
 		if sess.Spec.ResourceResize != nil || sess.Spec.HomeResize != nil {
 			v.HomeClaim = homeClaimResources(claim)
@@ -331,14 +338,10 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	}
 
-	if s.Live == nil || sess.UID == "" {
+	if len(pods) == 0 || !metav1.IsControlledBy(&pods[0], sess) {
 		return
 	}
-	var pod corev1.Pod
-	if s.Live.Get(ctx, client.ObjectKeyFromObject(sess), &pod) != nil || !metav1.IsControlledBy(&pod, sess) {
-		return
-	}
-	switch size := v1alpha1.SizeClass(pod.Labels[v1alpha1.LabelSize]); size {
+	switch size := v1alpha1.SizeClass(pods[0].Labels[v1alpha1.LabelSize]); size {
 	case v1alpha1.SizeS, v1alpha1.SizeM, v1alpha1.SizeL:
 		if size != sess.NextPodSize() {
 			v.PodSize = string(size)
@@ -346,9 +349,8 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	}
 }
 
-func (s *Server) sessionRequestedResources(ctx context.Context, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, beforeProvisioning bool) (*apiv1.RequestedResources, string) {
-	tmpl, err := s.codexHostTemplates(ctx)
-	if err != nil {
+func sessionRequestedResources(tmpl *templates.Templates, sess *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, beforeProvisioning bool) (*apiv1.RequestedResources, string) {
+	if tmpl == nil {
 		return nil, "The resource templates could not be read."
 	}
 	resolved, err := tmpl.EffectiveResources(sess)

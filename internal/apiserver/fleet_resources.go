@@ -27,21 +27,21 @@ var fleetResourcesMaxBytes = 1 << 20
 // the sessions fleet will show. Cancellation of the caller fails the fleet.
 // The local read deadline, or any other list error while the caller is still
 // active, is an Unknown observation, not an empty resource spec.
-func (s *Server) fleetPodResources(parent context.Context, sessions []v1alpha1.AgentSession) (map[string]*apiv1.FleetResources, error) {
+func (s *Server) fleetPods(parent context.Context) (pods []corev1.Pod, reason string, err error) {
 	if s.Live == nil {
-		return unknownFleetResources(sessions, apiv1.FleetResourcesUnreadable), nil
+		return nil, apiv1.FleetResourcesUnreadable, nil
 	}
 	readCtx, cancel := context.WithTimeout(parent, fleetPodListTimeout)
 	defer cancel()
-	var pods corev1.PodList
-	err := s.Live.List(readCtx, &pods, client.InNamespace(s.Policy.SessionNamespace))
+	var list corev1.PodList
+	err = s.Live.List(readCtx, &list, client.InNamespace(s.Policy.SessionNamespace))
 	if parent.Err() != nil {
-		return nil, parent.Err()
+		return nil, "", parent.Err()
 	}
 	if err != nil {
-		return unknownFleetResources(sessions, apiv1.FleetResourcesUnreadable), nil
+		return nil, apiv1.FleetResourcesUnreadable, nil
 	}
-	return bindFleetResources(s.now(), s.Policy.SessionNamespace, sessions, pods.Items), nil
+	return list.Items, "", nil
 }
 
 func bindFleetResources(now time.Time, namespace string, sessions []v1alpha1.AgentSession, pods []corev1.Pod) map[string]*apiv1.FleetResources {
@@ -55,6 +55,14 @@ func bindFleetResources(now time.Time, namespace string, sessions []v1alpha1.Age
 }
 
 func bindOneFleetPod(now time.Time, namespace string, sess *v1alpha1.AgentSession, pods []corev1.Pod) *apiv1.FleetResources {
+	pod, reason := boundFleetPod(namespace, sess, pods)
+	if pod == nil {
+		return unknownFleetResource(reason)
+	}
+	return observeFleetPod(now, pod)
+}
+
+func boundFleetPod(namespace string, sess *v1alpha1.AgentSession, pods []corev1.Pod) (*corev1.Pod, string) {
 	var otherNamespace bool
 	var exact []corev1.Pod
 	for i := range pods {
@@ -70,9 +78,9 @@ func bindOneFleetPod(now time.Time, namespace string, sess *v1alpha1.AgentSessio
 	}
 	if len(exact) == 0 {
 		if otherNamespace {
-			return unknownFleetResource(apiv1.FleetResourcesForeign)
+			return nil, apiv1.FleetResourcesForeign
 		}
-		return unknownFleetResource(apiv1.FleetResourcesMissing)
+		return nil, apiv1.FleetResourcesMissing
 	}
 	executor, haveExecutor := recordedExecutorUID(sess)
 	var bound []corev1.Pod
@@ -90,15 +98,15 @@ func bindOneFleetPod(now time.Time, namespace string, sess *v1alpha1.AgentSessio
 	}
 	switch len(bound) {
 	case 1:
-		return observeFleetPod(now, &bound[0])
+		return &bound[0], ""
 	default:
 		if len(bound) > 1 {
-			return unknownFleetResource(apiv1.FleetResourcesAmbiguous)
+			return nil, apiv1.FleetResourcesAmbiguous
 		}
 		if replaced {
-			return unknownFleetResource(apiv1.FleetResourcesReplaced)
+			return nil, apiv1.FleetResourcesReplaced
 		}
-		return unknownFleetResource(apiv1.FleetResourcesForeign)
+		return nil, apiv1.FleetResourcesForeign
 	}
 }
 
