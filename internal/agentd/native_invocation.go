@@ -164,6 +164,18 @@ func nativeInvocationLock(s Settings) (func(), error) {
 }
 
 func privateNativeLock(s Settings, name string) (func(), error) {
+	f, err := openPrivateNativeLock(s, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("private native state is locked or uncertain: %w", err)
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+}
+
+func openPrivateNativeLock(s Settings, name string) (*os.File, error) {
 	if err := privateManagedState(s); err != nil {
 		return nil, err
 	}
@@ -176,11 +188,7 @@ func privateNativeLock(s Settings, name string) (func(), error) {
 		_ = f.Close()
 		return nil, errors.New("private native lock is not a 0600 regular file")
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("private native state is locked or uncertain: %w", err)
-	}
-	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+	return f, nil
 }
 
 func readNativeInvocation(s Settings) (nativeInvocation, error) {

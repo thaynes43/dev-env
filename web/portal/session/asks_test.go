@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,11 +107,10 @@ func (o *asksOperator) trip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {mediaJSON}}, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
 }
 
-func asksFixture(t *testing.T) (*authFixture, AssemblyConfig, *asksOperator, url.Values) {
+func asksSetup(t *testing.T) (*authFixture, AssemblyConfig, *asksOperator) {
 	t.Helper()
 	f := setupAuth(t)
 	f.now = time.Date(2026, 10, 29, 19, 5, 0, 0, time.UTC)
-	f.login(t)
 	reservations := &commandMemory{reservations: map[string]commandReservation{}, terminals: map[string]apiv1.PortalMessageReceipt{}}
 	f.e.config.Store = &askSessionStore{f.store, reservations}
 	operator := &asksOperator{t: t, items: []apiv1.Ask{syntheticAsk(f.now)}}
@@ -121,6 +121,13 @@ func asksFixture(t *testing.T) (*authFixture, AssemblyConfig, *asksOperator, url
 	source := &AsksSource{path: token, client: &http.Client{Transport: tripFunc(operator.trip)}, now: func() time.Time { return f.now }}
 	authorizer := currentFixture(f, func(*http.Request) (*http.Response, error) { return userInfoResponse(currentAllow), nil })
 	c := AssemblyConfig{Session: f.e, Authorizer: authorizer, Reader: portal.UnavailableReader{}, Asks: source, FreshFor: time.Minute, Now: func() time.Time { return f.now }}
+	return f, c, operator
+}
+
+func asksFixture(t *testing.T) (*authFixture, AssemblyConfig, *asksOperator, url.Values) {
+	t.Helper()
+	f, c, operator := asksSetup(t)
+	f.login(t)
 	_, record, err := f.e.current(f.request(http.MethodGet, AsksPath, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -850,6 +857,170 @@ func TestAsksContextLinksUseExactHostAllowlist(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAsksSignInReturnsToSelectedAsk(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		state     apiv1.AskState
+		hasCursor bool
+		noAccess  bool
+	}{
+		{name: "open", state: apiv1.AskStateOpen},
+		{name: "encoded cursor", state: apiv1.AskStateOpen, hasCursor: true},
+		{name: "answered", state: apiv1.AskStateAnswered},
+		{name: "withdrawn", state: apiv1.AskStateWithdrawn},
+		{name: "expired", state: apiv1.AskStateExpired},
+		{name: "unknown"},
+		{name: "denied", state: apiv1.AskStateOpen, noAccess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c, o := asksSetup(t)
+			if tc.noAccess {
+				c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
+					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
+				})
+			}
+			handler := NewAssembly(c)
+			selectedID := "ask-aaaaaaaaaaaaaaaa"
+			if tc.state != "" {
+				selected := &o.items[0]
+				selectedID, selected.State = selected.ID, tc.state
+				if tc.state == apiv1.AskStateAnswered {
+					selected.Answer = &apiv1.AskAnswer{OptionID: "small", AnsweredAt: f.now, AnsweredBy: apiv1.AskActor{Issuer: "https://identity.example/", Subject: "reader"}}
+				}
+			}
+			target := AsksPath + "?ask=" + selectedID
+			if tc.hasCursor {
+				target = AsksPath + "?cursor=page%2f%2b%2e&ask=" + selectedID
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, f.request(http.MethodGet, target, ""))
+			destination := w.Header().Get("Location")
+			login, err := url.Parse(destination)
+			if err != nil || login.Path != "/auth/login" || login.Query().Get("return") != target || w.Code != http.StatusSeeOther || o.reads != 0 {
+				t.Fatal("signed-out GET did not preserve the Ask link before reading")
+			}
+
+			f.beginAt(t, handler, destination)
+			w = httptest.NewRecorder()
+			handler.ServeHTTP(w, f.callback)
+			destination = w.Header().Get("Location")
+			if w.Code != http.StatusSeeOther || destination != target || o.reads != 0 {
+				t.Fatal("callback did not return to the identical Ask URL")
+			}
+			f.session = findCookie(t, w, sessionCookie)
+			w = httptest.NewRecorder()
+			handler.ServeHTTP(w, f.request(http.MethodGet, destination, ""))
+			if w.Header().Get("Location") != "" {
+				t.Fatal("the returned Ask redirected again")
+			}
+			body := w.Body.String()
+			selected := strings.Contains(body, `id="`+selectedID+`"`)
+			selectedSection := strings.Contains(body, `aria-labelledby="selected-ask"`)
+			switch {
+			case tc.noAccess:
+				if w.Code != http.StatusForbidden || o.reads != 0 || selected || selectedSection {
+					t.Fatal("the return target bypassed fresh Ask authorization")
+				}
+			case tc.state == "":
+				if w.Code != http.StatusOK || selected || selectedSection || !strings.Contains(body, "The selected ask could not be read.") {
+					t.Fatal("unknown Ask did not show the selection notice")
+				}
+			default:
+				if w.Code != http.StatusOK || !selected || !selectedSection {
+					t.Fatal("authorized GET did not render the selected Ask directly")
+				}
+			}
+			if len(o.answers) != 0 {
+				t.Fatal("opening the Ask link submitted an answer")
+			}
+		})
+	}
+}
+
+func TestAsksAnswerAfterPortalSessionEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fromExpiry time.Duration
+		omitCookie bool
+		signIn     bool
+		wantStatus int
+		wantSends  int
+	}{
+		{name: "expired-session-cookie", fromExpiry: time.Second, wantStatus: http.StatusForbidden},
+		{name: "no-session-cookie", fromExpiry: time.Second, omitCookie: true, wantStatus: http.StatusForbidden},
+		{name: "expired-then-signed-in", fromExpiry: time.Second, signIn: true, wantStatus: http.StatusForbidden},
+		{name: "within-session-lifetime", fromExpiry: -time.Second, wantStatus: http.StatusSeeOther, wantSends: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c, operator := asksSetup(t)
+			f.accessTokenTTL = 5 * time.Minute
+			f.e.config.IdleTTL = time.Hour
+			f.e.config.AbsoluteTTL = time.Hour
+			expires := f.now.Add(f.accessTokenTTL)
+			f.login(t)
+			if !f.session.Expires.Equal(expires) {
+				t.Fatalf("session expires at %v, want signed access token expiry %v", f.session.Expires, expires)
+			}
+			askID := operator.items[0].ID
+			target := AsksPath + "?ask=" + askID
+			oldForm := loadAskAnswerForm(t, f, c, target, askID)
+			f.now = expires.Add(tc.fromExpiry)
+			if tc.omitCookie {
+				f.session = nil
+			}
+			checkPost := func(attempt string, form url.Values, wantStatus, wantSends int) {
+				t.Helper()
+				w := askPost(f, c, form)
+				location, wantLocation := w.Header().Get("Location"), ""
+				if wantStatus == http.StatusSeeOther {
+					wantLocation = target
+				}
+				sends := len(operator.answers)
+				t.Logf("%s: status=%d Location=%q operator answers=%d", attempt, w.Code, location, sends)
+				if w.Code != wantStatus || location != wantLocation || sends != wantSends {
+					t.Fatalf("%s: want status=%d Location=%q operator answers=%d", attempt, wantStatus, wantLocation, wantSends)
+				}
+				if wantSends == 1 && (operator.answers[0].OptionID != form.Get("optionId") || operator.answers[0].Text != form.Get("text")) {
+					t.Fatal("operator received a different answer")
+				}
+			}
+			checkPost("old page", oldForm, tc.wantStatus, tc.wantSends)
+			if tc.signIn {
+				f.login(t)
+				checkPost("old page after fresh sign-in", oldForm, http.StatusForbidden, 0)
+				newForm := loadAskAnswerForm(t, f, c, target, askID)
+				if newForm.Get("csrf") == oldForm.Get("csrf") {
+					t.Fatal("fresh page reused the previous session's CSRF value")
+				}
+				checkPost("new page after fresh sign-in", newForm, http.StatusSeeOther, 1)
+			}
+		})
+	}
+}
+
+func loadAskAnswerForm(t *testing.T, f *authFixture, c AssemblyConfig, target, askID string) url.Values {
+	t.Helper()
+	w := httptest.NewRecorder()
+	NewAssembly(c).ServeHTTP(w, f.request(http.MethodGet, target, ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("Ask page: status=%d Location=%q", w.Code, w.Header().Get("Location"))
+	}
+	answerForm := regexp.MustCompile(`(?s)<form[^>]* action="` + regexp.QuoteMeta(AsksPath+"/answer") + `"[^>]*>(.*?)</form>`)
+	match := answerForm.FindStringSubmatch(w.Body.String())
+	if match == nil {
+		t.Fatal("Ask page did not render an answer form")
+	}
+	hiddenField := regexp.MustCompile(`<input type="hidden" name="(csrf|requestID|askID)" value="([^"]+)">`)
+	form := url.Values{"optionId": {"small"}, "text": {"Synthetic answer"}}
+	for _, field := range hiddenField.FindAllStringSubmatch(match[1], -1) {
+		form.Add(field[1], html.UnescapeString(field[2]))
+	}
+	if form.Get("askID") != askID || form.Get("csrf") == "" || form.Get("requestID") == "" {
+		t.Fatal("Ask answer form did not include the selected Ask, CSRF value and request ID")
+	}
+	return form
 }
 
 func TestAsksSelectedDetailFirstInAnyState(t *testing.T) {

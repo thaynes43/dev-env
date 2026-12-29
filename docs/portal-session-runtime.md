@@ -173,8 +173,18 @@ for the five IDs, and server-validated dev-agents summaries with immutable
 catalog dev-env/dev-env, may later be wired. No broad helper token, session-detail
 fallback, prompts, logs, streams, downloads, mutation or grants.
 
-Fixed landing route is the dev-env/internal Attention collection. Exact TLS Host
-checks remain; forwarded headers cannot establish trust. Future GitOps must use
+The callback defaults to dev-env/internal Sessions. When sign-in started from an
+Asks link, a successful callback uses the allowlisted path and query in the
+consumed login transaction (OP945). A failed callback serves a static page
+with a link to start again. Its stylesheet is allowed by its exact CSP hash.
+The host-only, Secure, HttpOnly, SameSite=Lax `__Host-portal-login` cookie
+(`Path=/`) lasts 10 minutes so a slow sign-in can still recover the original
+link. The server record expires at the configured login TTL. If the cookie and
+state match an available record, the callback consumes it once and the retry
+link uses its validated return target. An expired record can only provide
+that target (OP219). If expiry cleanup has already removed the row, or the
+cookie and state cannot recover a usable target, the link opens the Asks page.
+Exact TLS Host checks remain. Forwarded headers cannot establish trust. Future GitOps must use
 verified Traefik-to-Go TLS, same-namespace backend, per-backend CA/serverName
 ServersTransport and isolation. Shared insecureSkipVerify is forbidden for this
 backend. Live IdP, proxy spoof/bypass, HBA, replica promotion and restore
@@ -529,8 +539,9 @@ only. It makes the same checks as Send, by the same code: a current portal
 session, the exact Origin, a form content type, the session's CSRF value, a fresh
 authorization for dev-env for the request's own principal. It also needs a
 43-character request ID, a repository in the scope, a mode of `task`, `local` or
-`remote`, a model from the offered list of full Claude ids, an effort and size
-from their fixed sets, and no other form key. Anything else is denied and nothing
+`remote`, a model from the offered list of full Claude ids (`claude-opus-5-5`
+by default, `claude-sonnet-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`), an
+effort and size from their fixed sets, and no other form key. Anything else is denied and nothing
 goes to the operator. The one exception is the prompt rule: a task without a
 prompt, or a local or remote launch with one, answers with a result page naming
 the field.

@@ -14,6 +14,13 @@ GO ?= go
 GO_PARALLELISM ?= 2
 NICE ?= nice -n 19
 
+# Go's soft memory limit for golangci-lint alone. --concurrency limits its CPU use
+# and not its memory: without a limit it peaks at 4.3 to 4.5 GiB here, more than a
+# whole size S session (4 GiB) has. With 2GiB it peaks at 2.0 to 2.1 GiB and finds
+# the same (OP1553, measured 2026-12-28 at 301e1104). It needs about 2 GiB, so less
+# saves nothing. If lint gets slow as the code grows, raise this. Empty lifts it.
+LINT_GOMEMLIMIT ?= 2GiB
+
 # Per-package go test timeout (go's default is 10m). ci.yml caps the whole Test
 # job at 30 minutes, including checkout, setup and compile, and the whole make
 # test takes about 20 minutes there, so a package timeout of 30m could never fire
@@ -90,11 +97,11 @@ LDFLAGS := -X $(VERSION_PKG).version=$(VERSION) -X $(VERSION_PKG).commit=$(COMMI
 # renovate: datasource=go depName=sigs.k8s.io/controller-tools
 CONTROLLER_TOOLS_VERSION ?= v0.22.0
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 # setup-envtest downloads kube-apiserver, etcd and kubectl for the envtest suites
 # (from the controller-tools GitHub releases) into bin/tools/envtest/.
 # renovate: datasource=go depName=sigs.k8s.io/controller-runtime/tools/setup-envtest
-SETUP_ENVTEST_VERSION ?= v0.25.2
+SETUP_ENVTEST_VERSION ?= v0.25.3
 # The API server the envtest suites run against. It follows the main cluster's
 # Kubernetes minor (v1.35.5 on 2026-10-06), not the client libraries in go.mod,
 # so the suites prove the CRDs on the server haynes-ops applies them to. Bump it
@@ -140,7 +147,7 @@ check-layout: ## Fail if a Go package under api/, cmd/, internal/ or scripts/ ha
 
 .PHONY: lint
 lint: $(GOLANGCI_LINT) ## Run golangci-lint.
-	$(NICE) $(GOLANGCI_LINT) run --concurrency $(GO_PARALLELISM) ./...
+	GOMEMLIMIT=$(LINT_GOMEMLIMIT) $(NICE) $(GOLANGCI_LINT) run --concurrency $(GO_PARALLELISM) ./...
 
 # The envtest suites (internal/testenv) start a real kube-apiserver and etcd per
 # package. Both inherit GOMAXPROCS and the nice level from go test, and -p caps

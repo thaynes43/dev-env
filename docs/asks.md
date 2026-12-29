@@ -205,7 +205,8 @@ or write runs. Answer-time expiry checks still apply independently.
 The keeper adds `--enable-ask-notifications` (default false). It requires
 leader election, `--ask-notify-portal-origin=https://<portal-host>` and the
 existing Pushover credential files/endpoint flags. It runs independently of
-login notices. **Q-255-02 is unanswered; live Ask pushes remain held.**
+login notices. Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved
+the daily window from 07:00 to midnight America/New_York.
 Invalid Ask notification settings log one fixed diagnostic and disable only
 Ask notifications; the credential keeper continues minting tokens.
 
@@ -213,11 +214,15 @@ Every 30 seconds, the keeper reads a bounded Ask list from the API server and
 rechecks the selected Ask with GET. Only effectively open Asks can notify.
 An unreadable Ask does not block pushes for readable records. An incomplete
 scan preserves all dedupe entries because it cannot prove any Ask absent.
-The title and body are both `An agent needs your answer`, priority 0. The
-link is the configured HTTPS origin plus
-`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. It opens an
-authenticated GET; the push carries no question, PR title, principal, token
-or approval material.
+The title is `An agent needs your answer`. The body is
+`An agent needs your answer. The link opens on your home network.` The push
+has priority 0. Its link is the configured HTTPS origin plus
+`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
+needed, the portal returns to the same Ask link after a successful sign-in and
+checks the signed-in person's current access before showing it. If the callback
+fails, its retry link returns to the original Ask when the portal can recover
+the validated link from the login cookie and state. Otherwise it opens the Asks
+page. The push carries no question, PR title, principal, token or approval material.
 
 Pending Asks from the same original requester coalesce into one push linking
 the oldest pending Ask. All those IDs are marked done for notification

@@ -80,7 +80,9 @@ The keeper privately stores one bounded versioned record in the named
 expiry, attempt identity and durable state. Only the keeper may read or patch
 that named record; session/host pods receive no permission or mount for it.
 
-Refresh uses the exact pinned upstream native OAuth contract. Before dispatch,
+Refresh sends the pinned login helper's native JSON OAuth grant to the default
+provider endpoint. The keeper applies its own bounded deadline and requires an
+HTTP 200 with all three tokens and a different refresh token. Before dispatch,
 persist a `RefreshIntent` and check uncached own-Lease identity with enough
 remaining lifetime for the complete HTTP deadline, durable save and safety
 margin. Cancel on leadership loss. There are no redirected requests or automatic
@@ -98,6 +100,20 @@ A transport, response or persistence ambiguity remains durable and requires a
 fresh login. A new leader cannot replay a possibly consumed refresh token.
 This worker does not use the generic retrying credential loop. Disabled mode
 performs no login, journal read, refresh or publication.
+
+For each journaled refresh, `dev_env_keeper_codex_refresh_outcomes_total`
+counts one fixed `outcome`. The `ok` outcome means the replacement reached
+confirmed Ready. For failures the keeper includes a `reason` field on the
+`Codex authentication needs attention` error log, including explicit attempts
+and scheduled attempts that fail during shutdown. Reasons `intent_fence`,
+`intent_save`, and `intent_journal` identify terminal failures before the POST.
+Reasons `fence`, `save`, and `journal` identify failures after it. HTTP 400,
+401, 403, and 429 each have a fixed reason (`http_400`, `http_401`, `http_403`,
+`http_429`). Other non-200 statuses report their class. A short Lease budget
+before writing intent, or one that allows a confirmed pre-POST rollback, defers
+refresh without incrementing the counter. See
+[DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
+for the labels and the comparison with both pinned CLI versions.
 
 The access-only `dev-env-codex-live` projection contains `id_token`,
 `access_token`, `account_id`, `exp`, generation and refresh metadata. It contains
@@ -162,9 +178,6 @@ The pinned implementation references are
 and [auth manager](https://github.com/openai/codex/blob/d27764b82f7118f674371e6d6e76271d9d606edb/codex-rs/login/src/auth/manager.rs).
 
 
-The agent-only [Codex 0.169.1 candidate](codex-169-upgrade-audit.md) records the
-new source pin, schema/flag audit and closed refresh concern. Retained-host and
-layout qualification in CI is separate from installation and acceptance.
-Dated 0.160.1 observations above
-remain historical evidence. The codex-login helper stays at 0.160.1; its keeper
-compatibility prerequisite and every existing default/policy remain separate.
+The agent image pins [Codex 0.177.3](codex-177-upgrade-audit.md). The
+audit records source, offline tests and the pending runtime gates. The login
+helper keeps its separate 0.160.1 pin.

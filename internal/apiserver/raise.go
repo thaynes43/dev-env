@@ -1296,8 +1296,8 @@ func (s *Server) raiseStatus(ctx context.Context, sess *v1alpha1.AgentSession) a
 }
 
 // depthExempt is the only way a create passes the depth check above 2.
-// The caller holds createMu. Every failed read returns false, so the create
-// is refused rather than admitted.
+// Create checks it under createMu. The dispatch view also uses it for a
+// point-in-time read. Every failed read returns false.
 func (s *Server) depthExempt(ctx context.Context, c *caller) bool {
 	cfg, ok := s.raiseConfig()
 	if !ok || !cfg.Dispatch || c == nil || c.session == nil || c.depth != maxSessionDepth+1 {

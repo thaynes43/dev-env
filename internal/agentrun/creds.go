@@ -72,9 +72,10 @@ type tokenSource interface {
 
 // conn is how this run reaches the API.
 type conn struct {
-	url   string
-	token tokenSource
-	http  *http.Client
+	url        string
+	token      tokenSource
+	http       *http.Client
+	sessionPod bool // the connection uses this pod's projected session identity
 	// Explicit once reads must reject an oversized body before JSON decoding
 	// can turn a truncated valid prefix into an apparently complete value.
 	rejectOversizeResponse bool
@@ -84,6 +85,7 @@ type conn struct {
 type connOpts struct {
 	apiURL, tokenFile, caFile string
 	kubeconfig, context       string
+	existingTokenOnly         bool
 }
 
 // connect finds the API's address, a token and the CA to trust.
@@ -118,6 +120,12 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		return nil, usageError("the API address %q is not an https:// URL with a host (the API serves HTTPS only)", base)
 	}
 	base = strings.TrimSuffix(base, "/")
+	if o.existingTokenOnly && forward && o.kubeconfig != "" {
+		info, err := os.Stat(o.kubeconfig)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, usageError("--kubeconfig must name a readable Kubernetes configuration file")
+		}
+	}
 
 	var tok tokenSource
 	switch {
@@ -127,6 +135,8 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		tok = &fileToken{path: env.Getenv(envTokenFile), from: "from " + envTokenFile}
 	case sessionTokenFile != "":
 		tok = &fileToken{path: sessionTokenFile, from: "this session pod's projected token"}
+	case o.existingTokenOnly:
+		return nil, fail(ExitAuth, "launch preflight requires an existing operator token from a session pod or --token-file and cannot use a kubeconfig or ServiceAccount token to mint one")
 	case inCluster:
 		m, err := newMinter(env)
 		if err != nil {
@@ -140,7 +150,6 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 		}
 		tok = &humanToken{kube: k, env: env}
 	}
-
 	caFile := firstOf(o.caFile, env.Getenv(envCAFile), env.Getenv(envAgentdCAFile))
 	if selectedKube && (inCluster || sessionTokenFile != "") {
 		caFile = firstOf(o.caFile, env.Getenv(envCAFile))
@@ -179,7 +188,9 @@ func (a *app) connect(ctx context.Context, o connOpts) (*conn, error) {
 	}
 	tr.TLSClientConfig = tlsConf
 	a.cleanups = append(a.cleanups, tr.CloseIdleConnections)
-	return &conn{url: base, token: tok, http: &http.Client{Transport: tr, Timeout: requestTimeout}}, nil
+	file, isFile := tok.(*fileToken)
+	sessionPod := isFile && sessionTokenFile != "" && file.path == sessionTokenFile
+	return &conn{url: base, token: tok, http: &http.Client{Transport: tr, Timeout: requestTimeout}, sessionPod: sessionPod}, nil
 }
 
 // certPool is the system roots plus the PEM certificates in file.

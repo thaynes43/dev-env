@@ -1095,11 +1095,16 @@ func (r *Reconciler) createExpiryHold(ctx context.Context, v *expiryView, obs *o
 	if obs.templatesErr != nil || obs.templates == nil {
 		return r.expiryUnknown(ctx, v.s, obs, fmt.Errorf("no hold pod can be built until the templates load: %w", obs.templatesErr))
 	}
+	if v.s.ResizeHomeUID() != "" && (v.claim == nil || !MatchesSessionHome(v.s, v.claim)) {
+		return r.refuseHomeExpiry(ctx, v, obs, refusal(expiryHomeReplaced, "%s", ResizeHomeUnavailable))
+	}
 	pod, err := buildExpiryHoldPod(v.s, obs.templates)
 	if err != nil {
 		return r.refuseHomeExpiry(ctx, v, obs, refusal(expiryIdentityChanged, "the hold pod cannot be built: %v", err))
 	}
-	r.applyCodexRemoteStop(pod, v.s)
+	if err := r.applyCodexRemoteStop(pod, v.s); err != nil {
+		return r.refuseHomeExpiry(ctx, v, obs, refusal(expiryIdentityChanged, "the hold pod cannot be built: %v", err))
+	}
 	if err := r.Client.Create(ctx, pod); err != nil {
 		switch {
 		case apierrors.IsAlreadyExists(err):

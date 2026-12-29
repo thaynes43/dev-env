@@ -4,7 +4,10 @@
 - **Date:** 2026-11-14.
 - **Tracking:** [OP858](https://work.haynesnetwork.com/work_packages/858), under epic
   #91 and the distributed-dev-env saga. Coordinator: `dev-env-fable-coordinator-1109`.
-- **ADR:** [ADR-030](../adrs/030-named-codex-workbench-coordinator.md), Proposed.
+- **ADRs:** [ADR-030](../adrs/030-named-codex-workbench-coordinator.md) and
+  [ADR-035](../adrs/035-selectable-codex-coordinator-effort.md), both Proposed.
+  [ADR-034](../adrs/034-model-and-effort-pairs-on-the-named-codex-workbench-coordinator.md)
+  records the High-first slice. ADR-035 supersedes its fixed launch pairs.
 - **Scope:** one persistent Codex remote host on the existing workbench account;
   admission, threads, pool exclusion, phone use, questions, wake, custody and ending.
   No new credential, grant, account, RBAC right or depth exemption. No installation
@@ -24,8 +27,10 @@
 OP858 records Tom's words, relayed by Meatball: “Do codex”; “Sol 6.1 is fine Astra
 is expensive and should be used as a specialist.”; “Can the fable dev-env super
 user fix this?”. The work order attributes the title **Dev-env coordinator 2**,
-model `gpt-6.1-sol` and effort `medium` to Tom. These are requirements for the
-coordinator thread. They do not prove a served model or approve installation.
+model `gpt-6.1-sol` and effort `medium` to Tom in the original proposal. ADR-034
+records his later High-first ruling. [ADR-035](../adrs/035-selectable-codex-coordinator-effort.md)
+proposes selectable effort for subsequent launches. Serving a turn and
+approving installation require separate evidence.
 
 The coordinator's rulings in OP858 and its work order are:
 
@@ -268,6 +273,10 @@ spec:
   operatingMode: Running
 ```
 
+The ordinary host config keeps `gpt-6-astra` and `max`. The planned coordinator
+Session keeps the declared `gpt-6.1-sol` and `medium` above. The fresh OP1033
+commissioning thread explicitly selects `gpt-6.3-astra` and `high`.
+
 Use a separate Kustomization with the same prerequisites, orphaning behavior and
 nonblocking health policy. Give it a runbook that removes the app from git before
 reap. Do not copy API bookkeeping, project snapshots, refresh credentials,
@@ -378,20 +387,20 @@ not a credential or independent approval. It cannot revoke an existing pod on a
 flag change, and a workbench process can forge its own environment; the real
 construction and API fences remain in the operator. Tests must say that limit.
 
-The normal launcher must specify `gpt-6.1-sol`, `medium`, the exact host and a fresh
-unique tmux name. The initial handoff says it owns no lane until OP812 releases
-one. It asks for a worktree before repository edits. Never let a missing reserved
-host fall back to selection, creation, a different model or a pool host.
+The normal launcher must specify the exact host, a fresh unique tmux name, a
+full model ID and an explicit effort. ADR-035 offers `medium` for `gpt-6.1-sol`
+and `low`, `medium`, `high`, `xhigh` or `max` for `gpt-6.3-astra`.
+The initial handoff says it owns no lane until OP812 releases one and asks for
+a worktree before repository edits. Never let a missing reserved host fall back
+to selection, creation, a different model or a pool host.
 
-Host `spec.model` does not select every native thread's model. Thread start takes
-its own model and effort. `protocol.ValidateCodexModel` admits the pinned list:
-`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`,
-`gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`. Effort validation accepts
-`medium` for `gpt-6.1-sol`; the thread wrapper has its own narrower effort set.
-Admission is not proof that a provider served a turn on a model.
-([protocol/session.go:353–363,389–405][codex-models],
-[thread_launch_codex.go:50–60,273–277][thread-validation],
-[codex-clean-session.py:68–70,139][wrapper-model])
+Thread start takes its model and effort from the request. The host keeps its own
+`spec.model` and effort. The CLI, API, agentd coordinator entry and launch
+preflight share one model and effort rule. The wrapper passes the requested
+effort to the native client as `model_reasoning_effort`. A provider receipt is
+needed to identify the served model.
+([internal/agentd/protocol/coordinator_policy.go](../../../../internal/agentd/protocol/coordinator_policy.go),
+[codex-clean-session.py][wrapper-model])
 
 The wrapper starts a fresh `codex --remote` client with
 `--dangerously-bypass-approvals-and-sandbox`. The thread has the host's credentials,
@@ -530,6 +539,9 @@ proof. The pinned handler is the version evidence.
 [thread_processor.rs:4838–4855][native-name-read],
 [OpenAI app-server, API overview][official-app-server])
 
+[Slice d](#slice-d-task-titles-for-native-threads) supersedes the fixed title
+and coordinator-only scope of the original slice (b) below.
+
 Add a bounded setter to the existing peer-verified daemon RPC client in slice (b),
 after the fresh thread ID is unambiguously bound. Set `GPT | Dev-env coordinator 2`
 as native thread metadata, separately from the tmux name and host title.
@@ -542,6 +554,105 @@ without writing or relaunching. Read name metadata back; a lost ACK stays unconf
 not relaunch the thread. No shell/TUI rename, resume or new turn is needed.
 The daemon RPC transport already checks its Unix peer PID and UID.
 ([codex_host_rpc.go:51–99][native-rpc-peer])
+
+### Slice d: task titles for native threads
+
+OP1502 applies a native title to each new Codex thread on ordinary and named
+coordinator hosts. The display title is separate from the tmux `--name`,
+the stable native thread ID, the host's `spec.title` and the paired computer
+name. OP858 notes 12049 and 12050 record the prior coordinator title in the
+Codex footer and the path given to the owner. The three duplicate chats in
+OP1502 show why a host-level label is insufficient.
+
+The image pins Codex `rust-v0.177.3`. Its
+[`thread/name/set` implementation](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/request_processors/thread_processor.rs#L2047-L2078)
+validates the ID, updates live and stored metadata through the thread manager,
+and emits a name update. Its
+[normalizer](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/util.rs#L89-L97)
+trims and rejects an empty name. The platform caps titles at 80 Unicode code
+points after trimming. It disallows control and format characters, space
+separators other than U+0020, line and paragraph separators, and characters
+above U+FFFF. Supplied and default titles are checked case-insensitively
+against names from one host-wide `thread/list` pass before the launch or
+rename. A duplicate default is refused with `title_duplicate` and asks the
+caller to change `--name` or pass `--title`. The listing takes up to 20 pages
+of 100 records across repos, accounts and providers. Explicit launch titles
+and all renames require a complete listing. A flagless launch can still
+set its default if the listing fails or is incomplete. The one-use name
+in the default makes a collision possible only if another thread has been
+deliberately named to match. The launch records `duplicate_check_unavailable`
+in `phases.host_ready.reason`. The listing omits `sourceKinds` to use the
+same default interactive list as the launch visibility check. The default
+includes `cli`, `vscode`, `atlas` and `chatgpt` and excludes sub-agent
+threads. Codex also omits archived and persistent attached threads.
+Rename requires an ID from the listing and excludes that ID from the
+duplicate check.
+[Interactive source filter](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server/src/filters.rs#L6-L15)
+[Interactive session sources](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/rollout/src/lib.rs#L83-L90)
+
+An operation holds a case-folded title lock from its check through read-back.
+A competing operation for that title receives `title_busy` while other titles
+can proceed. The read, write and read-back also hold a lock on the exact ID to
+exclude simultaneous platform writes to one thread. Launches with the same
+normalized handoff in the same repository cannot bind in parallel because
+they could claim the same new thread. Codex clients can still change metadata
+independently.
+[Pinned thread-list schema](../../../../internal/agentd/testdata/codex_thread_launch/ThreadListParams.json)
+
+`thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
+The operator requires `--enable-thread-titles` for explicit titles on thread
+start and for the rename route. It defaults to off.
+An omitted title defaults to the model label, repository and one-use tmux
+name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
+Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
+the repository component is shortened while preserving the whole tmux name.
+Both routes require an exact full normalized handoff-preview match to the new
+ID before attempting the setter. The pinned daemon returns the full first
+user message with surrounding whitespace and any model-context prefix
+removed. The coordinator polls under the launch locks to the deadline,
+when a remaining partial or empty preview halts it with
+`title_binding_unconfirmed`.
+
+The ordinary route uses a two-poll title binding window starting with
+the first eligible candidate. One recheck on the normal two-second
+cadence gives the first message time to appear without spending the
+full `--wait` holding the locks. When the window closes, the ordinary route
+can bind an eligible candidate as in DESIGN-057 step 4, leave its title
+alone and record `title_binding_unconfirmed` in `phases.thread_created.reason`.
+The phase timestamp records when that candidate first appeared.
+The route releases both launch locks before checking visibility and
+polls for the response for the rest of `--wait`. If the wait expires
+before the recheck, the route can make one bounded visibility and
+response check on its last observed candidate. An observed response
+yields `responded` and exit 0 with the same `thread-launch.v1` fields.
+The caller can rename by the returned ID.
+For an exact preview match the peer-verified daemon reads the exact ID and
+cwd, sets the name once, and reads it back. A lost ACK or mismatched
+read-back reports `title_unconfirmed` and retains the observed thread ID.
+A title outcome never authorizes a retry of the launch.
+[`user_message_preview`](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/protocol.rs#L3058-L3062)
+[`strip_user_message_prefix`](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/protocol.rs#L158-L164)
+
+`agent-run thread title <host> <thread-id> --title "<text>"` renames an existing
+thread. Session callers use the operator API and the existing profile or
+strict-ancestry fence. An explicit `--coordinator` uses the named host's
+privileged API path and Session/Pod UID fences. Authorized exec callers use the
+pod exec route for ordinary hosts. Agentd verifies host identity and requires
+the exact ID in the listing, reads that ID, sets its name and reads back the
+same ID. This changes native metadata only. Status reads the title from
+`thread/read`; it requests the title field from agentd explicitly, so older
+status clients and strict `show --json --once` session views keep their wire shape.
+
+The client omits the launch field when no title was given, and recognizes an
+old operator's unknown-field refusal for the explicit field. Old clients can
+launch through a new operator and receive the default on an updated host.
+An old agentd refuses the new launch flag and the rename verb with
+`route_unsupported`. A flagless launch against an old host uses its existing
+behavior. The busy coordinator on 2.116.1 gains these operations on its next
+natural pod move. Owner rename in the app, automatic-title interactions and
+the rendering of a fresh task title remain Unknown. Live acceptance requires
+a released and pinned version, the provider-reported name of an exact new
+thread, and Tom's check on iOS followed by Windows.
 
 ## 8. Questions to Tom and the answer's way back
 
@@ -921,7 +1032,7 @@ for lanes Tom drives from the phone. Only watch-dependent lane transfer waits on
 | (b) Thread and pool fences | Explicit coordinator intent/host; privileged gate on both thread routes, UID-fenced operator exec; controller-to-agentd metadata/purpose checks; pool facts/pure selector/lease exclusions; exact-ID native thread title setter. Tests: ordinary same-profile and ancestor spoof; named coordinator caller; raised-to-workbench caller refused despite matching pod account or patched profile label; unreadable creation profile refused; human/client and workbench-by-creation caller with workbench pod allowed; pool with only reserved host; default/account alias; removed annotation/hands-off list; lease race; explicit ordinary intent to reserved host; coordinator intent to pool/missing host; no fallback; title metadata/readback and lost ACK without relaunch. Existing ordinary thread cases stay green. Update workflow/preflight docs. | Publish operator and agent image; pin both without restarting any host. Install reserved-name/pool setting only with the confirmed packet, all replicas consistent. Verify read-only selection never offers the reserved host and negative requests do not exec. | Q-067-01 before nonempty allowance or any host manifest. |
 | (c1) Safe stop and retention | Default-empty `--codex-remote-stop-hosts` (up to 16 exact unique names); only a named Codex remote host's next agent/hold pod receives the controller's Session-UID stop decision. All other hosts/types keep main's stop and pod goldens. Tests compare legacy calls/results, no added document parse without a decision, named quiesce, UID equality, template/envFrom precedence, already-dead unsignalled disappearance refusal, grace for unlisted children, retained history and exact-ID observation. Stop tests prove supported writers quiesce before rescue and supported daemon restarts cannot race it; raw exec after the final reading is not fenced. Re-attachment remains (d)/(c2); no wake hook is required. | Publish/pin stop handling with the setting empty: nothing changes for today's hosts. Naming a host changes nothing for its running pod; it takes effect when that host's next pod is built. An operator upgrade restarts, replaces or relabels no pod. On a separately authorized named ordinary disposable proof host, prove no writer remains and retained history can reopen. M4's frozen/fenced state after refused stop is possible only on a named host; story 877 must close before a named host is relied on. Required before (d), independently of (c2). | The proof host/test and nonempty setting need their own approved story and in-scope stop authority. No experiment or installation in this source task. |
 | (c2) Wake | Source-only `coordinator wait`, atomic private record and bounded metadata scan built. Fake clock/events cover timer, addressed API note, new file, replay/coalescing/resync, path traversal/symlinks, lost ACK, question lane isolation, budget, cancellation and explicit same-thread resume. Existing API keeps unrelated-note filtering. Native idle-tool completion remains Unknown; documented async hooks do not wake idle threads. Written proof: [procedure](../../../../docs/coordinator-wait-proof.md). No timing stress or live proof. | Publish/pin supported hook. On an authorized ordinary disposable host, prove each source wakes the **same idle thread** once. If the provider has no supported hook, (c2) is blocked; record that fact and do not substitute terminal input. This does not block (d) or (e) for phone-driven lanes. | The proof host/test needs its own approved story. Q-067-02 controls unattended work and budget. Required only before a watch-dependent lane moves; all three wake proofs must pass. |
-| (d) One GitOps host and phone proof | Separate haynes-ops app and allow-name/hands-off settings, reviewed together. Render and validate exact account/mounts/depth/parent/name; check no copied API or credential state. Source checks cannot prove pairing. | After (a), (b), (c1) and story 877 close, apply the confirmed name settings (including `--codex-remote-stop-hosts`) and protection first, then manifest. A blocked (c2) does not block this phone-driven host. Read back Session and pod UID/account/profile/mount **references**. Authorized custodian runs pair privately; Tom enters it. Launch one fresh explicit coordinator thread on `gpt-6.1-sol`/`medium`; observe response, default-list presence and Tom's phone display/title. The title step has fake-only proof so far: against a real daemon a title failure ends the launch as unconfirmed while the thread and its answer may be fine; prove the daemon's thread preview length (including a long handoff), exact cwd/read timing and title/name readback on this host. A shortened preview ends a coordinator launch as `title_binding_unconfirmed` before its answer is observed. Verify harmless question and reply; test existing Ask/notice/read path if used. | Tom's concrete confirmation of the full packet **before flags/manifest/host/pairing**. His pairing step and phone/question confirmation remain required. |
+| (d) One GitOps host and phone proof | Separate haynes-ops app and allow-name/hands-off settings, reviewed together. Render and validate exact account/mounts/depth/parent/name; check no copied API or credential state. Source checks cannot prove pairing. | After (a), (b), (c1) and story 877 close, apply the confirmed name settings (including `--codex-remote-stop-hosts`) and protection first, then manifest. A blocked (c2) does not block this phone-driven host. Read back Session and pod UID/account/profile/mount **references**. Authorized custodian runs pair privately; Tom enters it. For OP1033, launch one fresh explicit coordinator thread on `gpt-6.3-astra` at `high` per ADR-034; observe response, default-list presence and Tom's phone display/title. The title step has fake-only proof so far: against a real daemon a title failure ends the launch as unconfirmed while the thread and its answer may be fine; prove the daemon's thread preview length (including a long handoff), exact cwd/read timing and title/name readback on this host. A shortened preview ends a coordinator launch as `title_binding_unconfirmed` before its answer is observed. Verify harmless question and reply; test existing Ask/notice/read path if used. | Tom's concrete confirmation of the full packet **before flags/manifest/host/pairing**. His pairing step and phone/question confirmation remain required. |
 | (e) Custody and end rehearsal | Exact OP812 checkpoint and ACK; defined lane list; budget/stop record; documented suspend/resume/removal procedure. No new source unless earlier proof finds a fault, which returns to its owner. | For phone-driven lanes, record model evidence and owner question return. Checkpoint, perform an authorized quiet suspend/resume proof and verify retained computer/history. Record each ready lane release and ACK. For watch-dependent lanes, first pass (c2), prove timer, child note and file wake on the installed host and re-arm the same-thread watch after resume. Item 772's acceptance watch, item 829's acceptance, a Meatball handoff channel and any worker's parent note need a watch. They stay with the outgoing coordinator until (c2) passes; phone-driven lanes can move meanwhile. Record source, tested, installed and accepted separately. | OP812 owner/coordinator lane release. Any stop/restart proof is explicitly included in the confirmed install plan. |
 
 For this design PR: `make check-layout`; own diff/citation review; independent
@@ -1053,9 +1164,9 @@ built in this slice.
    clients, Ask flags and notification window. They do not prove current RBAC,
    admission, Secret-reference availability, projection health or replica pins.
    Install preflight measures those without credential values.
-10. **Unknown U6 — model service.** Admission accepts `gpt-6.1-sol`/`medium`.
-    A provider turn and available served-model metadata, not the request or the
-    host spec, establish what ran. If unavailable, served model stays Unknown.
+10. **Unknown U6 — model service.** ADR-035 proposes explicit effort choices.
+    A provider turn and available served-model metadata establish what ran.
+    If unavailable, served model stays Unknown.
 11. **Rescue and retention are different.** Slice (c1) adds source and fake-test
     proof for the supported remote stop; installed proof remains pending. A git
     bundle is not a native-history/enrollment backup. Suspend retains HOME only
@@ -1064,12 +1175,11 @@ built in this slice.
     misleading instructions. Metadata delivery grants no owner authority. A burst
     may delay a wake; overflow requires resync, never silent event loss.
 
-13. **Native title proof uses fakes only.** Against a real daemon a title
-    failure ends a launch as unconfirmed while the thread and its answer may be
-    fine. The daemon's thread preview length, exact cwd/read timing and name
-    readback remain slice (d) proof, beyond the fake daemon and offline schema
-    checks. If the real daemon shortens a preview, a coordinator launch with a
-    long handoff ends `title_binding_unconfirmed` before its answer is observed.
+13. **Native title proof uses fakes only.** The installed daemon's preview
+    timing, exact cwd and name read-back remain live acceptance work. If the
+    preview is still incomplete at the binding deadline, a coordinator
+    launch ends `title_binding_unconfirmed`. An ordinary launch can still
+    report the bound thread's response and skip the title write.
     "Exact" means equality of normalized text, not launch identity: two launches
     with the same handoff text in the same directory within the same second
     could bind each other's thread if only the other thread is listed at the
@@ -1503,7 +1613,6 @@ after four changes; HIGH 0, MEDIUM 2, LOW 2. These are the coordinator's rulings
 [caller-session]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/caller.go#L138-L328
 [codex-history]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/historyexport_layout.go#L95-L113
 [codex-image-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/images/agent/Dockerfile#L193-L199
-[codex-models]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/protocol/session.go#L353-L405
 [codex-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/managed_codex.go#L25-L25
 [codex-source-pin]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/.agents/sagas/distributed-dev-env/research/R-05-codex-native-routing.md#L25-L39
 [create-codex]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/validate.go#L152-L170
@@ -1591,7 +1700,6 @@ after four changes; HIGH 0, MEDIUM 2, LOW 2. These are the coordinator's rulings
 [thread-observe]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L446-L528
 [thread-preflight]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L280-L323
 [thread-request]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L22-L60
-[thread-validation]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/thread_launch_codex.go#L50-L277
 [title-access]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/apiserver/title.go#L139-L158
 [title-compose]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/sessiontitle/title.go#L141-L211
 [title-kind]: https://github.com/thaynes43/dev-env/blob/768935da630b2675e55860ece925f0e3b390c880/internal/agentd/rename.go#L656-L660

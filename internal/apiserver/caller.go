@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -51,7 +52,7 @@ const (
 // grandchild, which creates no children. ADR-028 is the one exemption: a
 // session at depth 2 whose raise record is active and grants startSessions
 // may create a child, and that child is labelled 3.
-const maxSessionDepth = 2
+const maxSessionDepth = apiv1.MaxSessionDepth
 
 // maxRunningChildrenPerAgent is how many unfinished children one session may have per canonical agent at a
 // time (DESIGN-001 3.4).

@@ -28,63 +28,141 @@ func coordinatorEntryFixture() (Settings, protocol.Session, CodexThreadRequest) 
 	return s, sess, req
 }
 func TestCodexCoordinatorEntryMetadataAndUIDs(t *testing.T) {
-	for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "model", "gpt-6.2-sol", "gpt-6.2-astra", "effort", "coordinator-on-pool"} {
-		t.Run(guard, func(t *testing.T) {
-			s, sess, req := coordinatorEntryFixture()
-			if !codexCoordinatorEntry(s, sess, req) {
-				t.Fatal("valid metadata refused")
-			}
-			switch guard {
-			case "ordinary-intent":
-				req.Coordinator = false
-			case "missing-metadata":
-				s.CodexCoordinatorHost = ""
-				s.CodexCoordinatorUID = ""
-			case "metadata-host":
-				s.CodexCoordinatorHost = "other"
-			case "metadata-uid":
-				s.CodexCoordinatorUID = "other"
-			case "session-name":
-				sess.Name = "other"
-			case "session-uid":
-				sess.SessionUID = "other"
-			case "pod-account":
-				s.WorkbenchPod = false
-			case "target-host":
-				req.Host = "other"
-			case "target-session-uid":
-				req.ExpectedSessionUID = "other"
-			case "target-pod-uid":
-				req.ExpectedPodUID = "other"
-			case "missing-session-fence":
-				req.ExpectedSessionUID = ""
-			case "missing-pod-fence":
-				req.ExpectedPodUID = ""
-			case "model":
-				req.Model = "gpt-6-astra"
-			case "gpt-6.2-sol", "gpt-6.2-astra":
-				req.Model = guard
-			case "effort":
-				req.Effort = "high"
-			case "coordinator-on-pool":
-				s.WorkbenchPod = false
-				s.CodexCoordinatorHost = ""
-				s.CodexCoordinatorUID = ""
-			}
-			if codexCoordinatorEntry(s, sess, req) {
-				t.Fatal("removed deciding guard admitted", guard)
+	for _, pair := range []struct{ model, effort string }{
+		{"gpt-6.1-sol", "medium"},
+		{"gpt-6.3-astra", "high"},
+	} {
+		t.Run(pair.model+"/"+pair.effort, func(t *testing.T) {
+			for _, guard := range []string{"ordinary-intent", "missing-metadata", "metadata-host", "metadata-uid", "session-name", "session-uid", "pod-account", "target-host", "target-session-uid", "target-pod-uid", "missing-session-fence", "missing-pod-fence", "coordinator-on-pool"} {
+				t.Run(guard, func(t *testing.T) {
+					s, sess, req := coordinatorEntryFixture()
+					req.Model, req.Effort = pair.model, pair.effort
+					if err := codexCoordinatorEntry(s, sess, req); err != nil {
+						t.Fatal("valid metadata refused")
+					}
+					switch guard {
+					case "ordinary-intent":
+						req.Coordinator = false
+					case "missing-metadata":
+						s.CodexCoordinatorHost = ""
+						s.CodexCoordinatorUID = ""
+					case "metadata-host":
+						s.CodexCoordinatorHost = "other"
+					case "metadata-uid":
+						s.CodexCoordinatorUID = "other"
+					case "session-name":
+						sess.Name = "other"
+					case "session-uid":
+						sess.SessionUID = "other"
+					case "pod-account":
+						s.WorkbenchPod = false
+					case "target-host":
+						req.Host = "other"
+					case "target-session-uid":
+						req.ExpectedSessionUID = "other"
+					case "target-pod-uid":
+						req.ExpectedPodUID = "other"
+					case "missing-session-fence":
+						req.ExpectedSessionUID = ""
+					case "missing-pod-fence":
+						req.ExpectedPodUID = ""
+					case "coordinator-on-pool":
+						s.WorkbenchPod = false
+						s.CodexCoordinatorHost = ""
+						s.CodexCoordinatorUID = ""
+					}
+					if err := codexCoordinatorEntry(s, sess, req); !errors.Is(err, errCodexCoordinatorRequired) {
+						t.Fatal("removed deciding guard admitted", guard)
+					}
+				})
 			}
 		})
 	}
 	s := Settings{}
 	sess := protocol.Session{}
 	req := goodThreadRequest()
-	if !codexCoordinatorEntry(s, sess, req) {
+	if err := codexCoordinatorEntry(s, sess, req); err != nil {
 		t.Fatal("ordinary launch changed")
 	}
 	req.ExpectedSessionUID = "stale"
-	if codexCoordinatorEntry(s, sess, req) {
+	if err := codexCoordinatorEntry(s, sess, req); !errors.Is(err, errCodexCoordinatorRequired) {
 		t.Fatal("partial ordinary UID fence ignored")
+	}
+}
+
+func TestCodexCoordinatorEntryModelEffortPolicy(t *testing.T) {
+	models := append(protocol.CodexAgentCatalog().Models, "", "astra", "gpt-6.3", "gpt-test-unknown")
+	efforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "HIGH", "MEDIUM", " high", "high ", "unknown"}
+	for _, modelID := range models {
+		for _, effort := range efforts {
+			t.Run(modelID+"/"+effort, func(t *testing.T) {
+				s, sess, req := coordinatorEntryFixture()
+				req.Model, req.Effort = modelID, effort
+				s.RuntimeDir = t.TempDir()
+				refusal := protocol.CoordinatorModelEffort(modelID, effort)
+				// A valid pair reaches host readiness. An invalid pair must stop first.
+				f := &threadFake{now: threadNow, noAccess: true}
+				result := launchThread(t, f, s, sess, req)
+				if refusal == nil {
+					if result.Outcome != apiv1.ThreadActionRequired || result.Error == nil || result.Error.Code != "login_required" {
+						t.Fatalf("allowed pair: host result = %+v, shared policy = %v", result, refusal)
+					}
+					return
+				}
+				if result.Outcome != apiv1.ThreadFailed || result.Error == nil ||
+					result.Error.Code != "invalid_input" || result.Error.Message != refusal.Error() || len(f.launches) != 0 {
+					t.Fatalf("refused pair: host result = %+v, error = %+v, shared policy = %v, launches = %d", result, result.Error, refusal, len(f.launches))
+				}
+			})
+		}
+	}
+}
+
+func TestCodexCoordinatorEffortRefusalWithBrokenFences(t *testing.T) {
+	for _, fence := range []struct {
+		name       string
+		breakFence func(*Settings, *CodexThreadRequest)
+	}{
+		{"not-workbench", func(s *Settings, _ *CodexThreadRequest) { s.WorkbenchPod = false }},
+		{"missing-pod-uid", func(_ *Settings, req *CodexThreadRequest) { req.ExpectedPodUID = "" }},
+		{"mismatched-pod-uid", func(_ *Settings, req *CodexThreadRequest) { req.ExpectedPodUID = "other" }},
+		{"pool-host", func(s *Settings, _ *CodexThreadRequest) {
+			s.WorkbenchPod = false
+			s.CodexCoordinatorHost, s.CodexCoordinatorUID = "", ""
+		}},
+	} {
+		for _, tc := range []struct{ name, effort string }{
+			{"refused", "high"}, // The wrapper takes high, but the coordinator only offers Sol at medium.
+			{"empty", ""},
+			{"wrong-case", "MEDIUM"},
+			{"trailing-space", "medium "},
+			{"ultra", "ultra"},
+		} {
+			t.Run(fence.name+"/"+tc.name, func(t *testing.T) {
+				s, sess, req := coordinatorEntryFixture()
+				s.RuntimeDir = t.TempDir()
+				req.Effort = tc.effort
+				fence.breakFence(&s, &req)
+				f := &threadFake{now: threadNow, noAccess: true}
+				result := launchThread(t, f, s, sess, req)
+				const wantCode = "coordinator_required"
+				if result.Outcome != apiv1.ThreadFailed || result.Error == nil || result.Error.Code != wantCode ||
+					result.Error.Message != threadlaunch.Message(wantCode) || len(f.launches) != 0 {
+					t.Fatalf("expected fence refusal, got %+v, error = %+v, launches = %d", result, result.Error, len(f.launches))
+				}
+			})
+		}
+	}
+}
+
+func TestCodexCoordinatorThreadWrapperEfforts(t *testing.T) {
+	_, _, req := coordinatorEntryFixture()
+	req.Model, req.Effort = "gpt-6.3-astra", "ultra"
+	if err := protocol.ValidateCodexEffort(req.Model, req.Effort); err != nil {
+		t.Fatalf("fixture needs a catalog effort outside the wrapper list: %v", err)
+	}
+	if validCodexThreadRequest(req) {
+		t.Fatalf("coordinator request passed validation with a wrapper-unsupported effort %q", req.Effort)
 	}
 }
 
@@ -112,10 +190,13 @@ func TestCodexCoordinatorTitleAfterExactBinding(t *testing.T) {
 			if end == "confirmed" || end == "lost-ack" {
 				f.all[0].Preview = req.Handoff
 			}
-			d.title = func(_ context.Context, got Settings, pid int, id, dir string) error {
+			d.title = func(_ context.Context, got Settings, pid int, id, dir, title string) error {
 				titles++
 				if id != newThread || dir != cwd || pid != 4242 || len(f.launches) != 1 || got.PodUID != s.PodUID {
 					t.Fatal("title before exact binding")
+				}
+				if title != "GPT | dev-env "+req.Name {
+					t.Errorf("unexpected default title %q", title)
 				}
 				if end == "lost-ack" {
 					return errors.New("ACK lost")
@@ -151,7 +232,8 @@ func TestCodexCoordinatorTitleAfterExactBinding(t *testing.T) {
 	}
 }
 
-func TestCodexCoordinatorNativeTitleRPC(t *testing.T) {
+func TestCodexNativeTitleRPC(t *testing.T) {
+	const wantTitle = "Astra | Synthetic task"
 	for _, fault := range []string{"none", "read-id", "read-cwd", "set-ack", "readback-name", "readback-id"} {
 		t.Run(fault, func(t *testing.T) {
 			reads, sets := 0, 0
@@ -170,23 +252,22 @@ func TestCodexCoordinatorNativeTitleRPC(t *testing.T) {
 						cwd = "/other"
 					}
 					if reads > 1 && fault != "readback-name" {
-						name = "GPT | Dev-env coordinator 2"
+						name = wantTitle
 					}
 					return map[string]any{"thread": map[string]any{"id": id, "cwd": cwd, "name": name}}
 				case "thread/name/set":
 					sets++
-					if params["threadId"] != newThread || params["name"] != "GPT | Dev-env coordinator 2" || len(params) != 2 {
+					if params["threadId"] != newThread || params["name"] != wantTitle || len(params) != 2 {
 						t.Error("wrong title mutation", params)
 					}
 					if fault == "set-ack" {
-						return nil
+						return errors.New("lost acknowledgement")
 					}
 					return map[string]any{}
 				}
 				return nil
 			})
-			s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = "reserved", "session-uid", "pod-uid"
-			err := setCodexCoordinatorTitle(context.Background(), s, os.Getpid(), newThread, "/synthetic/repo")
+			err := setCodexThreadTitle(context.Background(), s, os.Getpid(), newThread, "/synthetic/repo", wantTitle)
 			if (fault == "none") != (err == nil) {
 				t.Fatalf("fault=%s err=%v", fault, err)
 			}
@@ -258,25 +339,9 @@ func TestCodexCoordinatorTitlePinnedSchema(t *testing.T) {
 	}
 }
 
-func TestCodexCoordinatorTitleInvalidBindingDoesNotConnect(t *testing.T) {
-	for _, fault := range []string{"id", "host-metadata", "session-metadata", "pod-uid"} {
-		t.Run(fault, func(t *testing.T) {
-			s, seen := threadRPCFixture(t, func(string, map[string]any) any { return nil })
-			s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = "reserved", "session-uid", "pod-uid"
-			id := newThread
-			switch fault {
-			case "id":
-				id = "not-an-id"
-			case "host-metadata":
-				s.CodexCoordinatorHost = ""
-			case "session-metadata":
-				s.CodexCoordinatorUID = ""
-			case "pod-uid":
-				s.PodUID = ""
-			}
-			if setCodexCoordinatorTitle(context.Background(), s, os.Getpid(), id, "/synthetic/repo") == nil || len(*seen) != 0 {
-				t.Fatal("invalid binding reached native RPC")
-			}
-		})
+func TestCodexThreadTitleInvalidBindingDoesNotConnect(t *testing.T) {
+	s, seen := threadRPCFixture(t, func(string, map[string]any) any { return nil })
+	if setCodexThreadTitle(context.Background(), s, os.Getpid(), "not-an-id", "/synthetic/repo", "A task") == nil || len(*seen) != 0 {
+		t.Fatal("invalid binding reached native RPC")
 	}
 }

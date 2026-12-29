@@ -46,6 +46,7 @@ cmd/agentd/              the in-pod supervisor: `run`, `home-verify` (the origin
 cmd/dev-env-allowance-handoff/  explicitly invoked one-time collector fingerprint handoff preparation and guarded apply; the elected operator runs the same fenced apply from `--allowance-handoff-file` (default off, in-slot backup)
 cmd/agent-run/           the CLI, one static binary (CGO_ENABLED=0, D-06); commands in internal/agentrun, fixed internal allowance helper in internal/usagecollector
 cmd/home-retention-dry-run/  standalone bounded offline HOME policy report (DESIGN-044); no collector, runtime integration or deletion
+cmd/session-retire-dry-run/  offline session retirement classifier for sanitized read-only records (DESIGN-071)
 internal/version/        the build identity every binary's `version` prints
 internal/testenv/        starts envtest (kube-apiserver + etcd) with config/crd/ installed, for test suites
 internal/testsock/       ShortDir: a short /tmp directory for a test's Unix socket (108-byte sun_path; t.TempDir follows GOTMPDIR in a session pod); test support, imported only from _test.go files (OP506)
@@ -156,6 +157,7 @@ images/agent/            Dockerfile: ghcr.io/thaynes43/dev-env, tag line 2.x (D-
 images/codex-login/      Dockerfile: ghcr.io/thaynes43/dev-env-codex-login, the keeper's login-only helper (D-78); published by publish.yml
 images/git-wait/         the git-wait trial fixture: a patched Git build recipe; publish-git-wait.yml, fixture tags only
 scripts/codex-clean-session.py  native client-only clean launcher and offline tests; [usage](docs/codex-clean-session.md), no operator or daemon changes
+scripts/proofs/          OP877 proof-only interruption helper and offline private snapshot checks, with cluster-free fixtures
 scripts/trials/          bounded synthetic trial scripts and their checks (git-wait, workspace CephFS); run only in reviewed fixture Jobs
 scripts/trials/native_lifecycle_profile/  renders the isolated native lifecycle profile; provisions nothing
 scripts/trials/pilot_rendezvous/  default-off bounded existing-CLI pilot gate/one-dispatch harness; offline injected checks

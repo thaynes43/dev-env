@@ -42,15 +42,32 @@ func (a *app) kubectl(ctx context.Context, o connOpts) (*kubectlClient, error) {
 		prefix = append(prefix, "--kubeconfig", o.kubeconfig)
 	}
 	k := &kubectlClient{env: a.env, prefix: prefix}
+	checkExplicitConfig := o.existingTokenOnly && o.kubeconfig != ""
 	contextName := o.context
 	if contextName == "" {
 		raw, err := k.output(ctx, "read the kubeconfig's current context", "config", "current-context")
 		if err != nil {
+			if checkExplicitConfig && ctx.Err() == nil {
+				return nil, usageError("--kubeconfig must be readable and set a current context when --context is omitted")
+			}
 			return nil, noSelectResponse(stageKubectl, err)
 		}
 		contextName = strings.TrimSpace(string(raw))
 		if contextName == "" || strings.ContainsAny(contextName, "\r\n") {
+			if checkExplicitConfig {
+				return nil, usageError("--kubeconfig must set a single current context when --context is omitted")
+			}
 			return nil, noSelectResponse(stageKubectl, fail(ExitAuth, "the kubeconfig has no single current context; choose one with --context"))
+		}
+	}
+	if checkExplicitConfig {
+		// This local kubectl read confirms the context without printing kubeconfig data.
+		raw, err := k.output(ctx, "check the selected kubeconfig context", "config", "get-contexts", "-o", "name", "--", contextName)
+		if err != nil && ctx.Err() != nil {
+			return nil, noSelectResponse(stageKubectl, err)
+		}
+		if err != nil || strings.TrimSuffix(string(raw), "\n") != contextName {
+			return nil, usageError("--kubeconfig must be readable and declare the chosen context")
 		}
 	}
 	k.prefix = append(k.prefix, "--context", contextName)

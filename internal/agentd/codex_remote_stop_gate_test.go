@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -125,7 +126,7 @@ func TestCodexRemoteStopNamedDecisionReadOnce(t *testing.T) {
 		}
 		return getenv(key)
 	}
-	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	if err != nil || !rep.OK || rep.Agent == nil || rep.Agent.Running || !rep.Agent.WasRunning || !r.quiesced() || r.procs[10].state != "T" || reads != 1 {
 		t.Fatalf("named decision not used once: report=%+v err=%v reads=%d signals=%v", rep, err, reads, r.attempts)
 	}
@@ -188,5 +189,109 @@ func TestCodexRemoteStopUnnamedEmptyHomeMatchesMain(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(r.s.RuntimeDir); err != nil || len(entries) != 0 {
 		t.Fatalf("legacy stop wrote runtime: %v %v", entries, err)
+	}
+}
+
+func TestCodexStopUnboundRequestCannotFreezeUnrecordedPod(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*remoteStopRig, *RescueOptions)
+	}{
+		{"legacy unbound", func(_ *remoteStopRig, opt *RescueOptions) { opt.CodexStop = nil }},
+		{"missing operation", func(_ *remoteStopRig, opt *RescueOptions) { opt.CodexStop.OperationID = "" }},
+		{"invalid operation", func(_ *remoteStopRig, opt *RescueOptions) { opt.CodexStop.OperationID = "invalid-uuid" }},
+		{"oversize session", func(r *remoteStopRig, opt *RescueOptions) {
+			r.sess.SessionUID = strings.Repeat("s", 129)
+			opt.CodexStop.SessionUID = r.sess.SessionUID
+			document, _ := json.Marshal(r.sess)
+			r.s.Getenv = envOf(map[string]string{protocol.SessionEnv: string(document), protocol.CodexRemoteStopEnv: r.sess.SessionUID})
+		}},
+		{"wrong session", func(_ *remoteStopRig, opt *RescueOptions) { opt.CodexStop.SessionUID = "another" }},
+		{"wrong pod", func(_ *remoteStopRig, opt *RescueOptions) { opt.CodexStop.PodUID = "replacement" }},
+		{"oversize pod", func(r *remoteStopRig, opt *RescueOptions) {
+			r.s.PodUID = strings.Repeat("p", 129)
+			opt.CodexStop.PodUID = r.s.PodUID
+		}},
+		{"unnamed", func(r *remoteStopRig, _ *RescueOptions) {
+			get := r.s.Getenv
+			r.s.Getenv = func(k string) string {
+				if k == protocol.CodexRemoteStopEnv {
+					return ""
+				}
+				return get(k)
+			}
+		}},
+		{"stop absent", func(_ *remoteStopRig, opt *RescueOptions) { opt.StopAgent = false }},
+		{"shared workspace", func(r *remoteStopRig, _ *RescueOptions) { r.s.WorkspaceID = "shared" }},
+		{"shared stop proof", func(_ *remoteStopRig, opt *RescueOptions) { opt.WorkspaceStopProof = &protocol.WorkspaceStopProof{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRemoteStopRig(t)
+			r.install(t)
+			opt := RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)}
+			tc.change(r, &opt)
+			runner := &fakeRunner{handle: func(Cmd) (Result, error) {
+				t.Fatal("invalid stop reached Git")
+				return Result{}, nil
+			}}
+			rep, err := Rescue(t.Context(), runner, r.s, r.sess.Name, rescueNow, opt)
+			if !errors.Is(err, errCodexStopBinding) || !reflect.DeepEqual(rep, protocol.RescueReport{}) || len(r.attempts) != 0 {
+				t.Fatalf("refusal = %+v, %v; signals=%v", rep, err, r.attempts)
+			}
+			for _, p := range []string{
+				r.s.statePath(codexRemoteStopFile),
+				codexRemoteGatePath(r.s, codexRemoteStopFile),
+				codexRemoteGatePath(r.s, codexRemoteLifecycleLock),
+			} {
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					t.Fatalf("invalid stop touched %s: %v", filepath.Base(p), err)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexStopLegacyResolvedDecisionCanStillSuspend(t *testing.T) {
+	for _, name := range []string{"no recovery construction decision", "retained history"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRemoteStopRig(t)
+			r.install(t)
+			switch name {
+			case "no recovery construction decision":
+				// The resolved UID could come from envFrom, valueFrom, duplicate
+				// entries or a pod constructed by the old operator.
+				r.sess.CodexStopRecovery = false
+			case "retained history":
+				r.sess.PrivateHistoryRetained = true
+			}
+			doc, err := json.Marshal(r.sess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.s.Getenv = envOf(map[string]string{protocol.SessionEnv: string(doc), protocol.CodexRemoteStopEnv: r.sess.SessionUID})
+			report, err := Rescue(t.Context(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+			if err != nil || report.Agent == nil || report.Agent.CodexRemoteStop != nil || !r.quiesced() {
+				t.Fatalf("legacy stop failed: %+v, %v; quiesced=%t", report, err, r.quiesced())
+			}
+		})
+	}
+}
+
+// J43: a synthetic same-pod retry produces only the receipt for the request
+// that ran. Its older receipt cannot match a new operator operation.
+func TestCodexStopSamePodRetryReturnsOnlyItsOwnReceipt(t *testing.T) {
+	r := newRemoteStopRig(t)
+	r.install(t)
+	first := codexStopTestBinding(r.s, r.sess)
+	second := *first
+	second.OperationID = "361ed2b6-808d-4e5f-9688-a99aba8316ef"
+	for _, binding := range []*protocol.CodexStopBinding{first, &second} {
+		report, err := Rescue(t.Context(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{
+			StopAgent: true, CodexStop: binding,
+		})
+		if err != nil || !r.quiesced() || report.Agent == nil || report.Agent.CodexRemoteStop == nil ||
+			*report.Agent.CodexRemoteStop != binding.Receipt() {
+			t.Fatalf("bound report=%+v err=%v quiesced=%t", report, err, r.quiesced())
+		}
 	}
 }

@@ -313,3 +313,30 @@ func TestUsageExportPreservesProvidedAllowanceSnapshot(t *testing.T) {
 		t.Fatal("allowance snapshot was changed or omitted", string(report))
 	}
 }
+
+func TestUsageExportAcceptsCodexStopConditionsOnExistingWire(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		h := newHarness(t)
+		s := exportSession("selected-codex", exportUIDA)
+		s.Agent, s.Mode, s.UsageObservation = "codex", "remote", nil
+		if active {
+			s.Phase, s.Pending = "Pending", "Resume is waiting."
+			s.Conditions = append(s.Conditions, apiv1.Condition{
+				Type: apiv1.ConditionCodexStopWaiting, Status: "True", Reason: "Active", Message: "operation-uid",
+			})
+		}
+		h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			writeTestJSON(w, http.StatusOK, s)
+		}
+		manifest := exportManifest(t, h, usageExportSelection{Name: s.Name, ExpectedUID: s.UID})
+		out := filepath.Join(h.dir, "private-export")
+		h.mustRun(ExitOK, "usage-export", "--manifest", manifest, "--output-dir", out)
+		raw, err := os.ReadFile(filepath.Join(out, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "operation-uid") || strings.Contains(string(raw), s.Pending) && active {
+			t.Fatal("usage export disclosed a stop condition")
+		}
+	}
+}

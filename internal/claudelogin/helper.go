@@ -35,6 +35,12 @@ var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+ \(Claude Code\)
 // every path inside the staging directory. HOME is the attempt directory, so the
 // CLI's state, caches and temp files all land in memory-backed staging.
 func Environment(home, tmp string) []string {
+	// Claude Code 2.1.330 and later default to an opaque short link.
+	// Request the original format so promptWriter can validate its fields.
+	return append(baseEnvironment(home, tmp), "CLAUDE_CODE_FULL_SIGN_IN_LINK=1")
+}
+
+func baseEnvironment(home, tmp string) []string {
 	return []string{
 		"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"), "TMPDIR=" + tmp,
 		"PATH=/usr/local/bin:/usr/bin:/bin", "TERM=dumb", "NO_COLOR=1",
@@ -66,7 +72,7 @@ func Helper(ctx context.Context, dir string, o Options, in io.Reader, out io.Wri
 	vctx, vcancel := context.WithTimeout(c, 10*time.Second)
 	defer vcancel()
 	v := exec.CommandContext(vctx, o.Bin, "--version")
-	v.Env = Environment(dir, dir)
+	v.Env = baseEnvironment(dir, dir)
 	v.WaitDelay = time.Second
 	version, err := v.Output()
 	if err != nil || !versionPattern.MatchString(strings.TrimSpace(string(version))) {

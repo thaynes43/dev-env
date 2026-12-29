@@ -76,6 +76,7 @@ func newRemoteStopRig(t *testing.T) *remoteStopRig {
 	r.cmdlines = map[int]string{}
 	r.sess = codexRemoteSess
 	r.sess.SessionUID = "session-c1"
+	r.sess.CodexStopRecovery = true
 	r.s.PodUID = "pod-c1"
 	raw, _ := json.Marshal(r.sess)
 	r.s.Getenv = envOf(map[string]string{protocol.SessionEnv: string(raw), protocol.CodexRemoteStopEnv: r.sess.SessionUID})
@@ -444,7 +445,7 @@ func TestCodexRemoteRescueStopsBeforeSnapshot(t *testing.T) {
 	}}
 	// A synthetic clone reaches Git inspection without running any child process.
 	writeFile(t, filepath.Join(r.s.ReposDir(), "haynes-ops", ".git", "config"), "fake")
-	_, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, StopGrace: time.Second})
+	_, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess), StopGrace: time.Second})
 	if err != nil || snapshots == 0 || !r.quiesced() {
 		t.Fatalf("snapshots=%d err=%v", snapshots, err)
 	}
@@ -460,7 +461,7 @@ func TestCodexRemoteRescueRefusesBeforeGitOnStopFailure(t *testing.T) {
 		t.Fatalf("snapshot after failed quiesce: %s", c.Name)
 		return Result{}, nil
 	}}
-	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	if err == nil || rep.OK || rep.Bundle != nil || len(rep.Repos) != 0 {
 		t.Fatalf("rep=%+v err=%v", rep, err)
 	}
@@ -856,7 +857,7 @@ func TestCodexRemoteRescueEmptyHoldLeavesHomeEmpty(t *testing.T) {
 	r.init = "/usr/local/bin/tini\x00--\x00/usr/local/bin/agentd\x00hold\x00"
 	r.cmdlines[10] = "/usr/local/bin/agentd\x00hold\x00"
 	for attempt := 0; attempt < 2; attempt++ {
-		rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+		rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 		if err != nil || !rep.OK || !rep.VolumeEmpty || rep.Agent == nil || rep.Agent.Running {
 			t.Fatalf("empty hold attempt %d: %+v %v", attempt, rep, err)
 		}
@@ -1088,7 +1089,7 @@ func TestCodexRemoteStopRefusesLostFenceBeforeSnapshot(t *testing.T) {
 			_ = os.Remove(r.s.statePath(codexRemoteStopFile))
 		}
 	}
-	rep, err := Rescue(context.Background(), &fakeRunner{handle: func(Cmd) (Result, error) { t.Fatal("snapshot after fence loss"); return Result{}, nil }}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), &fakeRunner{handle: func(Cmd) (Result, error) { t.Fatal("snapshot after fence loss"); return Result{}, nil }}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	if err == nil || rep.OK {
 		t.Fatalf("lost fence accepted: %+v %v", rep, err)
 	}
@@ -1177,7 +1178,7 @@ func TestCodexRemoteRescueRejectsForeignRetainedFenceBeforeMutation(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	after, readErr := os.ReadFile(r.s.statePath(codexRemoteStopFile))
 	if err == nil || !strings.Contains(err.Error(), "retained Session") || rep.OK || len(r.attempts) != 0 || readErr != nil || !bytes.Equal(before, after) {
 		t.Fatalf("foreign retained HOME admitted a stop mutation: %+v %v attempts=%v", rep, err, r.attempts)
@@ -1197,7 +1198,7 @@ func TestCodexRemoteRescueRefusesChangedEmptyHoldHome(t *testing.T) {
 			writeFile(t, filepath.Join(r.s.Home, "synthetic-unexpected-write"), "changed")
 		}
 	}
-	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), &fakeRunner{}, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	if err == nil || !strings.Contains(err.Error(), "HOME changed") || rep.OK {
 		t.Fatalf("runtime-only stop accepted a changed HOME: %+v %v", rep, err)
 	}
@@ -1306,7 +1307,7 @@ func TestCodexRemoteRescueEmptyHomeRunRefusesBeforeSignalsAndGit(t *testing.T) {
 		return read(path)
 	}
 	runner := &fakeRunner{handle: func(Cmd) (Result, error) { t.Fatal("Git ran without a verified empty hold"); return Result{}, nil }}
-	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 	if err == nil || !strings.Contains(err.Error(), "only a verified empty rescue hold") || rep.OK || len(r.attempts) != 0 || len(runner.calls) != 0 {
 		t.Fatalf("unverified empty run: report=%+v err=%v signals=%v commands=%v", rep, err, r.attempts, runner.calls)
 	}
@@ -1326,7 +1327,7 @@ func TestRescueStopRefusesUnparseableSessionBeforeGit(t *testing.T) {
 			// Without the refusal the legacy stop would reach this fake Git clone.
 			writeFile(t, filepath.Join(r.s.ReposDir(), "haynes-ops", ".git", "config"), "fake")
 			runner := &fakeRunner{handle: func(Cmd) (Result, error) { t.Fatal("Git ran with an unparseable session"); return Result{}, nil }}
-			rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+			rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 			if err == nil || !strings.Contains(err.Error(), "cannot identify the session") || rep.OK || len(runner.calls) != 0 || len(r.attempts) != 0 {
 				t.Fatalf("unparseable session: report=%+v err=%v commands=%v signals=%v", rep, err, runner.calls, r.attempts)
 			}
@@ -1358,7 +1359,7 @@ func TestCodexRemoteStopLeavesGraceEarlyButConfirmsFinalInventoryBeforeGit(t *te
 		return Result{}, nil
 	}}
 	writeFile(t, filepath.Join(r.s.ReposDir(), "haynes-ops", ".git", "config"), "fake")
-	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, StopGrace: 30 * time.Second})
+	rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess), StopGrace: 30 * time.Second})
 	if err != nil || rep.Agent == nil || rep.Agent.Running || snapshots == 0 || r.clock.Sub(rescueNow) >= time.Second {
 		t.Fatalf("grace not left early with final proof: report=%+v err=%v elapsed=%v snapshots=%d", rep, err, r.clock.Sub(rescueNow), snapshots)
 	}
@@ -1637,7 +1638,7 @@ func TestRescueStopRefusesEmptySessionUIDBeforeGit(t *testing.T) {
 			r.s.Getenv = envOf(map[string]string{source: value, protocol.CodexRemoteStopEnv: r.sess.SessionUID})
 			writeFile(t, filepath.Join(r.s.ReposDir(), "demo", ".git", "config"), "fake")
 			runner := &fakeRunner{handle: func(Cmd) (Result, error) { t.Fatal("Git ran without a Session UID"); return Result{}, nil }}
-			rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true})
+			rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess)})
 			if err == nil || !strings.Contains(err.Error(), "non-empty Session UID") || rep.OK || len(runner.calls) != 0 || len(r.attempts) != 0 {
 				t.Fatalf("empty Session UID: report=%+v err=%v commands=%v signals=%v", rep, err, runner.calls, r.attempts)
 			}
@@ -1723,7 +1724,7 @@ func TestCodexRemoteStopVanishPolicyDuringGraceAndFinalInventory(t *testing.T) {
 					return Result{}, nil
 				}}
 				writeFile(t, filepath.Join(r.s.ReposDir(), "demo", ".git", "config"), "fake")
-				rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, StopGrace: time.Second})
+				rep, err := Rescue(context.Background(), runner, r.s, r.sess.Name, rescueNow, RescueOptions{StopAgent: true, CodexStop: codexStopTestBinding(r.s, r.sess), StopGrace: time.Second})
 				if !born || !vanished || graceRead == 0 || finalRead == 0 || len(r.fds) != 0 {
 					t.Fatalf("fixture missed vanish or final scan: born=%v vanished=%v grace=%d final=%d fds=%v", born, vanished, graceRead, finalRead, r.fds)
 				}
@@ -1736,5 +1737,13 @@ func TestCodexRemoteStopVanishPolicyDuringGraceAndFinalInventory(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func codexStopTestBinding(s Settings, sess protocol.Session) *protocol.CodexStopBinding {
+	return &protocol.CodexStopBinding{
+		OperationID: "62cd2664-1c33-4c7f-9d3a-048a5cdc25ae",
+		SessionUID:  sess.SessionUID,
+		PodUID:      s.PodUID,
 	}
 }

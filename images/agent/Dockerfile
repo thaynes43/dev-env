@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # ghcr.io/thaynes43/dev-env: the dev-env v2 agent image, tag line 2.x (KICKOFF B5).
 #
 # One image for every session pod in `dev-agents` (DESIGN-001 3.6, D-44): `tini` is
@@ -29,7 +29,7 @@
 # has no .git (.dockerignore), so COMMIT is always passed and VERSION on a release
 # build; without them the binaries report "dev" (internal/version). Only the Go
 # sources are copied, so an edit to the tools below does not rebuild them.
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS go
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS go
 WORKDIR /src
 # go-licenses collects the license texts of the modules linked into the binaries below
 # (the issue #55 work). It goes in before the sources, so a Go change does not rebuild it.
@@ -82,28 +82,30 @@ FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf
 # Prose goes ABOVE the annotation, where it is outside the match and safe. The codex
 # block was already written that way, which is why its text survived untouched.
 
+# kubectl stays within one minor version of the cluster. Its Renovate limit in
+# .github/renovate.json5 moves together with the cluster.
 # renovate: datasource=github-releases depName=kubernetes/kubernetes
-ARG KUBECTL_VERSION=v1.37.2
+ARG KUBECTL_VERSION=v1.36.8
 # renovate: datasource=github-releases depName=fluxcd/flux2
-ARG FLUX_VERSION=2.10.0
+ARG FLUX_VERSION=2.10.2
 # renovate: datasource=github-releases depName=cli/cli
-ARG GH_VERSION=2.103.3
+ARG GH_VERSION=2.108.0
 # renovate: datasource=github-releases depName=helm/helm
-ARG HELM_VERSION=4.3.1
+ARG HELM_VERSION=4.3.3
 # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize extractVersion=^kustomize/v(?<version>.+)$
 ARG KUSTOMIZE_VERSION=5.8.3
 # renovate: datasource=github-releases depName=getsops/sops
 ARG SOPS_VERSION=3.13.3
 # renovate: datasource=github-releases depName=FiloSottile/age extractVersion=^v(?<version>.+)$
-ARG AGE_VERSION=1.3.2
+ARG AGE_VERSION=1.4.0
 # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v(?<version>.+)$
 ARG YQ_VERSION=4.54.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-ARG TASK_VERSION=3.54.0
+ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
 ARG OPENTOFU_VERSION=1.13.2
 # renovate: datasource=github-releases depName=restic/restic extractVersion=^v(?<version>.+)$
-ARG RESTIC_VERSION=0.19.1
+ARG RESTIC_VERSION=0.20.0
 # talosctl — read-only node triage (dmesg/logs/get) via apid; MUST track the cluster's
 # Talos version (nodes run v1.13.3). Same style as kubectl: the `v` lives in the ARG.
 # renovate: datasource=github-releases depName=siderolabs/talos
@@ -159,8 +161,16 @@ ARG CNPG_PLUGIN_VERSION=1.30.1
 # recognize the model" and assumes a 200k context window. This is a `next`-channel
 # build (the changelog has no 2.1.320 or 2.1.321 entries yet). The usage collector's
 # exact-version set does not include it: see docs/operator-allowance-collector.md.
+# 2.1.354 (2026-12-21): Claude Opus 5.6 and Sonnet 5.6. This floor is load-bearing:
+# older CLIs do not know `claude-opus-5-6` or `claude-sonnet-5-6`. This release
+# moves the opus and sonnet aliases to 5.6 on supported plans; pods pin full ids,
+# so pinned 5.5 sessions stay on 5.5. Claude Code can fall back on model-access
+# errors (a "Switched to" notice). dev-env records requested and provider-reported
+# models separately; CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 is the CLI's
+# opt-out, subject to a separate policy decision. The usage collector still
+# requires exact-version qualification (docs/operator-allowance-collector.md).
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.321
+ARG CLAUDE_CODE_VERSION=2.1.354
 # Codex is the managed STANDALONE, not the npm package — only the standalone can run
 # `codex remote-control`. v1 installed it at boot onto the PVC (dev-init.sh); here the
 # image installs it, under /opt/dev-env/codex (never under CODEX_HOME, which is the
@@ -193,11 +203,11 @@ ARG CLAUDE_CODE_VERSION=2.1.321
 # bundled default. `gpt-6.1-sol` is the Codex subagent default in config/claude/
 # CLAUDE.md since 2026-10-03 and does not exist to an older client: 0.158.0's cache
 # never lists it.
-# OP921: first stable catalog with both GPT-6.2 IDs. Agent only; the
-# codex-login helper stays at 0.160.1. The refresh review is recorded in
-# docs/codex-169-upgrade-audit.md; this source pin is not rollout authorization.
+# 0.169.1 (OP921): first stable catalog with both GPT-6.2 IDs.
+# 0.177.3 (OP1088): gpt-6.3-astra enters the bundled catalog. The agent-only
+# qualification is in docs/codex-177-upgrade-audit.md.
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.169.1
+ARG CODEX_VERSION=0.177.3
 # renovate: datasource=npm depName=tsx
 ARG TSX_VERSION=4.23.15
 # ── pnpm ── prose ABOVE the annotation on purpose (see the warning above).
@@ -215,7 +225,7 @@ ARG TSX_VERSION=4.23.15
 # whatever this ARG happened to be. It never did — Renovate had been rewriting the
 # number inside the comment on every bump, manufacturing a fact that was never true.)
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.16.1
+ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=@playwright/mcp
 ARG PLAYWRIGHT_MCP_VERSION=0.0.83
 

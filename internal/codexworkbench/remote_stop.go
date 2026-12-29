@@ -46,3 +46,13 @@ func (p RemoteStopHosts) Names(s *v1alpha1.AgentSession) bool {
 func (p RemoteStopHosts) Lists(s *v1alpha1.AgentSession) bool {
 	return s != nil && p.Namespace != "" && s.Namespace == p.Namespace && slices.Contains(p.names, s.Name)
 }
+
+// minimumCodexStopRecoveryVersion is the installer floor. Release 2.116.0
+// (48440101) first shipped slices A-D. Runtime uses the explicit capability probe.
+const minimumCodexStopRecoveryVersion = "2.116.0"
+
+// CodexStopRecoveryInstallMinimum returns the release floor and whether it has
+// been assigned. The installer requires a floor in addition to digest evidence.
+func CodexStopRecoveryInstallMinimum() (string, bool) {
+	return minimumCodexStopRecoveryVersion, minimumCodexStopRecoveryVersion != ""
+}

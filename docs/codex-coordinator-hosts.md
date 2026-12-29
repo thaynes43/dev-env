@@ -126,9 +126,9 @@ and control socket. All containers and init containers have CPU and memory
 requests and limits. Each host has its own repo cache and task worktrees, with
 common rules and authorized context supplied through the platform.
 
-The agent-only candidate pins Codex 0.169.1's persistent daemon lifecycle;
-[its audit](codex-169-upgrade-audit.md) records the closed refresh concern,
-retained-host migration and CI limits. Installation and acceptance remain separate. Before startup, preserve
+The agent image pins the Codex 0.177.3 persistent daemon. Its
+[audit](codex-177-upgrade-audit.md) records the refresh review, retained-host
+replacement and offline test evidence. Before startup, preserve
 its settings while setting `updater.autoUpdateEnabled=false`; verify CLI and
 managed app-server versions before pairing. Display names derive from the stable
 hostname. Pairing is a separate authenticated owner action for each host, with
@@ -196,9 +196,11 @@ the receipt, invent `Stopped`, clear rendezvous files or automatically retry.
 Unplanned-loss recovery remains an acceptance gate separate from a clean idle
 host replacement.
 
-### Single predecessor client upgrade
+### Retained client upgrade
 
-The 0.169.1 agent image accepts receipts written by exactly 0.160.1 with the same
+<a id="single-predecessor-client-upgrade"></a>
+
+The 0.177.3 agent image accepts receipts written by 0.160.1 and 0.169.1 with the same
 phase/binding checks as current receipts. A Stopped receipt still permits start;
 Preparing, Attempting, Confirming, Confirmed and Stopping retain their existing
 review requirements. Other versions, malformed receipts and mismatched bindings
@@ -206,7 +208,7 @@ remain Unknown. A version change supplies no new stop evidence.
 
 Native start preserves the existing managed package. Only after the existing
 inspector proves every native host process absent, agentd may replace exactly
-0.160.1 using the supported image CLI command
+0.160.1 or 0.169.1 using the supported image CLI command
 `app-server daemon update --from-cli --yes`. Native stages the complete local
 package and changes its current selection, without touching sessions, login or
 history. agentd rechecks absence and the exact selected version. Package work
@@ -216,9 +218,31 @@ never erases or invents lifecycle evidence. An interrupted start still needs rev
 Remote-mode sessions use the same package path after their own absence check;
 a live old daemon is never upgraded in place by this supervisor.
 
-The image job tests this with a synthetic old Stopped receipt/package and real
-0.169.1 startup, with enrollment suppressed. It does not establish live pairing
-or keeper-generation adoption. See the [upgrade audit](codex-169-upgrade-audit.md).
+The image job tests both synthetic predecessor Stopped receipt and package
+layouts with real 0.177.3 startup and local stop, with enrollment suppressed.
+Live pairing and keeper-generation adoption remain runtime gates.
+[Upgrade audit](codex-177-upgrade-audit.md)
+
+#### Missing managed package selection after a launch
+
+A partial restore can leave launch artifacts in `$CODEX_HOME/app-server-daemon/`
+with neither package selection present. A persistent host reports
+`retained Codex host state is unknown or incompatible`. A remote-mode supervisor
+backs off with `the Codex daemon state is unknown or incompatible`. Agentd
+refuses because native 0.177.3 can recreate the selection and start, and these
+files mark the HOME as previously launched.
+
+Before any manual cleanup, verify the rescue, stop the host and its supervisor,
+and independently confirm that every native daemon and updater is absent.
+Confirm that both `packages/app-server-daemon/current` and
+`packages/standalone/current` are missing. A broken selection or unresolved stop
+needs its own recovery. For a confirmed missing selection, move only the stale
+`daemon.stderr.log`, `daemon-updater.stderr.log`, `app-server.stderr.log` and
+`app-server-updater.stderr.log` files that exist into private recovery storage.
+For persistent hosts, also move any of the four matching PID files
+(`daemon.pid`, `daemon-updater.pid`, `app-server.pid` and `app-server-updater.pid`)
+whose processes are verified absent. Preserve the lifecycle receipt, settings,
+auth and history. Resume through the normal agentd start path.
 
 ## Management identity
 
@@ -272,6 +296,12 @@ For a thread Tom drives on his phone, follow the
   OpenProject #272 and needs Tom's approval.
 
 ## Provider and phone acceptance
+
+On the operator-named workbench host, `agent-run thread start --coordinator`
+requires a full model ID and explicit effort. Specify `medium` for
+`gpt-6.1-sol`, or choose `low`, `medium`, `high`, `xhigh` or `max` for
+`gpt-6.3-astra`. Follow the existing named host launch requirements in the
+[launch profile guide](launch-profile-preflight.md).
 
 Codex task launch needs native JSONL parsing and durable `thread.started` identity,
 access-only admission, provider environment cleanup and native resume arguments.

@@ -14,6 +14,7 @@ type Handle [32]byte
 type Login struct {
 	State, Nonce, Verifier string
 	ExpiresAt              time.Time
+	ReturnTarget           string `json:",omitempty"`
 }
 
 type Record struct {
@@ -25,9 +26,10 @@ type Record struct {
 	tokenExpiresAt time.Time
 }
 
-// Store has no production in-memory fallback. TakeLogin must atomically check
-// state/expiry and consume exactly once, returning ErrDenied on absence/replay.
-// A wrong-state attempt must not consume the bound unexpired transaction.
+// Store has no production in-memory fallback. TakeLogin must atomically match
+// the handle and state and consume the record exactly once. On a matched,
+// expired login, it returns only the return target with ErrDenied. On all other
+// errors, including absence, wrong state and replay, it returns an empty Login.
 // Revocation must be durable and visible to every GetSession before success.
 // Implementations must not log handles, state, nonce, verifier or CSRF values.
 type Store interface {

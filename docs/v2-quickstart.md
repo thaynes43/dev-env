@@ -77,6 +77,15 @@ To start another session, ask the standby or any coordinator, or run:
 agent-run --repo haynes-ops --interactive --model claude-opus-5-5
 ```
 
+To start a Claude coordinator with a handoff file, use `agent-run rc start` or
+`agent-run thread start --agent claude`. Both take `--size S|M|L` and default to
+M. Choose L for a coordinator that runs several local workers, browsers or large
+builds. L reserves 1 CPU and 6Gi of memory. The launch JSON reports `size` when
+the operator confirms the explicit selection. On a fresh create, `--cpu`,
+`--memory`, `--tmp` and `--home` raise individual quantities within configured
+ceilings. Use `agent-run preflight --repo haynes-ops --size M --memory 16Gi`
+to see the requests and limits before launch.
+
 - A session started from a workbench session is a workbench session too. From
   the v1 pod, add `--profile workbench` for one; without it you get the default
   profile.
@@ -343,14 +352,25 @@ pair a phone with it once.
    ask the thread to make a worktree first. An agent in the v1 pod or a
    workbench session can start one for you on the paired host with
    `agent-run thread start --agent codex --host <name> --model <id> --effort
-   <e> --handoff <file>`; it reports `responded` once the thread has answered,
-   and the thread is in your phone's list. If the answer comes after its wait,
+   <e> --handoff <file> --title "Astra | HaynesNetwork Goodreads"`. Omit
+   `--title` for a default based on the model, repository and tmux name.
    `agent-run thread status --agent codex --host <name> --thread <id>` checks
-   again without starting or sending anything ([workflow guide section
-   3](workflow-guide.md#start-an-owner-interactive-codex-task-on-a-paired-v2-host)).
+   for the reply and shows the provider's native name as `title`.
+5. To rename an existing chat on an updated host, run
+   `agent-run thread title <host> <thread-id> --title "<text>"`. Use
+   `--coordinator` for the reserved host. Rename through the operator API
+   requires `--enable-thread-titles`. Copy the exact `threadId` from the
+   launch or status receipt. The rename updates the thread's native title
+   metadata. What the phone shows remains unverified until Tom looks.
+   [Codex thread workflow](workflow-guide.md#start-an-owner-interactive-codex-task-on-a-paired-v2-host)
 
 - The pairing lives on the session's volume. Suspend and resume keep it;
   reaping the host loses it.
+- If `agent-run resume` says “Resume is waiting,” the recorded stop is still
+  finishing and saving work. `agent-run show <name>` gives the current reason.
+  “Resume needs recovery” means the operator needs confirmation that the old
+  computer has stopped and its work is saved. This named-host recovery is
+  inactive by default.
 - A host never suspends itself, because its daemon counts as busy. Suspend or
   reap it when you are done.
 - Proven on the phone: pairing, a prompt and answer, suspend and resume without
@@ -366,6 +386,11 @@ pair a phone with it once.
 ## 3. Headless tasks
 
 A task runs its prompt once, with no TUI, then stops.
+Claude tasks, local and interactive sessions accept full model IDs including
+`claude-opus-5-6` and `claude-sonnet-5-6` on images with Claude Code 2.1.354
+or later. Both 5.6 models take low, medium, high, xhigh, max and ultracode.
+The portal also offers both 5.6 IDs alongside `claude-opus-5-5` (its default)
+and `claude-sonnet-5-5`.
 
 ```bash
 # Claude, on any repository
@@ -404,23 +429,56 @@ agent-run --project dev-env --agent codex --model gpt-6-luna -p "Summarize the o
   seconds. On 2026-10-20 a Claude task and a Codex task both finished on
   `libretto`, a repo that was not in the catalog the day before.
 
+### Session memory guard
+
+The memory guard is off by default. A pod launched with
+`DEV_ENV_MEMORY_GUARD=1` can stop one growing tool process under its live
+agent CLI when that process accounts for most of the memory growth near the
+container limit. The session log says whether the guard armed and gives a
+short reason if it could not. For tasks, a stop can also appear in the pane.
+
+To turn it off from inside an enabled session, run
+`touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once the guard
+sees the marker it stays off for that invocation. A signal already in
+progress can complete. The marker lasts until the pod sandbox is replaced.
+Leave the launch setting unset for future pods.
+
+Sudden bursts and growth spread over several tools can still exhaust memory.
+The guard only watches descendants of the session's Claude or Codex CLI.
+A renamed copy of a CLI is not recognised as a CLI.
+Tools started with `nohup` or in another tmux window fall outside the guard
+when they leave the CLI's process tree. A legitimate linker can be stopped
+even if it would peak below the container limit. Codex threads on a shared
+host are outside its scope.
+
 ## 4. Stop, continue, finish
 
 | Command | What it does |
 |---|---|
 | `agent-run list` | Every session, newest first. `--mine` shows yours. |
-| `agent-run show <name>` | One session in detail. |
+| `agent-run show <name>` | One session in detail, including requested, configured and actual resources. Add `--resources -o json` for resource data in JSON. |
 | `agent-run log <name>` | The end of its log. |
 | `agent-run msg <name> "<text>"` | Types a message into its TUI. |
 | `agent-run suspend <name>` | Saves its Git work, stops the pod, keeps the volume. Tasks differ, below. |
+| `agent-run resize <name> --size L` | Raises the compute preset after the session's pod has stopped. |
+| `agent-run resize <name> --memory 16Gi --tmp 32Gi` | Raises individual limits for the next pod up to their configured ceilings. |
+| `agent-run resize <name> --home 40Gi` | Requests more storage on the suspended session's existing HOME. |
 | `agent-run resume <name>` | A new pod on the same volume, same conversation. |
 | `agent-run reap <name>` | Saves its Git work, stops it, removes its volume. Tasks differ, below. |
-| `agent-run fleet` | What runs where, and what is on an old version. |
+| `agent-run fleet` | What runs where, which sessions use an old version, and their resources. Add `--resource-sizing -o json` for the sizing view in JSON. |
 
 **Interactive sessions** (`--interactive`, `--local`, the standby, a Codex host):
 
 - Suspend anything you may want to continue. Reap only what is finished: the
   conversation goes with the volume. The Git work stays in a rescue bundle.
+- To resize, suspend and wait until `agent-run show <name>` reports
+  `Suspended`. Use `--size` to raise the S, M or L preset. Combine `--cpu`,
+  `--memory` and `--tmp` in one request to raise exact limits. Each increase
+  needs a configured ceiling. Use `--home` separately when a HOME maximum
+  is configured and the storage class permits expansion. Wait for `Pending`
+  to resolve before resuming. `Requested` confirms the claim request.
+  Check `show` for its capacity and any expansion errors. The filesystem
+  may finish expanding on the next mount.
 - `agent-run rescue list` shows the bundles. `agent-run rescue restore
   <session>/<stamp> --local` starts a new session that holds the saved work in a
   Git ref, `refs/rescued/heads/rescue/<session>-<stamp>`. The files are not put
@@ -611,6 +669,17 @@ nobody signs in per session.
   followed at 05:50, as expected, and sessions read it, and generation 4 by
   12:13, when you checked the status on your phone. The ChatGPT token is good
   until 2026-10-29, so its first automatic refresh has not come due yet.
+- A projected Claude session started in interactive mode can pause between a tool
+  batch and the next model request, including in native subagents. The screen
+  says "Waiting for the Claude login to change." Agentd predicts the refresh
+  from the login's expiry.
+  The pause ends when agentd writes the new login or the predicted window ends,
+  up to 3 minutes and 15 seconds after it opens.
+- In a projected Claude TUI launched with wake hooks, an older-login 401 can
+  start one recovery turn after a newer login is written. Claude receives a
+  system notice to check its last step and follow the owner's last direction.
+  The hook waits up to 24 hours. Agentd logs when a failure is held or a
+  claimed wake has no observed turn.
 - Headless Claude tasks do not use the keeper's login. They keep their own
   long-lived token, as in v1.
 - **Renew the Claude login about once a month.** It lapses about 30 days after
@@ -629,15 +698,10 @@ nobody signs in per session.
   cutover; after that only the v2 route is left.
 - **ChatGPT login.** Same shape, a device sign-in. It is needed only when the
   keeper reports NeedsLogin. It was renewed on 2026-10-19.
-- **A turn that fails on a bad token.** agentd puts the keeper's token back in
-  the pod within about 5 seconds, and the next turn works (proven from a session
-  on 2026-10-20, Claude and Codex). Resend the failed message yourself. The
-  automatic "continue" is meant for a turn that failed before the keeper
-  published a new token. In 2.37.0 it did not recognise the Claude CLI's real
-  error; 2.38.0 fixes that (#473). Proven from a session on 2.38.0, with a new
-  token generation simulated: the session got the continue message and finished
-  the prompt that had failed. A real keeper refresh setting it off has not been
-  seen yet.
+- **A turn that fails on a bad token.** Agentd restores the keeper's token in
+  the pod. A later turn worked after the token was restored in Claude and Codex
+  on 2026-10-20. If a recovery turn is held or unavailable, check the login
+  status before resending your message.
 
 ### Renew the keeper login from v2
 
@@ -747,16 +811,17 @@ guess one, and an Unknown date does not change the exit code. The ChatGPT login
 has no known lapse date, so it is always Unknown.
 
 **The notices.** The keeper sends them straight to the "dev-env" Pushover
-application, not through Alertmanager. Each links to `https://claude.ai/code`,
-the session list where the standby shows on your phone.
+application, not through Alertmanager. The **Claude Code sessions** link opens
+the session list where the standby shows on your phone. The lapse and sign-in
+notices ask you to open the standby session and have it renew the named login.
 
 - *Claude login lapses in N days* (normal priority). Once N (whole days, rounded
   down) is 7 or fewer, at most one a day, only between 09:00 and 21:00 New York
   wall-clock time (also on the days the clocks change), until the login is
   renewed. Renewal moves the lapse date later and ends the warnings.
 - *Keeper needs login (claude or codex)* (priority 1, any hour). Once when a
-  login reaches NeedsLogin, with the same renewal steps in the message. One
-  *Keeper login restored* notice (normal priority) when it leaves NeedsLogin.
+  login reaches NeedsLogin. One *Keeper login restored* notice (normal priority)
+  when it leaves NeedsLogin.
 
 A keeper restart repeats nothing: the keeper remembers what it sent in a
 ConfigMap, `dev-env-keeper-notices`, which holds only times and incident ids.

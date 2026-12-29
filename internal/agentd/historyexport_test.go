@@ -154,6 +154,7 @@ func (r *historyRig) codexFixture(t *testing.T) {
 	r.write(t, ".codex/visualizations/2026/09/17/0f1e/index.html", "<html></html>")
 	r.write(t, ".codex/attachments/a1.txt", "attached\n")
 	for _, f := range []string{"config.toml", "AGENTS.md", "models_cache.json", "logs_2.sqlite", "logs_2.sqlite-wal",
+		"turn_metadata_1.sqlite", "turn_metadata_1.sqlite-shm", "turn_metadata_1.sqlite-wal",
 		"installation_id", "version.json", ".sqlite-maintenance.lock", ".personality_migration", ".sandbox_migration"} {
 		r.write(t, ".codex/"+f, "x")
 	}
@@ -259,6 +260,9 @@ func TestHistoryExportPlanFollowsTheAllowlists(t *testing.T) {
 		"codex/tmp":                                         protocol.HistoryClassNotHistory,
 		"codex/version.json":                                protocol.HistoryClassNotHistory,
 		"codex/logs_2.sqlite":                               protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite":                      protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite-shm":                  protocol.HistoryClassNotHistory,
+		"codex/turn_metadata_1.sqlite-wal":                  protocol.HistoryClassNotHistory,
 		"agentd/rescue-123.bundle":                          protocol.HistoryClassNotHistory,
 		"agentd/.launch.json.agentd-4711":                   protocol.HistoryClassNotHistory,
 		"agentd/published-context.0123.4567.json":           protocol.HistoryClassNotHistory,
@@ -456,7 +460,8 @@ func TestHistoryExportRefusesCredentialsAnywhere(t *testing.T) {
 }
 
 func TestHistoryExportRefusesUnclassifiedEntries(t *testing.T) {
-	for _, rel := range []string{".claude/plans", ".claude/brand-new.json", ".codex/visualizer_2.sqlite", ".agentd/new-state.json", ".agentd/new-dir"} {
+	for _, rel := range []string{".claude/plans", ".claude/brand-new.json", ".codex/visualizer_2.sqlite",
+		".codex/turn_metadata_1.sqlite-other", ".codex/turn_metadata_2.sqlite-journal", ".agentd/new-state.json", ".agentd/new-dir"} {
 		t.Run(rel, func(t *testing.T) {
 			r := newHistoryRig(t)
 			if strings.HasSuffix(rel, "dir") || strings.HasSuffix(rel, "plans") {
@@ -469,6 +474,43 @@ func TestHistoryExportRefusesUnclassifiedEntries(t *testing.T) {
 				t.Errorf("plan: %v, want unknown_entry naming %s", err, filepath.Base(rel))
 			}
 		})
+	}
+}
+
+// SQLite writes a new database's header under a rollback journal before it
+// switches to WAL. A Codex process that ends in between leaves NAME-journal and
+// no -wal or -shm (OP622, seen in the image job). The journal gets the class of
+// its database: left out with the turn cache, exported with a history database,
+// which cannot be repaired without it.
+func TestHistoryExportJournalFollowsItsDatabase(t *testing.T) {
+	r := newHistoryRig(t)
+	for _, sfx := range []string{"-shm", "-wal"} {
+		if err := os.Remove(r.path(".codex/turn_metadata_1.sqlite" + sfx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.write(t, ".codex/turn_metadata_1.sqlite-journal", "derived")
+	history := []string{"goals_1", "memories_1", "queue_1", "state_5", "thread_history_1"}
+	for _, db := range history {
+		r.write(t, ".codex/"+db+".sqlite-journal", db)
+	}
+	plan := r.plan(t)
+	exported := map[string]bool{}
+	for _, f := range plan.Files {
+		exported[f.Name()] = true
+	}
+	for _, db := range history {
+		if name := "codex/" + db + ".sqlite-journal"; !exported[name] {
+			t.Errorf("%s is not exported with its database", name)
+		}
+	}
+	for _, name := range []string{"turn_metadata_1.sqlite", "turn_metadata_1.sqlite-journal"} {
+		listed := slices.ContainsFunc(plan.Excluded, func(e protocol.HistoryExcluded) bool {
+			return e.Root == "codex" && e.Path == name && e.Class == protocol.HistoryClassNotHistory
+		})
+		if exported["codex/"+name] || !listed {
+			t.Errorf("%s: exported %v, listed as not history %v", name, exported["codex/"+name], listed)
+		}
 	}
 }
 

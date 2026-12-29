@@ -42,6 +42,8 @@ type ThreadStartRequest struct {
 	Effort string `json:"effort"`
 	// Name is the thread's one-use tmux session name on the host (ValidThreadName).
 	Name string `json:"name"`
+	// Title is optional native display metadata. An explicit empty value is invalid.
+	Title *string `json:"title,omitempty"`
 	// Repo is the host's ~/repos/<repo>; empty is the host's own repo.
 	Repo string `json:"repo,omitempty"`
 	// Wait is a positive Go duration, at most ThreadMaxWait, for example 5m0s.
@@ -126,13 +128,15 @@ func ThreadLaunchExit(outcome string) int {
 // handoff, the response, a pairing code or native message text. Link is the
 // provider link when one exists (Claude Remote Control), else null.
 type ThreadLaunchResult struct {
-	Link           *string                  `json:"link"`
-	Version        string                   `json:"version"`
-	Outcome        string                   `json:"outcome"`
-	Provider       string                   `json:"provider"`
-	Host           string                   `json:"host,omitempty"`
-	SessionName    string                   `json:"sessionName,omitempty"`
-	Name           string                   `json:"name,omitempty"`
+	Link        *string `json:"link"`
+	Version     string  `json:"version"`
+	Outcome     string  `json:"outcome"`
+	Provider    string  `json:"provider"`
+	Host        string  `json:"host,omitempty"`
+	SessionName string  `json:"sessionName,omitempty"`
+	Name        string  `json:"name,omitempty"`
+	// Title is native metadata returned only to a status caller that asked for it.
+	Title          string                   `json:"title,omitempty"`
 	ThreadID       string                   `json:"threadId,omitempty"`
 	Source         string                   `json:"source,omitempty"`
 	Cwd            string                   `json:"cwd,omitempty"`

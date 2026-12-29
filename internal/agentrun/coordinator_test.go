@@ -82,6 +82,24 @@ func TestCoordinatorStartAndRepeat(t *testing.T) {
 	}
 }
 
+func TestCoordinatorStartOpus56(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if r.Method == http.MethodGet {
+			writeTestJSON(w, 200, apiv1.SessionList{})
+			return
+		}
+		req := decodeCreate(t, body)
+		if req.Model != "claude-opus-5-6" || req.Agent != "claude" || req.Mode != "task" || strings.Contains(string(body), `"effort"`) {
+			t.Errorf("wrong coordinator request: %+v", req)
+		}
+		writeTestJSON(w, 201, apiv1.Session{Name: "new-session", Phase: "Pending"})
+	}
+	h.mustRun(ExitOK, coordinatorArgs("--model", "claude-opus-5-6")...)
+	h.mustRun(ExitOK, "coordinator", "start", "--help")
+	contains(t, "coordinator help", h.stdout.String(), "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "gpt-6-astra")
+}
+
 func TestCoordinatorStartRejectsBeforeConnecting(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
@@ -90,6 +108,7 @@ func TestCoordinatorStartRejectsBeforeConnecting(t *testing.T) {
 		{"missing model", "--model is required", []string{"--model", ""}},
 		{"alias", "full model", []string{"--model", "opus"}},
 		{"wrong model", "full model", []string{"--model", "gpt-6.1-sol"}},
+		{"sonnet 5.6", "claude-opus-5-6", []string{"--model", "claude-sonnet-5-6"}},
 		{"effort", "effort", []string{"--effort", "max"}},
 		{"empty effort", "effort", []string{"--effort="}},
 		{"hours high", "--hours must be from 1 to 4", []string{"--hours", "5"}},

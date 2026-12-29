@@ -331,8 +331,8 @@ func TestProjectCodexUnknownModelRefused(t *testing.T) {
 	}
 }
 
-func TestCodexRemoteExplicit62Models(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
+func TestCodexRemoteExplicitModels(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-unknown-921"} {
 		f := newFixture(t)
 		r := task()
 		r.Agent, r.Mode, r.Model, r.Effort, r.Prompt, r.Limits = "codex", "remote", model, "medium", "", nil

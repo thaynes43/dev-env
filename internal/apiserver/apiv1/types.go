@@ -33,6 +33,12 @@ const (
 	ClaudeAuthHistoryV1     = "v1"
 )
 
+// ClaudeLoginStateQuery opts a named Session read into login observations.
+const (
+	ClaudeLoginStateQuery = "claude-login-state"
+	ClaudeLoginStateV1    = "v1"
+)
+
 // CanaryResult exposes one retained managed publication to its fixed initiating
 // client. Context contains existing publisher assertions, not private receipts.
 type CanaryResult struct {
@@ -172,6 +178,8 @@ type CreateSessionRequest struct {
 	Prompt string `json:"prompt,omitempty"`
 	// Size is S, M or L. Empty means M.
 	Size string `json:"size,omitempty"`
+	// Resources raises individual limits and initial HOME above the preset.
+	Resources *ResourceChoices `json:"resources,omitempty"`
 	// Profile is a profile in dev-env-templates. Empty means the templates'
 	// default; a session's child runs on its parent's profile, except that a
 	// workbench session's child runs on the one it names, or the default. A
@@ -265,12 +273,22 @@ type Session struct {
 	Effort      string `json:"effort,omitempty"`
 	Size        string `json:"size,omitempty"`
 	Profile     string `json:"profile,omitempty"`
+	// Only the opted-in resize view reports the differing live preset or
+	// the latest HOME resize request.
+	PodSize                   string              `json:"podSize,omitempty"`
+	HomeResize                *HomeResize         `json:"homeResize,omitempty"`
+	HomeClaim                 *HomeClaimResources `json:"homeClaim,omitempty"`
+	RequestedResources        *RequestedResources `json:"requestedResources,omitempty"`
+	RequestedResourcesUnknown string              `json:"requestedResourcesUnknown,omitempty"`
+	ResourceSizing            *ResourceSizing     `json:"resourceSizing,omitempty"`
 	// Raise is set only when the session carries a raise annotation
 	// (DESIGN-066). An unraised session omits it, so an older reader of
 	// show --json --once and usage export still accepts the view.
-	Raise  *SessionRaise `json:"raise,omitempty"`
-	Tools  []string      `json:"tools,omitempty"`
-	Limits *Limits       `json:"limits,omitempty"`
+	Raise *SessionRaise `json:"raise,omitempty"`
+	// Dispatch is present only on an opted-in single-session GET.
+	Dispatch *SessionDispatch `json:"dispatch,omitempty"`
+	Tools    []string         `json:"tools,omitempty"`
+	Limits   *Limits          `json:"limits,omitempty"`
 	// Lifecycle is the session's own timers, when it has any.
 	Lifecycle      *Lifecycle `json:"lifecycle,omitempty"`
 	Parent         string     `json:"parent,omitempty"`
@@ -297,7 +315,7 @@ type Session struct {
 	Reaping bool `json:"reaping,omitempty"`
 
 	Phase string `json:"phase,omitempty"`
-	// Pending is the scheduler's reason while the session is Pending.
+	// Pending describes scheduling or the active Codex stop.
 	Pending  string `json:"pending,omitempty"`
 	Node     string `json:"node,omitempty"`
 	Revision string `json:"revision,omitempty"`
@@ -317,6 +335,8 @@ type Session struct {
 	ClaudeAuthHistory *protocol.ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
 	// ClaudeAuthHistoryReportedAt is the operator's receipt time for that snapshot.
 	ClaudeAuthHistoryReportedAt *time.Time `json:"claudeAuthHistoryReportedAt,omitempty"`
+	// ClaudeLoginState is present only on an opted-in named Session read.
+	ClaudeLoginState *protocol.ClaudeLoginState `json:"claudeLoginState,omitempty"`
 	// UsageRollup sums the retained descendants' own initial invocations. It is
 	// present only on a single Session's view, and only when it has
 	// descendants.
@@ -519,6 +539,25 @@ type Usage struct {
 	OutputTokens int64  `json:"outputTokens,omitempty"`
 }
 
+// ConditionCodexStopWaiting marks the API view of an active stop. It uses
+// the existing condition shape so strict clients can read the whole Session.
+const ConditionCodexStopWaiting = "CodexStopWaiting"
+
+// CodexStop returns the operation observed in the existing conditions view.
+func (s Session) CodexStop() (operation string, waiting bool) {
+	for _, c := range s.Conditions {
+		if c.Type == ConditionCodexStopWaiting {
+			return c.Message, c.Status == "True"
+		}
+	}
+	return "", false
+}
+
+func (s Session) CodexStopWaiting() bool {
+	_, waiting := s.CodexStop()
+	return waiting
+}
+
 // Condition is one of the session's status conditions.
 type Condition struct {
 	Type    string `json:"type"`
@@ -545,10 +584,16 @@ type PortalSessionSummary struct {
 	ObservedAt time.Time              `json:"observedAt"`
 	Freshness  string                 `json:"freshness"`
 	Activity   *PortalSessionActivity `json:"activity,omitempty"`
+	// ResourceSizing appears only for the selected UID on a resize view.
+	ResourceSizing *ResourceSizing `json:"resourceSizing,omitempty"`
 }
 
 // PortalViewActivity is the one value of the portal reader's view parameter.
 const PortalViewActivity = "activity"
+
+// PortalResourceSessionQuery selects the one session that gets sizing on an
+// opted-in portal inventory page.
+const PortalResourceSessionQuery = "sessionUID"
 
 // PortalSessionPageMaxBytes is the most the portal reads of one session page
 // of 50. A page with every activity field at its bound, task outcomes
@@ -603,6 +648,9 @@ const PortalRemoteControlURLPattern = `^https://claude\.ai/code/session_[A-Za-z0
 // PortalRemoteControlStatePattern is the shape of a Remote Control state word
 // such as registered, starting or pair-code-issued.
 const PortalRemoteControlStatePattern = `^[a-z][a-z-]{0,31}$`
+
+// PortalRemoteLoginChangingOver labels a routine Claude projection refresh.
+const PortalRemoteLoginChangingOver = "login-changing-over"
 
 // PortalConversationUsage is DESIGN-029's allowlist of a session's measured
 // conversation usage: the result word and reason, the per-served-model counters,
@@ -729,7 +777,8 @@ type FleetSession struct {
 	// Resources is set only for a request that opted in with Dev-Env-Fleet:
 	// resources-v1. It is the bound Pod's configured spec. Nil means this
 	// response did not carry that observation.
-	Resources *FleetResources `json:"resources,omitempty"`
+	Resources      *FleetResources `json:"resources,omitempty"`
+	ResourceSizing *ResourceSizing `json:"resourceSizing,omitempty"`
 }
 
 // Fleet resource observation states and the request header that opts in.

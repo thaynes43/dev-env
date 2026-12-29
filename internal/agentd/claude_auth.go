@@ -85,6 +85,18 @@ func SyncClaudeAccess(s Settings, now time.Time) error {
 }
 
 func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCredentials func(string, []byte) error) error {
+	return applyClaudeProjection(s, now, clock, writeCredentials, nil)
+}
+
+// The receipt fences the credentials write and the history follows it. The
+// hold uses the outcome at the write site, independently of both files.
+type claudeProjectionApplication struct {
+	Generation uint64
+	ExpiresAt  time.Time
+	Written    bool
+}
+
+func applyClaudeProjection(s Settings, now time.Time, clock func() time.Time, writeCredentials func(string, []byte) error, observe func(claudeProjectionApplication)) error {
 	if s.ClaudeLiveFile == "" {
 		return nil
 	}
@@ -137,7 +149,7 @@ func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCr
 
 	// A record that cannot be written must not stop the pod following new
 	// generations: the credentials still merge, and the missing record keeps the
-	// automatic continue off until a later poll writes it.
+	// wake held until a later poll writes it.
 	_ = recordClaudeAccount(s, a)
 
 	// Persist the generation fence first: if the credentials write fails, an
@@ -160,6 +172,9 @@ func syncClaudeAccess(s Settings, now time.Time, clock func() time.Time, writeCr
 		if os.Chmod(credPath, 0o600) != nil {
 			return ErrClaudeAccess
 		}
+	}
+	if observe != nil {
+		observe(claudeProjectionApplication{a.Generation, a.ExpiresAt, changed})
 	}
 	confirmedAt := writtenAt
 	if confirmedAt.IsZero() {

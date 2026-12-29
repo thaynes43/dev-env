@@ -85,6 +85,7 @@ const (
 	// ConditionRemovalBlocked is True while the session asks for its pod or
 	// volume to go (suspend, or delete, which is a reap) and 5.1's guard keeps
 	// them: no rescue yet, or none that makes the volume safe (D-45, D-51).
+	// Codex stop also uses it when a fresh read or a record write cannot be confirmed.
 	ConditionRemovalBlocked = "RemovalBlocked"
 	// ConditionRescueFailed is D-10's rescueFailed mark: True when the newest
 	// rescue ran and could not make the work safe, which blocks archive and
@@ -127,6 +128,10 @@ type Reconciler struct {
 	CodexWorkbenchHosts codexworkbench.Policy
 	// CodexRemoteStopHosts affects construction only; existing pods are untouched.
 	CodexRemoteStopHosts codexworkbench.RemoteStopHosts
+	codexStopBackoff     codexStopBackoffs
+	// Slice C leaves this unset in production. First use requires the same
+	// exact identity in the approved admission policy and the controller.
+	codexStopAckActor string
 	// OriginalHome is an exact default-off lifecycle restriction, never an access grant.
 	OriginalHome *homeguard.Binding
 	// Client reads from the manager's cache and writes to the API server.
@@ -418,6 +423,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if s.HomeResizePending() {
+		return r.reconcileHomeResize(ctx, &s)
+	}
 	// DESIGN-064 6.6: retain a summoned outcome before any lifecycle cleanup.
 	// Row 1 also uses taskResult's pure projection of stored task evidence;
 	// only the ordinary observer below writes status.taskResult (OP740 Q-4).
@@ -586,6 +594,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if result, handled, err := r.reconcileCodexStop(ctx, &s, pod.obj); handled {
+		return result, err
+	}
 	t, tErr := r.loadTemplates(ctx)
 	obs := observation{pod: pod, claim: claim, templates: t, templatesErr: tErr, now: time.Now(), homeExpiryOn: r.homeExpiryOn(),
 		taskCleanupOn: r.taskCleanupOn(), taskCleanupGrace: r.taskCleanupGrace()}
@@ -697,6 +708,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 	// A hold pod (D-55) is never the pod a session wants: when the session
 	// wants its pod again, the guard lets the hold pod go first.
 	hold := !obs.pod.missing && obs.pod.foreign == "" && isHoldPod(obs.pod.obj)
+	if obs.pod.missing && obs.claim.missing && s.HasResizeHomeRecord() && s.Status.ArchivedAt == nil && s.DeletionTimestamp.IsZero() {
+		_, err := ReadResizeHomeForStart(ctx, r.APIReader, &s)
+		switch {
+		case errors.Is(err, ErrResizeHomeMissing):
+			obs.buildErr = err
+		case err != nil && !errors.Is(err, ErrResizeHomeUnavailable):
+			return ctrl.Result{}, err
+		}
+	}
 
 	var result ctrl.Result
 	switch {
@@ -709,6 +729,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 		// An archived session's volume is gone, so a new pod would start its
 		// task again on a new volume: it is never resumed (D-62). It stays
 		// Archived until it is reaped or restored from its bundle.
+	case !wantsPodGone(&s) && errors.Is(obs.buildErr, ErrResizeHomeMissing):
+		// Keep the rescue proof while the loss of HOME holds a recorded start.
 	case !wantsPodGone(&s) && !hold:
 		// A session that wants its pod can change its volume again: through
 		// a new pod, or through the rescued pod itself when a resume came
@@ -755,7 +777,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 			return res, err
 		}
 		result = res
-	case !obs.claim.missing:
+	case !obs.claim.missing || s.HasResizeHomeRecord():
 		// A suspended session with no pod: its archive timer (D-09, D-62).
 		// Once the archive is recorded it is due whatever the clock says, so
 		// a delete that an operator restart interrupted is finished.
@@ -877,7 +899,26 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		}
 		return ctrl.Result{}, false, nil
 	}
-	if err := deletePod(ctx, r.Client, s, pod); err != nil {
+	if codexStopScope(s) && (CodexStopPodNamed(s, pod) || pod.Annotations[codexStopHomeUIDAnnotation] != "") {
+		// A pod event can overtake the Session cache. This path can skip
+		// rescue and its cache check when the original pod has already ended.
+		// A same-HOME successor is still bound even after the name was removed.
+		if r.APIReader == nil {
+			return codexStopReread, true, errCodexStopRead
+		}
+		var fresh v1alpha1.AgentSession
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &fresh); err != nil {
+			return codexStopReread, true, client.IgnoreNotFound(err)
+		}
+		capability, operation := fresh.Status.CodexRemoteStopCapability, fresh.Status.CodexRemoteStop
+		qualified := capability != nil && capability.PodUID == string(pod.UID)
+		untouchedHoldResume := isHoldPod(pod) && !wantsPodGone(&fresh)
+		if fresh.UID != s.UID || fresh.Generation != s.Generation || codexStopPending(&fresh) ||
+			qualified && !untouchedHoldResume || operation != nil && operation.PodUID == string(pod.UID) {
+			return codexStopReread, true, nil
+		}
+	}
+	if err := deletePod(ctx, r.Client, s, pod, nil); err != nil {
 		if apierrors.IsConflict(err) {
 			// The pod changed since the read; judge it again.
 			return ctrl.Result{RequeueAfter: time.Second}, true, nil
@@ -992,6 +1033,9 @@ func (r *Reconciler) holdWait(s *v1alpha1.AgentSession, pod *corev1.Pod, obs *ob
 func (r *Reconciler) startHoldPod(ctx context.Context, s *v1alpha1.AgentSession, obs *observation) error {
 	why := obs.removalBlocked
 	switch {
+	case codexStopPending(s):
+		obs.removalBlocked = errCodexStopActive
+		return nil
 	case volumeTerminating(*obs):
 		obs.removalBlocked = fmt.Errorf("%w; the volume is being deleted, so no hold pod can mount it to rescue it, and a human decides (D-45)", why)
 		return nil
@@ -999,9 +1043,26 @@ func (r *Reconciler) startHoldPod(ctx context.Context, s *v1alpha1.AgentSession,
 		obs.removalBlocked = fmt.Errorf("%w; no hold pod can start until the templates are fixed: %w", why, obs.templatesErr)
 		return nil
 	}
+	home, err := ReadResizeHomeForStart(ctx, r.APIReader, s)
+	switch {
+	case errors.Is(err, ErrResizeHomeMissing):
+		obs.removalBlocked = errors.New(MissingResizeHomeMessage(s))
+		return nil
+	case errors.Is(err, ErrResizeHomeUnavailable):
+		obs.removalBlocked = err
+		return nil
+	case err != nil:
+		return err
+	case home != nil:
+		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
+	}
 	pod, err := r.holdPod(s, obs.templates)
 	if err != nil {
 		obs.removalBlocked = fmt.Errorf("%w; the hold pod cannot be built: %w", why, err)
+		return nil
+	}
+	if err := r.bindCodexStopPodHome(ctx, s, pod, obs.claim.obj); err != nil {
+		obs.removalBlocked = err
 		return nil
 	}
 	if err := r.create(ctx, "hold pod", pod); err != nil {
@@ -1162,6 +1223,14 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 	if fresh.UID != s.UID {
 		return ctrl.Result{}, false, homeguard.ErrUnsafe
 	}
+	// A resize can be admitted after Reconcile read a non-Pending cache entry.
+	if fresh.HomeResizePending() {
+		return ctrl.Result{RequeueAfter: time.Second}, false, nil
+	}
+	if codexStopPending(&fresh) || codexStopRecordsChanged(s, &fresh) {
+		obs.removalBlocked = errCodexStopActive
+		return ctrl.Result{RequeueAfter: time.Second}, false, nil
+	}
 	if _, exists := fresh.Annotations[homeguard.Annotation]; exists {
 		obs.removalBlocked = homeguard.ErrUnsafe
 		return ctrl.Result{}, false, nil
@@ -1190,7 +1259,29 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 		if obs.claim.foreign != "" {
 			obs.removalBlocked = errors.New("a volume of the session's name is not the session's; the operator leaves it alone")
 		}
+		if archiveDue && errors.Is(obs.buildErr, ErrResizeHomeMissing) && rescued(&fresh) {
+			// The HOME is already gone. Record the archive against the normal
+			// rescue proof after confirming that no pod has appeared either.
+			if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, true, err
+			}
+			if written, err := r.recordArchive(ctx, s, obs.now); err != nil || !written {
+				return ctrl.Result{RequeueAfter: time.Second}, true, err
+			}
+		}
 		return ctrl.Result{}, false, nil
+	}
+	if name, uid, recorded := codexStopRecordedHome(&fresh); recorded && !obs.claim.missing && obs.claim.foreign == "" {
+		claim := obs.claim.obj
+		var live corev1.PersistentVolumeClaim
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(claim), &live); err != nil {
+			return codexStopReread, true, client.IgnoreNotFound(err)
+		}
+		if live.UID != claim.UID || string(live.UID) != uid || live.Name != name || !controlledBySessionObject(&live, &fresh) {
+			obs.removalBlocked = errCodexStopOriginalHome
+			return ctrl.Result{}, false, nil
+		}
+		obs.claim.obj = &live
 	}
 	if obs.claim.missing || obs.claim.foreign != "" {
 		// Nothing of the session's to archive: release it if the API server
@@ -1266,9 +1357,11 @@ func (r *Reconciler) recordArchive(ctx context.Context, s *v1alpha1.AgentSession
 		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &fresh); err != nil {
 			return false, client.IgnoreNotFound(err)
 		}
+		// Each retry must reject a HOME resize admitted after the archive decision.
 		switch {
 		case fresh.UID != s.UID, !fresh.DeletionTimestamp.IsZero(), fresh.Spec.OperatingMode != v1alpha1.OperatingModeSuspended,
-			!rescued(&fresh), s.Status.Rescue == nil || fresh.Status.Rescue.PodUID != s.Status.Rescue.PodUID || fresh.Status.Rescue.Stamp != s.Status.Rescue.Stamp:
+			fresh.HomeResizePending(), codexStopPending(&fresh), codexStopRecordsChanged(s, &fresh), !rescued(&fresh),
+			s.Status.Rescue == nil || fresh.Status.Rescue.PodUID != s.Status.Rescue.PodUID || fresh.Status.Rescue.Stamp != s.Status.Rescue.Stamp:
 			return false, nil
 		case fresh.Status.ArchivedAt != nil:
 			*s = fresh
@@ -1340,6 +1433,9 @@ func setRescueCondition(s *v1alpha1.AgentSession, st *v1alpha1.AgentSessionStatu
 // (D-45). Any pod or volume of the session's names keeps the finalizer, whoever
 // controls it.
 func (r *Reconciler) releaseIfEmpty(ctx context.Context, s *v1alpha1.AgentSession) (bool, error) {
+	if codexStopPending(s) {
+		return false, errCodexStopActive
+	}
 	// A protected private Session stays unless its HOME expiry is Expired
 	// (DESIGN-025 6.6) or it is the never-started reap in section 23. Either
 	// exception still requires the uncached NotFound reads below. A present
@@ -1380,6 +1476,9 @@ func (r *Reconciler) releaseIfEmpty(ctx context.Context, s *v1alpha1.AgentSessio
 // stay. releaseIfEmpty has already required uncached NotFound for the Pod and
 // the HOME; this function does not delete either.
 func releaseSession(ctx context.Context, c client.Client, s *v1alpha1.AgentSession) error {
+	if codexStopPending(s) {
+		return errCodexStopActive
+	}
 	if privateHistoryProtected(s) && expiryReleaseAllowed(s) != nil && neverStartedReleaseAllowed(s) != nil {
 		return errPrivateHistoryRetained
 	}
@@ -1397,6 +1496,10 @@ func releaseSession(ctx context.Context, c client.Client, s *v1alpha1.AgentSessi
 // one the templates cannot serve) gets no volume either. A pod or volume of the
 // session's names that the session does not control is left alone and reported.
 func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *templates.Templates, obs *observation) error {
+	if codexStopPending(s) {
+		obs.removalBlocked = errCodexStopActive
+		return nil
+	}
 	if !obs.pod.missing {
 		return nil
 	}
@@ -1407,6 +1510,16 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.codexHostErr = err
 		return nil
 	}
+	home, err := ReadResizeHomeForStart(ctx, r.APIReader, s)
+	switch {
+	case errors.Is(err, ErrResizeHomeUnavailable), errors.Is(err, ErrResizeHomeMissing):
+		obs.buildErr = err
+		return nil
+	case err != nil:
+		return err
+	case home != nil:
+		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: home}
+	}
 
 	// Every resource-building caller, including a stored shared-workspace
 	// lifecycle, must pass the summoned-session gate (OP777, G1).
@@ -1416,10 +1529,19 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 	b, guardErr := r.originalHome(ctx, s)
 	if guardErr != nil {
 		obs.removalBlocked = guardErr
-		if !errors.Is(guardErr, homeguard.ErrUnsafe) {
+		if !errors.Is(guardErr, homeguard.ErrUnsafe) && !errors.Is(guardErr, errCodexStopActive) {
 			return guardErr
 		}
 		return nil
+	}
+	if name, uid, recorded := codexStopRecordedHome(s); recorded {
+		var home corev1.PersistentVolumeClaim
+		err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, &home)
+		if !codexStopHomeMatches(s, &home, name, uid) || err != nil {
+			obs.removalBlocked = errCodexStopOriginalHome
+			return client.IgnoreNotFound(err)
+		}
+		obs.claim = owned[*corev1.PersistentVolumeClaim]{obj: &home}
 	}
 	if b != nil {
 		// Cached absence must never create a replacement claim for this target.
@@ -1617,6 +1739,10 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.codexHostErr = err
 		return nil
 	}
+	if err := r.bindCodexStopPodHome(ctx, s, pod, obs.claim.obj); err != nil {
+		obs.removalBlocked = err
+		return nil
+	}
 	if err := r.create(ctx, "pod", pod); err != nil {
 		return err
 	}
@@ -1778,6 +1904,9 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	meta.SetStatusCondition(&st.Conditions, ready)
 
 	setRescueCondition(s, st, rescueReason(st))
+	// This is the legacy removal path. reconcileCodexStop handles every
+	// pending stop before it reaches this path. If observe receives both
+	// diagnostics, ProjectCodexStopStatus below owns the stop block.
 	if obs.removalBlocked != nil {
 		reason, what := "SuspendNeedsRescue", "suspend waits"
 		switch {
@@ -1797,12 +1926,13 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	// lastTransitionTime on every reconcile, so every reconcile wrote the
 	// status and the write's own event queued the next one (haynes-ops#4663).
 	removalSet := setPrivateHistoryConditions(s, obs, st)
-	if !removalSet && obs.removalBlocked == nil {
+	if !removalSet && obs.removalBlocked == nil && !codexStopPending(s) {
 		meta.RemoveStatusCondition(&st.Conditions, ConditionRemovalBlocked)
 	}
 	if privateHistoryProtected(s) {
 		setHomeExpiryCondition(s, obs, st)
 	}
+	ProjectCodexStopStatus(s, st)
 
 	// A hold pod runs no agent, so no drain is due for it (D-55).
 	agentPod := hasPod && !isHoldPod(pod)
@@ -1902,6 +2032,12 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	}
 	pod := obs.pod.obj
 	switch {
+	case codexStopPending(s):
+		phase, pending, block := codexStopStatus(s, &s.Status)
+		if pod != nil && obs.pod.foreign == "" && isHoldPod(pod) {
+			return phase, codexStopHoldDetail(s, pod)
+		}
+		return phase, notReady(block.Reason, pending)
 	case obs.codexHostErr != nil && !wantsPodGone(s):
 		var refusal *codexworkbench.Refusal
 		if errors.As(obs.codexHostErr, &refusal) {
@@ -1964,11 +2100,20 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	case obs.pod.missing && !s.DeletionTimestamp.IsZero() && (obs.archived || (rescued(s) && volumeTerminating(obs))):
 		return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the volume %s was deleted after the rescue %s; the session goes once the volume is gone", HomeClaimName(s.Name), s.Status.Rescue.Stamp))
 	case obs.pod.missing && s.DeletionTimestamp.IsZero() && (s.Status.ArchivedAt != nil || obs.archived || (volumeTerminating(obs) && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended && rescued(s))):
+		if obs.claim.missing && s.HasResizeHomeRecord() {
+			return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the recorded HOME claim %s is gone. Restore the session from its rescue bundle (D-62)", HomeClaimName(s.Name)))
+		}
 		stamp := ""
 		if s.Status.Rescue != nil {
 			stamp = s.Status.Rescue.Stamp
 		}
 		return v1alpha1.PhaseArchived, notReady("Archived", fmt.Sprintf("the archive timer deleted the volume %s after the rescue %s; an archived session is not resumed, because a new volume would start its task again: restore it from its bundle instead (D-62)", HomeClaimName(s.Name), stamp))
+	case obs.pod.missing && errors.Is(obs.buildErr, ErrResizeHomeMissing):
+		phase := v1alpha1.PhasePending
+		if s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended {
+			phase = v1alpha1.PhaseSuspended
+		}
+		return phase, notReady("OriginalHomeUnavailable", MissingResizeHomeMessage(s))
 	case obs.pod.missing && s.Spec.OperatingMode == v1alpha1.OperatingModeSuspended:
 		return v1alpha1.PhaseSuspended, notReady("Suspended", "the session is suspended; its volume is kept")
 	case obs.pod.missing && !s.DeletionTimestamp.IsZero():
@@ -1979,6 +2124,8 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 		return v1alpha1.PhasePending, notReady("TemplatesInvalid", obs.templatesErr.Error())
 	case obs.pod.missing && errors.As(obs.buildErr, new(sessionInvalidError)):
 		return v1alpha1.PhaseFailed, notReady("SessionInvalid", obs.buildErr.Error())
+	case obs.pod.missing && errors.Is(obs.buildErr, ErrResizeHomeUnavailable):
+		return v1alpha1.PhasePending, notReady("OriginalHomeUnavailable", obs.buildErr.Error())
 	case obs.pod.missing && obs.buildErr != nil:
 		return v1alpha1.PhasePending, notReady("PodSpecInvalid", obs.buildErr.Error())
 	case obs.pod.missing:
@@ -1986,11 +2133,7 @@ func podPhase(s *v1alpha1.AgentSession, obs observation) (v1alpha1.SessionPhase,
 	case isHoldPod(pod):
 		// The 4.1 edge "Failed → Suspended: rescue what is on the volume": no
 		// agent runs, and the pod holds the volume for its rescue (D-55).
-		state := "it is starting"
-		if pod.Status.Phase == corev1.PodRunning {
-			state = "it runs on " + pod.Spec.NodeName
-		}
-		return v1alpha1.PhaseSuspended, notReady("HoldPod", "the hold pod holds the volume for a rescue and runs no agent (D-55); "+state)
+		return v1alpha1.PhaseSuspended, codexStopHoldDetail(s, pod)
 	case !pod.DeletionTimestamp.IsZero():
 		return v1alpha1.PhasePending, notReady("PodTerminating", "the pod is terminating; a new one starts on the same volume once it is gone")
 	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:

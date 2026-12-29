@@ -176,7 +176,7 @@ func TestCreateRefusals(t *testing.T) {
 		{"a bad timeout", func(r *apiv1.CreateSessionRequest) { r.Limits = &apiv1.Limits{Timeout: "forty minutes"} }, 422, apiv1.CodeInvalid, "limits.timeout"},
 		{"an idempotency key that is not a label value", func(r *apiv1.CreateSessionRequest) { r.IdempotencyKey = "has space" }, 422, apiv1.CodeInvalid, "idempotencyKey"},
 		{"an unknown profile", func(r *apiv1.CreateSessionRequest) { r.Profile = "root" }, 422, apiv1.CodeInvalid, "profile"},
-		{"an alias, by agentd's own check", func(r *apiv1.CreateSessionRequest) { r.Model, r.Effort = "opus", "" }, 422, apiv1.CodeInvalid, ""},
+		{"an alias, by the full-ID launch check", func(r *apiv1.CreateSessionRequest) { r.Model, r.Effort = "opus", "" }, 422, apiv1.CodeInvalid, "model"},
 		{"a name is a summoning caller's", func(r *apiv1.CreateSessionRequest) { r.Name = "rem-x" }, 403, apiv1.CodeForbidden, ""},
 		{"a lane is a summoning caller's", func(r *apiv1.CreateSessionRequest) { r.Lane = "remediation" }, 403, apiv1.CodeForbidden, ""},
 	} {
