@@ -137,12 +137,12 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
 		return
 	}
-	if errors.Is(err, errAskReservation) || errors.Is(err, errAskReplayClosed) {
-		status := http.StatusForbidden
-		if errors.Is(err, errAskReplayClosed) {
-			status = http.StatusConflict
-		}
-		writeAskDecisionFailure(w, r, status, "Your first answer may have been saved.", "", "", "")
+	if errors.Is(err, errAskReplayClosed) {
+		writeAskDecisionFailure(w, r, http.StatusConflict, "Your first answer may have been saved.", "", "", "")
+		return
+	}
+	if errors.Is(err, errAskReservation) {
+		askDecisionAuthFailure(w, r, c, href, err, false)
 		return
 	}
 	if errors.Is(err, errAskAuthorization) || (result.dispatched && errors.Is(err, portal.ErrDenied)) {
@@ -209,6 +209,9 @@ func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyCo
 	var link, label, notice string
 	if errors.Is(err, portal.ErrDenied) {
 		status, title = http.StatusForbidden, "You’re no longer allowed to answer this request."
+		if errors.Is(err, errAskReservation) {
+			title = "Your first answer may have been saved."
+		}
 		if _, sessionErr := c.Session.Authenticate(r); errors.Is(sessionErr, portal.ErrDenied) {
 			title = "Your sign-in ended."
 			link = "/auth/login?" + url.Values{loginReturnParam: {href}}.Encode()

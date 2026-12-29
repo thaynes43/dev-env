@@ -266,13 +266,14 @@ func TestAskDecisionHostileRoutesAndForms(t *testing.T) {
 }
 
 func TestAskDecisionPostRefusals(t *testing.T) {
-	for _, name := range []string{"ended session", "removed group", "bad origin", "bad form token", "reservation conflict"} {
+	for _, name := range []string{"ended session", "removed group", "bad origin", "bad form token", "reservation conflict", "session ended during replay"} {
 		t.Run(name, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			o.items[0] = decisionApproval(f.now)
 			path := AsksPath + "/" + o.items[0].ID
 			allowed, writes := true, 0
 			var originalDispatched bool
+			replay := name == "reservation conflict" || name == "session ended during replay"
 			c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
 				if !allowed {
 					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
@@ -283,7 +284,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 				if r.Method != http.MethodPost {
 					return o.trip(r)
 				}
-				if !originalDispatched && name == "reservation conflict" {
+				if !originalDispatched && replay {
 					originalDispatched = true
 					return nil, errors.New("PRIVATE-LOST-RESPONSE")
 				}
@@ -307,17 +308,24 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 				origin = "https://foreign.example"
 			case "bad form token":
 				form.Set("csrf", "bad-token")
-			case "reservation conflict":
+			case "reservation conflict", "session ended during replay":
 				unclear := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 				assertDecisionCopy(t, unclear, http.StatusServiceUnavailable, "Send Deny again")
 				form.Set("decision", "approve")
 				form.Set("confirm", "yes")
 				want = []string{"Your first answer may have been saved."}
+				if name == "session ended during replay" {
+					// The initial authorization succeeds. Expire the session on the
+					// fresh Ask read just before the reservation refuses the replay.
+					o.onRead = func() { f.now = f.session.Expires.Add(time.Second) }
+					login := "/auth/login?" + url.Values{"return": {path}}.Encode()
+					want = []string{"Your sign-in ended.", `href="` + login + `">Sign in again`}
+				}
 			}
 			if name == "bad origin" || name == "bad form token" {
 				want = []string{"This form could not be accepted.", `href="` + path + `">Open the request again`}
 			}
-			if name != "reservation conflict" {
+			if !replay {
 				want = append(want, "Nothing was sent.")
 			}
 			r := f.request(http.MethodPost, path+"/answer", form.Encode())
@@ -331,7 +339,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 				strings.Contains(body, "PRIVATE-") || strings.Contains(body, "<form") || strings.Contains(body, o.items[0].Question) {
 				t.Fatal("refusal leaked data, offered a decision, or reached the operator write endpoint")
 			}
-			if name == "removed group" && strings.Contains(body, "<a ") || name == "reservation conflict" && strings.Contains(body, "Nothing was sent.") {
+			if name == "removed group" && strings.Contains(body, "<a ") || replay && strings.Contains(body, "Nothing was sent.") {
 				t.Fatal("refusal offered a sign-in loop or claimed the outcome was certain")
 			}
 		})
