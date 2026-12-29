@@ -839,10 +839,9 @@ the index and prints the refs origin lacks.**
   with its own ref and cap. Rescue also refuses a worktree with a submodule that
   holds work of its own, such as a checkout that drifted from its recorded commit,
   uncommitted changes, a stash, or a branch, tag or HEAD commit its origin lacks.
-  That work lives in the submodule's
-  own repo, which neither the rescue commit (it records only the gitlink) nor the
-  ref list reaches. A clean submodule passes. A refusal keeps the volume and blocks
-  archive (D-10), so a human decides.
+  That work lives in the submodule's own repo, which neither the rescue commit
+  (it records only the gitlink) nor the ref list reaches. A clean submodule passes.
+  A refusal keeps the volume and blocks archive (D-10), so a human decides.
 - One change from v1. v1 switched the worktree onto the rescue branch, because the
   worktree was about to be removed. A v2 session can be resumed after its rescue
   (4.5), so agentd copies the worktree's index, runs `git add -A` against the copy,
