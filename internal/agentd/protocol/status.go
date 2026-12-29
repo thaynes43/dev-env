@@ -105,6 +105,8 @@ type Step struct {
 type Status struct {
 	// CodexHostMemory is absent unless this Codex remote host can measure its finite cgroup v2 budget.
 	CodexHostMemory *CodexHostMemory `json:"codexHostMemory,omitempty"`
+	// SessionMemory is the finite cgroup v2 reading for the agent container.
+	SessionMemory *CodexHostMemory `json:"sessionMemory,omitempty"`
 	// ClaudeAuthHistory is the bounded diagnostic snapshot from a Claude session.
 	ClaudeAuthHistory *ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
 	// ClaudeLoginState is separate so older operators still strictly decode history.
