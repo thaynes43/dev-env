@@ -68,7 +68,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	post := r.Method == http.MethodPost
 	if post {
 		if err := parseAskForm(w, r, c.Session, record, true); err != nil || r.PostForm.Get("askID") != id {
-			authFailure(w, portal.ErrDenied)
+			askDecisionFormFailure(w, r, href, http.StatusForbidden, "This form could not be accepted.", true)
 			return
 		}
 	}
@@ -79,6 +79,12 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		if sessionFailure(err).HTTPStatus == http.StatusNotFound {
 			page.Unknown, status = true, http.StatusNotFound
 		}
+		if post {
+			page.Notice = "Nothing was sent."
+			if !page.Unknown {
+				page.RecoveryHref, page.RecoveryLabel = href, "Open the request again"
+			}
+		}
 		renderAskDecision(w, r, c, key, record, page, status)
 		return
 	}
@@ -86,7 +92,6 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 
 	if !post {
 		if ask.Answer != nil && ask.Answer.AnsweredBy.Issuer == record.Principal.Issuer && ask.Answer.AnsweredBy.Subject == record.Principal.Subject {
-			page.Saved = true
 			page.NextHref, page.NoMore = nextOpenAsk(r, c, id)
 		}
 		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
@@ -95,7 +100,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 
 	digest, err := askViewDigest(ask)
 	if err != nil {
-		authFailure(w, portal.ErrUnavailable)
+		askDecisionFormFailure(w, r, href, http.StatusServiceUnavailable, "This request could not be checked.", true)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(digest), []byte(r.PostForm.Get("digest"))) != 1 {
@@ -111,7 +116,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	switch r.PostForm.Get("decision") {
 	case "review":
 		if ask.Type == apiv1.AskTypeInfo || len(r.PostForm) != 6 || page.AnswerOption != "" || binding.retryOf != "" {
-			authFailure(w, portal.ErrDenied)
+			askDecisionFormFailure(w, r, href, http.StatusForbidden, "This form could not be accepted.", true)
 			return
 		}
 		page.Confirm, page.RequestID = true, r.PostForm.Get("requestID")
@@ -125,15 +130,35 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		}
 	}
 
-	err = postAskAnswer(r, c, key, record, username, ask, binding)
+	result, err := postAskAnswer(r, c, key, record, username, ask, binding)
 	if err == nil {
-		w.Header().Set("Location", href)
-		w.WriteHeader(http.StatusSeeOther)
+		page.Ask, page.Saved = result.ask, result.dispatched
+		page.NextHref, page.NoMore = nextOpenAsk(r, c, id)
+		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
+		return
+	}
+	if errors.Is(err, errAskReservation) || errors.Is(err, errAskReplayClosed) {
+		status := http.StatusForbidden
+		if errors.Is(err, errAskReplayClosed) {
+			status = http.StatusConflict
+		}
+		writeAskDecisionFailure(w, r, status, "Your first answer may have been saved.", "", "", "")
+		return
+	}
+	if errors.Is(err, errAskAuthorization) || (result.dispatched && errors.Is(err, portal.ErrDenied)) {
+		askDecisionAuthFailure(w, r, c, href, err, !result.dispatched && binding.retryOf == "")
 		return
 	}
 	status, notice := askAnswerNotice(err)
-	if status == 0 {
-		authFailure(w, err)
+	switch {
+	case errors.Is(err, portal.ErrDenied):
+		askDecisionFormFailure(w, r, href, http.StatusForbidden, "This form could not be accepted.", binding.retryOf == "")
+		return
+	case status == 0:
+		askDecisionFormFailure(w, r, href, http.StatusServiceUnavailable, "This answer could not be processed.", binding.retryOf == "")
+		return
+	case status == http.StatusBadRequest:
+		askDecisionFormFailure(w, r, href, status, notice, !result.dispatched && binding.retryOf == "")
 		return
 	}
 	page.Notice = notice
@@ -146,12 +171,68 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		// Another answer or lifecycle update may have won after the form's
 		// read. Show the current record with no stale decision controls.
 		page.ReadOnly = true
-		fresh, err := c.Asks.readAsk(r.Context(), id)
-		if err == nil && fresh.EffectiveState(c.Now()) != apiv1.AskStateOpen {
-			page.Ask, page.Notice = &fresh, ""
+		if result.dispatched {
+			fresh, err := c.Asks.readAsk(r.Context(), id)
+			if err == nil && fresh.EffectiveState(c.Now()) != apiv1.AskStateOpen {
+				page.Ask, page.Notice = &fresh, ""
+			}
+		}
+		if page.Ask.Answer != nil {
+			page.Ask, page.FailureTitle, page.Notice = nil, "This request has already been answered.", ""
 		}
 	}
 	renderAskDecision(w, r, c, key, record, page, status)
+}
+
+// A matching reservation is never sent again. Only a fresh, identical answer
+// from the same actor can resolve it as a receipt.
+func readReservedAskAnswer(r *http.Request, c AssemblyConfig, id, digest string, request apiv1.AskAnswerRequest) (askAnswerResult, error) {
+	ask, err := c.Asks.readAsk(r.Context(), id)
+	if err != nil {
+		return askAnswerResult{}, errAskNotRecorded
+	}
+	freshDigest, err := askViewDigest(ask)
+	if err != nil || freshDigest != digest {
+		return askAnswerResult{}, errAskReplayClosed
+	}
+	if ask.State == apiv1.AskStateAnswered && sameAskAnswer(ask.Answer, request) {
+		return askAnswerResult{ask: &ask}, nil
+	}
+	if ask.EffectiveState(c.Now()) != apiv1.AskStateOpen {
+		return askAnswerResult{}, errAskReplayClosed
+	}
+	return askAnswerResult{}, errAskNotRecorded
+}
+
+func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyConfig, href string, err error, nothingSent bool) {
+	status, title := http.StatusServiceUnavailable, "Your access could not be verified."
+	var link, label, notice string
+	if errors.Is(err, portal.ErrDenied) {
+		status, title = http.StatusForbidden, "You’re no longer allowed to answer this request."
+		if _, sessionErr := c.Session.Authenticate(r); errors.Is(sessionErr, portal.ErrDenied) {
+			title = "Your sign-in ended."
+			link = "/auth/login?" + url.Values{loginReturnParam: {href}}.Encode()
+			label = "Sign in again"
+		}
+	}
+	if nothingSent {
+		notice = "Nothing was sent."
+	}
+	writeAskDecisionFailure(w, r, status, title, notice, link, label)
+}
+
+func askDecisionFormFailure(w http.ResponseWriter, r *http.Request, href string, status int, title string, nothingSent bool) {
+	var notice string
+	if nothingSent {
+		notice = "Nothing was sent."
+	}
+	writeAskDecisionFailure(w, r, status, title, notice, href, "Open the request again")
+}
+
+func writeAskDecisionFailure(w http.ResponseWriter, r *http.Request, status int, title, notice, link, label string) {
+	writeAskDecision(w, r, portal.AskDecisionPage{
+		Now: time.Now(), FailureTitle: title, Notice: notice, RecoveryHref: link, RecoveryLabel: label,
+	}, status)
 }
 
 func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noMore bool) {
@@ -178,7 +259,11 @@ func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noM
 func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AskDecisionPage, status int) {
 	_, username, err := freshAskAuthorization(c, r, key, record)
 	if err != nil {
-		authFailure(w, err)
+		if r.Method == http.MethodPost {
+			askDecisionAuthFailure(w, r, c, page.DetailHref, err, false)
+		} else {
+			authFailure(w, err)
+		}
 		return
 	}
 	page.Now = c.Now()
@@ -196,6 +281,10 @@ func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 			}
 		}
 	}
+	writeAskDecision(w, r, page, status)
+}
+
+func writeAskDecision(w http.ResponseWriter, r *http.Request, page portal.AskDecisionPage, status int) {
 	body, policy, err := portal.RenderAskDecision(page, maximumResponse*7/8)
 	if err != nil {
 		authFailure(w, err)

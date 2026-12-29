@@ -207,17 +207,27 @@ request. If the portal needs a sign-in, it returns to that exact request after
 sign-in and checks current group membership before showing it. The Asks board
 and its `?ask=<ask-id>` links still work.
 
-The page shows the requester, task, and scope before the decision controls.
-Approve opens a confirmation with the target and expiry or duration. Deny
-saves that decision directly. Questions offer their listed options and free text
-where the requester allows it. The form binds to the displayed request, and
-the portal reads it again before sending the answer. A changed request needs a
-fresh review.
+The page labels each request by type and attributes the agent’s words. It
+shows the requester, task, and scope. Approve and Deny move into the page
+flow when the footer would take up too much space. Approve opens a
+confirmation where the submit button follows the target, access, duration
+or expiry, and any pod-exec safety text. The footer holds Cancel. The final
+grant button names the duration. Deny saves that decision directly.
+Questions offer listed options and free text where the requester allows it.
+The form binds to the displayed request. The portal reads it again before
+sending the answer. A changed request needs a fresh review.
 
-The receipt shows the recorded decision and time. The agent sees it when it
-next checks. If a read confirms another request is open, the receipt links to
-it. After an unclear result, the same answer can be submitted again. The portal
-checks the first submission's receipt before sending it, and the operator
+The receipt shows the recorded decision and time. The immediate receipt
+confirms the save. Later visits show when the request was answered. Times
+use New York’s local time and a relative phrase based on when the page
+was built. If a read confirms another request is open, the receipt links to it.
+
+If sign-in ended before submission, the page links to sign in again and
+return to this request. A refused form links back to the request. After an
+unclear result, the retry names the answer and checks the earlier reservation.
+Reusing a reservation reads the request again and shows a receipt if the
+same answer is already recorded for this person. If a conflicting form was
+submitted, the page says the first answer may have been saved. The operator
 keeps one final answer per request.
 
 Generate offline board and decision previews with

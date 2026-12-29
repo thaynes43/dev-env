@@ -515,17 +515,24 @@ polling is required. Unavailable counts never render as zero.
 OP219 adds a standalone prototype at `/portal/projects/dev-env/environments/internal/asks/<id>`
 and a same-origin POST to `.../asks/<id>/answer`. Sign-in returns to the exact
 detail path. The page contains one request with thumb-reachable Approve and
-Deny controls. Approve first shows the exact target and expiry or duration in
-a confirmation without script. Deny records the decision on one submission.
+Deny controls that move into the page flow when there is too little room for
+a fixed footer. The confirmation button follows the exact target, access,
+expiry or duration, and any pod-exec safety text. It names the duration for
+grants. Only Cancel is in the confirmation footer. Deny records the decision
+on one submission. Both paths work without script.
 The shared portal authorization, origin, CSRF, answer-time validation and
 receipts apply on both surfaces. The standalone form also binds to a digest
 of the displayed request. The immutable Ask spec keeps the checked content
 stable between the portal's re-read and the operator's answer.
 
 An unclear answer can be retried with a fresh reservation bound to the same
-answer and request digest in the original reservation. The operator returns
-an identical saved answer and refuses a replacement. The receipt reports
-the recorded decision and time, and offers the next open request when known.
+answer and request digest in the original reservation. If that reservation
+already exists, the portal re-reads the Ask once and shows a receipt only for
+an identical answer from the same person. A conflicting replay may have
+followed a successful save, so it reports that uncertainty. The immediate
+receipt confirms the save and offers the next open request when known.
+History shows when the answer was recorded. Times use New York local time
+with the zone and a relative phrase computed when the page is built.
 The push still uses the board link. Prototype testing uses fake sign-in.
 
 ## 9. Notifications
