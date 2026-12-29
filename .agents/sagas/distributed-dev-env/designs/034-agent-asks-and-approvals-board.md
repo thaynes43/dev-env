@@ -529,14 +529,16 @@ of the displayed request. The immutable Ask spec keeps the checked content
 stable between the portal's re-read and the operator's answer.
 
 An unclear answer can be retried with a fresh reservation bound to the same
-answer and request digest in the original reservation. If that reservation
-already exists, the portal re-reads the Ask once and shows a receipt for
-an identical answer from the same person. It shows other fresh records
-read-only. A send that loses to an existing answer can also show the
-fresh record read-only. Conflicts and unavailable answers link back to
-the detail page. A conflicting form that prevents checking the prior answer
-reports the uncertainty. The immediate receipt confirms the save and offers
-the next open request when known. Loss of access after a confirmed save
+answer and request digest in the original reservation. Reusing a reservation
+only re-reads the Ask. An identical answer from the same person gets a receipt.
+If the Ask still matches and is effectively open, the first send may still
+land, so the page again offers only the same answer bound to the earlier
+reservation. It shows other fresh records read-only. A send that loses to an
+existing answer can also show the fresh record read-only. Conflicts and
+unavailable answers link back to the detail page. A conflicting form that
+prevents checking the prior answer reports the uncertainty. The immediate
+receipt confirms the save and offers the next open request when known.
+Loss of access after a confirmed save
 shows a generic confirmation. History shows when the answer was recorded.
 Times use New York local time with the zone and a relative phrase computed
 when the page is built, with hours and minutes for times under a day.
