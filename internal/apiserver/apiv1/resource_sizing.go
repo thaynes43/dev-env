@@ -124,12 +124,16 @@ func (s *ResourceSizing) Rows() []ResourceSizingRow {
 	pair := func(requested, configured, actual string) string {
 		return fmt.Sprintf("requested %s, configured %s, actual %s", sizingValue(requested), sizingValue(configured), sizingValue(actual))
 	}
+	memoryLimit := pair(request.MemoryLimit, configured.Compute.MemoryLimit, enacted.MemoryLimit)
+	if actual.Memory != nil && actual.Memory.LimitBytes > 0 && !actual.Memory.LimitMatches(enacted.MemoryLimit) {
+		memoryLimit += ", cgroup " + actual.Memory.LimitText()
+	}
 	rows := []ResourceSizingRow{
 		{"Memory in use", memory},
 		{"HOME free", bytes.FreeBytesText(true) + homeMark(bytes)},
 		{"HOME inodes free", inodes.freeInodesText() + homeMark(inodes)},
 		{"Requested preset", sizingValue(request.Preset)},
-		{"Memory limit", pair(request.MemoryLimit, configured.Compute.MemoryLimit, enacted.MemoryLimit)},
+		{"Memory limit", memoryLimit},
 		{"Memory request", pair(request.MemoryRequest, configured.Compute.MemoryRequest, enacted.MemoryRequest)},
 		{"CPU limit", pair(request.CPULimit, configured.Compute.CPULimit, enacted.CPULimit)},
 		{"CPU request", pair(request.CPURequest, configured.Compute.CPURequest, enacted.CPURequest)},

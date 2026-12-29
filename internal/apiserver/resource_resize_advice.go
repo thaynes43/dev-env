@@ -19,8 +19,15 @@ func (s *Server) resourceResizeAdvice(ctx context.Context, sess *v1alpha1.AgentS
 	memory := a.Memory != nil && a.Memory.NearLimit
 	home := a.Home != nil && a.Home.Bytes != nil && a.Home.Bytes.Pressure != ""
 	inodes := a.Home != nil && a.Home.Inodes != nil && a.Home.Inodes.Pressure != ""
+	if !memory && !home && !inodes {
+		return nil
+	}
 	advice := &apiv1.ResourceResizeAdvice{}
-	if refusal := controller.SessionResizeContractRefusal(sess); refusal != "" && (memory || home || inodes) {
+	refusal := controller.SessionResizeStateRefusal(sess)
+	if refusal == "" {
+		refusal = s.namedCoordinatorResizeRefusal(sess)
+	}
+	if refusal != "" {
 		if memory {
 			advice.Memory = &apiv1.ResourceGrowthAdvice{Reason: refusal}
 		}

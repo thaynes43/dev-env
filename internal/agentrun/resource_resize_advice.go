@@ -62,6 +62,7 @@ func (a *app) printResourceResizeAdvice(name, mode string, sizing *apiv1.Resourc
 }
 
 func (a *app) printResourceResizeSteps(name, flag, target string) {
+	a.outf("Suspending ends everything running in this session, including every thread on a Codex host.\n")
 	a.outf("Suspend the session and wait for show to confirm suspension before resizing.\n")
 	a.outf("  agent-run suspend %s\n", name)
 	a.outf("  agent-run show %s -o text\n", name)

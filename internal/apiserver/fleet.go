@@ -19,8 +19,8 @@ import (
 // fleet serves GET /v1/fleet: every session that holds or waits for a pod, the
 // scheduler's reason for each that waits, the nodes they run on, the current
 // template revision and the sessions behind it. It reports; it gates nothing
-// (D-21). Dev-Env-Fleet: resources-v1 also reports the bound Pod spec. Without
-// that header this handler does not list Pods.
+// (D-21). Dev-Env-Fleet: resources-v1 adds the bound Pod spec. The sizing query
+// adds resource observations. Only these opt-ins list Pods.
 func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Request, _ *caller) (int, any, error) {
 	q := r.URL.Query()
 	sizing := len(q) == 1 && len(q[apiv1.SessionResizeQuery]) == 1 && q.Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
@@ -35,10 +35,15 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	legacy := r.Header.Get(apiv1.FleetHeader) == apiv1.FleetResourcesV1
 	var pods []corev1.Pod
 	var podReason string
+	var claims map[client.ObjectKey]*corev1.PersistentVolumeClaim
 	if legacy || sizing {
-		var err error
-		pods, podReason, err = s.fleetPods(ctx)
-		if err != nil {
+		readCtx, cancel := context.WithTimeout(ctx, fleetPodListTimeout)
+		pods, podReason = s.fleetPods(readCtx)
+		if sizing && podReason == "" {
+			claims = s.fleetHomeClaims(readCtx)
+		}
+		cancel()
+		if err := ctx.Err(); err != nil {
 			return 0, nil, err
 		}
 		if legacy {
@@ -74,14 +79,6 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	}
 
 	nodes := map[string]int{}
-	var claims map[client.ObjectKey]*corev1.PersistentVolumeClaim
-	if sizing && podReason == "" {
-		var err error
-		claims, err = s.fleetHomeClaims(ctx)
-		if err != nil {
-			return 0, nil, err
-		}
-	}
 	var sizings []*apiv1.ResourceSizing
 	for i := range list.Items {
 		sess := &list.Items[i]

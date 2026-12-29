@@ -535,8 +535,9 @@ table. A second table gives one row per bound pod with memory use and limit,
 CPU limit, HOME free space and resource marks. A Pending pod's scheduler
 reason appears there when the first table lacks it. If sizing is unavailable,
 `Resource sizing: Unknown` appears below the session table.
-Read the per-resource comparisons and exact JSON figures in `show`. When a current reading is near its limit,
-text `show` gives a size increase within the enabled ceiling or an inspection
+Read the per-resource comparisons and exact JSON figures in `show`. When a
+current reading is near its limit, text `show` gives a size increase within
+the enabled ceiling or an inspection
 command when growth is unavailable. Task hints apply to starting a new run.
 
 Use `agent-run show NAME --resources -o json` or

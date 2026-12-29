@@ -14,7 +14,7 @@ import (
 
 const fleetResourcesMaxContainers = 32
 
-// fleetPodListTimeout bounds the Pod list. Tests shorten it. Only the caller's
+// fleetPodListTimeout bounds the Pod and claim lists together. Tests shorten it. Only the caller's
 // own cancellation fails the fleet; this deadline does not.
 var fleetPodListTimeout = 10 * time.Second
 
@@ -23,48 +23,32 @@ var fleetPodListTimeout = 10 * time.Second
 // returned as a complete result.
 var fleetResourcesMaxBytes = 1 << 20
 
-// fleetPods lists Pods in the session namespace once. Cancellation of the caller fails the fleet.
-// The local read deadline, or any other list error while the caller is still
-// active, is an Unknown observation, not an empty resource spec.
-func (s *Server) fleetPods(parent context.Context) (pods []corev1.Pod, reason string, err error) {
+// fleetPods lists Pods in the session namespace once under the fleet read budget.
+func (s *Server) fleetPods(ctx context.Context) ([]corev1.Pod, string) {
 	if s.Live == nil {
-		return nil, apiv1.FleetResourcesUnreadable, nil
+		return nil, apiv1.FleetResourcesUnreadable
 	}
-	readCtx, cancel := context.WithTimeout(parent, fleetPodListTimeout)
-	defer cancel()
 	var list corev1.PodList
-	err = s.Live.List(readCtx, &list, client.InNamespace(s.Policy.SessionNamespace))
-	if parent.Err() != nil {
-		return nil, "", parent.Err()
+	if err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
+		return nil, apiv1.FleetResourcesUnreadable
 	}
-	if err != nil {
-		return nil, apiv1.FleetResourcesUnreadable, nil
-	}
-	return list.Items, "", nil
+	return list.Items, ""
 }
 
 // fleetHomeClaims uses the same namespace as the controller's PVC watch. An
 // unreadable list stays nil so no session interprets it as a missing claim.
-func (s *Server) fleetHomeClaims(parent context.Context) (map[client.ObjectKey]*corev1.PersistentVolumeClaim, error) {
-	if s.Live == nil {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(parent, fleetPodListTimeout)
-	defer cancel()
+func (s *Server) fleetHomeClaims(ctx context.Context) map[client.ObjectKey]*corev1.PersistentVolumeClaim {
 	var list corev1.PersistentVolumeClaimList
 	err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace))
-	if parent.Err() != nil {
-		return nil, parent.Err()
-	}
 	if err != nil || list.Continue != "" {
-		return nil, nil
+		return nil
 	}
 	claims := make(map[client.ObjectKey]*corev1.PersistentVolumeClaim, len(list.Items))
 	for i := range list.Items {
 		claim := &list.Items[i]
 		claims[client.ObjectKeyFromObject(claim)] = claim
 	}
-	return claims, nil
+	return claims
 }
 
 func bindFleetResources(now time.Time, namespace string, sessions []v1alpha1.AgentSession, pods []corev1.Pod) map[string]*apiv1.FleetResources {

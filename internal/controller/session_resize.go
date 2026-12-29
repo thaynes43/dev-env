@@ -32,8 +32,13 @@ func ResizeWindowRefusal(s *v1alpha1.AgentSession) string {
 	if s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || s.Status.Phase != v1alpha1.PhaseSuspended || s.Status.PodName != "" {
 		return SuspendBeforeResizing
 	}
-	if refusal := SessionResizeContractRefusal(s); refusal != "" {
-		return refusal
+	return SessionResizeStateRefusal(s)
+}
+
+// SessionResizeStateRefusal checks known blockers beyond the suspension proof.
+func SessionResizeStateRefusal(s *v1alpha1.AgentSession) string {
+	if s.Spec.Caller != "" || s.Spec.Workspace != nil || s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) || budgetBound(s) {
+		return "This session has a fixed launch or preservation contract and cannot be resized."
 	}
 	if codexStopPending(s) {
 		return "Wait for the current stop operation to finish before resizing the session."
@@ -44,14 +49,6 @@ func ResizeWindowRefusal(s *v1alpha1.AgentSession) string {
 	if rescue := s.Status.Rescue; rescue != nil && !rescue.Superseded && rescue.Result == v1alpha1.RescueFailed &&
 		rescue.Generation == s.Generation && rescue.NotificationKey != "" {
 		return "Resolve the current rescue incident before resizing the session."
-	}
-	return ""
-}
-
-// SessionResizeContractRefusal applies even after the session is suspended.
-func SessionResizeContractRefusal(s *v1alpha1.AgentSession) string {
-	if s.Spec.Caller != "" || s.Spec.Workspace != nil || s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) || budgetBound(s) {
-		return "This session has a fixed launch or preservation contract and cannot be resized."
 	}
 	return ""
 }

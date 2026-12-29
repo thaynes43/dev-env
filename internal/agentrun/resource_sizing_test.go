@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -74,8 +75,9 @@ func TestFleetResourceSizingUnavailableKeepsRunningFleet(t *testing.T) {
 	}
 	h.mustRun(ExitOK, "fleet")
 	out := h.stdout.String()
-	contains(t, "unavailable sizing", out, name, "Running", "Resource sizing: Unknown")
-	if strings.Contains(out, "sessions without a bound pod") || strings.Contains(out, "MEMORY IN USE") || len(h.api.requests()) != 1 {
+	contains(t, "unavailable sizing", out, name, "Running", "HEARTBEAT")
+	if !strings.HasSuffix(out, "\n\nResource sizing: Unknown\n") ||
+		strings.Contains(out, "MEMORY IN USE") || len(h.api.requests()) != 1 {
 		t.Fatalf("fleet used the compact table for unreadable Pods: %s", out)
 	}
 }
@@ -111,7 +113,9 @@ func TestShowResourceResizeAdviceUsesTheSessionName(t *testing.T) {
 	}
 	serveSession(h, s)
 	h.mustRun(ExitOK, "show", s.Name)
-	contains(t, "resource hint", h.stdout.String(), "agent-run suspend "+s.Name, "confirm suspension",
+	contains(t, "resource hint", h.stdout.String(),
+		"Suspending ends everything running in this session, including every thread on a Codex host.\nSuspend the session",
+		"agent-run suspend "+s.Name, "confirm suspension",
 		"agent-run resize "+s.Name+" --memory 20Gi", "agent-run resume "+s.Name, "HOME growth is disabled.",
 		`df -h "$HOME"`, `df -i "$HOME"`)
 	if strings.Count(h.stdout.String(), "agent-run resize ") != 1 || strings.Contains(h.stdout.String(), "--home") {
@@ -162,6 +166,57 @@ func TestTaskAndFixedContractResourceAdvice(t *testing.T) {
 	}
 }
 
+func TestFleetResourceSizingKeepsMainTable(t *testing.T) {
+	h := newHarness(t)
+	beat := testNow.Add(-42 * time.Second)
+	fleet := apiv1.Fleet{
+		Revision: "fixture", Phases: map[string]int{"Pending": 1, "Running": 1},
+		Nodes: []apiv1.FleetNode{{Name: "node-a", Sessions: 1}},
+		Sessions: []apiv1.FleetSession{
+			{Name: "waiting", Phase: "Pending", CreatedAt: testNow.Add(-2 * time.Minute), Pending: "waiting for a pod"},
+			{Name: "worker", Phase: "Running", AgentState: "busy", Node: "node-a", LastHeartbeat: &beat,
+				CreatedAt: testNow.Add(-time.Hour), Reaping: true,
+				ResourceSizing: &apiv1.ResourceSizing{Configured: &apiv1.ConfiguredResources{}}},
+		},
+	}
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		writeTestJSON(w, http.StatusOK, fleet)
+	}
+	// Text produced from this fixture by main's fleet command (d10baac9).
+	const mainText = `revision: fixture
+phases:   Pending 1, Running 1
+nodes:    node-a 1
+
+NAME     PHASE    AGENT  NODE    HEARTBEAT  AGE  NOTE
+waiting  Pending  -      -       -          2m   waiting for a pod
+worker   Running  busy   node-a  42s ago    1h   reaping
+`
+	h.mustRun(ExitOK, "fleet")
+	first, second := splitFleetResourceTable(t, h.stdout.String())
+	if first != mainText {
+		t.Fatalf("fleet changed main's text:\n%q\nwant:\n%q", first, mainText)
+	}
+	if strings.Contains(second, "waiting") || strings.Contains(second, "reaping") {
+		t.Fatalf("resource table repeats lifecycle details:\n%s", second)
+	}
+	h.mustRun(ExitOK, "fleet", "--resources")
+	legacy := h.stdout.String()
+	h.mustRun(ExitOK, "fleet", "--resources", "--resource-sizing")
+	first, both := splitFleetResourceTable(t, h.stdout.String())
+	if first != legacy || both != second {
+		t.Fatalf("combining flags changed either table:\n%s", h.stdout.String())
+	}
+}
+
+func splitFleetResourceTable(t *testing.T, out string) (string, string) {
+	t.Helper()
+	i := strings.LastIndex(out, "\n\nNAME")
+	if i < 0 || !strings.Contains(out[i:], "MEMORY IN USE") {
+		t.Fatalf("fleet did not print both tables:\n%s", out)
+	}
+	return out[:i+1], out[i+2:]
+}
+
 func TestFleetResourceSizingHasOneLinePerBoundPod(t *testing.T) {
 	h := newHarness(t)
 	const bound, missing = 104, 3
@@ -177,11 +232,14 @@ func TestFleetResourceSizingHasOneLinePerBoundPod(t *testing.T) {
 		fleet.Sessions[i] = apiv1.FleetSession{Name: fmt.Sprintf("bound-%03d", i), Phase: "Running", ResourceSizing: sizing}
 	}
 	fleet.Sessions[0].Phase = "Pending"
-	fleet.Sessions[0].Pending = "Unschedulable\nInsufficient memory"
-	fleet.Sessions[0].ResourceSizing = &apiv1.ResourceSizing{Configured: sizing.Configured, Requested: sizing.Requested}
+	pending := *sizing.Configured
+	pending.Pending = "Unschedulable"
+	fleet.Sessions[0].ResourceSizing = &apiv1.ResourceSizing{Configured: &pending, Requested: sizing.Requested}
 	fleet.Sessions[1].ResourceSizing = &apiv1.ResourceSizing{Configured: sizing.Configured, Requested: sizing.Requested, Actual: &apiv1.ActualResources{
 		Compute: &apiv1.ComputeResources{MemoryLimit: "12Gi"}, Memory: &apiv1.MemoryReading{WorkingSetBytes: 6 << 30, LimitBytes: 8 << 30},
 	}}
+	fleet.Sessions[2].Phase, fleet.Sessions[2].Pending = "Pending", "Insufficient memory"
+	fleet.Sessions[2].ResourceSizing = &apiv1.ResourceSizing{Configured: &pending, Requested: sizing.Requested}
 	for i := range missing {
 		fleet.Sessions[bound+i] = apiv1.FleetSession{Name: fmt.Sprintf("unbound-%03d", i), ResourceSizing: &apiv1.ResourceSizing{}}
 	}
@@ -190,11 +248,15 @@ func TestFleetResourceSizingHasOneLinePerBoundPod(t *testing.T) {
 	}
 	h.mustRun(ExitOK, "fleet")
 	out := h.stdout.String()
-	if lines := strings.Count(strings.TrimSpace(out), "\n") + 1; lines != bound+5 ||
-		strings.Count(out, "bound-") != bound || strings.Contains(out, "unbound-") {
+	first, second := splitFleetResourceTable(t, out)
+	if lines := strings.Count(out, "\n"); lines != 2*bound+missing+6 {
 		t.Fatalf("fleet printed %d lines for %d bound pods", lines, bound)
 	}
-	contains(t, "compact fleet", out, "Unschedulable Insufficient memory", "23.0 GiB (95%)", "24Gi (requested 8Gi)",
-		"1.0 GiB (5%)", "6.0 GiB (75%)", "8Gi (configured 24Gi)", "memory near limit", "HOME bytes low",
-		"3 sessions without a bound pod. Details in agent-run show NAME.")
+	if strings.Count(first, "unbound-") != missing || strings.Count(second, "\n") != bound+1 ||
+		strings.Contains(second, "unbound-") || strings.Count(second, "Unschedulable") != 1 {
+		t.Fatalf("wrong resource rows or scheduler notes:\n%s", second)
+	}
+	contains(t, "main fleet", first, "Insufficient memory")
+	contains(t, "compact fleet", second, "23.0 GiB (95%)", "24Gi (requested 8Gi)",
+		"1.0 GiB (5%)", "6.0 GiB (75%)", "8Gi (configured 24Gi)", "memory near limit", "HOME bytes low")
 }

@@ -63,8 +63,8 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	if err := s.admitCodexHost(ctx, &sess, nil, false); err != nil {
 		return 0, nil, err
 	}
-	if sess.Labels[templates.CoordinatorIdentityLabel] != "" && !s.Policy.NamedCoordinatorSessionEligible(&sess) {
-		return 0, nil, forbidden("The session is not eligible to run as its named coordinator identity.")
+	if refusal := s.namedCoordinatorResizeRefusal(&sess); refusal != "" {
+		return 0, nil, forbidden(refusal)
 	}
 	if _, err := s.callerForBoundedResume(ctx, &sess); err != nil {
 		return 0, nil, err
@@ -87,6 +87,13 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return s.requestHomeResize(ctx, &sess, claim, req.Home, c)
 	}
 	return s.requestSizeResize(ctx, &sess, string(claim.UID), v1alpha1.SizeClass(req.Size), c)
+}
+
+func (s *Server) namedCoordinatorResizeRefusal(sess *v1alpha1.AgentSession) string {
+	if sess.Labels[templates.CoordinatorIdentityLabel] != "" && !s.Policy.NamedCoordinatorSessionEligible(sess) {
+		return "The session is not eligible to run as its named coordinator identity."
+	}
+	return ""
 }
 
 func decodeResizeRequest(w http.ResponseWriter, r *http.Request) (apiv1.ResizeSessionRequest, error) {

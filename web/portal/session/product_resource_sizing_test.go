@@ -47,7 +47,7 @@ func TestSelectedSessionResourceSizing(t *testing.T) {
 				}
 				switch scenario {
 				case "new":
-					rows[0].Sizing = json.RawMessage(`{"requested":{"preset":"M","memoryLimit":"8Gi"},"configured":{"compute":{"memoryLimit":"24Gi"},"tmpLimit":"16Gi","differences":["memory limit"]},"actual":{"compute":{"memoryLimit":"24Gi"},"memory":{"workingSetBytes":23,"limitBytes":24,"nearLimit":true},"home":{"inodes":{"total":100,"available":1,"pressure":"critical"}}}}`)
+					rows[0].Sizing = json.RawMessage(`{"requested":{"preset":"M","memoryLimit":"8Gi"},"configured":{"compute":{"memoryLimit":"24Gi"},"tmpLimit":"16Gi","differences":["memory limit"]},"actual":{"compute":{"memoryLimit":"12Gi"},"memory":{"workingSetBytes":7516192768,"limitBytes":8589934592,"nearLimit":true},"home":{"inodes":{"total":100,"available":1,"pressure":"critical"}}}}`)
 				case "malformed":
 					rows[0].Sizing = json.RawMessage(`{"actual":{"memory":false}}`)
 				}
@@ -78,7 +78,7 @@ func TestSelectedSessionResourceSizing(t *testing.T) {
 				wantQueries = "v1,"
 			}
 			if scenario == "new" {
-				wants = []string{"requested 8Gi, configured 24Gi, actual 24Gi", "Differs from request", "23.0 B of 24.0 B (95%) (near limit)", "1 of 100 (1%) (critical)", "shares node disk"}
+				wants = []string{"requested 8Gi, configured 24Gi, actual 12Gi, cgroup 8Gi", "Differs from request", "7.0 GiB of 8.0 GiB (87%) (near limit)", "1 of 100 (1%) (critical)", "shares node disk"}
 			}
 			if strings.Join(queries, ",") != wantQueries {
 				t.Fatalf("sizing requests: %+v", queries)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,9 @@ func TestFleetResourceSizingReadsClaimsOnce(t *testing.T) {
 	if len(got.Sessions) != 2 || reader.pvcLists != 1 || reader.pvcGets != 0 || reader.namespace != sessionNS {
 		t.Fatalf("fleet claim reads: %+v", reader)
 	}
+	if reader.podDeadline.IsZero() || !reader.podDeadline.Equal(reader.claimDeadline) {
+		t.Fatalf("fleet read deadlines differ: Pods %s, claims %s", reader.podDeadline, reader.claimDeadline)
+	}
 	if a, b := got.Sessions[0].ResourceSizing, got.Sessions[1].ResourceSizing; a == nil || a.HomeClaim == nil ||
 		a.Actual == nil || a.Actual.Home == nil || b == nil || b.HomeClaim != nil || b.Requested == nil || b.Requested.HomeRequest != "" {
 		t.Fatalf("fleet lost or attached unowned claim evidence: %+v", got.Sessions)
@@ -139,10 +143,16 @@ type fleetHomeReader struct {
 	pvcLists, pvcGets int
 	namespace         string
 	readErr           error
+	podDeadline       time.Time
+	claimDeadline     time.Time
 }
 
 func (r *fleetHomeReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, ok := list.(*corev1.PersistentVolumeClaimList); ok {
+	switch list.(type) {
+	case *corev1.PodList:
+		r.podDeadline, _ = ctx.Deadline()
+	case *corev1.PersistentVolumeClaimList:
+		r.claimDeadline, _ = ctx.Deadline()
 		r.pvcLists++
 		r.namespace = (&client.ListOptions{}).ApplyOptions(opts).Namespace
 		if r.readErr != nil {
@@ -224,6 +234,16 @@ func TestResourceSizingDoubtfulEvidence(t *testing.T) {
 		}, false, false, false, false},
 		{"claim replaced", func(s *v1alpha1.AgentSession, _ *corev1.Pod, c *corev1.PersistentVolumeClaim) {
 			s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{SessionUID: string(s.UID), HomeUID: "before", HomeClaim: c.Name}
+		}, true, true, true, false},
+		{"pod being deleted", func(_ *v1alpha1.AgentSession, p *corev1.Pod, _ *corev1.PersistentVolumeClaim) {
+			p.DeletionTimestamp = &metav1.Time{Time: p.CreationTimestamp.Add(time.Minute)}
+			p.Finalizers = []string{"fixture.example/pod-protection"}
+		}, true, false, false, false},
+		{"claim created after container started", func(_ *v1alpha1.AgentSession, p *corev1.Pod, c *corev1.PersistentVolumeClaim) {
+			c.CreationTimestamp = metav1.NewTime(p.Status.ContainerStatuses[0].State.Running.StartedAt.Add(time.Second))
+		}, true, true, true, false},
+		{"HOME mounted at another path", func(_ *v1alpha1.AgentSession, p *corev1.Pod, _ *corev1.PersistentVolumeClaim) {
+			p.Spec.Containers[0].VolumeMounts[0].MountPath = "/elsewhere"
 		}, true, true, true, false},
 		{"pod pending", func(_ *v1alpha1.AgentSession, p *corev1.Pod, _ *corev1.PersistentVolumeClaim) {
 			p.Status.Phase = corev1.PodPending
@@ -356,6 +376,81 @@ func TestShowResourceSizingIgnoresCgroupPageRounding(t *testing.T) {
 	}
 }
 
+func TestResourceSizingMemoryMarkThreshold(t *testing.T) {
+	now := newFixture(t).now
+	for _, tc := range []struct {
+		name    string
+		used    int64
+		display string
+		marked  bool
+	}{
+		{"below", 8499, "(84%)", false},
+		{"exact", 8500, "(85%) (near limit)", true},
+		{"above", 8501, "(85%) (near limit)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pod, claim := sizingObjects(now)
+			s.Status.Agent.SessionMemory.CurrentBytes, s.Status.Agent.SessionMemory.LimitBytes = tc.used, 10000
+			view, _ := projectResourceSizing(now, s, pod, claim, nil, false)
+			row := view.Rows()[0]
+			if view.Actual.Memory.NearLimit != tc.marked || row.Label != "Memory in use" || !strings.HasSuffix(row.Value, tc.display) {
+				t.Fatalf("working set %d: mark %t, row %+v", tc.used, view.Actual.Memory.NearLimit, row)
+			}
+		})
+	}
+}
+
+func TestResourceSizingHomeMarkThresholds(t *testing.T) {
+	type boundary struct {
+		available int64
+		pressure  string
+		display   string
+	}
+	for _, figure := range []struct {
+		label      string
+		isInodes   bool
+		boundaries []boundary
+	}{
+		{"HOME free", false, []boundary{
+			{1499, apiv1.HomePressureLow, "(14%) (low)"},
+			{1500, "", "(15%)"},
+			{1501, "", "(15%)"},
+			{299, apiv1.HomePressureCritical, "(2%) (critical)"},
+			{300, apiv1.HomePressureLow, "(3%) (low)"},
+			{301, apiv1.HomePressureLow, "(3%) (low)"},
+		}},
+		{"HOME inodes free", true, []boundary{
+			{999, apiv1.HomePressureLow, "(9%) (low)"},
+			{1000, "", "(10%)"},
+			{1001, "", "(10%)"},
+			{199, apiv1.HomePressureCritical, "(1%) (critical)"},
+			{200, apiv1.HomePressureLow, "(2%) (low)"},
+			{201, apiv1.HomePressureLow, "(2%) (low)"},
+		}},
+	} {
+		t.Run(figure.label, func(t *testing.T) {
+			now := newFixture(t).now
+			for _, tc := range figure.boundaries {
+				s, pod, claim := sizingObjects(now)
+				sample := &v1alpha1.HomeHeadroomFigure{Total: 10000, Available: tc.available}
+				if figure.isInodes {
+					s.Status.Agent.HomeHeadroom.Inodes = sample
+				} else {
+					s.Status.Agent.HomeHeadroom.Bytes = sample
+				}
+				view, _ := projectResourceSizing(now, s, pod, claim, nil, false)
+				mark, row := view.Actual.Home.Bytes.Pressure, view.Rows()[1]
+				if figure.isInodes {
+					mark, row = view.Actual.Home.Inodes.Pressure, view.Rows()[2]
+				}
+				if mark != tc.pressure || row.Label != figure.label || !strings.HasSuffix(row.Value, tc.display) {
+					t.Errorf("available %d: pressure %q, row %+v, want %q and %q", tc.available, mark, row, tc.pressure, tc.display)
+				}
+			}
+		})
+	}
+}
+
 func TestShowResourceSizingKeepsResizeViewReadBudget(t *testing.T) {
 	now := newFixture(t).now
 	s, pod, claim := sizingObjects(now)
@@ -374,17 +469,53 @@ func TestShowResourceSizingKeepsResizeViewReadBudget(t *testing.T) {
 	}
 }
 
-func TestShowResourceResizeAdviceRespectsFixedContract(t *testing.T) {
+func TestShowResourceResizeAdviceRespectsKnownRefusals(t *testing.T) {
 	now := newFixture(t).now
-	s, pod, claim := sizingObjects(now)
-	s.Spec.Caller = "fixture-caller"
-	f := newFixture(t, s, pod, claim)
-	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "20Gi", Home: "40Gi"}
-	advice := readSizing(t, f).ResizeAdvice
-	refusal := controller.SessionResizeContractRefusal(s)
-	if advice == nil || advice.Memory == nil || advice.HomeBytes == nil || refusal == "" ||
-		advice.Memory.Target != "" || advice.HomeBytes.Target != "" || advice.Memory.Reason != refusal || advice.HomeBytes.Reason != refusal {
-		t.Fatalf("fixed contract has resize advice: %s", mustJSON(t, advice))
+	for _, tc := range []struct {
+		name, want string
+		change     func(*v1alpha1.AgentSession, *corev1.PersistentVolumeClaim)
+	}{
+		{"fixed contract", "This session has a fixed launch or preservation contract and cannot be resized.",
+			func(s *v1alpha1.AgentSession, _ *corev1.PersistentVolumeClaim) { s.Spec.Caller = "fixture-caller" }},
+		{"pending stop", "Wait for the current stop operation to finish before resizing the session.",
+			func(s *v1alpha1.AgentSession, c *corev1.PersistentVolumeClaim) {
+				s.Spec.Agent = v1alpha1.AgentCodex
+				s.Status.CodexRemoteStop = &v1alpha1.CodexRemoteStopStatus{
+					Phase: v1alpha1.CodexRemoteStopPending, HomeClaimName: c.Name, HomeClaimUID: string(c.UID),
+				}
+			}},
+		{"private HOME stop", "A private HOME stop or expiry is already recorded for this session.",
+			func(s *v1alpha1.AgentSession, c *corev1.PersistentVolumeClaim) {
+				s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{HomeClaim: c.Name, HomeUID: string(c.UID),
+					StopRequest: &v1alpha1.PrivateExecutorStopRequestStatus{}}
+			}},
+		{"private HOME expiry", "A private HOME stop or expiry is already recorded for this session.",
+			func(s *v1alpha1.AgentSession, c *corev1.PersistentVolumeClaim) {
+				s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{HomeClaim: c.Name, HomeUID: string(c.UID),
+					Expiry: &v1alpha1.PrivateHomeExpiryStatus{}}
+			}},
+		{"failed rescue", "Resolve the current rescue incident before resizing the session.",
+			func(s *v1alpha1.AgentSession, _ *corev1.PersistentVolumeClaim) {
+				s.Status.Rescue = &v1alpha1.RescueStatus{Result: v1alpha1.RescueFailed, Generation: s.Generation, NotificationKey: "incident"}
+			}},
+		{"ineligible coordinator", "The session is not eligible to run as its named coordinator identity.",
+			func(s *v1alpha1.AgentSession, _ *corev1.PersistentVolumeClaim) {
+				s.Labels = map[string]string{templates.CoordinatorIdentityLabel: leadSA}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pod, claim := sizingObjects(now)
+			class := "fixture-expandable"
+			claim.Spec.StorageClassName = &class
+			tc.change(s, claim)
+			f := newFixture(t, s, pod, claim)
+			f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "20Gi", Home: "40Gi"}
+			advice := readSizing(t, f).ResizeAdvice
+			want := &apiv1.ResourceGrowthAdvice{Reason: tc.want}
+			if advice == nil || !reflect.DeepEqual(advice.Memory, want) || !reflect.DeepEqual(advice.HomeBytes, want) {
+				t.Fatalf("expected refusal %q for memory and HOME, got %s", tc.want, mustJSON(t, advice))
+			}
+		})
 	}
 }
 
