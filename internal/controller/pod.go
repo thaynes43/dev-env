@@ -683,7 +683,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		// the container ends with every process still running inside it.
 		c := &pod.Spec.Containers[0]
 		c.Command = []string{"/usr/local/bin/tini", "--", "/usr/bin/sleep"}
-		c.Args = []string{fmt.Sprint((confinedRescueLimit + confinedHoldMargin) / time.Second)}
+		c.Args = []string{fmt.Sprint(int64((confinedRescueLimit + confinedHoldMargin) / time.Second))}
 	}
 	if budgetBound(s) {
 		pod.Annotations["k8tz.io/inject"] = "false"
