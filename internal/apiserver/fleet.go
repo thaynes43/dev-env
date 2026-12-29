@@ -12,6 +12,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -73,8 +74,14 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	}
 
 	nodes := map[string]int{}
-	readCtx, cancel := context.WithTimeout(ctx, fleetPodListTimeout)
-	defer cancel()
+	var claims map[client.ObjectKey]*corev1.PersistentVolumeClaim
+	if sizing {
+		var err error
+		claims, err = s.fleetHomeClaims(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
 	var sizings []*apiv1.ResourceSizing
 	for i := range list.Items {
 		sess := &list.Items[i]
@@ -104,7 +111,11 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 		}
 		if sizing {
 			pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
-			claim, initial, _ := s.sessionHomeClaim(readCtx, sess)
+			var claim *corev1.PersistentVolumeClaim
+			var initial bool
+			if claims != nil {
+				claim, initial, _ = s.observedSessionHomeClaim(sess, claims[client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}])
+			}
 			fs.ResourceSizing, _ = projectResourceSizing(s.now(), sess, pod, claim, tmpl, initial)
 			sizings = append(sizings, fs.ResourceSizing)
 		}

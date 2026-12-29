@@ -369,21 +369,36 @@ func (s *Server) sessionHomeClaim(ctx context.Context, sess *v1alpha1.AgentSessi
 	if s.Live == nil || sess.UID == "" {
 		return nil, false, false
 	}
+	var home corev1.PersistentVolumeClaim
+	err := s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
+	if apierrors.IsNotFound(err) {
+		return s.observedSessionHomeClaim(sess, nil)
+	}
+	if err != nil {
+		return nil, false, false
+	}
+	return s.observedSessionHomeClaim(sess, &home)
+}
+
+// observedSessionHomeClaim checks a claim from a successful read. A nil
+// claim here means missing in the snapshot, not an unreadable snapshot.
+func (s *Server) observedSessionHomeClaim(sess *v1alpha1.AgentSession, home *corev1.PersistentVolumeClaim) (claim *corev1.PersistentVolumeClaim, beforeProvisioning, missing bool) {
+	if sess.UID == "" {
+		return nil, false, false
+	}
 	binding, err := homeguard.Select(s.OriginalHome, sess.Namespace, sess.Name, string(sess.UID), sess.Annotations)
 	if err != nil {
 		return nil, false, false
 	}
-	var home corev1.PersistentVolumeClaim
-	err = s.Live.Get(ctx, client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}, &home)
-	if apierrors.IsNotFound(err) {
+	if home == nil {
 		// A missing claim can be initial intent only when there is no prior binding.
 		initial := !sess.HasResizeHomeRecord() && sess.Status.PrivateHistory == nil && sess.Status.CodexRemoteStop == nil && binding == nil
 		return nil, initial, true
 	}
-	if err != nil || !controller.MatchesSessionHome(sess, &home) || (binding != nil && string(home.UID) != binding.PVCUID) {
+	if !controller.MatchesSessionHome(sess, home) || (binding != nil && string(home.UID) != binding.PVCUID) {
 		return nil, false, false
 	}
-	return &home, false, false
+	return home, false, false
 }
 
 func homeClaimResources(claim *corev1.PersistentVolumeClaim) *apiv1.HomeClaimResources {

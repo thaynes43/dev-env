@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -82,6 +84,66 @@ func TestResourceSizingShowAndFleetAgree(t *testing.T) {
 	if len(fleet.Sessions) != 1 || !reflect.DeepEqual(fleet.Sessions[0].ResourceSizing, show) || fleet.Sessions[0].Resources != nil {
 		t.Fatalf("fleet sizing differs: %+v", fleet.Sessions)
 	}
+}
+
+func TestFleetResourceSizingReadsClaimsOnce(t *testing.T) {
+	now := newFixture(t).now
+	s, p, claim := sizingObjects(now)
+	other := s.DeepCopy()
+	other.Name, other.UID = "second-fixture", "second-uid"
+	// This same-name claim belongs to the first session and cannot be used by
+	// the second one, even though both appear in the same list.
+	foreign := claim.DeepCopy()
+	foreign.Name, foreign.UID = controller.HomeClaimName(other.Name), "foreign-claim"
+	f := newFixture(t, s, p, claim, other, foreign)
+	reader := &fleetHomeReader{Reader: f.c}
+	f.srv.Live = reader
+	read := func() apiv1.Fleet {
+		w := f.do(http.MethodGet, apiv1.FleetPath+"?resize=v1", tokHuman, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("fleet answered %d", w.Code)
+		}
+		return decode[apiv1.Fleet](t, w)
+	}
+	got := read()
+	if len(got.Sessions) != 2 || reader.pvcLists != 1 || reader.pvcGets != 0 || reader.namespace != sessionNS {
+		t.Fatalf("fleet claim reads: %+v", reader)
+	}
+	if a, b := got.Sessions[0].ResourceSizing, got.Sessions[1].ResourceSizing; a == nil || a.HomeClaim == nil ||
+		a.Actual == nil || a.Actual.Home == nil || b == nil || b.HomeClaim != nil || b.Requested == nil || b.Requested.HomeRequest != "" {
+		t.Fatalf("fleet lost or attached unowned claim evidence: %+v", got.Sessions)
+	}
+	reader.readErr = context.DeadlineExceeded
+	got = read()
+	if a := got.Sessions[0].ResourceSizing; a == nil || a.HomeClaim != nil || a.Actual == nil || a.Actual.Home != nil ||
+		a.Requested == nil || a.Requested.HomeRequest != "" || a.Requested.MemoryLimit == "" {
+		t.Fatalf("unreadable list looked like a new or measured HOME: %+v", a)
+	}
+}
+
+type fleetHomeReader struct {
+	client.Reader
+	pvcLists, pvcGets int
+	namespace         string
+	readErr           error
+}
+
+func (r *fleetHomeReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.PersistentVolumeClaimList); ok {
+		r.pvcLists++
+		r.namespace = (&client.ListOptions{}).ApplyOptions(opts).Namespace
+		if r.readErr != nil {
+			return r.readErr
+		}
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func (r *fleetHomeReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+		r.pvcGets++
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
 func readSizing(t *testing.T, f *fixture) *apiv1.ResourceSizing {
