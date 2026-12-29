@@ -166,8 +166,8 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 			}
 			assertConfinedPod(t, pod)
 			if isHoldPod(pod) {
-				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 150 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
-					t.Fatalf("confined hold pod must end within 150 seconds: %+v", pod.Spec.ActiveDeadlineSeconds)
+				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 900 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+					t.Fatalf("confined hold pod must end within 15 minutes: %+v", pod.Spec.ActiveDeadlineSeconds)
 				}
 				return
 			}
@@ -316,5 +316,34 @@ func TestConfinedRescueReportCannotClaimAnotherSessionsStorage(t *testing.T) {
 	if err := deleteVolume(t.Context(), nil, s, foreign, false, true); err == nil ||
 		!strings.Contains(err.Error(), "not the confined Session's HOME") {
 		t.Fatalf("an accepted report bypassed the HOME owner guard: %v", err)
+	}
+}
+
+func TestConfinedRescueAllowsFullExtraBundleAndKeepsPartialHome(t *testing.T) {
+	s := taskSession()
+	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000014")
+	s.Spec.Repo, s.Spec.OperatingMode = "haynes-ops", v1alpha1.OperatingModeSuspended
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "fixture-pod"}}
+	now := metav1.NewTime(time.Date(2026, 10, 6, 18, 0, 0, 0, time.UTC))
+	report := goodReport(s.Name)
+	extra := protocol.RepoRescue{
+		Path: "/home/dev/repos/extra", FullBundle: true,
+		UnpushedRefs: []protocol.Ref{{Name: "refs/heads/main", Commit: "cccc"}},
+		Bundle: &protocol.RepoBundle{
+			File: report.Bundle.Dir + "/extra.bundle", Verified: true,
+			Refs: []protocol.BundleRef{{Name: "refs/heads/main", Source: "refs/heads/main", Commit: "cccc"}},
+		},
+	}
+	report.Repos = append(report.Repos, extra)
+	s.Status.Rescue, _ = verdict(s, pod, report, now)
+	if s.Status.Rescue.Result != v1alpha1.RescueVerified {
+		t.Fatalf("an offline bundle should count as preserved work: %+v", s.Status.Rescue)
+	}
+	report.OK = false
+	report.Repos = append(report.Repos, protocol.RepoRescue{Path: "/home/dev/repos/refused", Error: "unverified Git storage"})
+	s.Status.Rescue, _ = verdict(s, pod, report, now)
+	if s.Status.Rescue.Result != v1alpha1.RescueFailed || s.Status.Rescue.LastBundle != report.Bundle.Manifest ||
+		!strings.Contains(s.Status.Rescue.Message, "repos/refused") || volumeRemovalAllowed(s, false, true) == nil {
+		t.Fatalf("partial rescue did not preserve HOME and the known bundle: %+v", s.Status.Rescue)
 	}
 }

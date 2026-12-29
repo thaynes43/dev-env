@@ -47,10 +47,12 @@ DESIGN-081.
 
 ## Clear a kept HOME
 
-A failed rescue keeps the HOME. A confined hold pod has 150 seconds to run
-and goes away even when the rescue fails. The operator retries transient
-fetch failures at most twice, after 15 and then 30 minutes with the default
-retry interval. Four kept HOME claims pause new Duet starts.
+A failed rescue keeps the HOME. A confined hold pod has a 15-minute outer
+deadline for startup and rescue. Once the container is running, the rescue
+has two minutes. The operator removes the pod on failure. It retries a
+transient fetch failure or a hold pod that ended before rescue at most
+twice, after 15 and then 30 minutes with the default retry interval. Four
+HOMEs held after failed rescue pause new Duet starts.
 
 1. Identify the failed Session and confirm that its executor and any hold
    pod are gone. Use the original claim and check that its owner matches

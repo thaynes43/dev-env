@@ -36,6 +36,7 @@ import (
 //
 //   - FetchFailed: `git fetch origin` failed (DNS, network, GitHub, an expired
 //     token). A rerun fetches again.
+//   - ConfinedHoldEndedBeforeRescue: the hold pod ended without a report.
 //
 // Every other reason stays permanent: WorktreeRefused, NotProven and
 // BootstrapInterrupted need a human or a source change; ReportMismatch,
@@ -44,7 +45,7 @@ import (
 // rescue; RepoError is a local git failure; BundleFailed can be a full or
 // broken shared volume as easily as a passing outage. When in doubt, a reason
 // is permanent.
-var transientRescueReasons = map[string]bool{"FetchFailed": true}
+var transientRescueReasons = map[string]bool{"FetchFailed": true, confinedHoldEnded: true}
 
 // transientRescueReason reports whether reason is one a retry can clear.
 func transientRescueReason(reason string) bool { return transientRescueReasons[reason] }

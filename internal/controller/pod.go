@@ -677,7 +677,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	if s.Spec.Confined && hold {
 		pod.Spec.RestartPolicy = corev1.RestartPolicyNever
 		pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](0)
-		setConfinedPodDeadline(pod, confinedRescueLimit+confinedHoldMargin)
+		setConfinedPodDeadline(pod, confinedHoldDeadline)
 	}
 	if budgetBound(s) {
 		pod.Annotations["k8tz.io/inject"] = "false"
