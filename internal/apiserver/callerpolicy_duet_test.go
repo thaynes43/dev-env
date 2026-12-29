@@ -230,7 +230,7 @@ func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 	wantError(t, f.do(http.MethodPost, apiv1.SessionResumePath(first.Name), tokHuman, nil), http.StatusForbidden, apiv1.CodeForbidden)
 }
 
-func TestDuetCreateReadsEachGateOnceUnderTheLock(t *testing.T) {
+func TestDuetCreateRechecksPolicyAtTheSessionWrite(t *testing.T) {
 	f := meatballFixture(t, duetPolicy())
 	bindDuetFixture(t, f)
 	installDuetLedger(t, f)
@@ -275,7 +275,9 @@ func TestDuetCreateReadsEachGateOnceUnderTheLock(t *testing.T) {
 		},
 	})
 	createDuet(t, f, duetRequest())
-	if policies != 2 || allowances != 1 || sessions != 1 || creates != 1 {
+	// Policy is read for classification, admission and again after the shelf
+	// reservation. The allowance and capacity use one admission snapshot.
+	if policies != 3 || allowances != 1 || sessions != 1 || creates != 1 {
 		t.Fatalf("reads: policies=%d (including initial authentication), allowance=%d, sessions=%d, creates=%d", policies, allowances, sessions, creates)
 	}
 }

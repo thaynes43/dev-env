@@ -494,3 +494,32 @@ func TestConfinedCreateRequiresAFreeRescueDirectory(t *testing.T) {
 		t.Fatal("a Session was created with no usable shelf")
 	}
 }
+
+func TestConfinedCreateRechecksPolicyAfterTheShelfReservation(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		name := "coordinator"
+		if worker {
+			name = "worker"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := readyDuetFixture(t, duetPolicy())
+			token := tokDuet
+			var req any = duetRequest()
+			sessions := 0
+			if worker {
+				root := createDuet(t, f, duetRequest())
+				bindCatalogFixture(t, f)
+				token, req, sessions = bindDuetSessionPod(t, f, root.Name), duetWorkerRequest(), 1
+			}
+			reserved := false
+			f.srv.Shelf = &duetFixtureShelf{reserve: func(ctx context.Context, _ string) (bool, error) {
+				reserved = true
+				return true, f.c.Delete(ctx, duetPolicy())
+			}}
+			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, token, req), 403, apiv1.CodeForbidden)
+			if !reserved || len(sessionsIn(t, f)) != sessions {
+				t.Fatal("a Session started after the shelf reservation removed the policy")
+			}
+		})
+	}
+}
