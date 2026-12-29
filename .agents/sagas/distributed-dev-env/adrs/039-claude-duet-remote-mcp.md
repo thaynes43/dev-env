@@ -25,7 +25,8 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
    and the weekly allowance included. The front door's own limits are additional.
 7. Coordinators this caller starts, and their workers, are `confined`: a server-set mark that
    the operator enforces with a positive route list. They hold no Kubernetes API
-   token, no GitHub write token and no OpenProject token.
+   token, no GitHub token, no OpenProject token and none of the fleet's model logins. They
+   have their own Claude token, and reach only named hosts.
 8. A confined session delivers code only through the operator, which can add commits to that
    session's own branch and open its pull request, and has no code that merges.
 
@@ -44,6 +45,12 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
   identity and a rule with a bypass list for every bot that merges today. Rejected while the
   publish route does it without either.
 - **Let Duet use Meatball's door.** Breaks separate identity and audit. Rejected.
+
+- **Let Duet's sessions use the fleet's model logins.** A stolen login would escape every
+  limit, and withdrawing it would stop every session. Rejected; Codex waits for its own login.
+- **A proxy that holds the model login.** Stronger, because the pod would hold no login at
+  all. It is a new service in the path of every model call. Not built now; it is the next step if
+  one token cannot be withdrawn alone.
 
 ## Consequences
 
