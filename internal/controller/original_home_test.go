@@ -32,6 +32,21 @@ func originalFixture() (*v1alpha1.AgentSession, *corev1.PersistentVolumeClaim, *
 	v := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: b.PV, UID: "pv-uid", Finalizers: []string{"kubernetes.io/pv-protection"}}, Spec: corev1.PersistentVolumeSpec{ClaimRef: &corev1.ObjectReference{APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: s.Namespace, Name: c.Name, UID: c.UID}}, Status: corev1.PersistentVolumeStatus{Phase: corev1.VolumeBound}}
 	return s, c, v, b
 }
+
+func TestResizeChecksOriginalHomeWhileSuspended(t *testing.T) {
+	s, c, v, b := originalFixture()
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	ctx := context.Background()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, v).Build()
+	if err := CheckResizeOriginalHome(ctx, cl, s, &b); err != nil {
+		t.Fatalf("suspended original HOME: %v", err)
+	}
+	c.UID = "replacement-home"
+	cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, v).Build()
+	if err := CheckResizeOriginalHome(ctx, cl, s, &b); !errors.Is(err, homeguard.ErrUnsafe) {
+		t.Fatalf("replacement HOME was not refused: %v", err)
+	}
+}
 func TestOriginalHomeRecreationAndRace(t *testing.T) {
 	for _, race := range []string{"unchanged", "missing after acceptance", "deleting after acceptance", "changed before create"} {
 		t.Run(race, func(t *testing.T) {
@@ -150,6 +165,30 @@ func TestOriginalHomeStickyBindingWithStaleCache(t *testing.T) {
 	_ = cl.List(context.Background(), &pods)
 	if len(pods.Items) != 0 {
 		t.Fatal("unguarded pod created")
+	}
+}
+
+func TestOriginalHomeRejectsStaleResizeGeneration(t *testing.T) {
+	for _, state := range []v1alpha1.SessionHomeResizeState{v1alpha1.HomeResizeRequested, v1alpha1.HomeResizeRefused} {
+		t.Run(string(state), func(t *testing.T) {
+			s := taskSession()
+			s.Generation = 1
+			stale := s.DeepCopy()
+			s.Generation++
+			s.Spec.HomeResize = &v1alpha1.SessionHomeResize{ClaimUID: "recorded-home", State: state}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).Build()
+			r := &Reconciler{Client: c, APIReader: c}
+			obs := &observation{pod: owned[*corev1.Pod]{missing: true}, claim: owned[*corev1.PersistentVolumeClaim]{missing: true}}
+			if err := r.ensure(t.Context(), stale, exampleTemplates(t), obs); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(obs.removalBlocked, homeguard.ErrUnsafe) {
+				t.Fatalf("stale generation did not hold the start: %v", obs.removalBlocked)
+			}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: s.Namespace, Name: HomeClaimName(s.Name)}, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("stale generation provisioned HOME: %v", err)
+			}
+		})
 	}
 }
 

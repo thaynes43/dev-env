@@ -1,5 +1,69 @@
 # Changelog
 
+## [2.121.0](https://github.com/thaynes43/dev-env/compare/v2.120.0...v2.121.0) (2026-12-25)
+
+
+### Features
+
+* **codex:** task titles for native threads, set at launch or by exact thread ID (OP1502) ([#1369](https://github.com/thaynes43/dev-env/issues/1369)) ([98a385a](https://github.com/thaynes43/dev-env/commit/98a385a6785564985378cf9c153ef5c5d9ae1868))
+
+## [2.120.0](https://github.com/thaynes43/dev-env/compare/v2.119.1...v2.120.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** show Claude login changes in session status ([#1370](https://github.com/thaynes43/dev-env/issues/1370)) ([4151892](https://github.com/thaynes43/dev-env/commit/4151892115b6950a8898cb7b94924f596655f5e5))
+
+
+### Bug Fixes
+
+* **agentd:** record Claude subagent interruptions ([#1367](https://github.com/thaynes43/dev-env/issues/1367)) ([cb2aca0](https://github.com/thaynes43/dev-env/commit/cb2aca02da356066e420a97613023fdee6930765))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([#1371](https://github.com/thaynes43/dev-env/issues/1371)) ([e5067c3](https://github.com/thaynes43/dev-env/commit/e5067c36f127e1944eee42f6e8733e83554b094e))
+
+## [2.119.1](https://github.com/thaynes43/dev-env/compare/v2.119.0...v2.119.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agentd:** hold Claude between tool batches during login refresh ([#1365](https://github.com/thaynes43/dev-env/issues/1365)) ([21d4a0d](https://github.com/thaynes43/dev-env/commit/21d4a0d560c168ee178f7781ecba2a075a653fe7))
+* **agentd:** wake Claude after a renewed login ([#1363](https://github.com/thaynes43/dev-env/issues/1363)) ([96416cc](https://github.com/thaynes43/dev-env/commit/96416cc8a862f44f060f2dc131248194bb6741d9))
+
+## [2.119.0](https://github.com/thaynes43/dev-env/compare/v2.118.0...v2.119.0) (2026-12-24)
+
+
+### Features
+
+* **agentd:** add an opt-in session memory guard ([#1351](https://github.com/thaynes43/dev-env/issues/1351)) ([7f31bd7](https://github.com/thaynes43/dev-env/commit/7f31bd7fd40d1bbfa2e1df1964f3e86fba48de74))
+* **sessions:** allow bounded resource choices at create ([#1350](https://github.com/thaynes43/dev-env/issues/1350)) ([2d334fd](https://github.com/thaynes43/dev-env/commit/2d334fd08a1c4453ca2c536f1a82581644006798))
+* **sessions:** bound suspended resource and HOME resizes ([#1360](https://github.com/thaynes43/dev-env/issues/1360)) ([e0dfaa2](https://github.com/thaynes43/dev-env/commit/e0dfaa21c458680440da03e7fcd8c4a1ada5267b))
+
+
+### Bug Fixes
+
+* **agentd:** retry memory guard confirmation after one timeout ([#1353](https://github.com/thaynes43/dev-env/issues/1353)) ([a9072b1](https://github.com/thaynes43/dev-env/commit/a9072b11964e1158e99ce3e306c8f5b391213070))
+
+## [2.118.0](https://github.com/thaynes43/dev-env/compare/v2.117.0...v2.118.0) (2026-12-24)
+
+
+### Features
+
+* **agent-run:** choose the size of a Claude coordinator ([#1343](https://github.com/thaynes43/dev-env/issues/1343)) ([53a2bf5](https://github.com/thaynes43/dev-env/commit/53a2bf5be0e7321183b2aeee21adf8e587cdce74))
+* **operator:** resize suspended sessions ([#1347](https://github.com/thaynes43/dev-env/issues/1347)) ([65e280b](https://github.com/thaynes43/dev-env/commit/65e280bb445cbd808d6cc96a7f7537809d64d987))
+
+## [2.117.0](https://github.com/thaynes43/dev-env/compare/v2.116.1...v2.117.0) (2026-12-22)
+
+
+### Features
+
+* support Claude Opus 5.6 and Sonnet 5.6 (OP1357) ([#1340](https://github.com/thaynes43/dev-env/issues/1340)) ([ffcb52f](https://github.com/thaynes43/dev-env/commit/ffcb52f7167629e43f39c23d81dd9e9c587d2319))
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#1331](https://github.com/thaynes43/dev-env/issues/1331)) ([ca51c6c](https://github.com/thaynes43/dev-env/commit/ca51c6cdb7b781645df9266fda2ac750a4a8b4c2))
+* **deps:** update module k8s.io/streaming to v0.38.0 ([#1291](https://github.com/thaynes43/dev-env/issues/1291)) ([ba52dbe](https://github.com/thaynes43/dev-env/commit/ba52dbe76830b950c0a9c57fa168df35f6fb5b73))
+* **keeper:** record Codex refresh outcomes (OP1154) ([#1328](https://github.com/thaynes43/dev-env/issues/1328)) ([019ed33](https://github.com/thaynes43/dev-env/commit/019ed333808bbf6fd0c13575d2ac210cf9c6b6a7))
+
 ## [2.116.1](https://github.com/thaynes43/dev-env/compare/v2.116.0...v2.116.1) (2026-12-13)
 
 

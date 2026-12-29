@@ -56,7 +56,11 @@ func fakeClaude(t *testing.T, mode string, creds []byte) (bin, record string) {
 		t.Fatal(err)
 	}
 	script := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.296 (Claude Code)"; exit 0; fi
+if [ "$1" = "--version" ]; then
+  [ -z "${CLAUDE_CODE_FULL_SIGN_IN_LINK+x}" ] || exit 13
+  echo "2.1.296 (Claude Code)"
+  exit 0
+fi
 { echo "ARGS: $*"; env; } > %[1]q
 echo "diagnostic %[2]s"
 case %[3]q in
@@ -178,6 +182,9 @@ func TestClaudeLoginCeremonyAdoptsIntoJournalAndWipesStaging(t *testing.T) {
 	// The code went in on stdin only; the CLI got fixed arguments and no inherited token.
 	if !strings.Contains(rec, "ARGS: auth login --claudeai\n") || strings.Contains(rec, loginCodeCanary) || strings.Contains(rec, "INHERITED-SYNTHETIC-CANARY") || strings.Contains(rec, "CLAUDE_CODE_OAUTH_TOKEN") {
 		t.Fatal("native login saw the code outside stdin, wrong arguments or an inherited token")
+	}
+	if !strings.Contains(rec, "CLAUDE_CODE_FULL_SIGN_IN_LINK=1\n") {
+		t.Fatal("native login did not request the full-link format")
 	}
 	if strings.Contains(out, loginCodeCanary) || strings.Contains(out, loginNoiseCanary) || strings.Contains(out, "Login successful") {
 		t.Fatal("the code or native output reached the caller")

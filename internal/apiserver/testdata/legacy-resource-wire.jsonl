@@ -1,0 +1,48 @@
+{"repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","prompt":"Check the fixture.","size":"S"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"S","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"S","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"S"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"S"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"S"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"S","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","prompt":"Check the fixture.","size":"M"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"M","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"M","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"M"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"M"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"M"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"M","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","prompt":"Check the fixture.","size":"L"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"L","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"task","model":"claude-opus-5-5","size":"L","prompt":"Check the fixture.","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"L"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"local","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"L"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"claude","mode":"remote","model":"claude-opus-5-5","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"L"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}
+{"uid":"fixture-uid","name":"fixture","repo":"dev-env","agent":"codex","mode":"remote","model":"gpt-6-astra","size":"L","createdAt":"0001-01-01T00:00:00Z","phase":"Pending"}

@@ -66,7 +66,7 @@ bytes without NUL, CR or LF. Parent text is 1–16,384 UTF-8 bytes. The
 whitespace or NUL.
 
 For dispatch, give one repository name under the configured GitHub owner
-or one declared project slug. The full model IDs are `claude-opus-5-5`,
+or one declared project slug. The full model IDs allowed by CallerPolicy are `claude-opus-5-5`,
 `claude-fable-5-2` and `gpt-6-astra`. Codex requires `project`. The
 operator supplies its preset effort. A client-supplied `effort` is refused.
 The optional title is trimmed, set at create and at most 48 code points and

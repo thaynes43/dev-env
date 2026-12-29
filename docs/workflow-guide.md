@@ -275,6 +275,27 @@ stderr. Text `agent-run show <name>` prints the level and whether the
 session may start sessions, including any effective dispatch raise. The
 operator still enforces its existing limits when accepting a create.
 
+Pass `--size S|M|L` to `agent-run rc start` or `agent-run thread start --agent
+claude` to choose the new session's resource preset. M is the default. Choose L
+for a coordinator that runs several local workers, browsers or large builds.
+L reserves 1 CPU and 6Gi of memory. The launch result includes `size` when the
+operator confirms the explicit selection. The `--idempotency-key` identifies
+the launch. While that session is unfinished, the same key with a different
+request, such as another `--size`, is refused. Once it has finished, a key
+without resource choices can be used again.
+
+For an ordinary new private-HOME session, `--cpu`, `--memory`, `--tmp` and
+`--home` raise individual values above the preset or initial HOME size. These
+flags work on task, local, interactive and restore creates. Each field needs
+an enabled operator ceiling. CPU requests follow the preset. For a memory
+raise, the request is the greater of the preset request and one quarter of
+the chosen limit, rounded up to a whole byte. Use
+`agent-run preflight --repo dev-env --size M --memory 16Gi` to see resolved
+requests and limits before create. The accepted choices carry through resume
+and pod replacement. A key used with choices stays bound while the Session
+exists, including after a ceiling changes. An existing Codex host keeps its
+resources when a thread starts. A restore uses the caller's new choices.
+
 ### Select the v2 CLI and connection path
 
 Do not build current source merely to obtain a client: a source checkout is not
@@ -500,6 +521,54 @@ subject to the HOME archive policy below. The fence covers supported launches
 only; raw exec after the final process reading is not fenced. Nothing is installed
 by this source change.
 
+### Inspect session resources
+
+`agent-run show NAME` and `agent-run fleet` show the next pod's requested
+resources, the current pod and HOME claim configuration, and the running
+agent container's enacted resources. A different live limit is marked.
+The memory reading is the cgroup working set and limit. HOME shows the
+filesystem's available and total bytes and inodes. Missing readings and
+readings older than three minutes are Unknown. The `/tmp` cap shares node disk.
+A suspended session can still show its requested resources and HOME claim.
+Fleet text lists every session that holds or waits for a pod in its first
+table. A second table gives one row per bound pod with memory use and limit,
+CPU limit, HOME free space and resource marks. A Pending pod's scheduler
+reason appears there when the first table lacks it. If sizing is unavailable,
+`Resource sizing: Unknown` appears below the session table.
+Read the per-resource comparisons and exact JSON figures in `show`. When a
+current reading is near its limit, text `show` gives a size increase within
+the enabled ceiling or an inspection
+command when growth is unavailable. Task hints apply to starting a new run.
+
+Use `agent-run show NAME --resources -o json` or
+`agent-run fleet --resource-sizing -o json` for the resource view in JSON.
+`show --json --once` has its original wire format. `fleet --resources` keeps
+its existing pod spec view with ordinary and init container resources. Add
+`--resource-sizing` to print the sizing table below that view in text.
+
+### Resize a suspended session
+
+Suspend the session, then wait for `agent-run show <name>` to report
+`Suspended`. Use `agent-run resize <name> --size L` to raise the preset.
+Use `agent-run resize <name> --cpu 6 --memory 16Gi --tmp 32Gi` to raise
+individual limits. You can supply any combination of the three resource
+flags. Each increase needs a ceiling for that field. An equal value leaves
+the record alone. One decrease or excess refuses the whole request.
+The next pod uses the largest value for each field from the selected preset
+and the session's accepted choices. Resume keeps the session, HOME and
+conversation.
+A restored or recreated parent cannot resize children created before it.
+
+Run `agent-run resize <name> --home 40Gi` in a separate request to grow the
+existing claim. HOME growth needs a configured maximum and a storage class
+that permits expansion. Wait for `Pending` to resolve before resuming.
+`Requested` confirms the claim's storage request. `show` reports the claim's
+capacity and expansion errors separately. The filesystem may finish expanding
+on the next mount. A refused request includes its reason. The suspension and
+archive deadlines continue to run during a resize.
+If a recorded HOME claim is missing, `show` names it and the session waits
+for HOME recovery before it can start.
+
 **Reaping a private session (DESIGN-025 section 25).** With private history
 retention on, as the live operator runs, a reaped private task session is not
 rescued to a bundle and its volume is not archived. The operator asks its agent
@@ -564,6 +633,46 @@ projection.
 The keeper's optional own-token probe and incident record are described in
 [Keeper-owned Claude authentication](keeper-claude-auth.md).
 
+### Session memory guard
+
+The Linux guard in `agentd run-agent` is off by default. An approved
+disposable launch can set `DEV_ENV_MEMORY_GUARD=1` before boot. With a
+verified container memory limit, it samples the working set every 200 ms.
+At 80% or higher it can send SIGTERM to one growing tool below the live
+provider CLI. It can escalate to SIGKILL if the same process is still alive
+after 100 ms and the pressure and ownership checks still pass. After sending
+a signal, it waits for five continuous seconds below 65% before another
+intervention can begin.
+
+The session log says whether the guard armed, with a short reason if it
+could not. It also records a later disarm or a skipped size confirmation.
+A process whose size confirmation runs out of time twice in one episode is
+skipped until the next episode. A stop records a fixed outcome, an allowlisted
+tool name or `unknown`, and the tool's proportional anonymous resident size.
+A task can also show a stop in its diagnostic pane.
+
+To disable an enabled invocation from inside its session, run
+`touch "${XDG_RUNTIME_DIR:?}/dev-env-memory-guard.disabled"`. Once observed,
+the marker disables any pending escalation and keeps the guard off for that
+invocation. A signal already in progress can complete. The marker survives a
+container restart in the same pod sandbox. A replacement sandbox starts
+without it. Leave the launch option unset for future pods.
+
+The guard needs a writable, private runtime directory and a verified image
+Claude or Codex CLI in the session container. It protects nested image CLIs
+and executables named `claude`, `claude.exe`, `codex` or `codex-exec-server`.
+A renamed copy of a CLI is not recognised as a CLI. Tools started with
+`nohup` or in another tmux window fall outside the guard when they leave the CLI's
+process tree. A legitimate linker can be stopped even if it would peak below
+the container limit. The guard misses growth spread
+across small processes, shared pages that fail the proportional memory
+check, and bursts that use the remaining headroom between samples. A
+tighter ancestor limit or node-level pressure can also exhaust memory.
+Shared Codex hosts are outside the guard's scope. The kernel's usual OOM
+policy still applies.
+
+[DESIGN-076](../.agents/sagas/distributed-dev-env/designs/076-session-memory-guard.md)
+
 ### Start a bounded coordinator on a tracker item
 
 Source contract: [DESIGN-060 section 7.2](../.agents/sagas/distributed-dev-env/designs/060-meatball-front-door.md#72-coordinator-cli-contract-op527-2026-11-10).
@@ -578,8 +687,9 @@ agent-run coordinator stop SESSION
 agent-run coordinator brief --item 527 --hours 4 --workers 2
 ```
 
-Tom supplies the model every time: `claude-opus-5-5`, `claude-fable-5-2` or
-`gpt-6-astra`. There is no model default or effort flag. Hours and workers are
+Tom supplies the model every time: `claude-opus-5-5`, `claude-opus-5-6`,
+`claude-fable-5-2` or `gpt-6-astra`. CallerPolicy limits its callers to the
+models explicitly enrolled in their policy. There is no model default or effort flag. Hours and workers are
 whole numbers from 1 to 4. Claude also accepts `--repo NAME` instead of
 `--project`; Codex needs a declared project. The launcher needs no tracker
 credential: the coordinator reads and claims its item when it runs.
@@ -916,6 +1026,36 @@ history or sends an invalid one. A session without a usable snapshot omits
 both keys. Ordinary show omits both keys, and an explicit request against an
 older operator exits with an error.
 
+Plain-text `agent-run show <name>` reports the Claude login change.
+A routine gap reads "login changing over". Each row shows when agentd last
+observed its value. After five minutes the row is marked stale and describes
+what agentd last saw. A heartbeat can carry the same old observation.
+
+- Subagent counts cover the current launch's retained interruption records.
+  `stopped` means no answer was seen on a newer login. `answered` means an answer
+  was seen on a newer login. `unknown` means the available evidence cannot
+  establish the state. These states describe observations of answers.
+- The kinds are `before-start` for a rejection before the first answer,
+  `interrupted` for a rejection after an answer, `no-id` for a parent result
+  without an ID, and `unknown` when the evidence cannot establish the kind.
+  A `no-id` result counts under `unknown` state.
+- Rejected requests are counted separately from subagents. One subagent can
+  account for multiple requests. Incomplete coverage means the bounded scan
+  missed some evidence, so the counts describe only the records it kept. An
+  absent row means the session has no usable observation for it.
+- The standing rejection age measures from the rejection that still applies.
+  A newer applied login or an observed answer on the same login can clear it.
+  The stopped-after-newer-login age starts when a newer credentials write and
+  an ongoing stop are both known. The underlying observations use transcript
+  times and local write evidence.
+- The wake row shows whether the automatic continue is waiting for a newer
+  login, held, or uncertain. The last login hold row reports the scheduler's
+  latest outcome, such as release after a credentials write or reaching its
+  time limit. The ages of those two observations can differ.
+
+The named Session API read can opt in with `?claude-login-state=v1`. It omits
+`claudeLoginState` when no observation exists. Text show requests this view.
+
 For a summoned remote session with a stored registration record, `agent-run
 show <name>` adds a `registration` row: the current Remote Control state,
 the operator's settlement (`registered at <time>` or `unavailable at <time>`
@@ -932,6 +1072,32 @@ key. Older strict clients (`show --json --once` and `usage export`) still
 read sessions without the record; for a session with it, their detail read
 rejects the unknown `summonRegistration` key. Updated clients accept it;
 usage export continues to export usage only.
+
+**Claude session login warnings**
+
+The session collector exports `dev_env_session_claude_subagents` by state,
+`dev_env_session_claude_standing_rejection_seconds`, and
+`dev_env_session_claude_stopped_after_newer_login_seconds`. Each series ends
+when its session ends or the corresponding observation reaches five minutes
+old. The age gauges also disappear when the condition they measure clears.
+
+For the haynes-ops warning rules, keep both warnings unrouted, including
+catch-all routes. Leave the keeper's existing page and its routing in place.
+
+```yaml
+- alert: DevEnvClaudeSessionStandingRejection
+  expr: max by (session) (dev_env_session_claude_standing_rejection_seconds) >= 180
+  labels:
+    severity: warning
+  annotations:
+    summary: Claude login rejection has stood for 3 minutes
+- alert: DevEnvClaudeSessionSubagentsStillStopped
+  expr: max by (session) (dev_env_session_claude_stopped_after_newer_login_seconds) >= 1800
+  labels:
+    severity: warning
+  annotations:
+    summary: Claude subagents are still stopped 30 minutes after a newer login
+```
 
 `--title "Main coordinator"` sets optional role text at create. For
 `claude-opus-5-5` the Claude app shows `Opus | Main coordinator`. The session's
@@ -1036,10 +1202,8 @@ awake. A suspended standby has an archived phone entry until it is resumed.
 DESIGN-067 slice (b) is merged source and local-test work only (PR 1165,
 `16921a30`, 2026-11-16). The review by another model family approved heads
 `15de34da` and `0782e3fc`; `cf4a607a` added only a message and wording and was read
-as well, recorded on story 858 and in design section 14. Nothing
-is installed or accepted; the setting is empty and no named coordinator host exists. Slice (c1), owner
-confirmation and the reviewed install packet still precede a privileged host.
-The existing Fable coordinator keeps custody and watch lanes.
+as well, recorded on story 858 and in design section 14. The reviewed install
+packet and owner confirmation govern commissioning a named host.
 
 After that separate installation, a coordinator launch must name the reserved
 host explicitly, with `--coordinator`, a full model ID, an explicit effort and a
@@ -1074,15 +1238,18 @@ on existing Kubernetes rights. This metadata is not a credential: a workbench
 process can forge its own environment, and a flag change cannot revoke a live
 pod. Installation must use consistent reviewed replicas and stop-before-removal.
 
-After binding the exact new native thread, agentd sets its name metadata to
-`GPT | Dev-env coordinator 2` and reads the same ID, cwd and name back through
-the peer-verified daemon RPC. This is separate from tmux and the platform host
-title. The title is fixed platform text, `GPT | Dev-env coordinator 2`; choosing
-the name belongs to slice (d). Empty or partial-preview guesses skip the write
-and return `title_binding_unconfirmed`. A lost ACK is `title_unconfirmed`, with
-the known thread ID retained; inspect it and never relaunch to repair uncertainty. A later response observation
-from `thread status` does not confirm the name metadata ACK. Phone rendering, owner
-visibility, pairing and served-model evidence remain separate live proof.
+Both coordinator and ordinary launches support `--title`. After binding the
+exact new thread, agentd reads its ID and cwd, sets the native name and reads
+it back through the peer-verified daemon RPC. An ordinary launch gives an
+incomplete preview one recheck, then can continue polling for a response
+with `title_binding_unconfirmed` on the thread-created phase. A coordinator
+launch ends with that reason if the preview stays incomplete at the
+deadline. A flagless launch can set its default title when the host-wide
+duplicate check is unavailable. An explicit title requires a complete
+listing. A lost ACK or mismatched read-back gives
+`title_unconfirmed` with the observed thread ID. Use status to read the
+current title for that ID. Never relaunch to repair a title. Phone rendering,
+owner visibility, pairing and served-model evidence require live proof.
 
 Ordinary host selection excludes the configured reserved name regardless of
 annotations or profile. It also excludes workbench accounts (including defaults,
@@ -1155,8 +1322,25 @@ Use this when Tom must see and drive the thread on his phone.
 
    ```bash
    "${v2run[@]}" thread start --agent codex --host <codex-host> \
-     --model gpt-6-astra --effort xhigh --handoff task.md [--repo dev-env]
+     --model gpt-6-astra --effort xhigh --handoff task.md [--repo dev-env] [--title "GPT | Dev-env task"]
    ```
+
+   `--title` is the native display name. When omitted it uses the model label,
+   repository and tmux name, such as `Astra | haynesnetwork goodreads-op1500`.
+   Supply 1 to 80 Unicode characters after trimming, with no control characters,
+   line breaks or characters above U+FFFF. An explicit title must differ
+   case-insensitively from every other title listed on that host.
+   Through the operator API, explicit titles and thread rename require
+   `--enable-thread-titles`, which defaults to off.
+
+   On an updated host, use
+   `agent-run thread title <host> <thread-id> --title "<text>"` to rename an
+   existing chat. Add `--coordinator` for the named workbench host. Agentd matches
+   that exact ID against its listing and reads the new native name back before
+   reporting success. The operator uses the same profile, ancestry and
+   coordinator gates as launch. Authorized direct exec reaches ordinary hosts.
+   `thread status` reports `title` when the daemon supplies a native name.
+   [DESIGN-067 slice d](../.agents/sagas/distributed-dev-env/designs/067-named-codex-workbench-coordinator.md#slice-d-task-titles-for-native-threads)
 
    Without `--host`, and only when the operator was started with
    `--enable-codex-host-select`, `thread start --agent codex` first calls
@@ -1188,11 +1372,14 @@ Use this when Tom must see and drive the thread on his phone.
    `create` and `report`; it does not carry resume or create out, and it
    prints no `thread-launch.v1` line. It exits 0 for any action.
    `--check` writes nothing. A `use` without `--check` still writes the lease.
-   `agent-run --agent codex --interactive` calls select before create, and
-   creates a host only when the choice is `create`. The API repeats this
-   decision with shared counted reservations; direct POSTs cannot bypass
-   the fixed two-retained-host profile bound or running fleet cap. Pending
-   creates count before their first status update.
+   With preset-only sizing, `agent-run --agent codex --interactive` calls
+   select before create. It proceeds when the choice is `create`. A command
+   with resource choices submits them to the create route. The API returns
+   an accepted same-key retry, or uses selection and counted reservations
+   to decide whether it can create a new host. A request with choices is
+   refused when selection chooses an existing host. The two-retained-host
+   profile bound and running fleet cap apply to both paths. Pending creates
+   count before their first status update.
 
    **Capacity (DESIGN-070, source only).** A fresh current-pod cgroup v2 report
    with less than 1 GiB or 20% agent-container memory remaining skips a host

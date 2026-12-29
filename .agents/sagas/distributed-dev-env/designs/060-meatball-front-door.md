@@ -384,14 +384,19 @@ agent-run coordinator brief [--item ID --hours H --workers N]
 ```
 
 Start requires Tom's explicit full model ID: `claude-opus-5-5`,
-`claude-fable-5-2` or `gpt-6-astra`. There is no default or effort flag. Hours
-and workers are required whole numbers from 1 to 4. Validation happens before
-connecting. Start sends the chosen model, matching agent, `mode: task`,
-`profile: dev`, `size: M`, the brief, `limits.timeout: Hh`,
-`limits.maxWorkers: N` and the derived `idempotencyKey`. No `effort` key is
-sent. For a bounded human/client create with omitted effort, the API applies
-the same known model presets as a policy create; unrelated creates keep their
-existing defaults. The authenticated caller still supplies the parent.
+`claude-opus-5-6` (OP1357, 2026-12-22), `claude-fable-5-2` or
+`gpt-6-astra`. The CallerPolicy list in section 7 still governs Meatball's
+starts. There is no default or effort flag. Hours and workers are required
+whole numbers from 1 to 4. Validation happens before connecting. Start sends
+the chosen model, matching agent, `mode: task`, `profile: dev`, `size: M`, the
+brief, `limits.timeout: Hh`, `limits.maxWorkers: N` and the derived
+`idempotencyKey`. No `effort` key is sent. For a bounded human/client create
+with omitted effort, the API applies the existing policy-model presets and an
+`xhigh` preset for the explicitly selected Opus 5.6. The latter preset applies
+only to human and trusted-client creates with a worker cap and omitted effort;
+CallerPolicy admission and its presets remain as in section 7. Unrelated
+creates keep their existing defaults. The authenticated caller still supplies
+the parent.
 
 The key is `coordinator-ITEM`, or `coordinator-ITEM-LABEL` for an explicit
 `--run`. LABEL uses lowercase letters, digits and hyphens, starting and ending

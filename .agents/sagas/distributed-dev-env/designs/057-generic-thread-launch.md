@@ -139,11 +139,24 @@ one adapter and one registry row.
    is `ok`; `invalid-input`, `name-consumed`, `prerequisite-unavailable` and
    `unsupported-client` fail before a launch; anything else is `unconfirmed`
    and never retried.
-4. **Visible.** A thread not in the snapshot, with the same cwd and
-   `createdAt` at or after the launch, is `thread_created`. More than one
-   candidate is narrowed by the handoff matching its `preview`; still more is
-   `unconfirmed` (`thread_ambiguous`). A thread whose non-empty preview does
-   not match the handoff, or a sub-agent's thread, is never adopted. The same id must then be in the default
+4. **Visible.** Look for a new thread in the same cwd whose `createdAt`
+   fits the launch window. Narrow candidates by matching the handoff to
+   their `preview`. If that still leaves more than one, return `unconfirmed`
+   (`thread_ambiguous`). Exclude sub-agent threads and non-empty previews
+   that do not match. A full normalized preview match during the binding
+   window confirms `thread_created` and permits the title write. The
+   coordinator polls under the locks until the launch deadline and halts as
+   `title_binding_unconfirmed` if only a partial or empty match remains.
+   The ordinary route gives the first eligible candidate one recheck on
+   the normal two-second cadence. After that recheck, it can bind the sole
+   eligible candidate from the latest successful poll without setting a
+   title. It records `title_binding_unconfirmed` on the successful
+   `thread_created` phase, timed from when it first saw that candidate,
+   and releases both launch locks before checking visibility and polling
+   for a response for the rest of `--wait`. If the launch deadline comes
+   first, the ordinary route can still check the last candidate and its
+   response once. The caller can set the title later by exact thread ID.
+   The bound ID must be in the default
    `thread/list` (no `sourceKinds`: the interactive sources the phone lists):
    `source_visible` `ok`, reason the source (for example `vscode`). Present only
    in the all-sources list is `hidden` with code `hidden_source`: a failure,

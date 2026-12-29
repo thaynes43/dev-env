@@ -16,7 +16,7 @@ import (
 // A provider can revoke the keeper's login while the applied access token has
 // not expired. Until the keeper's next generation is visible, the pod would
 // read "logged in". The one pod-side signal is the session transcript ending in
-// a 401 turn, which the continue logic already classifies. This file records
+// a 401 turn, which the transcript classifier already recognizes. This file records
 // that observation, and only that, as ~/.agentd/claude-rejected.json:
 //
 //	{"version":1,"generation":N,"observedAt":"<RFC3339 UTC>"}
@@ -26,9 +26,7 @@ import (
 // token, no hash, no error text and no transcript text. agentd's poll is its
 // only writer, under a non-blocking file lock; a poll that cannot take the lock
 // writes nothing and keeps the rejection in memory for the heartbeat (lost on
-// an agentd restart). It never sends, never touches the
-// continue receipt and never changes a state word: the text rides in the
-// existing status message.
+// an agentd restart). This evidence appears in the existing status message.
 //
 // DESIGN CHOICES (not proved prevention):
 //
@@ -304,8 +302,8 @@ func (d *Daemon) overlayRejection(st *protocol.Status) {
 	st.Agent.Error = projectionStatusWith(d.S, now, v)
 }
 
-// observeClaudeRejection runs on the poll after the projection sync and before
-// the continue. It records a 401 turn that happened after the current
+// observeClaudeRejection runs on the poll after the projection sync.
+// It records a 401 turn that happened after the current
 // generation was applied, and removes a marker that a newer generation or an
 // explicit proof of acceptance has resolved. It sends nothing and writes
 // nothing but the marker and its lock. When the lock cannot be had (busy is
@@ -313,7 +311,7 @@ func (d *Daemon) overlayRejection(st *protocol.Status) {
 // writes and removes nothing, and keeps a new rejection in memory for the
 // heartbeat, so a lock that cannot be created does not read as logged in.
 func (d *Daemon) observeClaudeRejection() {
-	if !d.projectsClaude() || d.claudeSyncErr != nil || d.Session.Mode == protocol.ModeTask {
+	if !d.projectsClaude() || d.claudeSyncErr != nil {
 		return
 	}
 	unlock, busy, err := lockRejection(d.S)
@@ -359,18 +357,19 @@ func (d *Daemon) observeClaudeRejection() {
 	// replace it, which only turns "cannot tell" into a stated rejection.
 	l, ok := currentLaunch(d.S)
 	var p agentPid
-	if !ok || !l.TUI || readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
+	if !ok || !l.TUI || (d.Session.Mode == protocol.ModeTask && l.ExplicitClaudeRC == nil) ||
+		readJSONFile(d.S.statePath(pidFile), &p) != nil || !pidAlive(p) {
 		return
 	}
-	tail, ok := readTranscriptTail(d.S, l.ConversationID)
-	if !ok {
+	tail := readTranscriptTail(d.S, l.ConversationID)
+	if tail.data == nil {
 		return
 	}
 	// Explicit proof only: the most recent assistant turn, looking past trailing
 	// user and tool_result entries, carries a real model response (Accepted) and
 	// is dated after the rejected turn. User entries alone prove nothing.
 	proof := func(since time.Time) bool {
-		a := classifyLastAssistant(tail)
+		a := classifyLastAssistant(tail.data)
 		return a.Accepted && !a.At.IsZero() && a.At.After(since)
 	}
 	if d.unpersisted != nil && proof(d.unpersisted.ObservedAt) {
@@ -385,17 +384,22 @@ func (d *Daemon) observeClaudeRejection() {
 	// The most recent assistant turn, past trailing user and tool_result entries
 	// (mirrors the clear rule): a user entry inside the poll window does not lose
 	// the refusal, and a later accepted turn supersedes it.
-	turn := classifyLastAssistant(tail)
-	if !turn.Revoked || turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) {
-		return
+	turn := classifyLastAssistant(tail.data)
+	if turn.Revoked && turn.ID != "" && turn.RequestAt.IsZero() {
+		claims, _ := readClaudeWakeClaims(d.S.StateDir, l.ConversationID)
+		turn.RequestAt = claims.requestAt(turn.ID, turn.At)
 	}
-	// Attributable to this generation only if the request began after it was
-	// applied (the receipt is rewritten only when a new generation or fingerprint
-	// lands). The request is the nearest earlier user entry; when the tail holds
-	// none, the failure's own time is used, so an in-flight old-token request
-	// that fails just after the apply can then be charged to the new generation.
-	fi, err := os.Lstat(receipt)
-	if err != nil || !turn.At.After(fi.ModTime()) || (!turn.RequestAt.IsZero() && !turn.RequestAt.After(fi.ModTime())) {
+	generation := readClaudeAppliedHistory(d.S, applied.Generation)
+	appliedAt := generation.CredentialWrittenAt
+	if appliedAt.IsZero() {
+		// A known request after confirmation is about this login even if
+		// the exact write time was lost. That observation cannot authorize a wake.
+		appliedAt = generation.ConfirmedAt
+	} else if turn.RequestAt.IsZero() && !claudeWakeNeedsRequestTime(l, tail.clipped) {
+		// Preserve the fallback for a live rejection with no clipped wake evidence.
+		turn.RequestAt = turn.At
+	}
+	if !turn.Revoked || attributeClaudeRejection(appliedAt, turn, now) != claudeRejectionCurrent {
 		return
 	}
 	obs := claudeRejection{Version: 1, Generation: applied.Generation, ObservedAt: turn.At.UTC()}
@@ -410,4 +414,28 @@ func (d *Daemon) observeClaudeRejection() {
 	}
 	d.rejectionFault("write", "", false)
 	d.unpersisted = nil
+}
+
+type claudeRejectionAttribution uint8
+
+const (
+	claudeRejectionUnknown claudeRejectionAttribution = iota
+	claudeRejectionOlder
+	claudeRejectionCurrent
+)
+
+// A known pre-write request can fail after the write. If its start is
+// missing, only a failure strictly before the write proves it was older.
+func attributeClaudeRejection(writtenAt time.Time, turn lastTurn, now time.Time) claudeRejectionAttribution {
+	if writtenAt.IsZero() || turn.At.IsZero() || turn.At.After(now.Add(rejectionSkew)) ||
+		turn.RequestAt.After(turn.At) {
+		return claudeRejectionUnknown
+	}
+	if turn.At.Before(writtenAt) || (!turn.RequestAt.IsZero() && turn.RequestAt.Before(writtenAt)) {
+		return claudeRejectionOlder
+	}
+	if turn.At.After(writtenAt) && turn.RequestAt.After(writtenAt) {
+		return claudeRejectionCurrent
+	}
+	return claudeRejectionUnknown
 }

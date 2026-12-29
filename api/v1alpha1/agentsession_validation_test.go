@@ -28,6 +28,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	canaryfixture "github.com/thaynes43/dev-env/internal/projectcanary/testutil"
 	"github.com/thaynes43/dev-env/internal/testenv"
 )
 
@@ -3599,6 +3600,110 @@ func TestClaudeAuthHistoryReportedAtSchema(t *testing.T) {
 	wantInvalid(t, k8s.Status().Patch(ctx(t), s, patch), "claudeAuthHistoryReportedAt")
 }
 
+func TestClaudeLoginStateSchema(t *testing.T) {
+	const at protocol.ClaudeAuthTimestamp = "2026-12-25T02:00:00.123456789Z"
+	const later protocol.ClaudeAuthTimestamp = "2026-12-25T02:00:00.123456790Z"
+	for _, tc := range []struct {
+		name string
+		edit func(*protocol.ClaudeLoginState) *protocol.ClaudeLoginState
+		want string
+	}{
+		{"bounds", nil, ""},
+		{"omitted", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState { return nil }, ""},
+		{"cleared rejection only", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			return &protocol.ClaudeLoginState{Rejection: &protocol.ClaudeLoginRejection{ObservedAt: at}}
+		}, ""},
+		{"empty", func(_ *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			return &protocol.ClaudeLoginState{}
+		}, "at least one login observation"},
+		{"negative count", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Answered = -1
+			return h
+		}, "answered"},
+		{"count above cap", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Stopped = 65
+			return h
+		}, "stopped"},
+		{"requests above cap", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.RejectedRequests = 2049
+			return h
+		}, "rejectedRequests"},
+		{"requests below incident count", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.RejectedRequests = 63
+			return h
+		}, "request counts must fit the record"},
+		{"different state and kind totals", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.BeforeStart++
+			return h
+		}, "same bounded set"},
+		{"no-id reported with known state", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Interrupted--
+			h.Subagents.NoID++
+			return h
+		}, "no-id results must be unknown"},
+		{"new login time without stopped agents", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.Answered = h.Subagents.Stopped
+			h.Subagents.Stopped = 0
+			return h
+		}, "a newer-login stop needs a stopped subagent"},
+		{"new login beyond observation", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Subagents.StoppedAfterNewerLoginSince = later
+			return h
+		}, "a newer-login stop needs a stopped subagent"},
+		{"rejection beyond observation", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Rejection.Since = later
+			return h
+		}, "rejection must precede or coincide"},
+		{"unknown wake state", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Wake.State = "arbitrary data"
+			return h
+		}, "wake.state"},
+		{"unknown hold outcome", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.LastHold.Outcome = "arbitrary data"
+			return h
+		}, "lastHold.outcome"},
+		{"missing observation time", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.Wake.ObservedAt = ""
+			return h
+		}, "wake.observedAt"},
+		{"timestamp outside calendar", func(h *protocol.ClaudeLoginState) *protocol.ClaudeLoginState {
+			h.LastHold.ObservedAt = "2026-13-25T02:00:00Z"
+			return h
+		}, "lastHold.observedAt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := remoteSession()
+			if err := k8s.Create(ctx(t), s); err != nil {
+				t.Fatal(err)
+			}
+			h := &protocol.ClaudeLoginState{
+				Subagents: &protocol.ClaudeLoginSubagents{
+					ObservedAt: at, CoverageComplete: true, Stopped: 62, UnknownState: 2,
+					Interrupted: 62, NoID: 2, RejectedRequests: 2048, StoppedAfterNewerLoginSince: at,
+				},
+				Rejection: &protocol.ClaudeLoginRejection{ObservedAt: at, Since: "2026-12-25T02:00:00Z"},
+				Wake:      &protocol.ClaudeLoginWake{ObservedAt: at, State: protocol.ClaudeWakeUncertain},
+				LastHold:  &protocol.ClaudeLoginHold{ObservedAt: at, Outcome: "window-ended-before-publication"},
+			}
+			if tc.edit != nil {
+				h = tc.edit(h)
+			}
+			s.Status.ClaudeLoginState = h
+			err := k8s.Status().Update(ctx(t), s)
+			if tc.want != "" {
+				wantInvalid(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := get(t, s).Status.ClaudeLoginState; !apiequality.Semantic.DeepEqual(stored, h) {
+				t.Fatal("login state changed through the API round trip")
+			}
+		})
+	}
+}
+
 const (
 	codexStopOperationID = "62cd2664-1c33-4c7f-9d3a-048a5cdc25ae"
 	nextCodexStopID      = "361ed2b6-808d-4e5f-9688-a99aba8316ef"
@@ -4193,4 +4298,325 @@ func TestCodexStopLostSourceMustEnterRecoveryHoldBeforeRemoval(t *testing.T) {
 	nextStop.RecoveryHoldUID, nextStop.RecoveryHoldNodeName, nextStop.RecoveryHoldNodeUID = "", "", ""
 	nextStop.RecoveryHoldRescueAttempted = nil
 	writeCodexStopStatus(t, next)
+}
+
+func TestSizeResizeRequiresVerifiedSuspendedState(t *testing.T) {
+	c := ctx(t)
+	s := remoteSession()
+	s.Spec.Size = v1alpha1.SizeS
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+	const change = `{"spec":{"sizeResize":{"previous":"S","size":"M","homeUID":"claim-a","caller":"client/test","at":"2026-12-24T14:00:00Z"}}}`
+	patch := client.RawPatch(types.MergePatchType, []byte(change))
+	wantInvalid(t, k8s.Patch(c, s, patch), "the next pod size may only increase on a suspended session with no pod")
+
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase, s.Status.PodName = v1alpha1.PhaseSuspended, s.Name
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Patch(c, s, patch), "the next pod size may only increase on a suspended session with no pod")
+
+	s.Status.PodName = ""
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"size":"L"}}`))), "spec.size")
+	// Status-only writers cannot author spec.
+	if err := k8s.Status().Patch(c, s, patch); err != nil || s.Spec.SizeResize != nil {
+		t.Fatalf("status subresource wrote resize spec: %+v, %v", s.Spec.SizeResize, err)
+	}
+
+	generation := s.Generation
+	if err := k8s.Patch(c, s, patch); err != nil {
+		t.Fatal(err)
+	}
+	if s.Spec.SizeResize == nil || s.NextPodSize() != v1alpha1.SizeM || s.Spec.Size != v1alpha1.SizeS || s.Generation != generation+1 {
+		t.Fatalf("unexpected resize spec or generation: %+v", s)
+	}
+	skippedHistory := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sizeResize":{"previous":"S","size":"L"}}}`))
+	wantInvalid(t, k8s.Patch(c, s, skippedHistory), "the next pod size may only increase on a suspended session with no pod")
+	next := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sizeResize":{"previous":"M","size":"L"}}}`))
+	if err := k8s.Patch(c, s, next); err != nil || s.NextPodSize() != v1alpha1.SizeL {
+		t.Fatalf("second resize to L: next=%s, %v", s.NextPodSize(), err)
+	}
+	wantInvalid(t, k8s.Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sizeResize":null}}`))), "a recorded size resize cannot be cleared or moved")
+
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("unchanged resize record blocked a resume: %v", err)
+	}
+	newSession := remoteSession()
+	newSession.Spec.SizeResize = s.Spec.SizeResize.DeepCopy()
+	newSession.Status.Phase = v1alpha1.PhaseSuspended
+	wantInvalid(t, k8s.Create(c, newSession), "resize records require an existing session")
+}
+
+func TestHomeResizeFencesResume(t *testing.T) {
+	c := ctx(t)
+	s := remoteSession()
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+	record := &v1alpha1.SessionHomeResize{
+		ClaimUID: "claim-a", Previous: "20Gi", Storage: "40Gi", At: metav1.Now(), Caller: "client/test", State: v1alpha1.HomeResizePending,
+	}
+	s.Spec.HomeResize = record
+	wantInvalid(t, k8s.Update(c, s), "a pending HOME resize requires a suspended session with no pod")
+	s.Spec.HomeResize = nil
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase = v1alpha1.PhaseSuspended
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	size := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sizeResize":{"previous":"M","size":"L","homeUID":"claim-a","caller":"client/test","at":"2026-12-24T14:00:00Z"}}}`))
+	if err := k8s.Patch(c, s, size); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.HomeResize = record.DeepCopy()
+	s.Spec.HomeResize.State = v1alpha1.HomeResizeRequested
+	wantInvalid(t, k8s.Update(c, s), "a HOME resize starts Pending")
+	s.Spec.HomeResize = record.DeepCopy()
+	s.Spec.HomeResize.ClaimUID = "claim-b"
+	wantInvalid(t, k8s.Update(c, s), "size and HOME resize records must refer to the same HOME")
+	s.Spec.HomeResize = record
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, k8s.Patch(c, s, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"homeResize":{"claimUID":"replacement"}}}`))), "a pending HOME resize request cannot be replaced")
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	wantInvalid(t, k8s.Update(c, s), "a pending HOME resize requires a suspended session with no pod")
+	cleared := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"homeResize":{"state":"Requested"}}}`))
+	if err := k8s.Patch(c, s, cleared); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("completed request blocked a resume: %v", err)
+	}
+}
+
+func TestSessionResourceChoices(t *testing.T) {
+	c := ctx(t)
+	boundaries := v1alpha1.SessionResources{CPU: "8", Memory: "24Gi", Tmp: "64Gi", Home: "9223372036854775807"}
+	session := taskSession()
+	session.Spec.Resources = &boundaries
+	if err := k8s.Create(c, session); err != nil {
+		t.Fatalf("accept resource boundaries: %v", err)
+	}
+	if err := k8s.Update(c, session); err != nil {
+		t.Fatalf("accept unchanged choices: %v", err)
+	}
+	changed := session.DeepCopy()
+	changed.Spec.Resources.CPU = "7"
+	wantInvalid(t, k8s.Update(c, changed), "immutable")
+	removed := session.DeepCopy()
+	removed.Spec.Resources = nil // An old whole-object writer omits this field.
+	wantInvalid(t, k8s.Update(c, removed), "immutable")
+
+	legacy := taskSession()
+	if err := k8s.Create(c, legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Spec.Resources = &boundaries
+	wantInvalid(t, k8s.Update(c, legacy), "immutable")
+
+	milli := taskSession()
+	milli.Spec.Resources = &v1alpha1.SessionResources{CPU: "4500m", Memory: "1536Mi", Tmp: "10G", Home: "40Gi"}
+	if err := k8s.Create(c, milli); err != nil {
+		t.Fatalf("accept canonical millicores and bytes: %v", err)
+	}
+
+	for _, tc := range []struct {
+		field   string
+		choices v1alpha1.SessionResources
+	}{
+		{"resources", v1alpha1.SessionResources{}},
+		{"cpu", v1alpha1.SessionResources{CPU: "8001m"}},
+		{"memory", v1alpha1.SessionResources{Memory: "25769803777"}},
+		{"tmp", v1alpha1.SessionResources{Tmp: "68719476737"}},
+		{"home", v1alpha1.SessionResources{Home: "9223372036854775808"}},
+		{"home", v1alpha1.SessionResources{Home: "9Ei"}},
+		{"cpu", v1alpha1.SessionResources{CPU: "1500u"}},
+		{"memory", v1alpha1.SessionResources{Memory: "1.5"}},
+		{"tmp", v1alpha1.SessionResources{Tmp: "1.5"}},
+		{"home", v1alpha1.SessionResources{Home: "1.5"}},
+		{"memory", v1alpha1.SessionResources{Memory: "no"}},
+		{"cpu", v1alpha1.SessionResources{CPU: strings.Repeat("0", 32) + "1"}},
+	} {
+		t.Run(fmt.Sprintf("%s/%+v", tc.field, tc.choices), func(t *testing.T) {
+			s := taskSession()
+			s.Spec.Resources = &tc.choices
+			wantInvalid(t, k8s.Create(c, s), tc.field)
+		})
+	}
+}
+
+func TestSessionResourceChoicesRefuseFixedRoutes(t *testing.T) {
+	workspace := taskSession()
+	workspace.Spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "projects-v2"}
+	for _, tc := range []struct {
+		name string
+		s    *v1alpha1.AgentSession
+	}{
+		{"workspace", workspace},
+		{"summoned", summonedTask()},
+		{"canary", canaryfixture.New(t, "claude", "default/fixture").Session},
+		{"sealed pilot", canaryfixture.NewPilot(t).Session(t, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.s
+			s.ObjectMeta = metav1.ObjectMeta{Name: name(), Namespace: ns}
+			if err := k8s.Create(ctx(t), s.DeepCopy(), client.DryRunAll); err != nil {
+				t.Fatalf("invalid fixed-resource fixture: %v", err)
+			}
+			s.Spec.Resources = &v1alpha1.SessionResources{CPU: "8"}
+			wantInvalid(t, k8s.Create(ctx(t), s), "resource choices require an ordinary private session")
+		})
+	}
+}
+
+func TestResourceResizeSchema(t *testing.T) {
+	c := ctx(t)
+	record := &v1alpha1.SessionResourceResize{
+		HomeUID: "claim-a", Caller: "client/test", At: metav1.Now(),
+		Overrides: v1alpha1.SessionComputeResources{CPU: "8", Memory: "24Gi", Tmp: "64Gi"},
+		Previous:  v1alpha1.SessionComputeResources{CPU: "4", Memory: "8Gi", Tmp: "8Gi"},
+	}
+	s := remoteSession()
+	s.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Create(c, s), "resource resize records require an existing session")
+	s.Spec.ResourceResize = nil
+	if err := k8s.Create(c, s); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := s.DeepCopy()
+	bad.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Update(c, bad), "resources may only increase on a suspended session")
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.Phase, s.Status.PodName = v1alpha1.PhaseSuspended, s.Name
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = record
+	wantInvalid(t, k8s.Update(c, bad), "resources may only increase on a suspended session")
+	s.Status.PodName = ""
+	if err := k8s.Status().Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, message string
+		edit          func(*v1alpha1.SessionResourceResize)
+	}{
+		{"CPU cap", "up to 8 CPU", func(r *v1alpha1.SessionResourceResize) { r.Overrides.CPU = "8001m" }},
+		{"memory cap", "up to 24Gi", func(r *v1alpha1.SessionResourceResize) { r.Overrides.Memory = "25Gi" }},
+		{"tmp cap", "up to 64Gi", func(r *v1alpha1.SessionResourceResize) { r.Overrides.Tmp = "65Gi" }},
+		{"equal", "recorded tmp must be an increase", func(r *v1alpha1.SessionResourceResize) { r.Previous.Tmp = "64Gi" }},
+		{"missing before", "must record every increase", func(r *v1alpha1.SessionResourceResize) { r.Previous.CPU = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := s.DeepCopy()
+			bad.Spec.ResourceResize = record.DeepCopy()
+			tc.edit(bad.Spec.ResourceResize)
+			wantInvalid(t, k8s.Update(c, bad), tc.message)
+		})
+	}
+
+	s.Spec.SizeResize = &v1alpha1.SessionSizeResize{
+		Previous: "M", Size: "L", HomeUID: "claim-a", Caller: "client/test", At: metav1.Now(),
+	}
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = record.DeepCopy()
+	bad.Spec.ResourceResize.HomeUID = "other"
+	wantInvalid(t, k8s.Update(c, bad), "resource and size resize records must refer to the same HOME")
+
+	first := record.DeepCopy()
+	first.Overrides = v1alpha1.SessionComputeResources{Tmp: "32Gi"}
+	first.Previous = v1alpha1.SessionComputeResources{Tmp: "8Gi"}
+	s.Spec.ResourceResize = first
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize = nil
+	wantInvalid(t, k8s.Update(c, bad), "a resource resize cannot be cleared")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Overrides = v1alpha1.SessionComputeResources{Tmp: "16Gi"}
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Overrides = v1alpha1.SessionComputeResources{Memory: "24Gi"}
+	bad.Spec.ResourceResize.Previous = v1alpha1.SessionComputeResources{Memory: "8Gi"}
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+	bad = s.DeepCopy()
+	bad.Spec.ResourceResize.Caller = "another-client"
+	wantInvalid(t, k8s.Update(c, bad), "must retain or increase tmp")
+
+	next := first.DeepCopy()
+	next.Overrides.Tmp, next.Previous.Tmp = "64Gi", "32Gi"
+	s.Spec.ResourceResize = next
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	if err := k8s.Update(c, s); err != nil {
+		t.Fatalf("unchanged overrides prevented resume: %v", err)
+	}
+}
+
+func TestSessionResourceReadingSchema(t *testing.T) {
+	at := metav1.NowMicro()
+	for _, tc := range []struct {
+		name  string
+		field string
+		edit  func(*v1alpha1.AgentStatus)
+	}{
+		{name: "valid", edit: func(*v1alpha1.AgentStatus) {}},
+		{"negative memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.CurrentBytes = -1 }},
+		{"unlimited memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = 0 }},
+		{"huge memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = v1alpha1.MaxSessionResourceReading + 1 }},
+		{"empty HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes = nil }},
+		{"invalid HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = 101 }},
+		{"negative HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = -1 }},
+		{"huge HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Total = v1alpha1.MaxSessionResourceReading + 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := remoteSession()
+			if err := k8s.Create(ctx(t), s); err != nil {
+				t.Fatal(err)
+			}
+			s.Status.Agent = &v1alpha1.AgentStatus{
+				PodUID: "agent-pod", SessionMemory: &v1alpha1.SessionMemoryStatus{LimitBytes: 4 << 30, ObservedAt: at},
+				HomeHeadroom: &v1alpha1.HomeHeadroomStatus{ObservedAt: at, Bytes: &v1alpha1.HomeHeadroomFigure{Total: 100, Available: 50}},
+			}
+			tc.edit(s.Status.Agent)
+			err := k8s.Status().Update(ctx(t), s)
+			if tc.field != "" {
+				wantInvalid(t, err, tc.field)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := get(t, s).Status.Agent
+			if a.SessionMemory == nil || a.HomeHeadroom == nil {
+				t.Fatal("sample pruned")
+			}
+		})
+	}
 }

@@ -92,7 +92,11 @@ func startLive(t *testing.T) *live {
 
 func startLiveWith(t *testing.T, configure func(*Server)) *live {
 	t.Helper()
-	cfg := envConfig(t)
+	return startLiveWithConfig(t, envConfig(t), configure)
+}
+
+func startLiveWithConfig(t *testing.T, cfg *rest.Config, configure func(*Server)) *live {
+	t.Helper()
 	ctx := context.Background()
 	k8s, err := client.New(cfg, client.Options{Scheme: testScheme})
 	if err != nil {

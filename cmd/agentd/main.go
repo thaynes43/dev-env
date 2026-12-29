@@ -164,6 +164,8 @@ Commands:
                            Without it, the command then stops the agent CLI as
                            the pod's SIGTERM would (D-58).
   run-agent --launch FILE  Run the agent CLI; agentd starts this in tmux.
+  claude-wake-hook         Handle the launch-scoped Claude login wake callback.
+  claude-hold-hook         Wait for the current Claude login hold to end.
   ctl grant-install        Install a kube grant; token on stdin, pod UID required.
   ctl grant-remove         Remove a kube grant; pod UID required.
   ctl grant-list           List this pod's grants and their expiry.
@@ -265,6 +267,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return exitUsage
 		}
 		return hold(ctx, log, getenv)
+	case "claude-wake-hook":
+		return agentd.RunClaudeWake(ctx, args[1:], stdin, stderr)
+	case "claude-hold-hook":
+		agentd.RunClaudeHold(ctx, args[1:])
+		return exitOK
 	case "run-agent":
 		if len(args) != 3 || args[1] != "--launch" {
 			_, _ = fmt.Fprintf(stderr, "%s: usage: run-agent --launch FILE\n", binaryName)
@@ -831,6 +838,8 @@ func ctl(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return threadStartCtl(ctx, args[1:], stdin, stdout, stderr, getenv)
 		case "thread-status":
 			return threadStatusCtl(ctx, args[1:], stdout, stderr, getenv)
+		case "thread-title":
+			return threadTitleCtl(ctx, args[1:], stdout, stderr, getenv)
 		case "deliver", "log":
 			return ctlMessageOrLog(ctx, args, stdin, stdout, stderr, getenv, r)
 		case "portal-conversation":

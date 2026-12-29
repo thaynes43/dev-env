@@ -120,6 +120,8 @@ type Launch struct {
 	// or any session resumed after its first boot (D-58). A task (-p) runs
 	// with the prompt on stdin and its output parsed instead.
 	TUI bool `json:"tui,omitempty"`
+	// ClaudeWakeConfigDir enables launch-scoped wake hooks on a projected Claude TUI.
+	ClaudeWakeConfigDir string `json:"claudeWakeConfigDir,omitempty"`
 	// Resume is set on a later boot's launch: it resumes ConversationID.
 	Resume bool `json:"resume,omitempty"`
 	// ExplicitClaudeRC is set only by an accepted explicit user continuation
@@ -310,6 +312,9 @@ func buildFirstLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, 
 	}
 	if sess.Mode == protocol.ModeLocal || sess.Mode == protocol.ModeRemote {
 		l.TUI = true
+		if s.ClaudeLiveFile != "" {
+			l.ClaudeWakeConfigDir = s.ClaudeConfigDir
+		}
 		if sess.Mode == protocol.ModeRemote {
 			argv = append(argv, remoteControlArgs(sess)...)
 		}
@@ -437,6 +442,9 @@ func BuildResume(s Settings, sess protocol.Session, ws protocol.Workspace, first
 	// itself still runs as before; only its optional history binding is absent.
 	if first.Provider == protocol.AgentClaude && first.Session == sess.Name && first.SessionUID == sess.SessionUID && first.PodUID != "" && first.Dir == ws.Worktree && apiv1.ValidContextUID(sess.SessionUID) && apiv1.ValidContextUID(s.PodUID) {
 		resume.Provider, resume.SessionUID, resume.PodUID = protocol.AgentClaude, sess.SessionUID, s.PodUID
+	}
+	if s.ClaudeLiveFile != "" && sess.Mode != protocol.ModeTask {
+		resume.ClaudeWakeConfigDir = s.ClaudeConfigDir
 	}
 	return resume, nil
 }

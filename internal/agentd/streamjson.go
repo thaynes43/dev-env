@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,12 +17,14 @@ import (
 // (`claude -p --output-format stream-json --verbose`). Unknown events and
 // fields are ignored, so a CLI release that adds some breaks nothing.
 type streamEvent struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	Model     string `json:"model"`
-	SessionID string `json:"session_id"`
-	Message   *struct {
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	Model           string          `json:"model"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID json.RawMessage `json:"parent_tool_use_id"`
+	Message         *struct {
 		Content json.RawMessage `json:"content"`
+		Model   json.RawMessage `json:"model"`
 	} `json:"message"`
 	// The result event.
 	IsError      bool            `json:"is_error"`
@@ -57,13 +60,15 @@ type contentBlock struct {
 
 // streamResult is what the result event says about the task.
 type streamResult struct {
-	Seen          bool
-	Subtype       string
-	IsError       bool
-	NumTurns      int
-	Usage         protocol.Usage
-	Observation   protocol.UsageObservation
-	UsageConflict bool
+	// The launch's requested model, for readable output only.
+	requestedModel string
+	Seen           bool
+	Subtype        string
+	IsError        bool
+	NumTurns       int
+	Usage          protocol.Usage
+	Observation    protocol.UsageObservation
+	UsageConflict  bool
 }
 
 // renderStreamLine writes a readable form of one stream-json line to w (the
@@ -75,13 +80,25 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		return
 	}
 	if err := json.Unmarshal(line, &ev); err != nil || ev.Type == "" {
+		// An ill-typed field in a structured fallback must still leave a
+		// readable notice, even if it prevents decoding the common event.
+		var header struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+		}
+		if json.Unmarshal(line, &header) == nil && header.Type == "system" && renderModelFallback(line, header.Subtype, w, false) {
+			return
+		}
 		_, _ = fmt.Fprintf(w, "%s\n", line)
 		return
 	}
 	switch ev.Type {
 	case "system":
-		if ev.Subtype == "init" {
+		switch ev.Subtype {
+		case "init":
 			_, _ = fmt.Fprintf(w, "[agentd] claude session %s, CLI-reported model %s; actual model Unknown\n", ev.SessionID, ev.Model)
+		case "informational", "model_refusal_fallback", "model_fallback":
+			renderModelFallback(line, ev.Subtype, w, true)
 		}
 	case "assistant":
 		if ev.Message == nil {
@@ -90,6 +107,15 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		var blocks []contentBlock
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			return
+		}
+		var model string
+		// SDKAssistantMessage has a null parent_tool_use_id for main-thread
+		// replies and a tool ID for subagent replies. Legacy events may omit
+		// it. A subagent can have its own requested model.
+		mainThread := len(ev.ParentToolUseID) == 0 || bytes.Equal(ev.ParentToolUseID, []byte("null"))
+		if mainThread && json.Unmarshal(ev.Message.Model, &model) == nil && protocol.ValidUsageModelID(model) &&
+			protocol.ValidUsageModelID(res.requestedModel) && model != res.requestedModel {
+			_, _ = fmt.Fprintf(w, "[agentd] assistant model %s (requested %s)\n", model, res.requestedModel)
 		}
 		for _, b := range blocks {
 			switch b.Type {
@@ -139,6 +165,82 @@ func renderStreamLine(line []byte, w io.Writer, res *streamResult) {
 		}
 		_, _ = fmt.Fprintf(w, "[agentd] result %s after %d turns, initial invocation cost %s; %s\n", ev.Subtype, ev.NumTurns, cost, servedModelsText(observation.ServedModels))
 	}
+}
+
+// Claude's access fallback notice can name a model by its display name or ID.
+var claudeDisplayModel = regexp.MustCompile(`^(Claude )?(Opus|Sonnet|Haiku|Fable) [0-9]+(\.[0-9]+)*( \[1m\])?$`)
+
+func validFallbackModel(model string) bool {
+	return protocol.ValidUsageModelID(model) || len(model) <= protocol.MaxUsageModelID && claudeDisplayModel.MatchString(model)
+}
+
+// The public @anthropic-ai/claude-code-linux-x64@2.1.354 binary embeds a
+// description of the turn-scoped model_fallback event and its six triggers.
+// This event is outside the public SDKMessage union. The model fields also
+// appear in the existing 2.1.321 preflight schema fixture.
+var structuredFallbackReasons = map[string]string{
+	"model_not_found":   "model not found",
+	"permission_denied": "model access denied",
+	"overloaded":        "model overloaded",
+	"server_error":      "server error",
+	"last_resort":       "primary model error",
+	"model_blocked":     "model blocked",
+}
+
+const malformedModelFallback = "[agentd] model fallback (unrecognized or malformed event)"
+
+// The SDK documents model_refusal_fallback with original_model and
+// fallback_model, and informational notices with a string content field.
+// https://code.claude.com/docs/en/agent-sdk/typescript.md#message-types
+// The access fallback banner is documented in:
+// https://code.claude.com/docs/en/model-config.md#when-a-model-is-not-available-to-your-account
+// Render only the validated model names and a fixed reason, or a generic
+// notice for a malformed fallback. Report whether the event was recognized
+// as a fallback, even if the common event could not be decoded.
+func renderModelFallback(line []byte, subtype string, w io.Writer, commonValid bool) bool {
+	var event struct {
+		OriginalModel string `json:"original_model"`
+		FallbackModel string `json:"fallback_model"`
+		Direction     string `json:"direction"`
+		Trigger       string `json:"trigger"`
+		Content       string `json:"content"`
+	}
+	err := json.Unmarshal(line, &event)
+	from, to := event.OriginalModel, event.FallbackModel
+	var reason string
+	switch subtype {
+	case "model_fallback":
+		reason = structuredFallbackReasons[event.Trigger]
+	case "model_refusal_fallback":
+		if (event.Direction == "" || event.Direction == "retry") && (event.Trigger == "" || event.Trigger == "refusal") {
+			reason = "model refusal"
+		}
+	case "informational":
+		notice, ok := strings.CutPrefix(event.Content, "Switched to ")
+		if !ok {
+			return false
+		}
+		to, notice, ok = strings.Cut(notice, " because ")
+		if !ok {
+			return false
+		}
+		var detail string
+		from, detail, ok = strings.Cut(notice, " is not available")
+		if !ok || detail != "" && !strings.ContainsRune(" .:\r\n", rune(detail[0])) {
+			return false
+		}
+		// Some providers append details to the documented banner. Leave
+		// those in the raw event and render only the model names and reason.
+		reason = "model unavailable"
+	default:
+		return false
+	}
+	if !commonValid || err != nil || reason == "" || from == to || !validFallbackModel(from) || !validFallbackModel(to) {
+		_, _ = fmt.Fprintln(w, malformedModelFallback)
+		return true
+	}
+	_, _ = fmt.Fprintf(w, "[agentd] model fallback %s -> %s (%s)\n", from, to, reason)
+	return true
 }
 
 // servedModelsText names the provider-reported served models for the log.

@@ -252,7 +252,8 @@ func (r *Reconciler) createCodexStopRecoveryHold(ctx context.Context, v *codexSt
 	if live == nil || live.s.ResourceVersion != s.ResourceVersion || live.pod != nil {
 		return codexStopReread, true, nil
 	}
-	if !codexStopHomeMatches(live.s, live.home, op.HomeClaimName, op.HomeClaimUID) {
+	if !codexStopHomeMatches(live.s, live.home, op.HomeClaimName, op.HomeClaimUID) ||
+		(live.s.ResizeHomeUID() != "" && !MatchesSessionHome(live.s, live.home)) {
 		return r.blockCodexStop(ctx, live.s, codexStopConflictReason, codexStopConflictMessage, codexStopRetry)
 	}
 	if err := r.create(ctx, "Codex recovery hold", hold); err != nil {

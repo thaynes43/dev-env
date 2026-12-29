@@ -45,6 +45,9 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 		Revision:       s.Status.Revision,
 		Outdated:       meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionOutdated),
 	}
+	if s.Spec.SizeResize != nil {
+		v.Size = string(s.NextPodSize())
+	}
 	if _, present := titleAnnotation(s); present && !ignored && title != s.Spec.Title {
 		created := s.Spec.Title
 		v.CreatedTitle = &created

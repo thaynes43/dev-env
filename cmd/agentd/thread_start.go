@@ -29,9 +29,13 @@ func threadStartCtl(ctx context.Context, args []string, stdin io.Reader, stdout,
 	fs.StringVar(&req.Effort, "effort", "", "")
 	fs.StringVar(&req.Repo, "repo", "", "")
 	fs.StringVar(&req.Name, "name", "", "")
+	fs.Func("title", "", func(value string) error {
+		req.Title = &value
+		return nil
+	})
 	fs.DurationVar(&req.Wait, "wait", 5*time.Minute, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl thread-start --model M --effort E --name N [--repo R] [--wait D] < handoff\n", binaryName)
+		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl thread-start --model M --effort E --name N [--title T] [--repo R] [--wait D] < handoff\n", binaryName)
 		return exitUsage
 	}
 	emit := func(r apiv1.ThreadLaunchResult) int {
@@ -74,8 +78,9 @@ func threadStatusCtl(ctx context.Context, args []string, stdout, stderr io.Write
 	var req agentd.CodexThreadStatusRequest
 	fs.StringVar(&req.ThreadID, "thread", "", "")
 	fs.StringVar(&req.Repo, "repo", "", "")
+	fs.BoolVar(&req.IncludeTitle, "include-title", false, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl thread-status --thread ID [--repo R]\n", binaryName)
+		_, _ = fmt.Fprintf(stderr, "%s: usage: ctl thread-status --thread ID [--repo R] [--include-title]\n", binaryName)
 		return exitUsage
 	}
 	emit := func(r apiv1.ThreadLaunchResult) int {

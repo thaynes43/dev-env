@@ -91,7 +91,7 @@ func TestCoordinatorWorkerCapStrictForHumanAndClient(t *testing.T) {
 
 func TestCoordinatorWorkerCapPresetsOnlyWhenOmitted(t *testing.T) {
 	for _, token := range []string{tokHuman, tokClient} {
-		for _, model := range []string{"claude-opus-5-5", "claude-fable-5-2", "gpt-6-astra"} {
+		for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2", "gpt-6-astra"} {
 			f := meatballFixture(t)
 			bindCatalogFixture(t, f)
 			r := meatballRequest()

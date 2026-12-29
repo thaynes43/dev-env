@@ -293,7 +293,7 @@ const olderTitleCRD = "the cluster's AgentSession CRD is older than the operator
 // existed. A bounded parent's worker records the parent's UID.
 func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSession, c *caller) error {
 	unbounded := c.kind != kindPolicy && callerWorkerCap(c) == nil && (sess.Spec.Limits == nil || sess.Spec.Limits.MaxWorkers == nil)
-	if unbounded && sess.Spec.Title == "" {
+	if unbounded && sess.Spec.Title == "" && sess.Spec.Resources == nil {
 		return s.createAdmittedSession(ctx, sess)
 	}
 	if !unbounded && c.kind == kindSession {
@@ -303,10 +303,17 @@ func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSe
 		sess.Annotations[callerParentUID] = string(c.session.UID)
 	}
 	err := s.createAdmittedSession(ctx, sess, client.FieldValidation(metav1.FieldValidationStrict))
+	if sess.Spec.Resources != nil && staleResourcesCRD(err) {
+		return conflictReason(apiv1.ReasonResourceSchemaUnsupported, "%s", apiv1.ResourceSchemaUnsupportedMessage)
+	}
 	if err != nil && sess.Spec.Title != "" && staleTitleCRD(err) {
 		return badRequest("%s", olderTitleCRD)
 	}
 	return err
+}
+
+func staleResourcesCRD(err error) bool {
+	return apierrors.IsBadRequest(err) && strings.Contains(err.Error(), `unknown field "spec.resources"`)
 }
 
 // staleTitleCRD is an API-server refusal that the stored schema has no spec.title.

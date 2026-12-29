@@ -159,8 +159,16 @@ ARG CNPG_PLUGIN_VERSION=1.30.1
 # recognize the model" and assumes a 200k context window. This is a `next`-channel
 # build (the changelog has no 2.1.320 or 2.1.321 entries yet). The usage collector's
 # exact-version set does not include it: see docs/operator-allowance-collector.md.
+# 2.1.354 (2026-12-21): Claude Opus 5.6 and Sonnet 5.6. This floor is load-bearing:
+# older CLIs do not know `claude-opus-5-6` or `claude-sonnet-5-6`. This release
+# moves the opus and sonnet aliases to 5.6 on supported plans; pods pin full ids,
+# so pinned 5.5 sessions stay on 5.5. Claude Code can fall back on model-access
+# errors (a "Switched to" notice). dev-env records requested and provider-reported
+# models separately; CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 is the CLI's
+# opt-out, subject to a separate policy decision. The usage collector still
+# requires exact-version qualification (docs/operator-allowance-collector.md).
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.321
+ARG CLAUDE_CODE_VERSION=2.1.354
 # Codex is the managed STANDALONE, not the npm package — only the standalone can run
 # `codex remote-control`. v1 installed it at boot onto the PVC (dev-init.sh); here the
 # image installs it, under /opt/dev-env/codex (never under CODEX_HOME, which is the

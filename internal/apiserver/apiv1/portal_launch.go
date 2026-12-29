@@ -60,7 +60,7 @@ type PortalLaunchReceipt struct {
 // portalLaunchModels are the full Claude ids the portal's launch form offers, in
 // order, the first being the default. Each is a full id that CheckClaudeModel
 // accepts and the effort table knows. The operator still validates every launch.
-var portalLaunchModels = []string{"claude-opus-5-5", "claude-sonnet-5-5"}
+var portalLaunchModels = []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
 
 // PortalLaunchModels returns the model ids the launch form offers.
 func PortalLaunchModels() []string { return slices.Clone(portalLaunchModels) }

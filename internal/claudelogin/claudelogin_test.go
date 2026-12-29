@@ -28,6 +28,8 @@ func TestValidLink(t *testing.T) {
 		"https://claude.com/other?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&state=s&code_challenge=c":                            false,
 		"https://claude.com/cai/oauth/authorize?client_id=another&state=s&code_challenge=c":                                           false,
 		"https://claude.com/cai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&code_challenge=c":                      false,
+		"https://claude.ai/oauth/authorize?synthetic-opaque":                                                                          false,
+		"https://claude.com/cai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&state=s":                               false,
 		goodLink + "#fragment": false,
 		"":                     false,
 	} {
@@ -42,7 +44,7 @@ func TestPromptWriterForwardsOnlyTheFirstValidLink(t *testing.T) {
 	w := &promptWriter{Out: &out, Challenge: make(chan struct{})}
 	noise := "token=SECRET_SYNTHETIC_CANARY error body\n"
 	// A split write, ANSI color and a foreign link before the real one.
-	for _, chunk := range []string{noise, "visit https://evil.example/x\n", "\x1b[1mOpen: ", goodLink[:40], goodLink[40:] + "\x1b[0m\n", "again " + goodLink + "\n", noise} {
+	for _, chunk := range []string{noise, "visit https://evil.example/x\n", "https://claude.ai/oauth/authorize?synthetic-opaque\n", "\x1b[1mOpen: ", goodLink[:40], goodLink[40:] + "\x1b[0m\n", "again " + goodLink + "\n", noise} {
 		if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
 			t.Fatalf("write: %d %v", n, err)
 		}
@@ -69,7 +71,7 @@ func TestEnvironmentInheritsNothing(t *testing.T) {
 	if strings.Contains(env, "SECRET") || strings.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN") || strings.Contains(env, "ANTHROPIC_API_KEY") {
 		t.Fatal("a credential reached the CLI environment")
 	}
-	for _, want := range []string{"HOME=/home/x\n", "CLAUDE_CONFIG_DIR=/home/x/.claude\n", "TMPDIR=/home/x/tmp\n"} {
+	for _, want := range []string{"HOME=/home/x\n", "CLAUDE_CONFIG_DIR=/home/x/.claude\n", "TMPDIR=/home/x/tmp\n", "CLAUDE_CODE_FULL_SIGN_IN_LINK=1\n"} {
 		if !strings.Contains(env+"\n", want) {
 			t.Fatalf("missing %q", want)
 		}

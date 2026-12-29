@@ -536,6 +536,7 @@ func TestCodexRepoTrustIgnoresHandoffPath(t *testing.T) {
 	}
 	req := goodThreadRequest()
 	req.Handoff = "Make a worktree, then summarize the open PRs.\nNotes live in /tmp/not-a-repo."
+	f.all[0].Preview = req.Handoff
 	got := startCodexThread(context.Background(), s, sess, req, d)
 	if got.Outcome != apiv1.ThreadResponded || len(trusted) != 1 || trusted[0] != cwd {
 		t.Fatalf("got %s/%+v trusted %v", got.Outcome, got.Error, trusted)

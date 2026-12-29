@@ -1,0 +1,75 @@
+{
+  "bare": {},
+  "no-claim": {
+    "homeClaim": {
+      "unavailableReason": "The recorded HOME claim home-resource-fixture is gone. The session needs HOME recovery before it can start."
+    },
+    "homeResize": {
+      "state": "Pending",
+      "storage": "25Gi"
+    },
+    "podSize": "S",
+    "requestedResources": {
+      "cpuLimit": "4",
+      "cpuRequest": "250m",
+      "memoryLimit": "10Gi",
+      "memoryRequest": "2560Mi",
+      "preset": "M",
+      "tmpLimit": "8Gi"
+    }
+  },
+  "no-templates": {
+    "homeClaim": {
+      "capacity": "20Gi",
+      "request": "20Gi"
+    },
+    "homeResize": {
+      "state": "Pending",
+      "storage": "25Gi"
+    },
+    "podSize": "S",
+    "requestedResourcesUnknown": "The resource templates could not be read."
+  },
+  "recorded": {
+    "homeClaim": {
+      "capacity": "20Gi",
+      "request": "20Gi"
+    },
+    "homeResize": {
+      "state": "Pending",
+      "storage": "25Gi"
+    },
+    "podSize": "S",
+    "requestedResources": {
+      "cpuLimit": "4",
+      "cpuRequest": "250m",
+      "homeRequest": "20Gi",
+      "memoryLimit": "10Gi",
+      "memoryRequest": "2560Mi",
+      "preset": "M",
+      "tmpLimit": "8Gi"
+    }
+  },
+  "size-only": {
+    "podSize": "S"
+  },
+  "unowned-pod": {
+    "homeClaim": {
+      "capacity": "20Gi",
+      "request": "20Gi"
+    },
+    "homeResize": {
+      "state": "Pending",
+      "storage": "25Gi"
+    },
+    "requestedResources": {
+      "cpuLimit": "4",
+      "cpuRequest": "250m",
+      "homeRequest": "20Gi",
+      "memoryLimit": "10Gi",
+      "memoryRequest": "2560Mi",
+      "preset": "M",
+      "tmpLimit": "8Gi"
+    }
+  }
+}

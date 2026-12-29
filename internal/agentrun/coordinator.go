@@ -106,11 +106,11 @@ func PrepareCoordinatorStart(in CoordinatorStartInput) (apiv1.CreateSessionReque
 	}
 	agent := "claude"
 	switch in.Model {
-	case "claude-opus-5-5", "claude-fable-5-2":
+	case "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2":
 	case protocol.CodexDriverModel:
 		agent = "codex"
 	default:
-		return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-fable-5-2 or %s", protocol.CodexDriverModel)
+		return apiv1.CreateSessionRequest{}, usageError("--model must be a full model ID: claude-opus-5-5, claude-opus-5-6, claude-fable-5-2 or %s", protocol.CodexDriverModel)
 	}
 	if in.Hours < 1 || in.Hours > 4 {
 		return apiv1.CreateSessionRequest{}, usageError("--hours must be from 1 to 4 (whole hours)")

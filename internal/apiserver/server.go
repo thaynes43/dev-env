@@ -9,6 +9,7 @@
 //	DELETE /v1/sessions/{name}             reap: rescue, suspend, archive (D-45)
 //	POST   /v1/sessions/{name}/heartbeat   agentd's status (D-41), the session's own pod only
 //	POST   /v1/sessions/{name}/threads     start one Codex thread on that host (DESIGN-057 10), by exec;
+//	PUT    /v1/sessions/{name}/threads/{thread}/title   rename one Codex thread on that host by exact ID;
 //	                                       a session only on a host of its own profile or below it
 //	POST   /v1/codex-hosts/select          choose a paired Codex host (DESIGN-063); off unless CodexHosts is set
 //	POST   /v1/codex-hosts/release         clear this caller's lease on that host; off with select
@@ -88,6 +89,8 @@ type Server struct {
 	// so agentd types nothing. The title route itself stays on.
 	TitleRename  TitleRename
 	OriginalHome *homeguard.Binding // nil leaves original-HOME admission off
+	// ResizeTemplates reads ceilings live when admitting a resize.
+	ResizeTemplates func(context.Context) (*templates.Templates, error)
 	// PortalConversationTargets is an explicit Session UID to name read scope; nil disables it.
 	PortalConversationTargets map[string]string
 	// PortalMessageTargets is an explicit session-name to immutable UID action scope. Nil disables the command endpoint.
@@ -186,6 +189,8 @@ type Server struct {
 	// Exec runs agentd's commands in a session's pod, for the log and message
 	// routes (D-08, D-65). Nil answers those routes with 503.
 	Exec PodExecutor
+	// ThreadTitles enables the native thread rename route and titled starts.
+	ThreadTitles bool
 	// Policy names the callers the API serves.
 	Policy Policy
 	// Shelf lists the rescues on the shared volume, for GET /v1/rescues and a
@@ -403,6 +408,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(apiv1.SessionsPath+"/{name}/threads", s.serve(route{methods: map[string]handler{
 		http.MethodPost: s.startThread,
 	}}))
+	if s.ThreadTitles {
+		mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
+			http.MethodPut: s.renameThreadTitle,
+		}}))
+	}
 	mux.Handle(apiv1.SessionsPath+"/{name}/decision", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodGet:  s.readChildDecision,
 		http.MethodPost: s.answerChildDecision,
@@ -412,6 +422,9 @@ func (s *Server) Handler() http.Handler {
 	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/resume", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPost: s.resumeSession,
+	}}))
+	mux.Handle(apiv1.SessionsPath+"/{name}/resize", s.serve(route{coordinator: true, methods: map[string]handler{
+		http.MethodPost: s.resizeSession,
 	}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/title", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodPut: s.setTitle,
