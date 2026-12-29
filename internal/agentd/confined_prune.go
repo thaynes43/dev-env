@@ -57,7 +57,7 @@ func PruneConfined(ctx context.Context, s Settings, req protocol.ConfinedPruneRe
 		}
 		defer unlock()
 	}
-	root, err := os.OpenFile(filepath.Join(mount, protocol.RescueRoot), historyDirFlags, 0)
+	root, err := openConfinedPruneRoot(mount)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return rep, err
 	}
@@ -82,6 +82,24 @@ func PruneConfined(ctx context.Context, s Settings, req protocol.ConfinedPruneRe
 		}
 	}
 	return rep, nil
+}
+
+func openConfinedPruneRoot(mount string) (*os.File, error) {
+	claim, err := os.OpenFile(mount, historyDirFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = claim.Close() }()
+	fd, err := openPruneDir(int(claim.Fd()), protocol.RescueRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	readFD, err := unix.Openat(fd, ".", historyDirFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(readFD), protocol.RescueRoot), nil
 }
 
 type confinedPrune struct {
