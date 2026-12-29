@@ -872,6 +872,11 @@ func (d *Daemon) beat(ctx context.Context) {
 
 func collectHeartbeatStatus(ctx context.Context, r Runner, s Settings, sess protocol.Session, now time.Time) protocol.Status {
 	st := CollectStatus(ctx, r, s, sess, now)
+	if sess.Agent == protocol.AgentCodex && sess.Mode == protocol.ModeRemote {
+		st.SessionMemory = st.CodexHostMemory
+	} else {
+		st.SessionMemory = SampleSessionMemory(now)
+	}
 	if sess.Agent == protocol.AgentClaude {
 		st.ClaudeAuthHistory = claudeAuthHeartbeat(s)
 	}

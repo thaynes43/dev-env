@@ -131,6 +131,8 @@ var codexLayout = []historyRule{
 	{"turn_metadata_1.sqlite", protocol.HistoryClassNotHistory, kindAny},
 	{"turn_metadata_1.sqlite-shm", protocol.HistoryClassNotHistory, kindAny},
 	{"turn_metadata_1.sqlite-wal", protocol.HistoryClassNotHistory, kindAny},
+	// The cache's rollback journal, left when Codex ends while it creates the file.
+	{"turn_metadata_1.sqlite-journal", protocol.HistoryClassNotHistory, kindAny},
 	{"installation_id", protocol.HistoryClassNotHistory, kindAny},
 	{".tmp", protocol.HistoryClassNotHistory, kindAny},
 	// Scratch files and the update check (H4's confirmation).
