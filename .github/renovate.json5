@@ -23,8 +23,8 @@
   ],
   // PR-based auto-merge, never branch mode (haynes-ops' lesson: CI runs on
   // pull_request, so a branch-mode merge would skip it). The default is no
-  // auto-merge at all; the first two packageRules below (Go modules, GitHub Actions)
-  // say which updates may.
+  // auto-merge at all; the first four packageRules below (Go modules, GitHub Actions,
+  // image digests, tool patches) say which updates may.
   automergeType: 'pr',
   // Each automerged PR is merged by GitHub itself once the required checks pass,
   // not by Renovate's own run (haynes-ops does the same). It needs "Allow
@@ -44,14 +44,15 @@
     'prIgnoreNotification',
   ],
   packageRules: [
-    // AUTO-MERGE IS ON for the first two rules (2026-10-07). The "Protect Main"
+    // AUTO-MERGE IS ON for the first four rules (2026-10-07; digests and tool patches
+    // added by OP622, 2026-12-29). The "Protect Main"
     // ruleset requires `CI - Success` on the default branch (laptop handoff part 3),
     // so GitHub's platform auto-merge waits for CI and merges only a green PR. If
     // the ruleset is ever removed or loses that check, set `automerge` back to
-    // false in BOTH rules first: with no required check, GitHub has nothing to wait
-    // for and would merge before CI reports. Scope is minor and patch only, and
-    // only Go modules and GitHub Actions: no majors, no Docker digests, no Go
-    // toolchain, no tool pins. Everything not matched here never auto-merges.
+    // false in ALL FOUR rules first: with no required check, GitHub has nothing to
+    // wait for and would merge before CI reports. No majors, no minor of a tool, no
+    // new base image tag, no Go toolchain, no agent client (claude-code, codex) and
+    // no Kubernetes client tool. Everything not matched here never auto-merges.
     {
       description: 'Go modules: minor and patch updates (auto-merge on, see above)',
       matchManagers: ['gomod'],
@@ -67,12 +68,61 @@
       matchUpdateTypes: ['minor', 'patch', 'digest', 'pin', 'pinDigest'],
       automerge: true,
     },
+    // A digest refresh is only a rebuild when the tag names at least major.minor, as
+    // `python:3.13-slim-bookworm` or `golang:1.27.3` do. `docker/dockerfile:1`,
+    // `node:24-slim` and `distroless/static:nonroot` do not: the digest of the first
+    // moved from 1.27.1 to 1.29.0 and that of the second from Node 24.22.2 to 24.24.0,
+    // both under the title "update digest". They stay manual.
+    {
+      description: 'Image digests of a tag that names major.minor: auto-merge on (OP622)',
+      matchManagers: ['dockerfile'],
+      matchDatasources: ['docker'],
+      matchUpdateTypes: ['digest'],
+      matchCurrentValue: '/^v?\\d+\\.\\d+/',
+      automerge: true,
+    },
+    // By name, so a new pin stays manual until somebody adds it. A tool belongs here
+    // when CI starts it: the first five in images/agent/smoke-test.sh, the last three in
+    // the Lint, Test and Check generated code jobs. Left out on purpose: tools CI only
+    // installs (age, kustomize, opentofu, restic, task, tsx), the agent clients
+    // (claude-code, codex, @playwright/mcp), tini (process 1 of every session),
+    // go-licenses (pinned by hand in four more Dockerfiles), and tools that must fit the
+    // cluster (kubectl, kubectl-cnpg, helm, flux, talosctl, omnictl).
+    {
+      description: 'Tool patches that CI starts: auto-merge on (OP622)',
+      matchManagers: ['custom.regex'],
+      matchPackageNames: [
+        'astral-sh/uv',
+        'cli/cli',
+        'getsops/sops',
+        'mikefarah/yq',
+        'pnpm',
+        'github.com/golangci/golangci-lint/v2',
+        'sigs.k8s.io/controller-runtime/tools/setup-envtest',
+        'sigs.k8s.io/controller-tools',
+      ],
+      matchUpdateTypes: ['patch'],
+      automerge: true,
+    },
     // The gomod manager also reads the `go` and `toolchain` lines. A human reviews
     // those, so this rule comes after the one above and wins.
     {
       description: 'Go version and toolchain: never auto-merge',
       matchDatasources: ['golang-version'],
       automerge: false,
+    },
+    // Every tool pin waits, also the ones a human merges: the agent image goes into
+    // every session, and a broken or withdrawn release usually shows within days. The
+    // default internalChecksFilter (strict) opens the PR only after that time.
+    {
+      description: 'Tool pins (Dockerfile ARG, Makefile): wait 3 days after the release (OP622)',
+      matchManagers: ['custom.regex'],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      description: 'npm packages: wait 3 days after the release (OP622)',
+      matchDatasources: ['npm'],
+      minimumReleaseAge: '3 days',
     },
     {
       description: "pinned to Kyverno 1.19.1's cel-go; bump together with the Kyverno version and source-provenance.json",
