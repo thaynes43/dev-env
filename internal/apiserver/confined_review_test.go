@@ -74,6 +74,19 @@ func TestConfinedWorkerInheritsRepositoryAndAcceptsSonnet(t *testing.T) {
 		t.Fatalf("worker repository refusal: %+v", want)
 	}
 	req.Repo = ""
+	var catalog corev1.ConfigMap
+	if err := f.c.Get(t.Context(), f.srv.Projects.Key, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	catalog.Data["catalog.json"] = strings.Replace(apiProjectCatalog, "thaynes43/actual-source", "thaynes43/reassigned-source", 1)
+	f.mustUpdate(&catalog)
+	r = f.do(http.MethodPost, apiv1.SessionsPath, token, req)
+	want = wantError(t, r, 403, apiv1.CodeForbidden)
+	if want.Reason != apiv1.ReasonStartNotCharged || !strings.Contains(want.Message, "coordinator's repository") {
+		t.Fatalf("reassigned catalog alias did not refuse the worker: %+v", want)
+	}
+	catalog.Data["catalog.json"] = apiProjectCatalog
+	f.mustUpdate(&catalog)
 	r = f.do(http.MethodPost, apiv1.SessionsPath, token, req)
 	wantStatus(t, r, http.StatusCreated)
 	child := f.session(decode[apiv1.Session](t, r).Name)

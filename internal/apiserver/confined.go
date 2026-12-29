@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -71,6 +72,24 @@ func wantsConfinedPodStopped(sess *v1alpha1.AgentSession) bool {
 
 func confinedChild(parent, child *v1alpha1.AgentSession) bool {
 	return parent.OwnsConfinedWorker(child)
+}
+
+// A catalog alias can be reassigned after the coordinator creates its
+// snapshot. Match the resolved repository as well as the session's name.
+func sameConfinedRepository(parent, worker *v1alpha1.AgentSession) bool {
+	if parent.Spec.Repo != worker.Spec.Repo {
+		return false
+	}
+	a := parent.Annotations[v1alpha1.AnnotationProjectSnapshot]
+	b := worker.Annotations[v1alpha1.AnnotationProjectSnapshot]
+	if a == "" || b == "" {
+		return a == b
+	}
+	left, leftErr := projectcatalog.ParseSnapshot([]byte(a))
+	right, rightErr := projectcatalog.ParseSnapshot([]byte(b))
+	return leftErr == nil && rightErr == nil &&
+		left.Selected().Name == parent.Spec.Repo && right.Selected().Name == worker.Spec.Repo &&
+		strings.EqualFold(left.Selected().GitHub, right.Selected().GitHub)
 }
 
 func confinedOwn(c *caller, sess *v1alpha1.AgentSession) bool {
@@ -154,7 +173,7 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	} else {
 		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Spec.Parent}, types.UID(sess.Annotations[callerParentUID]))
-		if err != nil || !root.OwnsConfinedWorker(sess) || !s.now().Before(root.ConfinedDeadline()) {
+		if err != nil || !root.OwnsConfinedWorker(sess) || !sameConfinedRepository(root, sess) || !s.now().Before(root.ConfinedDeadline()) {
 			return confinedDenied()
 		}
 		if sess.Spec.OperatingMode != v1alpha1.OperatingModeSuspended &&

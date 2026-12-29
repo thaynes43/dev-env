@@ -104,7 +104,7 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 				}
 			}
 		}
-		if sess.Spec.Repo != parent.Spec.Repo {
+		if !sameConfinedRepository(parent, sess) {
 			return 0, nil, forbidden("a Claude Duet worker uses its coordinator's repository")
 		}
 		if !slices.Contains(p.Spec.Models, sess.Spec.Model) || sess.Spec.Limits == nil || sess.Spec.Limits.Timeout == nil {
