@@ -382,7 +382,7 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 			}
 		}
 	} else if rep.WorkspacePreservation != nil || slices.ContainsFunc(rep.Repos, func(repo protocol.RepoRescue) bool {
-		return repo.Absent || repo.FullBundle || slices.ContainsFunc(repo.Worktrees, func(w protocol.WorktreeRescue) bool { return w.Absent })
+		return repo.Absent || repo.FullBundle && !s.Spec.Confined || slices.ContainsFunc(repo.Worktrees, func(w protocol.WorktreeRescue) bool { return w.Absent })
 	}) {
 		setReason("ReportMismatch")
 		add("private rescue cannot use shared preparation proof")
@@ -394,6 +394,10 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 	case rep.Agent.Running:
 		setReason("AgentStillRunning")
 		add("the agent still ran after the stop, so it may have written more")
+	}
+	if s.Spec.Confined && rep.StrictHome != nil && rep.StrictHome.Refused != "" {
+		setReason("WorktreeRefused")
+		add("%s", rep.StrictHome.Refused)
 	}
 	refs := 0
 	switch {
@@ -420,7 +424,12 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 			setReason("RepoError")
 			add("%s: %s", repo.Path, repo.Error)
 		}
-		if !repo.Fetched && !noWork && !ownedRefs {
+		offline := s.Spec.Confined && repo.FullBundle && path.Base(repo.Path) != s.Spec.Repo
+		if offline && (len(repo.UnpushedRefs) == 0 || repo.Bundle == nil || repo.Bundle.Base != "") {
+			setReason("BundleFailed")
+			add("%s: no self-contained bundle for the offline clone", repo.Path)
+		}
+		if !repo.Fetched && !noWork && !ownedRefs && !offline {
 			// With stale remote refs, a local branch that only a since-deleted
 			// origin branch held is on no list and in no bundle.
 			setReason("FetchFailed")

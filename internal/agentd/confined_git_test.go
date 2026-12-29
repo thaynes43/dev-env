@@ -2,8 +2,11 @@ package agentd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -93,7 +96,7 @@ func TestConfinedRescueIgnoresRepositoryAndGlobalGitPrograms(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(rig.ws.Worktree, ".gitattributes"), "*.txt filter=fixture\n")
 	rep, err = Rescue(t.Context(), runner, rig.s, session, rescueNow, RescueOptions{})
-	if err == nil || !strings.Contains(err.Error(), "active .gitattributes filter") || rep.OK {
+	if err != nil || rep.OK || !strings.Contains(rig.worktree(t, rep, rig.ws.Worktree).Refused, "active .gitattributes filter") {
 		t.Fatalf("rescue accepted a tree that requires a filter: %+v, %v", rep, err)
 	}
 	requireAbsent(t, marker)
@@ -159,4 +162,164 @@ func TestConfinedRepoResumeKeepsExistingWorkWithoutReadingGitSettings(t *testing
 		t.Fatalf("safe confined resume did not reuse its worktree: %+v, %+v", ws, step)
 	}
 	requireAbsent(t, marker)
+}
+
+func confinedFixtureSession(t *testing.T, s Settings, name, repo string) Settings {
+	t.Helper()
+	s = confinedRescueFixtureSettings(s)
+	sess := cloneSession(name)
+	sess.Repo = repo
+	doc, err := json.Marshal(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true", protocol.SessionEnv: string(doc)})
+	if err := os.MkdirAll(filepath.Join(s.SharedDir, "rescue", name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestConfinedRescueKeepsRealSessionWorktreeAndMissingDetachedHead(t *testing.T) {
+	const name, repo = "duet-00000000000040008000000000000091", "dev-env"
+	g := newGitFixture(t, repo)
+	// Serve a local snapshot of this repository. archiving HEAD reads the
+	// checked-out commit without fetching from the source clone.
+	tarball := filepath.Join(t.TempDir(), "source.tar")
+	archive := exec.CommandContext(t.Context(), "git", "-C", "../..", "archive", "--output="+tarball, "HEAD")
+	archive.Env = append(g.env, "GIT_NO_LAZY_FETCH=1")
+	if out, err := archive.CombinedOutput(); err != nil {
+		t.Fatalf("archive repository fixture: %v\n%s", err, out)
+	}
+	unpack := exec.CommandContext(t.Context(), "tar", "-xf", tarball, "-C", g.seed)
+	unpack.Env = g.env
+	if out, err := unpack.CombinedOutput(); err != nil {
+		t.Fatalf("unpack repository fixture: %v\n%s", err, out)
+	}
+	gitRun(t, g.env, g.seed, "add", "-A")
+	gitRun(t, g.env, g.seed, "commit", "-qm", "dev-env source")
+	gitRun(t, g.env, g.seed, "push", "-q", "origin", "HEAD:main")
+	s, r := g.settings(t)
+	// PrepareRepo for an ordinary session uses a partial clone. Give it a
+	// complete reference as confined boot does, without contacting HTTPS.
+	clone := s.ClonePath(repo)
+	gitRun(t, g.env, g.root, "clone", "-q", g.remote, clone)
+	sess := cloneSession(name)
+	sess.Repo = repo
+	ws, step := PrepareRepo(t.Context(), r, s, sess)
+	if step.State != StepOK {
+		t.Fatalf("prepare session worktree: %+v", step)
+	}
+	rig := rescueRig{g: g, s: s, r: r, ws: ws}
+	rig.sharedVolume(t)
+	s = confinedFixtureSession(t, s, name, repo)
+	writeFile(t, filepath.Join(ws.Worktree, "fixture-commit.txt"), "session commit\n")
+	gitRun(t, g.env, ws.Worktree, "add", "fixture-commit.txt")
+	gitRun(t, g.env, ws.Worktree, "commit", "-qm", "a session commit")
+	writeFile(t, filepath.Join(ws.Worktree, "README.md"), "edited README\n")
+	writeFile(t, filepath.Join(ws.Worktree, "fixture-untracked.txt"), "new file\n")
+	ignore := filepath.Join(ws.Clone, ".git", "info", "exclude")
+	writeFile(t, ignore, "node_modules/\n.venv/\n.cache/go-build/\ngo/pkg/mod/\n.gitmodules\n")
+	for _, ignored := range []string{"node_modules/pkg", ".venv/lib", ".cache/go-build/ab", "go/pkg/mod/cache"} {
+		dir := filepath.Join(ws.Worktree, ignored)
+		writeFile(t, filepath.Join(dir, ".git", "HEAD"), "ignored metadata\n")
+		writeFile(t, filepath.Join(dir, ".gitmodules"), "ignored submodule file\n")
+		if err := unix.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(ws.Worktree, ".gitmodules"), "ignored at the root\n")
+
+	missing := s.WorktreePath("gone")
+	gitRun(t, g.env, clone, "worktree", "add", "--detach", missing, "HEAD")
+	writeFile(t, filepath.Join(missing, "gone-work.txt"), "detached commit\n")
+	gitRun(t, g.env, missing, "add", "gone-work.txt")
+	gitRun(t, g.env, missing, "commit", "-qm", "detached work")
+	detached := gitRun(t, g.env, missing, "rev-parse", "HEAD")
+	if err := os.RemoveAll(missing); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &confinedGitFixtureRunner{Runner: r, t: t}
+	rep, err := Rescue(t.Context(), runner, s, name, rescueNow, RescueOptions{StopAgent: true})
+	if err != nil || !rep.OK || len(rep.Repos) != 1 || rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified {
+		t.Fatalf("rescue real session work: %+v, %v", rep, err)
+	}
+	work := rig.worktree(t, rep, ws.Worktree)
+	out := filepath.Join(t.TempDir(), "restore")
+	gitRun(t, g.env, g.root, "init", "-q", out)
+	bundle := filepath.Join(s.SharedDir, rep.Repos[0].Bundle.File)
+	gitRun(t, g.env, out, "fetch", "-q", bundle, "refs/heads/*:refs/heads/*")
+	for file, want := range map[string]string{"README.md": "edited README", "fixture-untracked.txt": "new file"} {
+		if got := gitRun(t, g.env, out, "show", work.RescueBranch+":"+file); got != want {
+			t.Fatalf("restored %s = %q, want %q", file, got, want)
+		}
+	}
+	if got := gitRun(t, g.env, out, "show", detached+":gone-work.txt"); got != "detached commit" {
+		t.Fatalf("missing worktree lost its detached commit: %s", got)
+	}
+	if got := gitRun(t, g.env, out, "ls-tree", "-r", "--name-only", work.RescueBranch, "node_modules", ".venv", ".cache", "go/pkg", ".gitmodules"); got != "" {
+		t.Fatalf("bundle captured ignored files: %s", got)
+	}
+}
+
+func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
+	rig := newRescueRig(t)
+	const name = "demo-1006-170000"
+	s := confinedFixtureSession(t, rig.s, name, "demo")
+	runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
+	writeFile(t, filepath.Join(rig.ws.Worktree, "first-work.txt"), "primary work")
+	for i, remote := range []string{
+		"https://github.com/thaynes43/extra-0",
+		"https://github.com/thaynes43/extra-1.git",
+		"https://example.invalid/extra-2",
+		"https://github.com/thaynes43/extra-3",
+		"https://github.com/thaynes43/extra-4",
+	} {
+		extra := s.ClonePath(fmt.Sprintf("extra-%d", i))
+		gitRun(t, rig.g.env, rig.g.root, "clone", "-q", rig.g.remote, extra)
+		gitRun(t, rig.g.env, extra, "remote", "set-url", "origin", remote)
+		writeFile(t, filepath.Join(extra, "extra-work.txt"), fmt.Sprintf("extra change %d", i))
+		if i == 3 {
+			writeFile(t, filepath.Join(extra, ".git", "info", "attributes"), "* filter=unsupported")
+		}
+	}
+	rep, err := Rescue(t.Context(), runner, s, name, rescueNow, RescueOptions{StopAgent: true})
+	if err != nil || rep.OK || rep.Bundle == nil || runner.fetches != 2 {
+		t.Fatalf("expected partial rescue and two allowed fetches: %+v, fetches=%d, %v", rep, runner.fetches, err)
+	}
+	for _, rr := range rep.Repos {
+		switch filepath.Base(rr.Path) {
+		case "extra-3", "extra-4":
+			if rr.Error == "" || rr.Bundle != nil {
+				t.Fatalf("missing repository was reported as preserved: %+v", rr)
+			}
+		default:
+			if rr.Bundle == nil || !rr.Bundle.Verified {
+				t.Fatalf("repository was lost: %+v", rr)
+			}
+		}
+		if base := filepath.Base(rr.Path); base == "extra-1" || base == "extra-2" {
+			if rr.Fetched || !rr.FullBundle || rr.Bundle.Base != "" {
+				t.Fatalf("unexpected network dependency for extra repository: %+v", rr)
+			}
+			out := filepath.Join(t.TempDir(), "restored")
+			gitRun(t, rig.g.env, rig.g.root, "init", "-q", out)
+			gitRun(t, rig.g.env, out, "bundle", "verify", filepath.Join(s.SharedDir, rr.Bundle.File))
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(s.SharedDir, rep.Bundle.Manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest protocol.RescueManifest
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Complete ||
+		!strings.Contains(strings.Join(manifest.Refused, " "), "extra-3") ||
+		!strings.Contains(strings.Join(manifest.Refused, " "), "extra-4") {
+		t.Fatalf("partial manifest does not name omitted work: %+v, %v", manifest, err)
+	}
+	_, step := PrepareRepo(t.Context(), runner, s, cloneSession(name))
+	if step.State != StepOK {
+		t.Fatalf("extra repositories blocked session resume: %+v", step)
+	}
 }

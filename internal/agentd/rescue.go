@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -139,27 +140,72 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
-	if s.Confined && len(repos) > 0 {
-		confined, err := newConfinedRescueGit(ctx, r, s, repos)
+	var confined *confinedRescueGit
+	if s.Confined {
+		confined, err = newConfinedRescueGit(r, s)
 		if err != nil {
 			return protocol.RescueReport{}, err
 		}
 		defer confined.close()
 		confined.s.StateDir = confined.root
 		r, s.StateDir = confined, confined.root
+
+		var sess protocol.Session
+		if s.Getenv != nil {
+			sess, _ = LoadSession(s.Getenv)
+		}
+		primary := s.ClonePath(sess.Repo)
+		if sess.Repo == "" && len(repos) == 1 {
+			primary = repos[0]
+		}
+		if at := slices.Index(repos, primary); at > 0 {
+			copy(repos[1:at+1], repos[:at])
+			repos[0] = primary
+		}
+		if sess.Repo != "" && !slices.Contains(repos, primary) {
+			rep.Repos = append(rep.Repos, protocol.RepoRescue{Path: primary, Error: "the session clone could not be found"})
+			rep.OK, rep.CleanAndPushed = false, false
+		}
+		extras := 0
+		for _, repo := range repos {
+			if repo != primary {
+				extras++
+				if extras > confinedExtraClones {
+					rep.Repos = append(rep.Repos, protocol.RepoRescue{Path: repo, Error: "confined rescue allows four extra clones"})
+					rep.OK, rep.CleanAndPushed = false, false
+					continue
+				}
+			}
+			confined.prepareRepo(ctx, repo, repo == primary, sess, rep.Stamp)
+		}
 	}
-	if opt.StrictHome {
-		// Before anything is committed or bundled: a refusal leaves the
-		// volume and the shared volume as they were.
+	if opt.StrictHome || confined != nil {
+		// Only an ordinary strict rescue stops before saving anything.
 		rep.StrictHome = strictHome(ctx, r, s, repos)
 		if rep.StrictHome.Refused != "" {
 			rep.OK, rep.CleanAndPushed = false, false
-			rep.FinishedAt = time.Now().UTC()
-			return rep, nil
+			if confined == nil {
+				rep.FinishedAt = time.Now().UTC()
+				return rep, nil
+			}
 		}
 	}
 	for _, repo := range repos {
-		rr := rescueRepo(ctx, r, s, repo, rep.Stamp)
+		var rr protocol.RepoRescue
+		if confined != nil {
+			plan, ok := confined.repos[repo]
+			if !ok {
+				continue
+			}
+			if plan.err != nil {
+				rr = protocol.RepoRescue{Path: repo, Error: plan.err.Error()}
+			} else {
+				rr = rescueRepoWithPolicy(ctx, r, s, repo, rep.Stamp, plan.offline)
+				rr.Worktrees = append(rr.Worktrees, plan.refused...)
+			}
+		} else {
+			rr = rescueRepo(ctx, r, s, repo, rep.Stamp)
+		}
 		if rr.Error != "" {
 			rep.OK = false
 		}
@@ -262,9 +308,37 @@ func clonesIn(dir string) ([]string, error) {
 }
 
 func rescueRepo(ctx context.Context, r Runner, s Settings, repo, stamp string) protocol.RepoRescue {
-	rr := protocol.RepoRescue{Path: repo, Worktrees: []protocol.WorktreeRescue{}}
+	return rescueRepoWithPolicy(ctx, r, s, repo, stamp, false)
+}
+
+func rescueRepoWithPolicy(ctx context.Context, r Runner, s Settings, repo, stamp string, offline bool) protocol.RepoRescue {
+	rr := protocol.RepoRescue{Path: repo, Worktrees: []protocol.WorktreeRescue{}, FullBundle: offline}
+	if !offline {
+		fetchRescueOrigin(ctx, r, s, &rr)
+	}
+	wts, err := listWorktrees(ctx, r, s, repo)
+	if err != nil {
+		rr.Error = "worktree list: " + cmdDetail(err)
+		return rr
+	}
+	for _, wt := range wts {
+		rr.Worktrees = append(rr.Worktrees, rescueWorktree(ctx, r, s, wt, stamp))
+	}
+	refs, err := rescueRefs(ctx, r, s, repo, offline)
+	if err != nil {
+		rr.Error = "unpushed refs: " + cmdDetail(err)
+		return rr
+	}
+	rr.UnpushedRefs = refs
+	if offline && len(refs) == 0 {
+		rr.Error = "no refs to include in a full bundle"
+	}
+	return rr
+}
+
+func fetchRescueOrigin(ctx context.Context, r Runner, s Settings, rr *protocol.RepoRescue) {
 	fctx, cancel := context.WithTimeout(ctx, rescueFetchTimeout)
-	_, err := s.git(fctx, r, repo, originFetchArgs("--prune", "--quiet")...)
+	_, err := s.git(fctx, r, rr.Path, originFetchArgs("--prune", "--quiet")...)
 	cancel()
 	if err != nil {
 		// Stale remote refs can only make more refs look unpushed, the safe
@@ -276,21 +350,7 @@ func rescueRepo(ctx context.Context, r Runner, s Settings, repo, stamp string) p
 	} else {
 		rr.Fetched = true
 	}
-	wts, err := listWorktrees(ctx, r, s, repo)
-	if err != nil {
-		rr.Error = "worktree list: " + cmdDetail(err)
-		return rr
-	}
-	for _, wt := range wts {
-		rr.Worktrees = append(rr.Worktrees, rescueWorktree(ctx, r, s, wt, stamp))
-	}
-	refs, err := unpushedRefs(ctx, r, s, repo)
-	if err != nil {
-		rr.Error = "unpushed refs: " + cmdDetail(err)
-		return rr
-	}
-	rr.UnpushedRefs = refs
-	return rr
+
 }
 
 // listWorktrees parses `git worktree list --porcelain`, leaving out bare and
@@ -346,12 +406,14 @@ func rescueWorktree(ctx context.Context, r Runner, s Settings, wt, stamp string)
 	}
 	// Refuse a submodule holding work the rescue cannot reach, so the volume
 	// is kept and a human decides.
-	if why, err := submoduleProblem(ctx, r, wt); err != nil {
-		w.Refused = "git submodule status failed: " + cmdDetail(err)
-		return w
-	} else if why != "" {
-		w.Refused = why + "; rescue does not reach into submodules"
-		return w
+	if !s.Confined {
+		if why, err := submoduleProblem(ctx, r, wt); err != nil {
+			w.Refused = "git submodule status failed: " + cmdDetail(err)
+			return w
+		} else if why != "" {
+			w.Refused = why + "; rescue does not reach into submodules"
+			return w
+		}
 	}
 	// --no-optional-locks: never take the index lock from a running agent.
 	st, err := s.git(ctx, r, wt, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")
@@ -565,7 +627,15 @@ func createRescueRef(ctx context.Context, r Runner, s Settings, wt, stamp, commi
 // entry; the older ones live only in its reflog, so each entry is listed as
 // stash@{n}, which step 5 anchors before it bundles.
 func unpushedRefs(ctx context.Context, r Runner, s Settings, repo string) ([]protocol.Ref, error) {
-	out, err := s.git(ctx, r, repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+	return rescueRefs(ctx, r, s, repo, false)
+}
+
+func rescueRefs(ctx context.Context, r Runner, s Settings, repo string, offline bool) ([]protocol.Ref, error) {
+	args := []string{"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"}
+	if offline {
+		args = append(args, "refs/remotes", "refs/notes")
+	}
+	out, err := s.git(ctx, r, repo, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -587,6 +657,10 @@ func unpushedRefs(ctx context.Context, r Runner, s Settings, repo string) ([]pro
 	}
 	var refs []protocol.Ref
 	for _, ref := range cands {
+		if offline {
+			refs = append(refs, ref)
+			continue
+		}
 		extra, err := s.git(ctx, r, repo, "rev-list", "-n", "1", ref.Commit, "--not", "--remotes=origin")
 		if err != nil {
 			return nil, err

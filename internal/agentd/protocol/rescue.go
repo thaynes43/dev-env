@@ -51,8 +51,8 @@ type RescueReport struct {
 // every directory directly under ~/work, and every directory directly under
 // ~/repos or HOME that is not hidden, that holds .git or is a bare
 // repository, must be a clone under ~/repos or a worktree one of them lists
-// and git ties to it. When it is not, the rescue refuses before it commits or bundles
-// anything: the report is not OK, not CleanAndPushed and lists no repos.
+// and git ties to it. An ordinary rescue stops on a refusal. A confined
+// rescue reports the refusal and still bundles repositories it can verify.
 type StrictHomeCheck struct {
 	// Stray are the directories holding .git that are neither, sorted; at
 	// most MaxStrictHomeStray are listed.
@@ -85,8 +85,9 @@ type WorkspacePreservation struct {
 // RepoRescue is one clone under ~/repos.
 type RepoRescue struct {
 	Absent bool `json:"absent,omitempty"`
-	// FullBundle preserves all listed owned refs, including already pushed
-	// refs, without making origin a prerequisite of this bundle.
+	// FullBundle preserves all listed refs without an origin prerequisite.
+	// Shared rescue uses it for owned refs, and confined rescue uses it
+	// for an extra clone it cannot fetch from the allowed origin.
 	FullBundle bool   `json:"fullBundle,omitempty"`
 	Path       string `json:"path"`
 	Fetched    bool   `json:"fetched"`
@@ -216,9 +217,11 @@ type RescueManifest struct {
 	Stamp     string    `json:"stamp"`
 	Dir       string    `json:"dir"`
 	CreatedAt time.Time `json:"createdAt"`
-	// Complete is set when every bundle was written and verified.
+	// Complete is set when every required bundle was written and verified
+	// and, for confined rescues, all Git work was accounted for.
 	Complete bool           `json:"complete"`
 	Repos    []ManifestRepo `json:"repos"`
+	Refused  []string       `json:"refused,omitempty"`
 }
 
 // ManifestRepo is one clone in a manifest.

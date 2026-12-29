@@ -30,6 +30,8 @@ type Cmd struct {
 	ReplaceEnv bool
 	// Stdin is the command's input; nil means /dev/null.
 	Stdin io.Reader
+	// Stdout streams output to the caller instead of buffering it in Result.
+	Stdout io.Writer
 }
 
 // Result is what a command printed and how it exited.
@@ -185,6 +187,9 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.WaitDelay = waitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	err := cmd.Run()
 	close(exited)
 	if stopping.Load() {

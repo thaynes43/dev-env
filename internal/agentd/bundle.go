@@ -101,6 +101,22 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		Version: protocol.ManifestVersion, Session: rep.Session, Stamp: rep.Stamp, Dir: b.Dir,
 		CreatedAt: now.UTC(), Complete: true, Repos: []protocol.ManifestRepo{},
 	}
+	if s.Confined && !rep.OK {
+		m.Complete = false
+		if rep.StrictHome != nil && rep.StrictHome.Refused != "" {
+			m.Refused = append(m.Refused, rep.StrictHome.Refused)
+		}
+		for _, rr := range rep.Repos {
+			if rr.Error != "" {
+				m.Refused = append(m.Refused, rr.Path+": "+rr.Error)
+			}
+			for _, wt := range rr.Worktrees {
+				if wt.Refused != "" {
+					m.Refused = append(m.Refused, wt.Path+": "+wt.Refused)
+				}
+			}
+		}
+	}
 	for _, i := range need {
 		rr := &rep.Repos[i]
 		rb := bundleRepo(ctx, r, s, *rr, abs, b.Dir)
@@ -113,6 +129,9 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 	if !m.Complete {
 		rep.OK = false
 		b.Error = "a bundle could not be written; see the repos"
+		if s.Confined && len(m.Refused) > 0 {
+			b.Error = "some Git work could not be rescued; see the repos and manifest"
+		}
 	}
 	// The manifest goes last, so a directory without one is a rescue that
 	// did not finish. It is written even when a bundle failed, to say so.
@@ -204,9 +223,16 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 		return fail("temporary file: %v", err)
 	}
 	local := tmp.Name()
-	_ = tmp.Close()
 	defer func() { _ = os.Remove(local) }()
-	args := []string{"-C", rr.Path, "bundle", "create", "--quiet", local}
+	var output *boundedBundleWriter
+	target := local
+	if s.Confined && rr.FullBundle {
+		target = "-"
+		output = &boundedBundleWriter{file: tmp, remaining: confinedOfflineBundleLimit}
+	} else {
+		_ = tmp.Close()
+	}
+	args := []string{"-C", rr.Path, "bundle", "create", "--quiet", target}
 	for _, br := range rb.Refs {
 		args = append(args, br.Name)
 	}
@@ -214,8 +240,21 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 		args = append(args, "--not", rb.Base)
 	}
 	bctx, cancel := context.WithTimeout(ctx, bundleTimeout)
-	_, err = r.Run(bctx, Cmd{Name: "git", Args: args, Env: gitEnv})
+	cmd := Cmd{Name: "git", Args: args, Env: gitEnv}
+	if output != nil {
+		cmd.Stdout = output
+	}
+	_, err = r.Run(bctx, cmd)
 	cancel()
+	if output != nil {
+		closeErr := tmp.Close()
+		if output.tooLarge {
+			return fail("the offline bundle exceeds %d MiB", confinedOfflineBundleLimit>>20)
+		}
+		if err == nil {
+			err = closeErr
+		}
+	}
 	if err != nil {
 		if bctx.Err() == context.DeadlineExceeded {
 			return fail("git bundle create: no answer within %s", bundleTimeout)
@@ -253,6 +292,22 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 	}
 	rb.SHA256, rb.Size, rb.Verified = sum, size, true
 	return rb
+}
+
+type boundedBundleWriter struct {
+	file      io.Writer
+	remaining int64
+	tooLarge  bool
+}
+
+func (w *boundedBundleWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		w.tooLarge = true
+		return 0, errTooLarge
+	}
+	n, err := w.file.Write(p)
+	w.remaining -= int64(n)
+	return n, err
 }
 
 // checkBundle runs `git bundle verify` in the clone, which checks the bundle's

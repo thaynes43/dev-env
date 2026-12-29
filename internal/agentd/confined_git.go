@@ -3,12 +3,14 @@ package agentd
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,49 +50,55 @@ func confinedGitCommand(s Settings, args ...string) Cmd {
 	}}
 }
 
+const (
+	confinedExtraClones        = 4
+	confinedOfflineBundleLimit = 256 << 20
+)
+
 type confinedRescueGit struct {
 	Runner
 	s     Settings
 	root  string
 	trees map[string]confinedGitTree
-}
-type confinedGitTree struct {
-	gitDir, originalCommon string
-	worktrees              []string
+	repos map[string]confinedRescueRepo
 }
 
-func newConfinedRescueGit(ctx context.Context, r Runner, s Settings, repos []string) (*confinedRescueGit, error) {
+type confinedGitTree struct {
+	gitDir, originalCommon string
+}
+
+type confinedRescueRepo struct {
+	worktrees []string
+	refused   []protocol.WorktreeRescue
+	offline   bool
+	err       error
+}
+
+func newConfinedRescueGit(r Runner, s Settings) (*confinedRescueGit, error) {
 	root, err := os.MkdirTemp("", "duet-rescue-git-")
 	if err != nil {
 		return nil, err
 	}
-	g := &confinedRescueGit{Runner: r, s: s, root: root, trees: make(map[string]confinedGitTree)}
-	if len(repos) > 1 {
-		g.close()
-		return nil, fmt.Errorf("%w: more than one reference clone", errConfinedGit)
-	}
-	for _, repo := range repos {
-		if err := g.prepare(ctx, repo); err != nil {
-			g.close()
-			return nil, err
-		}
-	}
-	return g, nil
+	return &confinedRescueGit{Runner: r, s: s, root: root,
+		trees: make(map[string]confinedGitTree), repos: make(map[string]confinedRescueRepo)}, nil
 }
 
 func (g *confinedRescueGit) close() { _ = os.RemoveAll(g.root) }
 
-func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
+func (g *confinedRescueGit) prepareRepo(ctx context.Context, repo string, primary bool, sess protocol.Session, stamp string) {
+	plan := confinedRescueRepo{}
+	plan.err = g.prepare(ctx, repo, primary, sess, stamp, &plan)
+	g.repos[repo] = plan
+}
+
+func (g *confinedRescueGit) prepare(ctx context.Context, repo string, primary bool, sess protocol.Session, stamp string, plan *confinedRescueRepo) error {
 	original := filepath.Join(repo, ".git")
-	if !insideCodexStopHome(g.s.Home, original) {
+	name := filepath.Base(repo)
+	if !insideCodexStopHome(g.s.Home, original) || !protocol.ValidHistoryGitFileName(name+".bundle") {
 		return errConfinedGit
 	}
-	name := filepath.Base(repo)
 	remote, defaultBranch := g.s.RemoteURL(name), "main"
-	if sess, err := LoadSession(g.s.Getenv); err == nil {
-		if sess.Repo != name {
-			return fmt.Errorf("%w: unexpected reference clone", errConfinedGit)
-		}
+	if primary {
 		if len(sess.ProjectSnapshot) != 0 {
 			snapshot, err := projectcatalog.ParseSnapshot(sess.ProjectSnapshot)
 			if err != nil || snapshot.Selected().Name != name {
@@ -98,20 +106,27 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 			}
 			remote, defaultBranch = snapshot.Selected().URL(), snapshot.Selected().DefaultBranch
 		}
-	}
-	if !codexStopHTTPSURL(remote) {
-		return fmt.Errorf("%w: confined Git requires a public repository over anonymous HTTPS", errConfinedGit)
+		if !codexStopHTTPSURL(remote) {
+			return fmt.Errorf("%w: confined Git requires a public repository over anonymous HTTPS", errConfinedGit)
+		}
+	} else {
+		remote = confinedExtraRemote(ctx, g.Runner, g.s, original, name)
+		plan.offline = remote == ""
 	}
 
-	common := filepath.Join(g.root, "reference")
+	common, err := os.MkdirTemp(g.root, "reference-")
+	if err != nil {
+		return err
+	}
 	for _, name := range []string{"refs/remotes/origin", "objects/info", "logs/refs"} {
 		if err := os.MkdirAll(filepath.Join(common, name), 0o700); err != nil {
 			return err
 		}
 	}
-	// The URL comes from the session and template, never from the repository.
-	config := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n" +
-		"[remote \"origin\"]\n\turl = " + strconv.Quote(remote) + "\n\tfetch = " + originBranchesRefspec + "\n"
+	config := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n"
+	if remote != "" {
+		config += "[remote \"origin\"]\n\turl = " + strconv.Quote(remote) + "\n\tfetch = " + originBranchesRefspec + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(common, "config"), []byte(config), 0o600); err != nil {
 		return err
 	}
@@ -124,13 +139,17 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 		}
 	}
 	objects := filepath.Join(original, "objects")
-	if err := verifyConfinedObjectStore(ctx, objects); err != nil {
+	if err := verifyConfinedObjectStore(ctx, objects, plan.offline); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(common, "objects/info/alternates"), []byte(objects+"\n"), 0o600); err != nil {
 		return err
 	}
-	for _, name := range []string{"refs/heads", "refs/tags"} {
+	refRoots := []string{"refs/heads", "refs/tags"}
+	if plan.offline {
+		refRoots = append(refRoots, "refs/remotes", "refs/notes")
+	}
+	for _, name := range refRoots {
 		if err := copyConfinedRefs(ctx, original, common, name); err != nil {
 			return err
 		}
@@ -144,7 +163,7 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 		var kept []string
 		for _, line := range strings.Split(string(data), "\n") {
 			_, ref, _ := strings.Cut(line, " ")
-			if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/") || ref == "refs/stash" {
+			if ref == "refs/stash" || slices.ContainsFunc(refRoots, func(root string) bool { return strings.HasPrefix(ref, root+"/") }) {
 				kept = append(kept, line)
 			}
 		}
@@ -157,69 +176,145 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string) error {
 		return errConfinedGit
 	}
 
-	if err := os.WriteFile(filepath.Join(common, "refs/remotes/origin/HEAD"), []byte("ref: refs/remotes/origin/"+defaultBranch+"\n"), 0o600); err != nil {
-		return err
+	if !plan.offline {
+		if err := os.WriteFile(filepath.Join(common, "refs/remotes/origin/HEAD"), []byte("ref: refs/remotes/origin/"+defaultBranch+"\n"), 0o600); err != nil {
+			return err
+		}
 	}
-	if err := g.prepareTree(ctx, repo, original, common, original); err != nil {
-		return err
-	}
-	trees := []string{repo}
+	// Keep the common directory available for refs and bundles even if its
+	// own checkout cannot be captured.
+	g.trees[repo] = confinedGitTree{gitDir: common, originalCommon: original}
+	g.checkTree(ctx, plan, repo, original, common, original, stamp)
+
 	registrations := filepath.Join(original, "worktrees")
-	if _, err := os.Lstat(registrations); errors.Is(err, os.ErrNotExist) {
-		g.trees[repo] = confinedGitTree{common, original, trees}
+	if err := noSymlinkComponents(registrations); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			plan.refuse(registrations, errConfinedGit)
+		}
 		return nil
-	}
-	if noSymlinkComponents(registrations) != nil {
-		return errConfinedGit
 	}
 	dir, err := os.Open(registrations)
 	if err != nil {
-		return err
+		plan.refuse(registrations, errConfinedGit)
+		return nil
 	}
 	entries, err := dir.ReadDir(33)
 	_ = dir.Close()
 	if err != nil && !errors.Is(err, io.EOF) || len(entries) > 32 {
-		return errConfinedGit
+		plan.refuse(registrations, fmt.Errorf("%w: worktree registrations are unreadable or exceed 32", errConfinedGit))
+		return nil
 	}
-	for i, entry := range entries {
+	for _, entry := range entries {
 		admin := filepath.Join(registrations, entry.Name())
 		if !entry.IsDir() {
-			return errConfinedGit
+			plan.refuse(admin, errConfinedGit)
+			continue
 		}
-		gitfile, err := boundedHostFile(filepath.Join(admin, "gitdir"), 4096, false)
-		if err != nil {
-			return errConfinedGit
+		wt, shadow, err := g.registeredTree(repo, admin, common, original)
+		switch {
+		case err != nil:
+			plan.refuse(wt, err)
+		case shadow != "":
+			g.checkTree(ctx, plan, wt, admin, shadow, original, stamp)
+			continue
 		}
-		path := strings.TrimRight(string(gitfile), "\r\n")
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(admin, path)
+		// A missing checkout has no edits to save. Its HEAD can still be
+		// detached, so save that commit from the registration.
+		if err := g.anchorRegisteredHead(ctx, repo, admin, stamp); err != nil {
+			plan.refuse(wt, err)
 		}
-		wt := filepath.Dir(path)
-		if filepath.Base(path) != ".git" || wt == repo || strings.ContainsAny(wt, "\r\n") || !insideCodexStopHome(g.s.Home, wt) || g.trees[wt].gitDir != "" {
-			return errConfinedGit
-		}
-		back, err := boundedHostFile(path, 4096, false)
-		backPath, ok := strings.CutPrefix(strings.TrimRight(string(back), "\r\n"), "gitdir: ")
-		if err != nil || !ok || resolveCodexGitPath(wt, backPath) != admin {
-			return errConfinedGit
-		}
-		originalCommon, err := boundedHostFile(filepath.Join(admin, "commondir"), 4096, false)
-		if err != nil || resolveCodexGitPath(admin, strings.TrimSpace(string(originalCommon))) != original {
-			return errConfinedGit
-		}
-		shadow := filepath.Join(g.root, fmt.Sprintf("worktree-%d", i))
-		if err := os.Mkdir(shadow, 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(shadow, "commondir"), []byte(common+"\n"), 0o600); err != nil {
-			return err
-		}
-		if err := g.prepareTree(ctx, wt, admin, shadow, original); err != nil {
-			return err
-		}
-		trees = append(trees, wt)
 	}
-	g.trees[repo] = confinedGitTree{common, original, trees}
+	return nil
+}
+
+func confinedExtraRemote(ctx context.Context, r Runner, s Settings, original, name string) string {
+	config, err := boundedHostFile(filepath.Join(original, "config"), 64<<10, false)
+	if err != nil {
+		return ""
+	}
+	cmd := confinedGitCommand(s, "-C", "/", "config", "--no-includes", "--file", "-", "--null", "--get-all", "remote.origin.url")
+	cmd.Stdin = bytes.NewReader(config)
+	result, err := r.Run(ctx, cmd)
+	want := "https://github.com/thaynes43/" + name
+	if err == nil && string(result.Stdout) == want+"\x00" {
+		return want
+	}
+	return ""
+}
+
+func (p *confinedRescueRepo) refuse(path string, err error) {
+	p.refused = append(p.refused, protocol.WorktreeRescue{Path: path, Refused: err.Error()})
+}
+
+func (g *confinedRescueGit) registeredTree(repo, admin, common, original string) (string, string, error) {
+	gitfile, err := boundedHostFile(filepath.Join(admin, "gitdir"), 4096, false)
+	if err != nil {
+		return admin, "", errConfinedGit
+	}
+	path := strings.TrimRight(string(gitfile), "\r\n")
+	if !filepath.IsAbs(path) {
+		path = admin + string(filepath.Separator) + path
+	}
+	wt := filepath.Dir(path)
+	if filepath.Clean(path) != path || filepath.Base(path) != ".git" || wt == repo ||
+		strings.ContainsAny(path, "\r\n\x00") || !strings.HasPrefix(wt, g.s.Home+string(filepath.Separator)) {
+		return admin, "", errConfinedGit
+	}
+	if err := noSymlinkComponents(wt); errors.Is(err, os.ErrNotExist) {
+		return wt, "", nil
+	} else if err != nil || g.trees[wt].gitDir != "" {
+		return wt, "", errConfinedGit
+	}
+	back, err := boundedHostFile(path, 4096, false)
+	backPath, ok := strings.CutPrefix(strings.TrimRight(string(back), "\r\n"), "gitdir: ")
+	if err != nil || !ok || resolveCodexGitPath(wt, backPath) != admin {
+		return wt, "", errConfinedGit
+	}
+	originalCommon, err := boundedHostFile(filepath.Join(admin, "commondir"), 4096, false)
+	if err != nil || resolveCodexGitPath(admin, strings.TrimSpace(string(originalCommon))) != original {
+		return wt, "", errConfinedGit
+	}
+	shadow, err := os.MkdirTemp(g.root, "worktree-")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(shadow, "commondir"), []byte(common+"\n"), 0o600)
+	}
+	return wt, shadow, err
+}
+
+func (g *confinedRescueGit) checkTree(ctx context.Context, plan *confinedRescueRepo, path, src, dst, original, stamp string) {
+	if err := g.prepareTree(ctx, path, src, dst, original); err != nil {
+		plan.refuse(path, err)
+		if err := g.anchorRegisteredHead(ctx, filepath.Dir(original), src, stamp); err != nil {
+			plan.refuse(path, err)
+		}
+		return
+	}
+	plan.worktrees = append(plan.worktrees, path)
+}
+
+func (g *confinedRescueGit) anchorRegisteredHead(ctx context.Context, repo, admin, stamp string) error {
+	data, err := boundedHostFile(filepath.Join(admin, "HEAD"), 4096, false)
+	head := strings.TrimSuffix(string(data), "\n")
+	missing := errors.New("the worktree HEAD could not be included in the bundle")
+	if err != nil {
+		return missing
+	}
+	if ref, ok := strings.CutPrefix(head, "ref: "); ok && strings.HasPrefix(ref, "refs/heads/") {
+		if _, err := g.run(ctx, repo, "", nil, "show-ref", "--verify", "--quiet", ref); err == nil {
+			return nil
+		}
+		return missing
+	}
+	if _, err := hex.DecodeString(head); err != nil || len(head) != 40 {
+		return missing
+	}
+	if _, err := g.run(ctx, repo, "", nil, "cat-file", "-e", head+"^{commit}"); err != nil {
+		return missing
+	}
+	ref := "refs/heads/rescue/worktree-" + stamp + "-" + head
+	if _, err := g.run(ctx, repo, "", nil, "update-ref", ref, head); err != nil {
+		return missing
+	}
 	return nil
 }
 
@@ -235,37 +330,12 @@ func (g *confinedRescueGit) prepareTree(ctx context.Context, path, src, dst, ori
 		}
 	}
 	g.trees[path] = confinedGitTree{gitDir: dst, originalCommon: originalCommon}
-	// Git's status and add may enter nested repositories. Check the index
-	// for gitlinks before either. Refuse nested metadata and special files
-	// even when they are ignored, so no child repository can supply settings.
-	count := 0
-	if err := filepath.WalkDir(path, func(file string, entry fs.DirEntry, err error) error {
-		count++
-		if err != nil || count > 250000 || ctx.Err() != nil {
-			return errConfinedGit
-		}
-		if file == filepath.Join(path, ".git") {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if entry.Name() == ".git" || entry.Name() == ".gitmodules" ||
-			!entry.IsDir() && entry.Type() != 0 && entry.Type() != os.ModeSymlink {
-			return errConfinedGit
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
 	out, err := g.run(ctx, path, "", nil, "ls-files", "--stage", "-z")
 	if err != nil {
 		return errConfinedGit
 	}
-	for entry := range bytes.SplitSeq(out.Stdout, []byte{0}) {
-		if bytes.HasPrefix(entry, []byte("160000 ")) {
-			return fmt.Errorf("%w: submodule index", errConfinedGit)
-		}
+	if err := g.verifyWorktreePaths(ctx, path, out.Stdout); err != nil {
+		return err
 	}
 	flags, err := g.run(ctx, path, "", nil, "ls-files", "-v", "-z")
 	if err != nil {
@@ -294,6 +364,96 @@ func (g *confinedRescueGit) prepareTree(ctx context.Context, path, src, dst, ori
 		if !bytes.Equal(parts[i], []byte("unspecified")) && !bytes.Equal(parts[i], []byte("unset")) {
 			return fmt.Errorf("%w: an active .gitattributes filter needs manual recovery", errConfinedGit)
 		}
+	}
+	return nil
+}
+
+// Check the index before Git can inspect the worktree. Walk visible
+// directories in batches, asking Git which candidates are ignored before
+// descending. A directory containing tracked paths still needs inspection.
+func (g *confinedRescueGit) verifyWorktreePaths(ctx context.Context, root string, index []byte) error {
+	tracked := make(map[string]bool)
+	for entry := range bytes.SplitSeq(index, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, name, ok := bytes.Cut(entry, []byte{'\t'})
+		p := string(name)
+		if !ok || !fs.ValidPath(p) || p == "." || bytes.HasPrefix(meta, []byte("160000 ")) {
+			return fmt.Errorf("%w: unsupported index path or submodule", errConfinedGit)
+		}
+		for ; p != "."; p = filepath.Dir(p) {
+			tracked[p] = true
+		}
+	}
+
+	count := 0
+	dirs := []string{"."}
+	for len(dirs) > 0 {
+		var candidates []string
+		var next []string
+		special := make(map[string]bool)
+		for _, dir := range dirs {
+			entries, err := os.ReadDir(filepath.Join(root, dir))
+			count += len(entries)
+			if err != nil || count > 250000 || ctx.Err() != nil {
+				return errConfinedGit
+			}
+			for _, entry := range entries {
+				name := entry.Name()
+				p := filepath.Join(dir, name)
+				if dir == "." && name == ".git" {
+					continue
+				}
+				if name == ".git" {
+					return fmt.Errorf("%w: nested Git metadata at %q", errConfinedGit, p)
+				}
+				irregular := !entry.IsDir() && entry.Type() != 0 && entry.Type() != os.ModeSymlink
+				if irregular && (name == ".gitignore" || name == ".gitattributes") {
+					return fmt.Errorf("%w: unreadable Git rules at %q", errConfinedGit, p)
+				}
+				if irregular || name == ".gitmodules" {
+					special[p] = true
+				} else if !entry.IsDir() {
+					continue
+				}
+				if !tracked[p] {
+					// A trailing slash also matches directory-only rules.
+					if entry.IsDir() {
+						p += "/"
+					}
+					candidates = append(candidates, p)
+				} else if special[p] {
+					return fmt.Errorf("%w: unsupported tracked path %q", errConfinedGit, p)
+				} else {
+					next = append(next, p)
+				}
+			}
+		}
+		if len(candidates) != 0 {
+			input := strings.Join(candidates, "\x00") + "\x00"
+			out, err := g.run(ctx, root, "", strings.NewReader(input), "check-ignore", "--stdin", "-z")
+			if err != nil && ExitCodeOf(err) != 1 {
+				return errConfinedGit
+			}
+			ignored := make(map[string]bool)
+			for p := range bytes.SplitSeq(out.Stdout, []byte{0}) {
+				ignored[string(p)] = true
+			}
+			for _, path := range candidates {
+				if ignored[path] {
+					continue
+				}
+				p, isDir := strings.CutSuffix(path, "/")
+				if special[p] {
+					return fmt.Errorf("%w: unsupported unignored path %q", errConfinedGit, p)
+				}
+				if isDir {
+					next = append(next, p)
+				}
+			}
+		}
+		dirs = next
 	}
 	return nil
 }
@@ -335,20 +495,30 @@ func copyConfinedRefs(ctx context.Context, src, dst, subtree string) error {
 	})
 }
 
-func verifyConfinedObjectStore(ctx context.Context, root string) error {
+func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) error {
 	if noSymlinkComponents(root) != nil || strings.ContainsAny(root, "\r\n") {
 		return errConfinedGit
 	}
 	count := 0
+	var size int64
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		count++
 		if err != nil || count > 250000 || ctx.Err() != nil {
 			return errConfinedGit
 		}
-		if entry.IsDir() || entry.Type().IsRegular() {
-			return nil
+		if !entry.IsDir() {
+			if !entry.Type().IsRegular() {
+				return errConfinedGit
+			}
+			if offline {
+				info, err := entry.Info()
+				if err != nil || info.Size() > confinedOfflineBundleLimit-size {
+					return fmt.Errorf("%w: offline object storage exceeds the bundle limit or is unreadable", errConfinedGit)
+				}
+				size += info.Size()
+			}
 		}
-		return errConfinedGit
+		return nil
 	})
 }
 
@@ -364,7 +534,7 @@ func (g *confinedRescueGit) Run(ctx context.Context, c Cmd) (Result, error) {
 	switch strings.Join(args, " ") {
 	case "worktree list --porcelain":
 		var out strings.Builder
-		for _, w := range tree.worktrees {
+		for _, w := range g.repos[wt].worktrees {
 			fmt.Fprintf(&out, "worktree %s\n\n", w)
 		}
 		return Result{Stdout: []byte(out.String())}, nil
@@ -383,7 +553,7 @@ func (g *confinedRescueGit) Run(ctx context.Context, c Cmd) (Result, error) {
 			index = v
 		}
 	}
-	out, err := g.run(ctx, wt, index, c.Stdin, args...)
+	out, err := g.runCommand(ctx, wt, index, c.Stdin, c.Stdout, args...)
 	if args[0] == "fetch" && err != nil && confinedAuthenticationError(err) {
 		return out, errConfinedPublicRepo
 	}
@@ -391,12 +561,16 @@ func (g *confinedRescueGit) Run(ctx context.Context, c Cmd) (Result, error) {
 }
 
 func (g *confinedRescueGit) run(ctx context.Context, wt, index string, stdin io.Reader, args ...string) (Result, error) {
+	return g.runCommand(ctx, wt, index, stdin, nil, args...)
+}
+
+func (g *confinedRescueGit) runCommand(ctx context.Context, wt, index string, stdin io.Reader, stdout io.Writer, args ...string) (Result, error) {
 	tree := g.trees[wt]
 	cmd := confinedGitCommand(g.s, append([]string{"-C", wt, "--git-dir=" + tree.gitDir, "--work-tree=" + wt}, args...)...)
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}
-	cmd.Stdin = stdin
+	cmd.Stdin, cmd.Stdout = stdin, stdout
 	return g.Runner.Run(ctx, cmd)
 }
 
@@ -424,12 +598,17 @@ func confinedAuthenticationError(err error) bool {
 
 func resumeConfinedRepo(ctx context.Context, r Runner, s Settings, sess protocol.Session, ws protocol.Workspace) (protocol.Workspace, Step) {
 	const step = "repo"
-	shadow, err := newConfinedRescueGit(ctx, r, s, []string{ws.Clone})
+	shadow, err := newConfinedRescueGit(r, s)
 	if err != nil {
 		return ws, newStep(step, nil, err)
 	}
 	defer shadow.close()
-	if _, ok := shadow.trees[ws.Worktree]; !ok {
+	shadow.prepareRepo(ctx, ws.Clone, true, sess, "resume")
+	plan := shadow.repos[ws.Clone]
+	if plan.err != nil {
+		return ws, newStep(step, nil, plan.err)
+	}
+	if !slices.Contains(plan.worktrees, ws.Worktree) {
 		return ws, newStep(step, nil, errors.New("the confined worktree needs recovery before it can resume"))
 	}
 	notes, err := ensureWorktree(ctx, shadow, s, ws, sess, nil)

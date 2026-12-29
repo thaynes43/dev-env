@@ -11,8 +11,9 @@ shelf while the session's rescue is retained.
 2. Find the rescue with `agent-run rescue list --session <session>`. The
    unfiltered list covers the ordinary claim. In the shelf, run
    `agentd ctl hold-rescue --confined <session>/<stamp>` to read the manifest
-   and `agentd ctl rescue-verify --confined --id <session>/<stamp>` to check the
-   files it names. Continue with a complete, verified rescue.
+   and `agentd ctl rescue-verify --confined --id <session>/<stamp>` to check a
+   complete rescue. An incomplete manifest names the missing work and lists
+   any bundles saved. Check each saved file's size and digest before using it.
 3. Use an authorized shelf exec to stream the chosen regular `.bundle` file
    under `$AGENTD_CONFINED_RESCUE_DIR/rescue/<session>/<stamp>/` to a private
    local directory. Check its size and SHA-256 against the manifest from
@@ -55,8 +56,12 @@ retry interval. Four kept HOME claims pause new Duet starts.
    pod are gone. Use the original claim and check that its owner matches
    the Session UID.
 2. Recover the work with the bundle steps above or from the original HOME.
-   Confined rescue uses a private Git directory and anonymous HTTPS. A
-   repository layout or filter it cannot preserve requires manual recovery.
+   Confined rescue uses a private Git directory for each repository. It
+   handles up to four additional clones in `~/repos`. It fetches an extra
+   clone only when its sole origin is exactly
+   `https://github.com/thaynes43/<name>`. Other origins get a self-contained
+   bundle with a 256 MiB limit. Ignored directories are skipped unless they
+   hold tracked paths. Any refused work keeps the HOME for manual recovery.
 3. After correcting the failure, an operator with permission to annotate
    the Session can set
    `dev-env.haynesops.com/confined-rescue-retry-at` to the current UTC
