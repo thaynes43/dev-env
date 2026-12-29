@@ -330,17 +330,20 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 		defer cancel()
 	}
 	legacyHome := sess.Spec.Resources != nil || sess.HasResizeHomeRecord()
-	legacyRequested := sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil
+	legacyRequested := legacyHome && (sess.Spec.Resources != nil || sess.Spec.ResourceResize != nil)
 	var claim *corev1.PersistentVolumeClaim
 	var beforeProvisioning, missing bool
 	if includeSizing || legacyHome {
 		claim, beforeProvisioning, missing = s.sessionHomeClaim(ctx, sess)
 	}
+	var pods []corev1.Pod
+	if includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
 	var tmpl *templates.Templates
 	if includeSizing || legacyRequested {
 		tmpl, _ = s.codexHostTemplates(ctx)
 	}
-	pods := s.readResourcePod(ctx, sess)
 	if includeSizing {
 		pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
 		sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
@@ -362,6 +365,9 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 		}
 	}
 
+	if !includeSizing {
+		pods = s.readResourcePod(ctx, sess)
+	}
 	if len(pods) == 0 || !metav1.IsControlledBy(&pods[0], sess) {
 		return
 	}
