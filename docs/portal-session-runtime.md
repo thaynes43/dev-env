@@ -176,11 +176,15 @@ fallback, prompts, logs, streams, downloads, mutation or grants.
 The callback defaults to dev-env/internal Sessions. When sign-in started from an
 Asks link, a successful callback uses the allowlisted path and query in the
 consumed login transaction (OP945). A failed callback serves a static page
-with a link to start again. If the login cookie and state match an available
-record, the link uses its validated return target, even if the record has
-expired. Otherwise the link opens the Asks page. A matched record is consumed
-once. An expired record can only provide a retry target (OP219). Exact TLS Host
-checks remain; forwarded headers cannot establish trust. Future GitOps must use
+with a link to start again. Its stylesheet is allowed by its exact CSP hash.
+The host-only, Secure, HttpOnly, SameSite=Lax `__Host-portal-login` cookie
+(`Path=/`) lasts 10 minutes so a slow sign-in can still recover the original
+link. The server record expires at the configured login TTL. If the cookie and
+state match an available record, the callback consumes it once and the retry
+link uses its validated return target. An expired record can only provide
+that target (OP219). If expiry cleanup has already removed the row, or the
+cookie and state cannot recover a usable target, the link opens the Asks page.
+Exact TLS Host checks remain. Forwarded headers cannot establish trust. Future GitOps must use
 verified Traefik-to-Go TLS, same-namespace backend, per-backend CA/serverName
 ServersTransport and isolation. Shared insecureSkipVerify is forbidden for this
 backend. Live IdP, proxy spoof/bypass, HBA, replica promotion and restore

@@ -23,6 +23,10 @@ import (
 
 const sessionCookie = "__Host-portal"
 const loginCookie = "__Host-portal-login"
+
+// Keep the handle available after LoginTTL so a slow sign-in can recover its retry target.
+const loginCookieTTL = 10 * time.Minute
+
 const LandingPath = "/portal/projects/dev-env/environments/internal/attention"
 const SessionsPath = "/portal/projects/dev-env/environments/internal/sessions"
 const TasksPath = "/portal/projects/dev-env/environments/internal/tasks"
@@ -100,14 +104,6 @@ func requestHandle(r *http.Request, name string) (Handle, error) {
 
 func cookie(w http.ResponseWriter, name, value string, expires time.Time, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: maxAge})
-}
-
-func cookieAge(ttl time.Duration) int {
-	seconds := ttl / time.Second
-	if ttl%time.Second != 0 {
-		seconds++
-	}
-	return int(seconds)
 }
 
 func (e *Engine) Authenticate(r *http.Request) (portal.Principal, error) {
@@ -294,12 +290,13 @@ func (e *Engine) begin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	expires := e.config.Now().Add(e.config.LoginTTL)
+	now := e.config.Now()
+	expires := now.Add(e.config.LoginTTL)
 	if err = e.config.Store.PutLogin(r.Context(), key, Login{State: state, Nonce: nonce, Verifier: verifier, ExpiresAt: expires, ReturnTarget: returnTarget}); err != nil {
 		authFailure(w, normalize(err))
 		return
 	}
-	cookie(w, loginCookie, handle, expires, cookieAge(e.config.LoginTTL))
+	cookie(w, loginCookie, handle, now.Add(loginCookieTTL), int(loginCookieTTL/time.Second))
 	w.Header().Set("Location", destination)
 	w.WriteHeader(http.StatusSeeOther)
 }
@@ -393,13 +390,92 @@ func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusSeeOther)
 }
 
-var callbackRetryPage = template.Must(template.New("callback retry").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in did not finish</title></head><body><main><h1>Sign-in did not finish</h1><p>Nothing was approved or changed.</p><p><a href="{{.}}" rel="noreferrer">Start again</a></p></main></body></html>`))
+const callbackRetryStyle = `
+:root {
+  color-scheme: dark;
+  --bg: #111214;
+  --surface: #191a1d;
+  --ink: #e8e8ed;
+  --muted: #adaeb8;
+  --line: #3c3d44;
+  --accent: #c5b1e9;
+  --on-accent: #2f233f;
+  --focus: #dfcef8;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f2f2f4;
+    --surface: #fcfcfd;
+    --ink: #242429;
+    --muted: #606069;
+    --line: #d4d4dc;
+    --accent: #68528f;
+    --on-accent: #fff;
+    --focus: #7652a4;
+  }
+}
+body {
+  margin: 0;
+  padding: clamp(24px, 7vw, 72px) 16px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+main {
+  box-sizing: border-box;
+  max-width: 28rem;
+  margin-inline: auto;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+h1 { margin: 0; font-size: 1.5rem; line-height: 1.25; }
+p { margin: 12px 0 0; color: var(--muted); }
+a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 20px;
+  padding: 0 16px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+`
+
+var callbackRetryPolicy = func() string {
+	digest := sha256.Sum256([]byte(callbackRetryStyle))
+	return authPolicy + "; style-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+}()
+
+var callbackRetryPage = template.Must(template.New("callback retry").Parse(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in did not finish</title>
+  <style>` + callbackRetryStyle + `</style>
+</head>
+<body>
+  <main>
+    <h1>Sign-in did not finish</h1>
+    <p>Nothing was approved or changed.</p>
+    <a href="{{.}}" rel="noreferrer">Start again</a>
+  </main>
+</body>
+</html>`))
 
 func callbackFailure(w http.ResponseWriter, err error, target string) {
 	if !validLoginReturn(target) {
 		target = AsksPath
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", callbackRetryPolicy)
 	w.WriteHeader(authStatus(err))
 	_ = callbackRetryPage.Execute(w, target)
 }
@@ -466,12 +542,15 @@ func methodFailure(w http.ResponseWriter, allow string) {
 	w.WriteHeader(http.StatusMethodNotAllowed)
 	_, _ = io.WriteString(w, "Portal authentication unavailable or denied.\n")
 }
+
+const authPolicy = "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
 func authHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", authPolicy)
 }
 
 // Compile-time interface proof; request headers never select the principal.
