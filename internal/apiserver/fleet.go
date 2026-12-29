@@ -34,10 +34,10 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	var resources map[string]*apiv1.FleetResources
 	legacy := r.Header.Get(apiv1.FleetHeader) == apiv1.FleetResourcesV1
 	var pods []corev1.Pod
+	var podReason string
 	if legacy || sizing {
-		var reason string
 		var err error
-		pods, reason, err = s.fleetPods(ctx)
+		pods, podReason, err = s.fleetPods(ctx)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -48,10 +48,10 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 					shown = append(shown, list.Items[i])
 				}
 			}
-			if reason == "" {
+			if podReason == "" {
 				resources = bindFleetResources(s.now(), s.Policy.SessionNamespace, shown, pods)
 			} else {
-				resources = unknownFleetResources(shown, reason)
+				resources = unknownFleetResources(shown, podReason)
 			}
 		}
 	}
@@ -75,7 +75,7 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 
 	nodes := map[string]int{}
 	var claims map[client.ObjectKey]*corev1.PersistentVolumeClaim
-	if sizing {
+	if sizing && podReason == "" {
 		var err error
 		claims, err = s.fleetHomeClaims(ctx)
 		if err != nil {
@@ -110,13 +110,17 @@ func (s *Server) fleet(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 			fs.Resources = obs
 		}
 		if sizing {
-			pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
-			var claim *corev1.PersistentVolumeClaim
-			var initial bool
-			if claims != nil {
-				claim, initial, _ = s.observedSessionHomeClaim(sess, claims[client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}])
+			if podReason != "" {
+				fs.ResourceSizing = &apiv1.ResourceSizing{Unavailable: true}
+			} else {
+				pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
+				var claim *corev1.PersistentVolumeClaim
+				var initial bool
+				if claims != nil {
+					claim, initial, _ = s.observedSessionHomeClaim(sess, claims[client.ObjectKey{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name)}])
+				}
+				fs.ResourceSizing, _ = projectResourceSizing(s.now(), sess, pod, claim, tmpl, initial)
 			}
-			fs.ResourceSizing, _ = projectResourceSizing(s.now(), sess, pod, claim, tmpl, initial)
 			sizings = append(sizings, fs.ResourceSizing)
 		}
 		f.Sessions = append(f.Sessions, fs)

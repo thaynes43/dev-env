@@ -121,6 +121,19 @@ func TestFleetResourceSizingReadsClaimsOnce(t *testing.T) {
 	}
 }
 
+func TestFleetResourceSizingIsUnavailableWhenPodListTimesOut(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	f := newFixture(t, s, pod, claim)
+	f.srv.Live = &podListSpy{Reader: f.c, err: context.DeadlineExceeded}
+	w := f.do(http.MethodGet, apiv1.FleetPath+"?resize=v1", tokHuman, nil)
+	got := decode[apiv1.Fleet](t, w)
+	if w.Code != http.StatusOK || len(got.Sessions) != 1 || got.Sessions[0].Phase != "Running" ||
+		got.Sessions[0].ResourceSizing == nil || !got.Sessions[0].ResourceSizing.Unavailable {
+		t.Fatalf("unreadable Pods hid the running fleet: %d %s", w.Code, w.Body.String())
+	}
+}
+
 type fleetHomeReader struct {
 	client.Reader
 	pvcLists, pvcGets int

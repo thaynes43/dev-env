@@ -65,6 +65,21 @@ func TestFleetResourceSizingOldOperator(t *testing.T) {
 	}
 }
 
+func TestFleetResourceSizingUnavailableKeepsRunningFleet(t *testing.T) {
+	h := newHarness(t)
+	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		writeTestJSON(w, http.StatusOK, apiv1.Fleet{
+			Sessions: []apiv1.FleetSession{{Name: name, Phase: "Running", ResourceSizing: &apiv1.ResourceSizing{Unavailable: true}}},
+		})
+	}
+	h.mustRun(ExitOK, "fleet")
+	out := h.stdout.String()
+	contains(t, "unavailable sizing", out, name, "Running", "Resource sizing: Unknown")
+	if strings.Contains(out, "sessions without a bound pod") || strings.Contains(out, "MEMORY IN USE") || len(h.api.requests()) != 1 {
+		t.Fatalf("fleet used the compact table for unreadable Pods: %s", out)
+	}
+}
+
 func TestShowResourceSizingOldOperator(t *testing.T) {
 	h := newHarness(t)
 	h.api.handle = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
