@@ -860,17 +860,40 @@ func TestAsksContextLinksUseExactHostAllowlist(t *testing.T) {
 }
 
 func TestAsksSignInReturnsToSelectedAsk(t *testing.T) {
-	for _, admitted := range []bool{true, false} {
-		t.Run(map[bool]string{true: "admitted", false: "denied"}[admitted], func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		state     apiv1.AskState
+		hasCursor bool
+		noAccess  bool
+	}{
+		{name: "open", state: apiv1.AskStateOpen},
+		{name: "encoded cursor", state: apiv1.AskStateOpen, hasCursor: true},
+		{name: "answered", state: apiv1.AskStateAnswered},
+		{name: "withdrawn", state: apiv1.AskStateWithdrawn},
+		{name: "expired", state: apiv1.AskStateExpired},
+		{name: "unknown"},
+		{name: "denied", state: apiv1.AskStateOpen, noAccess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f, c, o := asksSetup(t)
-			if !admitted {
+			if tc.noAccess {
 				c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
 					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
 				})
 			}
 			handler := NewAssembly(c)
-			selected := o.items[0]
-			target := AsksPath + "?cursor=page%2f%2b%2e&ask=" + selected.ID
+			selectedID := "ask-aaaaaaaaaaaaaaaa"
+			if tc.state != "" {
+				selected := &o.items[0]
+				selectedID, selected.State = selected.ID, tc.state
+				if tc.state == apiv1.AskStateAnswered {
+					selected.Answer = &apiv1.AskAnswer{OptionID: "small", AnsweredAt: f.now, AnsweredBy: apiv1.AskActor{Issuer: "https://identity.example/", Subject: "reader"}}
+				}
+			}
+			target := AsksPath + "?ask=" + selectedID
+			if tc.hasCursor {
+				target = AsksPath + "?cursor=page%2f%2b%2e&ask=" + selectedID
+			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, f.request(http.MethodGet, target, ""))
 			destination := w.Header().Get("Location")
@@ -889,12 +912,25 @@ func TestAsksSignInReturnsToSelectedAsk(t *testing.T) {
 			f.session = findCookie(t, w, sessionCookie)
 			w = httptest.NewRecorder()
 			handler.ServeHTTP(w, f.request(http.MethodGet, destination, ""))
-			if admitted {
-				if w.Code != http.StatusOK || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), `id="`+selected.ID+`"`) {
+			if w.Header().Get("Location") != "" {
+				t.Fatal("the returned Ask redirected again")
+			}
+			body := w.Body.String()
+			selected := strings.Contains(body, `id="`+selectedID+`"`)
+			selectedSection := strings.Contains(body, `aria-labelledby="selected-ask"`)
+			switch {
+			case tc.noAccess:
+				if w.Code != http.StatusForbidden || o.reads != 0 || selected || selectedSection {
+					t.Fatal("the return target bypassed fresh Ask authorization")
+				}
+			case tc.state == "":
+				if w.Code != http.StatusOK || selected || selectedSection || !strings.Contains(body, "The selected ask could not be read.") {
+					t.Fatal("unknown Ask did not show the selection notice")
+				}
+			default:
+				if w.Code != http.StatusOK || !selected || !selectedSection {
 					t.Fatal("authorized GET did not render the selected Ask directly")
 				}
-			} else if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || o.reads != 0 {
-				t.Fatal("the return target bypassed fresh Ask authorization")
 			}
 			if len(o.answers) != 0 {
 				t.Fatal("opening the Ask link submitted an answer")
