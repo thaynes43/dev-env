@@ -163,6 +163,10 @@ spec:
                 x-kubernetes-validations:
                 - message: common instruction binding is immutable
                   rule: self == oldSelf
+              confined:
+                description: Confined is set by the operator for Claude Duet and its
+                  descendants.
+                type: boolean
               coordinatorInstructionParentUID:
                 description: |-
                   CoordinatorInstructionParentUID is the authenticated parent Session UID
@@ -1132,6 +1136,9 @@ spec:
             - message: resource choices require an ordinary private session
               rule: '!has(self.resources) || (!has(self.caller) && !has(self.workspace)
                 && !has(self.projectCanary) && !has(self.privatePilot))'
+            - message: the confined mark cannot be changed or removed
+              rule: '!has(oldSelf.confined) || !oldSelf.confined || (has(self.confined)
+                && self.confined)'
           status:
             description: |-
               AgentSessionStatus is what the operator and agentd observed. Reconcile is

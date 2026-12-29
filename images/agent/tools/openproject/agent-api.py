@@ -93,6 +93,8 @@ def token(deadline):
     has been sent to the API yet, so nothing is replayed. A denial, a token in the wrong
     format, or a local launch failure is never retried.
     """
+    if os.environ.get("DEV_ENV_CONFINED") == "true":
+        raise ApiUnavailable("OpenProject is unavailable in a confined session.")
     global _token
     backoff, attempts = 1, 0
     while _token is None:

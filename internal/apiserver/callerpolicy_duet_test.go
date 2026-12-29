@@ -12,6 +12,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/templates"
 )
 
 const tokDuet = "test-duet"
@@ -37,7 +38,9 @@ func duetRequest() apiv1.CreateSessionRequest {
 
 func bindDuetFixture(t *testing.T, f *fixture) {
 	t.Helper()
-	f.tmpl.Profiles["duet"] = f.tmpl.Profiles["dev"]
+	profile := f.tmpl.Profiles["dev"]
+	profile.KubernetesAccess = templates.KubernetesAccessNone
+	f.tmpl.Profiles["duet"] = profile
 	id := saIdentity(duetAccount)
 	id.PodName, id.PodUID = "duet-front-door", "duet-front-door-pod"
 	f.auth[tokDuet] = id

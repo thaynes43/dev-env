@@ -112,7 +112,7 @@ func (s *Server) waitAnyParentNote(ctx context.Context, w http.ResponseWriter, r
 			return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, parentWaitAnyWatchRefused)
 		}
 	}
-	note, next, resync, err := s.awaitParentNotes(waitCtx, party, cursor)
+	note, next, resync, err := s.awaitParentNotes(waitCtx, c, party, cursor)
 	if err != nil {
 		return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, parentWaitAnyWatchRefused)
 	}
@@ -198,7 +198,7 @@ func parentWaitAnyNote(note *coord.InboxMessage) apiv1.ParentNoteWaitAnyResult {
 	}
 }
 
-func (s *Server) awaitParentNotes(ctx context.Context, party coord.SessionIdentity, cursor string) (*coord.InboxMessage, string, bool, error) {
+func (s *Server) awaitParentNotes(ctx context.Context, c *caller, party coord.SessionIdentity, cursor string) (*coord.InboxMessage, string, bool, error) {
 	next := cursor
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -251,7 +251,7 @@ func (s *Server) awaitParentNotes(ctx context.Context, party coord.SessionIdenti
 					next = rv
 				}
 				// Only an Added event stores a note. A later change wakes nobody.
-				if event.Type == watch.Added && parentNoteWakes(msg) {
+				if event.Type == watch.Added && parentNoteWakes(msg) && s.confinedParentNote(ctx, c, msg) {
 					return msg, msg.ResourceVersion, false, nil
 				}
 			}

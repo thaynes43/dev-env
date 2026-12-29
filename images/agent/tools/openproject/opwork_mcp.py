@@ -302,6 +302,9 @@ def serve(stdin, stdout, runner):
 
 
 def main():
+    if os.environ.get("DEV_ENV_CONFINED") == "true":
+        print(Opwork().load().CONFINED_REFUSAL, file=sys.stderr)
+        return 3
     for stream in (sys.stdin, sys.stdout):  # text in and out is UTF-8 whatever the locale
         with contextlib.suppress(AttributeError, ValueError):
             stream.reconfigure(encoding="utf-8")

@@ -54,13 +54,17 @@ func sessionIdentity(s *v1alpha1.AgentSession) coord.SessionIdentity {
 	return coord.SessionIdentity{Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
 }
 func inboxActor(c *caller) coord.ClaimActor {
-	return coord.ClaimActor{Kind: string(c.kind), ServiceAccount: c.identity.serviceAccountRef(), PodName: c.identity.PodName, PodUID: c.identity.PodUID}
+	kind := c.kind
+	if c.isSession() {
+		kind = kindSession // The stored actor is the same pod-bound session identity.
+	}
+	return coord.ClaimActor{Kind: string(kind), ServiceAccount: c.identity.serviceAccountRef(), PodName: c.identity.PodName, PodUID: c.identity.PodUID}
 }
 
 // Unlike claimCaller, the recipient proof permits a deleting original Session.
 // Its currently controlled executor Pod must still exist and not be deleting.
 func (s *Server) inboxRecipientCaller(ctx context.Context, c *caller) (*v1alpha1.AgentSession, error) {
-	if c.kind != kindSession || c.session == nil || c.pod == nil || s.Live == nil {
+	if !c.isSession() || c.session == nil || c.pod == nil || s.Live == nil {
 		return nil, inboxHidden()
 	}
 	var pod corev1.Pod
@@ -169,7 +173,7 @@ func (s *Server) publishInbox(ctx context.Context, _ http.ResponseWriter, r *htt
 	if req.Kind != "" && !s.InboxQuestions {
 		return 0, nil, badRequest("%s; nothing was sent", inboxQuestionsOff)
 	}
-	if c.kind != kindSession || !slices.Contains(s.InboxProjects, req.Project) {
+	if !c.isSession() || !slices.Contains(s.InboxProjects, req.Project) || (c.kind == kindConfined && req.ToParent) {
 		return 0, nil, inboxHidden()
 	}
 	sender, err := s.inboxSenderCaller(ctx, c)
@@ -201,6 +205,9 @@ func (s *Server) publishInbox(ctx context.Context, _ http.ResponseWriter, r *htt
 		if err := s.bindInboxRetry(ctx, &spec, existing.Spec, req, newCoordSender(sender)); err != nil {
 			return 0, nil, err
 		}
+		if c.kind == kindConfined && !s.confinedInboxPeer(ctx, sender, spec.Recipient, false) {
+			return 0, nil, inboxHidden()
+		}
 		return inboxPublishResult(existing, false, spec)
 	}
 	if !errors.Is(err, inbox.ErrNotFound) {
@@ -212,7 +219,7 @@ func (s *Server) publishInbox(ctx context.Context, _ http.ResponseWriter, r *htt
 			return 0, nil, err
 		}
 	case inbox.KindReply:
-		q, err := s.inboxQuestionFor(ctx, req, spec.Sender)
+		q, err := s.inboxQuestionFor(ctx, req, spec.Sender, c)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -236,7 +243,8 @@ func (s *Server) publishInbox(ctx context.Context, _ http.ResponseWriter, r *htt
 		return 0, nil, inboxHidden()
 	}
 	freshRecipient, err := s.newInboxRecipient(ctx, spec.Recipient, spec.Project)
-	if err != nil || !sameSessionBinding(freshRecipient, recipient) {
+	if err != nil || !sameSessionBinding(freshRecipient, recipient) ||
+		(c.kind == kindConfined && !confinedChild(fresh, freshRecipient)) {
 		return 0, nil, inboxHidden()
 	}
 	m, created, err := s.Inbox.Create(ctx, spec)
@@ -288,7 +296,7 @@ func (s *Server) authorizedInbox(ctx context.Context, r *http.Request, c *caller
 	}
 	m, err := s.Inbox.Get(ctx, r.PathValue("message"))
 	if errors.Is(err, inbox.ErrNotFound) {
-		if !archiveFallback || !s.CoordinationArchiveReads {
+		if c.kind == kindConfined || !archiveFallback || !s.CoordinationArchiveReads {
 			return nil, nil, inboxHidden()
 		}
 		var archivedAt time.Time
@@ -307,7 +315,8 @@ func (s *Server) authorizedInbox(ctx context.Context, r *http.Request, c *caller
 	if err != nil {
 		return nil, nil, inboxUnknown()
 	}
-	if inbox.IsParentNote(m) || m.Spec.Project != project || (recipient != nil && m.Spec.Recipient != *recipient) {
+	if inbox.IsParentNote(m) || m.Spec.Project != project || (recipient != nil && m.Spec.Recipient != *recipient) ||
+		!s.confinedInboxMessage(ctx, c, m, false) {
 		return nil, nil, inboxHidden()
 	}
 	if err := s.inboxReadFence(ctx, c, project, recipient); err != nil {
@@ -336,7 +345,7 @@ func (s *Server) readInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 		view.Thread = s.inboxThread(ctx, m, archivedAt != nil, s.Inbox.Replies, map[coord.SessionIdentity]inboxEnded{})
 		// Fence the caller again after the thread's reads, as every route does.
 		var original *coord.SessionIdentity
-		if c.kind == kindSession {
+		if c.isSession() {
 			original = &m.Spec.Recipient
 		}
 		if err := s.inboxReadFence(ctx, c, m.Spec.Project, original); err != nil {
@@ -386,7 +395,7 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 				return 0, nil, badRequest("invalid archived inbox query")
 			}
 		}
-		if !s.CoordinationArchiveReads {
+		if c.kind == kindConfined || !s.CoordinationArchiveReads {
 			return 0, nil, inboxHidden()
 		}
 		return s.listArchivedInbox(ctx, c, project, recipient, limit, r.URL.Query().Get("continue"))
@@ -407,6 +416,9 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	memo := map[coord.SessionIdentity]inboxEnded{}
 	replies := s.pageReplies(project, recipient, sent)
 	for i := range items {
+		if !s.confinedInboxMessage(ctx, c, &items[i], sent) {
+			continue
+		}
 		view := inboxMetadata(&items[i])
 		if thread {
 			view = withInboxCorrelation(view, &items[i])
@@ -427,7 +439,7 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	return http.StatusOK, list, nil
 }
 func (s *Server) ackInbox(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
-	if c.kind != kindSession {
+	if !c.isSession() {
 		return 0, nil, inboxHidden()
 	}
 	var empty map[string]json.RawMessage
@@ -466,7 +478,7 @@ func (s *Server) readInboxAck(ctx context.Context, _ http.ResponseWriter, r *htt
 	a, err := s.Inbox.ReadAck(ctx, m)
 	var archivedAt *time.Time
 	if errors.Is(err, inbox.ErrNotFound) {
-		if !s.CoordinationArchiveReads {
+		if c.kind == kindConfined || !s.CoordinationArchiveReads {
 			return 0, nil, inboxHidden()
 		}
 		var at time.Time
@@ -480,7 +492,7 @@ func (s *Server) readInboxAck(ctx context.Context, _ http.ResponseWriter, r *htt
 		return 0, nil, inboxUnknown()
 	}
 	var recipient *coord.SessionIdentity
-	if c.kind == kindSession {
+	if c.isSession() {
 		recipient = &m.Spec.Recipient
 	}
 	if err := s.inboxReadFence(ctx, c, m.Spec.Project, recipient); err != nil {

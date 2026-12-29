@@ -140,7 +140,7 @@ func duetSessionName(repo string, now time.Time, entry duetLedger, sessions duet
 	free := func(name string) bool {
 		return sessions[name] == nil && !slices.ContainsFunc(entry.Charges, func(ch duetCharge) bool {
 			return ch.Name == name
-		})
+		}) && !slices.ContainsFunc(entry.Workers, func(hold duetWorkerHold) bool { return hold.Name == name })
 	}
 	base := generatedName(repo, now)
 	if free(base) {

@@ -415,3 +415,30 @@ the answer in `GET /v1/parent-notes?box=inbox` or by its note name.
 `inReplyTo` identifies the original message by name and UID.
 
 This contract is part of [DESIGN-081](../.agents/sagas/distributed-dev-env/designs/081-claude-duet-remote-mcp.md).
+
+### Duet's session fence
+
+The operator writes `spec.confined: true` on new Duet sessions and their
+workers. The request cannot supply the field, and a stored true mark cannot
+be removed. A confined session can read its own state and report its own
+heartbeat and outcome. It can read, message, log, suspend and resume its
+direct children. A child is bound to the original parent's Session UID.
+A missing or foreign target gets the same refusal. The session list contains
+only direct children. Parent notes reach the recorded parent and its direct
+children. A worker can receive inbox messages from its parent and uses
+parent notes to send back.
+
+Only a confined coordinator can start workers. Worker starts are task-only
+and use `duet`, the live Duet policy's model, hours and allowance checks, and
+the coordinator's worker cap. The ledger also reserves worker slots across
+operator replicas. Removing the Duet CallerPolicy stops new creates and
+bounded resumes. Running sessions continue to report, and authorized
+callers can still read and suspend them. Duet's own front-door token loses
+access while its policy is absent.
+
+The `duet` profile requires `kubernetesAccess: none`. Agent and hold pods
+keep the projected operator token. They omit the Kubernetes API
+ServiceAccount projection, and agentd skips kubeconfig refresh. Confined
+pods omit profile-wide environment imports and grant storage. Both
+`opwork` and `opwork-mcp` exit immediately with one line. Configure the
+profile and network policy without OpenProject credentials or reach.

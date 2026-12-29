@@ -87,7 +87,13 @@ func firstOf(a ...string) string {
 func (s *Server) liveSession(ctx context.Context, r *http.Request, c *caller) (*v1alpha1.AgentSession, error) {
 	key, err := s.sessionKey(r)
 	if err != nil {
+		if c.kind == kindConfined {
+			return nil, confinedDenied()
+		}
 		return nil, err
+	}
+	if c.kind == kindConfined {
+		return s.confinedSession(ctx, key, c, false)
 	}
 	if c.kind == kindCoordinator {
 		return s.childForCoordinator(ctx, key, c, "")
@@ -281,7 +287,7 @@ func stripControl(text string) string {
 // The target checks these values before reading logs or delivering input, closing
 // the name-only pods/exec race after the final API reads.
 func coordinatorExecArgs(args []string, sess *v1alpha1.AgentSession, pod *corev1.Pod, c *caller) []string {
-	if c.kind == kindCoordinator {
+	if c.kind == kindCoordinator || c.kind == kindConfined {
 		return append(args, "--expected-pod-uid", string(pod.UID), "--expected-session-uid", string(sess.UID))
 	}
 	return args

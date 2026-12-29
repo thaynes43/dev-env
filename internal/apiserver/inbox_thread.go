@@ -98,7 +98,11 @@ type coordSender struct {
 }
 
 func newCoordSender(s *v1alpha1.AgentSession) *coordSender {
-	return &coordSender{parent: s.Spec.Parent, created: s.CreationTimestamp.Time, usageUID: s.Spec.UsageCaptureParentUID}
+	uid := s.Spec.UsageCaptureParentUID
+	if s.Spec.Confined {
+		uid = s.Annotations[callerParentUID]
+	}
+	return &coordSender{parent: s.Spec.Parent, created: s.CreationTimestamp.Time, usageUID: uid}
 }
 
 // resolveInboxQuestionRecipient finds a new question's recipient Session. The
@@ -127,7 +131,7 @@ func (s *Server) resolveInboxQuestionRecipient(ctx context.Context, req apiv1.Pu
 // project addressed to the replier, and that it has no other reply yet. Any
 // other message reads as not found, so a reply reveals nothing about messages
 // the replier did not receive.
-func (s *Server) inboxQuestionFor(ctx context.Context, req apiv1.PublishInboxRequest, replier coord.SessionIdentity) (*coord.InboxMessage, error) {
+func (s *Server) inboxQuestionFor(ctx context.Context, req apiv1.PublishInboxRequest, replier coord.SessionIdentity, c *caller) (*coord.InboxMessage, error) {
 	q, err := s.Inbox.Get(ctx, req.InReplyTo.Name)
 	if errors.Is(err, inbox.ErrNotFound) {
 		return nil, inboxHidden()
@@ -136,6 +140,9 @@ func (s *Server) inboxQuestionFor(ctx context.Context, req apiv1.PublishInboxReq
 		return nil, inboxUnknown()
 	}
 	if inbox.IsParentNote(q) || q.Spec.Project != req.Project || q.Spec.Recipient != replier || (req.InReplyTo.UID != "" && req.InReplyTo.UID != string(q.UID)) {
+		return nil, inboxHidden()
+	}
+	if c.kind == kindConfined && !s.confinedInboxPeer(ctx, c.session, q.Spec.Sender, false) {
 		return nil, inboxHidden()
 	}
 	if q.Spec.Kind != inbox.KindQuestion {

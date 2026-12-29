@@ -27,6 +27,9 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 	if err != nil {
 		return 0, nil, err
 	}
+	if !s.confinedParentNote(ctx, c, note) {
+		return 0, nil, inboxHidden()
+	}
 	if err := s.sessionAnswerCallerFence(ctx, sender, note); err != nil {
 		return 0, nil, err
 	}

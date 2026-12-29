@@ -41,7 +41,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	if err != nil {
 		return 0, nil, err
 	}
-	if c.kind != kindSession || c.session.Name != key.Name {
+	if !c.isSession() || c.session.Name != key.Name {
 		return 0, nil, forbidden("only session %s's own pod may post its heartbeat", key.Name)
 	}
 	// Optional evidence is decoded separately so a malformed claim cannot
@@ -229,7 +229,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 	// A passive allowance reading is best-effort as well (DESIGN-059), and
 	// ignored unless the store is on. Only a fixed code is logged.
-	if s.SessionAllowances != nil && st.Allowance != nil {
+	if c.kind != kindConfined && s.SessionAllowances != nil && st.Allowance != nil {
 		if err := s.SessionAllowances.Record(ctx, &sess, c.pod, *st.Allowance, s.now()); err != nil && !errors.Is(err, errSessionAllowanceRate) && !errors.Is(err, errSessionAllowanceHeld) {
 			s.Log.V(1).Info("allowance reading not stored", "session", key.Name, "reason", err.Error())
 		}

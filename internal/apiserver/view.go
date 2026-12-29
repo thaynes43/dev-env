@@ -18,6 +18,7 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 	title, ignored := sessionEffectiveTitle(s)
 	v := apiv1.Session{
 		Name:           s.Name,
+		Confined:       s.Spec.Confined,
 		UID:            string(s.UID),
 		Repo:           s.Spec.Repo,
 		Base:           s.Spec.Base,

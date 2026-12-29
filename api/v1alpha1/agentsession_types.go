@@ -184,7 +184,11 @@ const (
 // +kubebuilder:validation:XValidation:rule="(!has(self.coordinatorInstructionPublisher) && !has(oldSelf.coordinatorInstructionPublisher)) || (has(self.coordinatorInstructionPublisher) && has(oldSelf.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher) || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == false)",message="coordinator instruction publisher selection is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.resources) == has(oldSelf.resources) && (!has(self.resources) || self.resources == oldSelf.resources)",message="resources are immutable after create"
 // +kubebuilder:validation:XValidation:rule="!has(self.resources) || (!has(self.caller) && !has(self.workspace) && !has(self.projectCanary) && !has(self.privatePilot))",message="resource choices require an ordinary private session"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.confined) || !oldSelf.confined || (has(self.confined) && self.confined)",message="the confined mark cannot be changed or removed"
 type AgentSessionSpec struct {
+	// Confined is set by the operator for Claude Duet and its descendants.
+	// +optional
+	Confined bool `json:"confined,omitempty"`
 	// PrivatePilot is authored only by the sealed operator route, never a caller override.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="private pilot binding is immutable"
 	// +optional

@@ -59,10 +59,11 @@ type duetResume struct {
 }
 
 type duetLedger struct {
-	Schema  string       `json:"schema"`
-	Clock   time.Time    `json:"clock"`
-	Charges []duetCharge `json:"charges"`
-	Resumes []duetResume `json:"resumes"`
+	Schema  string           `json:"schema"`
+	Clock   time.Time        `json:"clock"`
+	Charges []duetCharge     `json:"charges"`
+	Resumes []duetResume     `json:"resumes"`
+	Workers []duetWorkerHold `json:"workers,omitempty"`
 }
 
 var duetRequestHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -105,6 +106,13 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 			// Older ledgers did not timestamp resume holds. Use the last saved clock.
 			entry.Resumes[i].At = entry.Clock
 		}
+	}
+	for _, hold := range entry.Workers {
+		if !hold.valid(entry.Clock) || ids[hold.Attempt] || pendingNames[hold.Name] {
+			return entry, malformed
+		}
+		ids[hold.Attempt] = true
+		pendingNames[hold.Name] = true
 	}
 	return entry, nil
 }
@@ -220,6 +228,7 @@ func (e *duetLedger) observe(sessions duetSessions, now time.Time) {
 		return (sess != nil && (sess.UID != hold.UID || sess.ResourceVersion != hold.RV)) ||
 			e.Clock.Sub(hold.At) >= duetSlotTimeout
 	})
+	e.Workers = slices.DeleteFunc(e.Workers, func(hold duetWorkerHold) bool { return hold.observed(sessions, e.Clock) })
 	e.Charges = slices.DeleteFunc(e.Charges, func(ch duetCharge) bool {
 		return !ch.holdsSlot() && e.Clock.Sub(ch.At) > duetLedgerWindow
 	})

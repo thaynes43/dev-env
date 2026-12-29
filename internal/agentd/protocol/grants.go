@@ -12,6 +12,12 @@ import (
 // agentd keeps there. The broker installs a grant by exec: `agentd ctl
 // grant-install`, with the token on the exec's stdin, never in argv or env.
 const (
+	// KubernetesAccessEnv is set to "none" by the operator for a pod
+	// without Kubernetes ServiceAccount files.
+	KubernetesAccessEnv = "DEV_ENV_KUBERNETES_ACCESS"
+	// ConfinedEnv disables the OpenProject client in confined pods.
+	ConfinedEnv = "DEV_ENV_CONFINED"
+
 	// GrantsDir is where the pod's grants volume is mounted.
 	GrantsDir = "/run/dev-env/grants"
 	// GrantsDirEnv names that directory in the container's environment.

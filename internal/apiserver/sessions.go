@@ -82,6 +82,11 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		}
 		break
 	}
+	if c.kind == kindConfined {
+		if err := s.prepareConfinedChild(ctx, c, &req); err != nil {
+			return 0, nil, err
+		}
+	}
 	if c.kind == kindPolicy {
 		// Presence matters: an explicit empty/null effort is still a caller
 		// setting. Match encoding/json's case-insensitive field handling too.
@@ -112,7 +117,7 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		if req.Resources != nil {
 			return 0, nil, invalid(fieldError("resources", "sealed pilot creates use their fixed resource preset"))
 		}
-		if c.kind == kindPolicy {
+		if c.kind == kindPolicy || c.kind == kindConfined {
 			return 0, nil, forbidden("CallerPolicy does not admit private pilot sessions")
 		}
 		strict, err := kjson.UnmarshalStrict(raw, &req)
@@ -146,6 +151,9 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 
 	if c.isDuetPolicy() {
 		return s.createDuetSession(ctx, w, c, sess, req)
+	}
+	if c.kind == kindConfined {
+		return s.createConfinedChild(ctx, w, c, sess, req)
 	}
 
 	// A repeat of a key comes first: a retry of a create that succeeded must get
@@ -381,7 +389,7 @@ func (s *Server) listSessions(ctx context.Context, _ http.ResponseWriter, r *htt
 	}
 	var list v1alpha1.AgentSessionList
 	reader := client.Reader(s.Client)
-	if c.kind == kindCoordinator || c.kind == kindPolicy || c.kind == kindSummon {
+	if c.kind == kindCoordinator || c.kind == kindPolicy || c.kind == kindSummon || c.kind == kindConfined {
 		reader = s.Live
 	}
 	if err := reader.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
@@ -396,6 +404,9 @@ func (s *Server) listSessions(ctx context.Context, _ http.ResponseWriter, r *htt
 	})
 	out := apiv1.SessionList{Sessions: []apiv1.Session{}}
 	for i := range items {
+		if c.kind == kindConfined && !confinedChild(c.session, &items[i]) {
+			continue
+		}
 		if c.kind == kindPolicy && !policyOwns(c, &items[i]) {
 			continue
 		}
@@ -404,7 +415,9 @@ func (s *Server) listSessions(ctx context.Context, _ http.ResponseWriter, r *htt
 		}
 		if (c.kind != kindCoordinator || items[i].Spec.Parent == c.parent) && f.match(&items[i], c) {
 			v := view(&items[i], false)
-			s.attachRaise(ctx, &items[i], &v, false)
+			if c.kind != kindConfined {
+				s.attachRaise(ctx, &items[i], &v, false)
+			}
 			out.Sessions = append(out.Sessions, v)
 		}
 	}
@@ -488,6 +501,9 @@ func (s *Server) sessionKey(r *http.Request) (types.NamespacedName, error) {
 func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	key, err := s.sessionKey(r)
 	if err != nil {
+		if c.kind == kindConfined {
+			return 0, nil, confinedDenied()
+		}
 		return 0, nil, err
 	}
 	includeClaudeAuthHistory := r.URL.Query().Get(apiv1.ClaudeAuthHistoryQuery) == apiv1.ClaudeAuthHistoryV1
@@ -501,7 +517,9 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 		if includeDispatch {
 			level := sessionDepth(sess)
 			v.Dispatch = &apiv1.SessionDispatch{Level: level}
-			if sess.Spec.Caller == "" {
+			if sess.Spec.Confined {
+				v.Dispatch.MayStartSessions = isConfinedCoordinator(sess)
+			} else if sess.Spec.Caller == "" {
 				v.Dispatch.MayStartSessions = level < maxSessionDepth ||
 					s.depthExempt(ctx, &caller{session: sess, depth: level + 1})
 			}
@@ -519,6 +537,13 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 			v.ClaudeLoginState = sess.Status.ClaudeLoginState
 		}
 		return http.StatusOK, v, nil
+	}
+	if c.kind == kindConfined {
+		sess, err := s.confinedSession(ctx, key, c, true)
+		if err != nil {
+			return 0, nil, err
+		}
+		return show(sess, view(sess, true))
 	}
 	if c.kind == kindPolicy {
 		sess, err := s.policySession(ctx, key, c)
@@ -745,7 +770,7 @@ func (s *Server) admitCreatePath(ctx context.Context, c *caller, sess *v1alpha1.
 	if err := s.refuseSummonedParent(ctx, c, sess); err != nil {
 		return err
 	}
-	if !c.isDuetPolicy() {
+	if !c.isDuetPolicy() && c.kind != kindConfined {
 		if err := s.admitCallerCapacity(ctx, c); err != nil {
 			return err
 		}
@@ -797,6 +822,9 @@ func (s *Server) admitCreatePath(ctx context.Context, c *caller, sess *v1alpha1.
 		if sess != nil && profile != "" {
 			sess.Spec.Profile = profile
 		}
+	}
+	if c.kind == kindConfined && (!direct || !isConfinedCoordinator(c.session)) {
+		return confinedDenied()
 	}
 	if err := s.admitNamedCoordinator(ctx, sess); err != nil {
 		return err

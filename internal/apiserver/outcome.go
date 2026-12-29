@@ -3,9 +3,12 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"time"
 	"unicode"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -20,7 +23,7 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 	if err != nil {
 		return 0, nil, err
 	}
-	if c.kind != kindSession || c.session == nil || c.pod == nil || c.session.Name != key.Name || c.session.Spec.Caller == "" {
+	if !c.isSession() || c.session == nil || c.pod == nil || c.session.Name != key.Name || (c.kind != kindConfined && c.session.Spec.Caller == "") {
 		return 0, nil, forbidden("only session %s's own pod may report its outcome", key.Name)
 	}
 	var req apiv1.ReportOutcomeRequest
@@ -50,7 +53,7 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 		if sess.UID != c.session.UID {
 			return 0, nil, forbidden("session %s was replaced; the pod belongs to the earlier one", key.Name)
 		}
-		if sess.Spec.Caller == "" {
+		if sess.Spec.Caller == "" && !confinedOwnReport(c, &sess) {
 			return 0, nil, forbidden("session %s was not summoned by a CallerPolicy", key.Name)
 		}
 		next := summonoutcome.Decision{State: state, Note: req.Note, Source: summonoutcome.Report, Reason: req.State}
@@ -68,7 +71,8 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 		}
 		if summonoutcome.Terminal(sess.Status.Outcome) {
 			code := http.StatusConflict
-			if sess.Status.Summon != nil && sess.Status.Summon.Closed != nil && sess.Status.Summon.Closed.Source == summonoutcome.Report && sess.Status.Outcome.State == next.State && sess.Status.Outcome.Note == next.Note {
+			if sess.Status.Outcome.State == next.State && sess.Status.Outcome.Note == next.Note &&
+				(confinedOwnReport(c, &sess) || (sess.Status.Summon != nil && sess.Status.Summon.Closed != nil && sess.Status.Summon.Closed.Source == summonoutcome.Report)) {
 				code = http.StatusOK
 			}
 			return code, outcomeView(sess.Status.Outcome), nil
@@ -76,7 +80,16 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 		if attempt == 3 {
 			return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "outcome write kept conflicting; read the session before retrying")
 		}
-		if _, err := summonoutcome.Write(ctx, s.Client, &sess, next, s.now()); err != nil {
+		var err error
+		if confinedOwnReport(c, &sess) {
+			base := sess.DeepCopy()
+			at := metav1.NewTime(s.now().Truncate(time.Second))
+			sess.Status.Outcome = &v1alpha1.OutcomeStatus{State: next.State, Note: next.Note, At: &at}
+			err = s.Client.Status().Patch(ctx, &sess, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+		} else {
+			_, err = summonoutcome.Write(ctx, s.Client, &sess, next, s.now())
+		}
+		if err != nil {
 			if apierrors.IsConflict(err) {
 				continue
 			}
@@ -85,6 +98,10 @@ func (s *Server) reportOutcome(ctx context.Context, w http.ResponseWriter, r *ht
 		return http.StatusOK, outcomeView(sess.Status.Outcome), nil
 	}
 	panic("unreachable outcome retry")
+}
+
+func confinedOwnReport(c *caller, sess *v1alpha1.AgentSession) bool {
+	return c.kind == kindConfined && confinedOwn(c, sess) && sess.Spec.Caller == ""
 }
 
 func outcomeView(o *v1alpha1.OutcomeStatus) *apiv1.Outcome {

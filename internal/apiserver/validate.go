@@ -292,17 +292,18 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 	}
 
 	spec := v1alpha1.AgentSessionSpec{
-		Repo:    req.Repo,
-		Base:    req.Base,
-		Agent:   v1alpha1.AgentKind(req.Agent),
-		Mode:    v1alpha1.SessionMode(req.Mode),
-		Model:   req.Model,
-		Effort:  req.Effort,
-		Prompt:  req.Prompt,
-		Size:    v1alpha1.SizeClass(req.Size),
-		Profile: req.Profile,
-		Parent:  c.parent,
-		Restore: req.Restore,
+		Confined: c.isDuetPolicy() || c.kind == kindConfined,
+		Repo:     req.Repo,
+		Base:     req.Base,
+		Agent:    v1alpha1.AgentKind(req.Agent),
+		Mode:     v1alpha1.SessionMode(req.Mode),
+		Model:    req.Model,
+		Effort:   req.Effort,
+		Prompt:   req.Prompt,
+		Size:     v1alpha1.SizeClass(req.Size),
+		Profile:  req.Profile,
+		Parent:   c.parent,
+		Restore:  req.Restore,
 	}
 	// Empty is absent and is not stored. A bad value is refused unchanged:
 	// the API does not trim or rewrite it.

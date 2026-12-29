@@ -1334,7 +1334,13 @@ def save_unconfirmed(args, session, command_argv, error):
     return path
 
 
+CONFINED_REFUSAL = "OpenProject is unavailable in a confined session."
+
+
 def main(argv=None, tracker=None, unavailable=None):
+    if os.environ.get("DEV_ENV_CONFINED") == "true":
+        print(CONFINED_REFUSAL, file=sys.stderr)
+        return 3
     try:
         return run(argv, tracker, unavailable)
     except LocalWriteFail as failure:  # a pending record could not be written while handling an error

@@ -122,7 +122,7 @@ var (
 	swHash     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-func (s *Server) registerScheduledWork(mux *http.ServeMux) {
+func (s *Server) registerScheduledWork(mux routeMux) {
 	if s.ScheduledWork == nil || s.ScheduledWork.Namespace == "" {
 		return
 	}

@@ -30,6 +30,7 @@ const (
 	kindClient callerKind = "client"
 	// kindSession is a session pod, by its projected token.
 	kindSession     callerKind = "session"
+	kindConfined    callerKind = "confined"
 	kindCoordinator callerKind = "coordinator"
 	// kindPolicy is a front-door CallerPolicy caller (DESIGN-060, DESIGN-081).
 	// It is never a client or a session and has its own positive route list.
@@ -117,10 +118,14 @@ type caller struct {
 
 // String names the caller in logs: never a token.
 func (c *caller) String() string {
-	if c.kind == kindSession {
+	if c.isSession() {
 		return "session/" + c.parent
 	}
 	return string(c.kind) + "/" + c.parent
+}
+
+func (c *caller) isSession() bool {
+	return c.kind == kindSession || c.kind == kindConfined
 }
 
 // resolveCaller classifies an identity, or refuses it with a 403.
@@ -326,8 +331,12 @@ func (s *Server) resolveSession(ctx context.Context, id Identity) (*caller, erro
 	if profile == "" {
 		profile = sess.Spec.Profile
 	}
+	class := kindSession
+	if sess.Spec.Confined {
+		class = kindConfined
+	}
 	return &caller{
-		kind:     kindSession,
+		kind:     class,
 		identity: id,
 		parent:   sess.Name,
 		depth:    sessionDepth(&sess) + 1,

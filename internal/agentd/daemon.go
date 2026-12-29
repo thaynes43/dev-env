@@ -766,7 +766,7 @@ func (d *Daemon) syncClaudeAccess() {
 // The daemon removes private credential files even while the keeper or broker
 // is unavailable. Missing grants volumes are normal for older session pods.
 func (d *Daemon) expireCredentials() {
-	if d.S.Getenv == nil {
+	if d.S.Getenv == nil || d.S.Getenv(protocol.KubernetesAccessEnv) == "none" {
 		return
 	}
 	c := CredentialsFromEnv(d.S.Getenv)

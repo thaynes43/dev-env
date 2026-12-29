@@ -67,6 +67,9 @@ func (s *Server) waitParentNote(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil {
 		return 0, nil, err
 	}
+	if !s.confinedParentNote(ctx, c, note) {
+		return 0, nil, inboxHidden()
+	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(q) != 1 || len(q["seconds"]) != 1 {
 		return 0, nil, badRequest("wait requires seconds between 1 and 900")
@@ -111,7 +114,7 @@ func (s *Server) waitParentNote(ctx context.Context, w http.ResponseWriter, r *h
 		return 0, nil, err
 	}
 	result := apiv1.ParentNoteWaitResult{State: apiv1.ParentNoteWaiting}
-	if reply != nil {
+	if reply != nil && s.confinedParentNote(ctx, c, reply) {
 		result.State = apiv1.ParentNoteAnswered
 		result.Reply = &apiv1.InboxMessage{InboxMetadata: withInboxCorrelation(inboxMetadata(reply), reply), Text: reply.Spec.Text}
 	}

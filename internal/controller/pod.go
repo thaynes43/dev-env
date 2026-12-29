@@ -341,6 +341,10 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, err
 		}
 	}
+	noKube := profile.KubernetesAccess == templates.KubernetesAccessNone
+	if s.Spec.Confined && (!noKube || profile.ServiceAccount != "") {
+		return nil, sessionInvalidError{errors.New("confined sessions require an ordinary profile with kubernetesAccess: none")}
+	}
 	intent := s
 	if hold {
 		intent = &v1alpha1.AgentSession{Spec: v1alpha1.AgentSessionSpec{Size: v1alpha1.SizeS}}
@@ -452,11 +456,31 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	envFrom := []corev1.EnvFromSource{}
 	if !hold {
 		env = append(env, profile.Env...)
-		envFrom = append(envFrom, profile.EnvFrom...)
+		if !s.Spec.Confined {
+			envFrom = append(envFrom, profile.EnvFrom...)
+		}
 		// The remote block is a remote agent pod's alone (DESIGN-064 6.3).
 		if remoteProfileContent(s, hold) && profile.Remote != nil {
 			env = append(env, profile.Remote.Env...)
 		}
+	}
+	if noKube {
+		for i := range env {
+			if env[i].Name == protocol.KubeconfigEnv {
+				env[i].Value = ""
+			}
+		}
+		env = append(env, corev1.EnvVar{Name: protocol.KubernetesAccessEnv, Value: templates.KubernetesAccessNone})
+	}
+	if s.Spec.Confined {
+		env = slices.DeleteFunc(env, func(e corev1.EnvVar) bool {
+			switch e.Name {
+			case "OPWORK_TOKEN_FILE", "OPWORK_TOKEN", "OPENPROJECT_TOKEN", "OPENPROJECT_API_TOKEN":
+				return true
+			}
+			return false
+		})
+		env = append(env, corev1.EnvVar{Name: protocol.ConfinedEnv, Value: "true"})
 	}
 	// Only the controller's pod-build decision may supply this value. With no
 	// template entry, removal changes no bytes of an unlisted pod (envFrom too).
@@ -527,6 +551,11 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		{Name: "grants", MountPath: protocol.GrantsDir},
 		{Name: "api-token", MountPath: templates.APITokenDir, ReadOnly: true},
 	}
+	if s.Spec.Confined {
+		// A broker grant has no credential storage on this pod.
+		volumes = slices.DeleteFunc(volumes, func(v corev1.Volume) bool { return v.Name == "grants" })
+		mounts = slices.DeleteFunc(mounts, func(m corev1.VolumeMount) bool { return m.Name == "grants" })
+	}
 	if s.Spec.ProjectCanary != nil || projectcanary.IsPilot(s) {
 		// Canary/pilot coordination is API-only. Never expose the cross-session scratch PVC.
 		volumes = slices.DeleteFunc(volumes, func(v corev1.Volume) bool { return v.Name == "shared" })
@@ -589,7 +618,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			TerminationGracePeriodSeconds: ptr.To[int64](TerminationGracePeriod),
 			ServiceAccountName:            serviceAccount,
-			AutomountServiceAccountToken:  ptr.To(true),
+			AutomountServiceAccountToken:  ptr.To(!noKube),
 			PriorityClassName:             PriorityClassName,
 			EnableServiceLinks:            ptr.To(false),
 			// The DNS allowlist refuses search-expanded names (3.6).

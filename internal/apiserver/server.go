@@ -337,6 +337,15 @@ type route struct {
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.registerRoutes(mux)
+	return mux
+}
+
+type routeMux interface {
+	Handle(string, http.Handler)
+}
+
+func (s *Server) registerRoutes(mux routeMux) {
 	if len(s.PortalConversationTargets) > 0 {
 		mux.Handle(apiv1.PortalConversationPrefix+"{uid}/conversation", s.serve(route{methods: map[string]handler{http.MethodGet: s.portalConversation}}))
 	}
@@ -494,10 +503,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle(ProviderAllowanceReportsPath, s.serve(route{methods: methods}))
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, notFound("no route %s %s", r.Method, publicRequestPath(r.URL.Path)))
-	})
-	return mux
+	}))
 }
 
 // serve authenticates, classifies and dispatches a request, writes the answer
@@ -543,6 +551,9 @@ func (s *Server) serve(rt route) http.Handler {
 				if rt.history && errors.As(err, &refusal) && (refusal.status == http.StatusForbidden || refusal.status == http.StatusNotFound) {
 					return 0, historyHidden()
 				}
+				return 0, err
+			}
+			if err := confinedCallerAllowed(c, r); err != nil {
 				return 0, err
 			}
 			if err := coordinatorAllowed(c, rt.coordinator); err != nil {

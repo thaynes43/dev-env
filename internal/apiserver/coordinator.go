@@ -111,6 +111,9 @@ func (s *Server) authorizeChildMutation(ctx context.Context, sess *v1alpha1.Agen
 // authorizeLifecycleMutation consumes the caller's live Session snapshot.
 // Its caller uses the same resource version to fence the write.
 func (s *Server) authorizeLifecycleMutation(ctx context.Context, sess *v1alpha1.AgentSession, c *caller) (*corev1.Pod, error) {
+	if c.kind == kindConfined && !confinedChild(c.session, sess) {
+		return nil, confinedDenied()
+	}
 	if c.kind == kindPolicy && !policyOwns(c, sess) {
 		return nil, policyCallerDenied(c)
 	}

@@ -19,7 +19,7 @@ const codeAskExpired = "expired"
 
 const maxAskBody = 64 << 10
 
-func (s *Server) registerAsks(mux *http.ServeMux) {
+func (s *Server) registerAsks(mux routeMux) {
 	if s.Asks == nil {
 		return
 	}

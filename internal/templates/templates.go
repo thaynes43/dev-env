@@ -75,6 +75,8 @@ var reservedVolumeNames = []string{"home", "shared", "tmp", "api-token", "grants
 // omitted when unused to preserve legacy Pod bytes; they are reserved in
 // explicit template env, but not masked in envFrom.
 var ReservedEnv = []string{
+	protocol.KubernetesAccessEnv,
+	protocol.ConfinedEnv,
 	homeguard.Env,
 	protocol.StartDeadlineEnv,
 	"AGENTD_ENABLE_RETAINED_COMMON_RULES",
@@ -340,9 +342,13 @@ type Home struct {
 	Size             resource.Quantity `json:"size"`
 }
 
+// KubernetesAccessNone disables the default Kubernetes API token projection.
+const KubernetesAccessNone = "none"
+
 // Profile is one profile.
 type Profile struct {
-	Env []corev1.EnvVar `json:"env,omitempty"`
+	KubernetesAccess string          `json:"kubernetesAccess,omitempty"`
+	Env              []corev1.EnvVar `json:"env,omitempty"`
 	// EnvFrom brings in every key of a Secret or ConfigMap, such as the MCP
 	// tokens. Parse cannot see the keys: a source must not hold a variable that
 	// ReservedEnv or forbiddenEnv names (D-44).
@@ -634,6 +640,9 @@ func (t *Templates) Validate() error {
 			if (ef.SecretRef == nil) == (ef.ConfigMapRef == nil) {
 				add("%s.envFrom[%d] needs exactly one of secretRef and configMapRef", where, i)
 			}
+		}
+		if p.KubernetesAccess != "" && p.KubernetesAccess != KubernetesAccessNone {
+			add("%s.kubernetesAccess must be empty or none", where)
 		}
 		if p.ServiceAccount != "" && p.ServiceAccount != WorkbenchServiceAccount && !IsCoordinatorServiceAccount(p.ServiceAccount) {
 			add("%s.serviceAccount: only %q may be named, or %s<name> with <name> a DNS-1123 label of at most %d characters, not %q",

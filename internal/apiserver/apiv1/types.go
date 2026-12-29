@@ -250,6 +250,7 @@ type PilotPreflight struct {
 }
 
 type Session struct {
+	Confined   bool               `json:"confined,omitempty"`
 	TaskClaims *SessionTaskClaims `json:"taskClaims,omitempty"`
 
 	UID            string          `json:"uid,omitempty"`

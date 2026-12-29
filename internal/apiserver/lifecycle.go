@@ -45,6 +45,9 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		if c.kind == kindPolicy {
 			return 0, nil, policyCallerDenied(c)
 		}
+		if c.kind == kindConfined {
+			return 0, nil, confinedDenied()
+		}
 		return 0, nil, err
 	}
 	var policyTarget types.UID
@@ -54,6 +57,9 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			if c.kind == kindPolicy {
 				return 0, nil, policyCallerDenied(c)
 			}
+			if c.kind == kindConfined {
+				return 0, nil, confinedDenied()
+			}
 			if c.kind == kindCoordinator {
 				return 0, nil, coordinatorDenied()
 			}
@@ -62,8 +68,11 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		if _, err := s.authorizeLifecycleMutation(ctx, &sess, c); err != nil {
 			return 0, nil, err
 		}
-		if c.kind == kindPolicy {
+		if c.kind == kindPolicy || c.kind == kindConfined {
 			if policyTarget != "" && sess.UID != policyTarget {
+				if c.kind == kindConfined {
+					return 0, nil, confinedDenied()
+				}
 				return 0, nil, policyCallerDenied(c)
 			}
 			policyTarget = sess.UID
@@ -144,7 +153,8 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			}
 		}
 		viaDuetLedger := bounded != nil && bounded.isDuetPolicy()
-		if bounded != nil && !viaDuetLedger {
+		viaDuetWorker := bounded != nil && bounded.kind == kindConfined
+		if bounded != nil && !viaDuetLedger && !viaDuetWorker {
 			if err := s.admitCallerCapacityExcept(ctx, bounded, sess.UID); err != nil {
 				s.createMu.Unlock()
 				return 0, nil, err
@@ -173,6 +183,8 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		var err error
 		if viaDuetLedger {
 			err = s.patchDuetResume(ctx, bounded, orig, &sess)
+		} else if viaDuetWorker {
+			err = s.patchDuetWorkerResume(ctx, bounded.session, orig, &sess)
 		} else {
 			err = s.Client.Patch(ctx, &sess, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 		}

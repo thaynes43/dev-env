@@ -20,7 +20,7 @@ import (
 // The routes are always registered. With the flag off an authenticated caller
 // gets 503 and nothing is stored (DESIGN-062 section 7.3), as the durable
 // inbox answers when it is off; an older operator answers 404.
-func (s *Server) registerParentNotes(mux *http.ServeMux) {
+func (s *Server) registerParentNotes(mux routeMux) {
 	mux.Handle(apiv1.ParentNotesPath, s.serve(route{inbox: true, coordinator: true, methods: map[string]handler{
 		http.MethodPost: s.tellParent, http.MethodGet: s.listParentNotes,
 	}}))
@@ -99,6 +99,9 @@ func (s *Server) tellParent(ctx context.Context, _ http.ResponseWriter, r *http.
 		if !inbox.IsParentNote(existing) {
 			return 0, nil, parentNoteKeyConflict()
 		}
+		if !s.confinedParentNote(ctx, c, existing) {
+			return 0, nil, inboxHidden()
+		}
 		if err := s.bindInboxRetry(ctx, &spec, existing.Spec, apiv1.PublishInboxRequest{Kind: inbox.KindQuestion, ToParent: true}, newCoordSender(sender)); err != nil {
 			return 0, nil, err
 		}
@@ -113,6 +116,9 @@ func (s *Server) tellParent(ctx context.Context, _ http.ResponseWriter, r *http.
 	parentRequest := apiv1.PublishInboxRequest{ToParent: true}
 	if spec.Recipient, err = s.resolveInboxQuestionRecipient(ctx, parentRequest, newCoordSender(sender)); err != nil {
 		return 0, nil, err
+	}
+	if c.kind == kindConfined && (sender.Annotations[callerParentUID] == "" || !s.confinedInboxPeer(ctx, sender, spec.Recipient, true)) {
+		return 0, nil, inboxHidden()
 	}
 	if !inbox.ValidMessage(spec) {
 		return 0, nil, badRequest("parent note intent or saved sender attribution is invalid")
@@ -208,7 +214,7 @@ func (s *Server) parentNoteReadFence(ctx context.Context, c *caller, original co
 		return inboxHidden()
 	}
 	again, err := s.resolveCaller(ctx, c.identity)
-	if err != nil || again == nil || again.kind != kindSession || again.session == nil || sessionIdentity(again.session) != original {
+	if err != nil || again == nil || !again.isSession() || again.session == nil || sessionIdentity(again.session) != original {
 		return inboxHidden()
 	}
 	return nil
@@ -232,6 +238,9 @@ func (s *Server) readParentNote(ctx context.Context, _ http.ResponseWriter, r *h
 	}
 	if err != nil {
 		return 0, nil, inboxUnknown()
+	}
+	if !s.confinedParentNote(ctx, c, m) {
+		return 0, nil, inboxHidden()
 	}
 	if err := s.parentNoteReadFence(ctx, c, party); err != nil {
 		return 0, nil, err
@@ -315,6 +324,9 @@ func (s *Server) listParentNotes(ctx context.Context, _ http.ResponseWriter, r *
 	}
 	if err := s.parentNoteReadFence(ctx, c, party); err != nil {
 		return 0, nil, err
+	}
+	if c.kind == kindConfined {
+		items = slices.DeleteFunc(items, func(m coord.InboxMessage) bool { return !s.confinedParentNote(ctx, c, &m) })
 	}
 	s.logParentNoteList(q.box, len(items), false)
 	return http.StatusOK, apiv1.InboxList{Items: parentNoteViews(items), Continue: next, Box: q.box}, nil

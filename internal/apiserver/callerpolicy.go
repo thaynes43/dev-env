@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/templates"
 )
 
 const (
@@ -161,6 +162,9 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 	if err != nil || profile.ServiceAccount != "" {
 		return req, forbidden("CallerPolicy requires %s to run as the ordinary session ServiceAccount", p.Profile)
 	}
+	if c.isDuetPolicy() && profile.KubernetesAccess != templates.KubernetesAccessNone {
+		return req, forbidden("confined sessions require the duet profile with no Kubernetes access")
+	}
 	req.Effort = effort
 	return req, nil
 }
@@ -268,7 +272,7 @@ func (s *Server) policySession(ctx context.Context, key types.NamespacedName, c 
 // callerWorkerCap is absent on existing sessions. It changes no legacy caller's
 // child or depth rule, and is an additional aggregate cap on bounded roots.
 func callerWorkerCap(c *caller) *int32 {
-	if c.kind == kindSession && c.session != nil && c.session.Spec.Limits != nil {
+	if c.isSession() && c.session != nil && c.session.Spec.Limits != nil {
 		return c.session.Spec.Limits.MaxWorkers
 	}
 	return nil
@@ -356,11 +360,11 @@ const olderTitleCRD = "the cluster's AgentSession CRD is older than the operator
 // create without a title keeps the options it sent before that field
 // existed. A bounded parent's worker records the parent's UID.
 func (s *Server) createWithCallerCap(ctx context.Context, sess *v1alpha1.AgentSession, c *caller) error {
-	unbounded := c.kind != kindPolicy && callerWorkerCap(c) == nil && (sess.Spec.Limits == nil || sess.Spec.Limits.MaxWorkers == nil)
+	unbounded := !sess.Spec.Confined && c.kind != kindPolicy && callerWorkerCap(c) == nil && (sess.Spec.Limits == nil || sess.Spec.Limits.MaxWorkers == nil)
 	if unbounded && sess.Spec.Title == "" && sess.Spec.Resources == nil {
 		return s.createAdmittedSession(ctx, sess)
 	}
-	if !unbounded && c.kind == kindSession {
+	if !unbounded && c.isSession() {
 		if sess.Annotations == nil {
 			sess.Annotations = map[string]string{}
 		}
@@ -412,5 +416,12 @@ func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.Agen
 		string(parent.UID) != uid || parent.Spec.Limits == nil || parent.Spec.Limits.MaxWorkers == nil {
 		return nil, forbidden("the bounded worker parent cannot be verified for resume")
 	}
-	return &caller{kind: kindSession, parent: parent.Name, session: &parent}, nil
+	kind := kindSession
+	if sess.Spec.Confined {
+		if !confinedChild(&parent, sess) || !isConfinedCoordinator(&parent) {
+			return nil, confinedDenied()
+		}
+		kind = kindConfined
+	}
+	return &caller{kind: kind, parent: parent.Name, session: &parent}, nil
 }
