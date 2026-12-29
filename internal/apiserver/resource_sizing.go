@@ -106,7 +106,7 @@ func actualResources(now time.Time, status *v1alpha1.AgentStatus, pod *corev1.Po
 	if status == nil || status.PodUID != string(pod.UID) {
 		return out
 	}
-	started := runtime.State.Running.StartedAt.Time.Truncate(time.Second)
+	started := runtime.State.Running.StartedAt.Truncate(time.Second)
 	fresh := func(at time.Time) bool {
 		// Kubernetes records the start at whole-second precision. A sample in
 		// the same second could belong to the container that just restarted.

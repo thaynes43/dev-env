@@ -32,7 +32,7 @@ func TestEnvtestResourceSizingHeartbeatAndViews(t *testing.T) {
 	portalToken := resourcePortalToken(t, l)
 	human := l.token(humanSA, []string{apiv1.TokenAudience}, nil)
 	l.waitSession(t, s.Name, human, "resource test session", func(s apiv1.Session) bool { return s.Phase == "Running" })
-	startedAt := pod.Status.ContainerStatuses[0].State.Running.StartedAt.Time.Truncate(time.Second)
+	startedAt := pod.Status.ContainerStatuses[0].State.Running.StartedAt.Truncate(time.Second)
 	if wait := time.Until(startedAt.Add(time.Second)); wait > 0 {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
