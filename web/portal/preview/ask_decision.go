@@ -22,6 +22,11 @@ func writeAskDecisions(dir string, now time.Time) error {
 			Type: apiv1.GrantTypePodExec, Target: "synthetic/preview-worker-6db87886f5-t28v2",
 			Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, powerful ServiceAccount: no", TTL: "20m0s"},
 	}
+	egress := grant
+	egress.Grant = &apiv1.AskGrant{
+		UID: "synthetic-egress-grant", ScopeDigest: strings.Repeat("b", 43), Type: "egress",
+		Target: "خادم الاختبار 123", Detail: "منفذ الاختبار 456", TTL: "20m0s",
+	}
 	optionsOnly := info
 	optionsOnly.AllowFreeText = false
 	textOnly := info
@@ -34,6 +39,7 @@ func writeAskDecisions(dir string, now time.Time) error {
 		{"confirm", portal.AskDecisionPage{Ask: &approval, CanAnswer: true, Confirm: true}},
 		{"grant", portal.AskDecisionPage{Ask: &grant, CanAnswer: true}},
 		{"confirm-grant", portal.AskDecisionPage{Ask: &grant, CanAnswer: true, Confirm: true}},
+		{"confirm-rtl", portal.AskDecisionPage{Ask: &egress, CanAnswer: true, Confirm: true}},
 		{"question", portal.AskDecisionPage{Ask: &info, CanAnswer: true}},
 		{"question-options", portal.AskDecisionPage{Ask: &optionsOnly, CanAnswer: true}},
 		{"question-text", portal.AskDecisionPage{Ask: &textOnly, CanAnswer: true}},
@@ -48,9 +54,17 @@ func writeAskDecisions(dir string, now time.Time) error {
 		{"changed", portal.AskDecisionPage{Ask: &approval, CanAnswer: true, Notice: "This request changed. Look at it again."}},
 		{"invalid", portal.AskDecisionPage{Ask: &info, CanAnswer: true, Notice: "Write an answer or choose an option."}},
 		{"unclear", portal.AskDecisionPage{Ask: &grant, CanAnswer: true, Retry: true, RetryDecision: "approve", Notice: "We couldn’t confirm that your answer was saved."}},
+		{"unclear-deny", portal.AskDecisionPage{Ask: &grant, CanAnswer: true, Retry: true, RetryDecision: "deny", Notice: "We couldn’t confirm that your answer was saved."}},
+		{"sign-in-ended", portal.AskDecisionPage{FailureTitle: "Your sign-in ended.", Notice: "Nothing was sent.", RecoveryHref: "ask-decision-grant.html", RecoveryLabel: "Sign in again"}},
+		{"access-removed", portal.AskDecisionPage{FailureTitle: "You’re no longer allowed to answer this request.", Notice: "Nothing was sent."}},
+		{"form-refused", portal.AskDecisionPage{FailureTitle: "This form could not be accepted.", Notice: "Nothing was sent.", RecoveryHref: "ask-decision-approval.html", RecoveryLabel: "Open the request again"}},
+		{"reservation-conflict", portal.AskDecisionPage{FailureTitle: "Your first answer may have been saved."}},
 	}
 	for _, f := range fixtures {
 		f.page.Preview, f.page.Now, f.page.OpenHref = true, now, "asks.html"
+		if f.page.FailureTitle != "" {
+			f.page.OpenHref = ""
+		}
 		f.page.DetailHref = "ask-decision-approval.html"
 		if f.name == "confirm-grant" {
 			f.page.DetailHref = "ask-decision-grant.html"

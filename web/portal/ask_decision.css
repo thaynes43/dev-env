@@ -26,16 +26,34 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  block-size: 100vh;
-  block-size: 100dvh;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-columns: minmax(0, 1fr);
   background: var(--background);
   color: var(--ink);
   font: 1rem/1.5 system-ui, sans-serif;
 }
-main { overflow: auto; }
+.viewport {
+  block-size: 100vh;
+  block-size: 100dvh;
+  container: decision-viewport / size;
+  overflow: auto;
+}
+.layout {
+  min-block-size: 100%;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.layout-confirm {
+  block-size: 100%;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.layout-confirm main { overflow: auto; }
+@container decision-viewport (min-width: 20rem) and (min-height: 22rem) {
+  .layout-actions {
+    block-size: 100%;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .layout-actions main { overflow: auto; }
+}
 .content, .actions {
   max-inline-size: 36rem;
   margin-inline: auto;
@@ -49,8 +67,10 @@ h1, h2, p { margin: 0; }
 h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.125rem; line-height: 1.3; }
 .content > * + *, .outcome > * + *, .safety > * + * { margin-block-start: 1rem; }
-.preview, dt, .choice-description, small { color: var(--muted); }
-.preview { font-size: .875rem; }
+.preview, .kind, .attribution, .relative, dt, .choice-description, small { color: var(--muted); }
+.preview, .kind, .attribution { font-size: .875rem; }
+.kind, .attribution { margin-block: .25rem; }
+.kind { font-weight: 650; }
 .notice, .outcome, .safety {
   padding: .875rem 1rem;
   border: 1px solid var(--line);
@@ -108,9 +128,14 @@ legend { padding-inline: .375rem; font-weight: 600; }
 .actions {
   display: grid;
   inline-size: 100%;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: 1fr;
   gap: .625rem;
+  padding-inline: max(min(1.125rem, 4vw), env(safe-area-inset-left)) max(min(1.125rem, 4vw), env(safe-area-inset-right));
+}
+.layout-actions .actions {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.25rem), 1fr));
+  column-gap: min(.625rem, 3vw);
 }
 .button {
   display: inline-flex;
@@ -130,6 +155,8 @@ legend { padding-inline: .375rem; font-weight: 600; }
   overflow-wrap: normal;
   cursor: pointer;
 }
+.layout-actions .button { padding-inline: min(.5rem, 1.25vw); }
+.flow-submit { inline-size: 100%; overflow-wrap: anywhere; }
 .button:is(:hover, :active) { background: var(--tint); }
 .button:disabled { cursor: default; }
 :focus-visible, .choice:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }

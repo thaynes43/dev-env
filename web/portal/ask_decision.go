@@ -2,9 +2,11 @@ package portal
 
 import (
 	_ "embed"
+	"fmt"
 	"html/template"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
@@ -30,6 +32,7 @@ type AskDecisionPage struct {
 	OpenHref, DetailHref, AnswerHref, NextHref       string
 	CSRF, Digest, RequestID, Notice                  string
 	AnswerOption, AnswerText, RetryDecision, RetryOf string
+	FailureTitle, RecoveryHref, RecoveryLabel        string
 	CanAnswer, Confirm, Retry, ReadOnly              bool
 	Unknown, Saved, NoMore, Preview                  bool
 }
@@ -40,14 +43,18 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	}
 	view := struct {
 		AskDecisionPage
-		Policy, State, Title, Decision, RecordedOption    string
-		GrantDuration, ScopeExpiry, AskExpiry, AnsweredAt string
-		Grant, PodExec, Approval                          bool
+		Policy, State, Title, Kind, Decision, RecordedOption string
+		GrantDuration, ConfirmLabel, RetryLabel              string
+		ScopeExpiry, AskExpiry, AnsweredAt                   askDecisionTime
+		Grant, PodExec, Approval, AgentHeadline              bool
 	}{AskDecisionPage: page, Policy: strings.TrimSuffix(askDecisionPolicy, "; frame-ancestors 'none'")}
 	if page.Ask == nil {
 		view.Title = "This request can’t be read right now"
 		if page.Unknown {
 			view.Title = "Request not found"
+		}
+		if page.FailureTitle != "" {
+			view.Title = page.FailureTitle
 		}
 	} else {
 		ask := *page.Ask
@@ -57,18 +64,27 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 		view.State = string(ask.EffectiveState(page.Now))
 		view.Title = ask.Question
 		view.Grant, view.Approval = ask.Grant != nil, ask.Scope != nil
+		view.AgentHeadline = view.Grant || view.Approval
+		view.Kind = "Question"
+		view.ConfirmLabel = "Confirm approval"
 		if view.Grant {
+			view.Kind = "Access request"
 			view.PodExec = ask.Grant.Type == apiv1.GrantTypePodExec
 			view.GrantDuration = askGrantDuration(ask.Grant.TTL)
+			view.ConfirmLabel = "Approve for " + view.GrantDuration
+			if view.PodExec {
+				view.ConfirmLabel = "Allow new shells for " + view.GrantDuration
+			}
 		}
 		if view.Approval {
-			view.ScopeExpiry = decisionTime(ask.Scope.ExpiresAt)
+			view.Kind = "Approval"
+			view.ScopeExpiry = decisionTime(ask.Scope.ExpiresAt, page.Now)
 		}
 		if !ask.ExpiresAt.IsZero() {
-			view.AskExpiry = decisionTime(ask.ExpiresAt)
+			view.AskExpiry = decisionTime(ask.ExpiresAt, page.Now)
 		}
 		if answer := ask.Answer; answer != nil {
-			view.Decision, view.AnsweredAt = "Answered", decisionTime(answer.AnsweredAt)
+			view.Decision, view.AnsweredAt = "Answered", decisionTime(answer.AnsweredAt, page.Now)
 			if answer.Approved != nil {
 				view.Decision = "Denied"
 				if *answer.Approved {
@@ -95,6 +111,17 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	view.Retry = view.CanAnswer && page.Retry
 	if view.Confirm {
 		view.Title = "Confirm approval"
+		view.AgentHeadline = false
+	}
+	if view.Retry {
+		switch page.RetryDecision {
+		case "approve":
+			view.RetryLabel = "Send Approve again"
+		case "deny":
+			view.RetryLabel = "Send Deny again"
+		default:
+			view.RetryLabel = "Send same answer"
+		}
 	}
 	body := &boundedPagesBuffer{limit: limit}
 	if err := askDecisionTemplate.Execute(body, view); err != nil {
@@ -103,6 +130,39 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	return body.Bytes(), askDecisionPolicy, nil
 }
 
-func decisionTime(at time.Time) string {
-	return at.UTC().Format("2 Jan 2006, 15:04:05 UTC")
+const askDecisionZone = "America/New_York"
+
+var askDecisionLocation = func() *time.Location {
+	loc, err := time.LoadLocation(askDecisionZone)
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
+
+type askDecisionTime struct {
+	UTC, Local, Relative string
+}
+
+func decisionTime(at, now time.Time) askDecisionTime {
+	delta := at.Sub(now)
+	elapsed := delta.Abs()
+	var amount string
+	switch {
+	case elapsed >= 24*time.Hour:
+		amount = fmt.Sprintf("%d d", elapsed/(24*time.Hour))
+	case elapsed >= time.Hour:
+		amount = fmt.Sprintf("%d hr", elapsed/time.Hour)
+	case elapsed >= time.Minute:
+		amount = fmt.Sprintf("%d min", elapsed/time.Minute)
+	default:
+		amount = "less than 1 min"
+	}
+	relative := amount + " ago"
+	if delta > 0 {
+		relative = "in " + amount
+	} else if delta == 0 {
+		relative = "now"
+	}
+	return askDecisionTime{at.UTC().Format(time.RFC3339Nano), at.In(askDecisionLocation).Format("2 Jan 2006, 3:04 pm MST"), relative}
 }
