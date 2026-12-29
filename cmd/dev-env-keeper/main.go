@@ -240,8 +240,6 @@ func parseFlags(args []string) (options, error) {
 		strings.Join([]string{keeper.AppFileClientID + " or " + keeper.AppFileAppID, keeper.AppFileInstallationID, keeper.AppFilePrivateKey}, ", "))
 	opsPerms := fs.String("ops-gh-token-permissions", defaultOpsPermissions(), "JSON permission set that down-scopes the ops token; default is v1's haynes-ops-bot set")
 	opsRepos := fs.String("ops-gh-token-repositories", "", "comma-separated repository names (not owner/name) the ops token may access; required with --enable-ops-gh-token")
-	fs.BoolVar(&o.duetGitHub.ReadEnabled, "enable-duet-gh-token", false, "mint the confined session's read-only GitHub token")
-	fs.StringVar(&o.duetGitHub.ReadRepositories, "duet-gh-token-repositories", "", "comma-separated GitHub owner/repository names for the Duet read token")
 	fs.BoolVar(&o.duetGitHub.PublishEnabled, "enable-session-publish-token", false, "mint the operator's confined publish token")
 	fs.StringVar(&o.duetGitHub.PublishRepositories, "session-publish-repositories", "", "comma-separated GitHub owner/repository names for the operator publish token")
 	fs.DurationVar(&o.interval, "refresh-interval", keeper.DefaultInterval, "longest wait between two mints; a token is also refreshed after two thirds of its life")

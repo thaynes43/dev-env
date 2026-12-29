@@ -182,7 +182,15 @@ func (f *fakeGitHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		entries := slices.Clone(f.trees[input.Base])
 		for _, change := range input.Changes {
 			entries = slices.DeleteFunc(entries, func(e treeEntry) bool { return e.Path == change.Path })
-			if change.SHA != nil {
+			switch {
+			case change.Content != nil:
+				if change.SHA != nil {
+					f.t.Error("inline tree entry also sent a blob SHA")
+				}
+				sha := digest([]byte(*change.Content))[:40]
+				f.blobs[sha] = []byte(*change.Content)
+				entries = append(entries, treeEntry{Path: change.Path, Mode: change.Mode, Type: change.Type, SHA: sha})
+			case change.SHA != nil:
 				entries = append(entries, treeEntry{Path: change.Path, Mode: change.Mode, Type: change.Type, SHA: *change.SHA})
 			}
 		}
@@ -324,8 +332,8 @@ func TestPublishOnlyGitHubDataAndPullRequestCalls(t *testing.T) {
 	}
 
 	want := []string{
-		"POST /git/blobs", "POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls",
-		"POST /git/blobs", "POST /git/trees", "POST /git/commits", "PATCH /git/refs/heads/" + testBranch, "PATCH /pulls/7",
+		"POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls",
+		"POST /git/trees", "POST /git/commits", "PATCH /git/refs/heads/" + testBranch, "PATCH /pulls/7",
 	}
 	if got := f.mutations(); !reflect.DeepEqual(got, want) {
 		t.Errorf("GitHub mutations = %v, want %v", got, want)
@@ -338,7 +346,7 @@ func TestPublishOnlyGitHubDataAndPullRequestCalls(t *testing.T) {
 		t.Errorf("commit parents = %+v, %+v", old.Parents, newest.Parents)
 	}
 	if strings.Contains(old.Message, "@") || !strings.Contains(old.Message, "＠someone") ||
-		strings.Contains(f.pr.Title+f.pr.Body, "@") || !strings.Contains(f.pr.Body, "Fixes #42") {
+		strings.Contains(f.pr.Title+f.pr.Body, "@") || !strings.HasPrefix(f.pr.Body, pullReviewNotice+"\n\n") || !strings.Contains(f.pr.Body, "Fixes #42") {
 		t.Error("mentions or closing keywords were handled incorrectly")
 	}
 	var paths []string

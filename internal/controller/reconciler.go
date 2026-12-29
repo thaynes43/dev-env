@@ -902,9 +902,17 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		// Going already; its last event reconciles again.
 		return ctrl.Result{}, false, nil
 	}
+	endedConfinedHold := s.Spec.Confined && wantsPodGone(s) && isHoldPod(pod) && podEnded(pod) && !rescueRanIn(s, pod)
+	if endedConfinedHold {
+		rec, reason := r.failedConfinedRescue(s, pod, errors.New("hold pod ended before rescue"))
+		if written, err := r.recordRescue(ctx, s, rec, reason); err != nil || !written {
+			return ctrl.Result{RequeueAfter: time.Second}, true, err
+		}
+		r.event(s, eventType(rec), "Rescue", reason, rec.Message)
+	}
 	if needsRescue(s, pod, time.Now(), r.holdRetry()) {
-		confinedExecutor := s.Spec.Confined && !isHoldPod(pod) && wantsPodGone(s)
-		if confinedExecutor {
+		confinedStop := s.Spec.Confined && wantsPodGone(s)
+		if confinedStop {
 			var err error
 			pod, err = r.confinedRescueTarget(ctx, s, pod)
 			if err != nil || pod == nil {
@@ -917,7 +925,7 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		}
 		rec, reason, cur, err := r.rescue(ctx, s, pod)
 		if err != nil {
-			if !confinedExecutor {
+			if !confinedStop {
 				obs.removalBlocked = fmt.Errorf("the rescue could not run in pod %s, so the pod stays; retrying in %s: %w", pod.Name, rescueRetry, err)
 				return ctrl.Result{RequeueAfter: rescueRetry}, false, nil
 			}
@@ -1371,6 +1379,12 @@ func (r *Reconciler) archive(ctx context.Context, s *v1alpha1.AgentSession, obs 
 	}
 	if obs.removalBlocked != nil {
 		if !podExists && !rescued(s) && s.Spec.Workspace == nil {
+			if s.Spec.Confined {
+				if wait, ok := confinedRescueRetryAllowed(s, obs.now, r.holdRetry()); !ok {
+					obs.removalBlocked = errors.New("confined HOME kept after a failed rescue; follow docs/confined-rescue.md")
+					return ctrl.Result{RequeueAfter: wait}, false, nil
+				}
+			}
 			// No valid rescue and no pod to run one in: a hold pod (D-55).
 			return ctrl.Result{}, false, r.startHoldPod(ctx, s, obs)
 		}

@@ -486,8 +486,9 @@ Running sessions can still report heartbeats and outcomes. Authorized
 session callers can still read and suspend them. Duet's front-door token
 loses access while the policy is absent.
 
-The `duet` profile requires `kubernetesAccess: none`. Agent and hold pods
-keep the projected operator token. They omit the Kubernetes API
+The `duet` profile requires `kubernetesAccess: none`. Agent pods
+keep the projected operator token. Confined hold pods have no token.
+Both omit the Kubernetes API
 ServiceAccount projection, and agentd skips kubeconfig refresh. Confined
 pods omit profile-wide environment imports and grant storage. Both
 `opwork` and `opwork-mcp` exit immediately with one line. Configure the
@@ -508,10 +509,12 @@ rescue paths. Session pods never serve as shelf executors. Logs are local
 to the pod. After it goes, `agent-run log` reports that the log was local
 to the pod.
 
-Confined task pods take only the reviewed configuration mounts. A Codex
-task can use only the keeper's access-only model projection. The profile's
-GitHub mount is limited to `gh_token` from `dev-env-duet-gh-token`.
-The separate GitHub delivery order provisions that read-only credential.
+Confined Claude tasks use `CLAUDE_CODE_OAUTH_TOKEN` from
+`dev-env-duet-claude-secret`. A missing Secret leaves the pod waiting with
+a Kubernetes Secret reference error. Confined Codex starts require the
+reviewed `codex-access` projection. Omit that mount for a Claude-only profile.
+The profile must omit `gh-token`. Confined sessions clone public repositories
+over anonymous HTTPS and use the operator to publish.
 
 Shelf commands treat files inside a confined rescue directory as untrusted.
 Listing and pruning bound the work per directory so a bad rescue cannot hide

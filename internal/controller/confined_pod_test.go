@@ -31,8 +31,7 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 	}
 	wantMounts := map[string]string{
 		"home": "/home/dev", "scratch": "/home/dev/.shared", "tmp": "/tmp",
-		"rescue":    path.Join("/home/dev/.shared/rescue", pod.Name),
-		"api-token": "/var/run/secrets/dev-env",
+		"rescue": path.Join("/home/dev/.shared/rescue", pod.Name),
 	}
 	configPaths := map[string]string{
 		"config-claude": "/opt/dev-env/config/claude", "config-codex": "/opt/dev-env/config/codex",
@@ -57,17 +56,18 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 				t.Fatal("rescue does not use the existing shelf")
 			}
 		case "api-token":
-			if volume.Projected == nil || len(volume.Projected.Sources) != 1 ||
+			wantMounts["api-token"] = "/var/run/secrets/dev-env"
+			if isHoldPod(pod) || volume.Projected == nil || len(volume.Projected.Sources) != 1 ||
 				volume.Projected.Sources[0].ServiceAccountToken == nil ||
 				volume.Projected.Sources[0].ServiceAccountToken.Audience != APITokenAudience ||
 				volume.Projected.Sources[0].ServiceAccountToken.Path != "token" {
 				t.Fatal("confined pod needs exactly the operator-audience token")
 			}
-		case "gh-token", "codex-access":
-			secret, key, mount := "dev-env-duet-gh-token", "gh_token", "/creds"
-			if volume.Name == "codex-access" {
-				secret, key, mount = "dev-env-codex-live", "access.json", "/opt/dev-env/codex-access"
+		case "codex-access":
+			if isHoldPod(pod) {
+				t.Fatal("a confined hold pod has a model credential")
 			}
+			secret, key, mount := "dev-env-codex-live", "access.json", "/opt/dev-env/codex-access"
 			if volume.Secret == nil || volume.Secret.SecretName != secret || len(volume.Secret.Items) != 1 ||
 				volume.Secret.Items[0].Key != key || volume.Secret.Items[0].Path != key {
 				t.Fatalf("unreviewed credential in %s", volume.Name)
@@ -89,9 +89,13 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 		if len(c.EnvFrom) != 0 || envOf(c, "OPWORK_TOKEN_FILE") != nil || envOf(c, "OPENPROJECT_API_TOKEN") != nil {
 			t.Fatal("confined pod can import an OpenProject credential")
 		}
+		tokenPath := APITokenFile
+		if isHoldPod(pod) {
+			tokenPath = ""
+		}
 		for key, want := range map[string]string{
 			protocol.KubernetesAccessEnv: "none", protocol.ConfinedEnv: "true",
-			protocol.KubeconfigEnv: "", "AGENTD_API_TOKEN_FILE": APITokenFile,
+			protocol.KubeconfigEnv: "", "AGENTD_API_TOKEN_FILE": tokenPath,
 		} {
 			if e := envOf(c, key); e == nil || e.Value != want {
 				t.Fatalf("bad confined pod setting %s", key)
@@ -116,7 +120,7 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 			}
 			switch e.Name {
 			case "CLAUDE_CODE_OAUTH_TOKEN":
-				if e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != "dev-env-claude-secret" ||
+				if isHoldPod(pod) || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != "dev-env-duet-claude-secret" ||
 					e.ValueFrom.SecretKeyRef.Key != "CLAUDE_CODE_OAUTH_TOKEN" {
 					t.Fatal("unexpected secret source for the model login")
 				}
@@ -155,6 +159,7 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				t.Fatal("confined pod built on a Kubernetes-enabled profile")
 			}
 			profile.KubernetesAccess = templates.KubernetesAccessNone
+			profile.Mounts = nil
 			profile.Env = []corev1.EnvVar{
 				{Name: "OPWORK_TOKEN_FILE", Value: "/made-up/credential"},
 				{Name: "OPENPROJECT_API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
@@ -162,7 +167,6 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				}}},
 			}
 			profile.Mounts = []templates.Mount{
-				{Name: "gh-token", Path: "/creds", Secret: "dev-env-duet-gh-token"},
 				{Name: "codex-access", Path: projectcanary.CodexAccessPath, Secret: projectcanary.CodexAccessSecret},
 				{Name: "hw-ssh", Path: "/opt/fixture", Secret: "fixture"},
 			}
@@ -172,6 +176,19 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertConfinedPod(t, pod)
+			if isHoldPod(pod) {
+				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 150 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+					t.Fatalf("confined hold pod must end within 150 seconds: %+v", pod.Spec.ActiveDeadlineSeconds)
+				}
+				return
+			}
+			profile.Mounts = append(profile.Mounts, templates.Mount{Name: "gh-token", Path: "/creds", Secret: "fixture"})
+			tmpl.Profiles["dev"] = profile
+			if _, err := build.pod(); err == nil || !strings.Contains(err.Error(), "gh-token") {
+				t.Fatalf("GitHub token mount accepted: %v", err)
+			}
+			profile.Mounts = nil
+			tmpl.Profiles["dev"] = profile
 		})
 	}
 

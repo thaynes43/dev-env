@@ -64,6 +64,9 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		if err := checkDuetStartHours(policy.Spec, now); err != nil {
 			return 0, nil, err
 		}
+		if err := s.checkDuetKeptHomes(ctx, sessions); err != nil {
+			return 0, nil, err
+		}
 		if err := s.checkDuetAllowance(ctx, policy.Spec, string(sess.Spec.Agent), now); err != nil {
 			return 0, nil, err
 		}

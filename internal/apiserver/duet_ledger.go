@@ -67,12 +67,13 @@ type duetResume struct {
 }
 
 type duetLedger struct {
-	Schema        string             `json:"schema"`
-	Clock         time.Time          `json:"clock"`
-	Charges       []duetCharge       `json:"charges"`
-	Resumes       []duetResume       `json:"resumes"`
-	WorkerCharges []duetWorkerCharge `json:"workerCharges,omitempty"`
-	Workers       []duetWorkerHold   `json:"workers,omitempty"`
+	Schema        string              `json:"schema"`
+	Clock         time.Time           `json:"clock"`
+	Charges       []duetCharge        `json:"charges"`
+	Resumes       []duetResume        `json:"resumes"`
+	WorkerCharges []duetWorkerCharge  `json:"workerCharges,omitempty"`
+	Workers       []duetWorkerHold    `json:"workers,omitempty"`
+	Publishes     []duetPublishCharge `json:"publishes,omitempty"`
 }
 
 var duetRequestHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -133,6 +134,11 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 		}
 		ids[hold.Attempt] = true
 		pendingNames[hold.Name] = true
+	}
+	for _, ch := range entry.Publishes {
+		if !duetRequestHash.MatchString(ch.Run) || ch.At.IsZero() || ch.At.After(entry.Clock) {
+			return entry, malformed
+		}
 	}
 	return entry, nil
 }

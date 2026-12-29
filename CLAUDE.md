@@ -188,6 +188,9 @@ These large files are references. Search them for the item you need:
 
 ## PR review
 
+Review pull requests from `duet/` branches by reading the diff.
+Run code from those branches only in CI.
+
 Every non-draft PR gets an advisory Claude Code review
 (`.github/workflows/claude-code-review.yml`), and `claude.yml` handles `@claude`
 mentions; release App PRs skip the automatic job. The review is advisory and may be

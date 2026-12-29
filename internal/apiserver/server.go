@@ -133,7 +133,11 @@ type Server struct {
 	// routes answer 503 to an authenticated caller and store nothing.
 	ParentNotes bool
 	// parentWaits counts held waits on this Server. Each API replica has its own.
-	parentWaits parentWaitSlots
+	parentWaits    parentWaitSlots
+	confinedWrites confinedWriteLimiter
+	// ConfinedPageKey lets API replicas share confined list continuations.
+	ConfinedPageKey     []byte
+	confinedPageCursors confinedPageCursors
 	// Tests may expire the held wait without sleeping. Connection deadlines
 	// still use holdResponse's wall clock.
 	parentWaitTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -414,7 +418,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 		http.MethodGet:    s.getSession,
 		http.MethodDelete: s.reapSession,
 	}}))
-	mux.Handle(apiv1.SessionPublishPattern, s.serve(route{methods: map[string]handler{http.MethodPost: s.publishSession}}))
+	mux.Handle(apiv1.SessionPublishPattern, s.serve(route{methods: map[string]handler{http.MethodPost: s.publishSession, http.MethodGet: s.readPublishedPull}}))
 	mux.Handle(apiv1.SessionsPath+"/{name}/raise", s.serve(route{coordinator: false, methods: map[string]handler{
 		http.MethodGet:    s.getRaise,
 		http.MethodPost:   s.postRaise,
@@ -578,6 +582,9 @@ func (s *Server) serve(rt route) protectedRoute {
 				return 0, err
 			}
 			duetStart = duetStart || create && c.kind == kindConfined
+			if err := s.limitConfinedWrite(w, c, r); err != nil {
+				return 0, err
+			}
 			if err := confinedCallerAllowed(c, r); err != nil {
 				return 0, err
 			}

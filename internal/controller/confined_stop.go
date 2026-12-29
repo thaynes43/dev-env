@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -9,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,13 +59,47 @@ func (r *Reconciler) confinedDeadline(ctx context.Context, s *v1alpha1.AgentSess
 }
 
 func (r *Reconciler) suspendConfined(ctx context.Context, s *v1alpha1.AgentSession, reason string) error {
-	next := s.DeepCopy()
-	next.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
-	if next.Annotations == nil {
-		next.Annotations = map[string]string{}
+	_, err := PatchConfinedSuspend(ctx, r.Client, s, reason)
+	return err
+}
+
+// PatchConfinedSuspend compares the session identity and run in the same write
+// that suspends it. Status (including heartbeat resource versions) is irrelevant.
+func PatchConfinedSuspend(ctx context.Context, c client.Client, s *v1alpha1.AgentSession, reason string) (*v1alpha1.AgentSession, error) {
+	type operation struct {
+		Op    string `json:"op"`
+		Path  string `json:"path"`
+		Value any    `json:"value"`
 	}
-	next.Annotations[v1alpha1.AnnotationSuspendedBy] = reason
-	return r.Client.Patch(ctx, next, client.MergeFromWithOptions(s, client.MergeFromWithOptimisticLock{}))
+	ops := []operation{{"test", "/metadata/uid", s.UID}}
+	if s.Generation != 0 {
+		ops = append(ops, operation{"test", "/metadata/generation", s.Generation})
+	}
+	annotationsPath := "/metadata/annotations"
+	if run, present := s.Annotations[v1alpha1.AnnotationDuetRun]; present {
+		ops = append(ops, operation{"test", annotationsPath + "/dev-env.haynesops.com~1duet-run", run})
+	} else if len(s.Annotations) != 0 {
+		// A first run has no annotation, so test the map to prove absence.
+		ops = append(ops, operation{"test", annotationsPath, s.Annotations})
+	}
+	if len(s.Annotations) == 0 {
+		ops = append(ops, operation{"add", annotationsPath, map[string]string{v1alpha1.AnnotationSuspendedBy: reason}})
+	} else {
+		ops = append(ops, operation{"add", annotationsPath + "/dev-env.haynesops.com~1suspended-by", reason})
+	}
+	ops = append(ops, operation{"add", "/spec/operatingMode", v1alpha1.OperatingModeSuspended})
+	body, err := json.Marshal(ops)
+	if err != nil {
+		return nil, err
+	}
+	next := s.DeepCopy()
+	if err := c.Patch(ctx, next, client.RawPatch(types.JSONPatchType, body)); err != nil {
+		if apierrors.IsInvalid(err) {
+			return nil, apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("agentsessions").GroupResource(), s.Name, errors.New("the confined session changed before suspend"))
+		}
+		return nil, err
+	}
+	return next, nil
 }
 
 func enqueueConfinedCoordinator(_ context.Context, obj client.Object) []ctrl.Request {

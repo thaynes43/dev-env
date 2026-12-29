@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/thaynes43/dev-env/internal/agentd"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -23,26 +25,32 @@ var (
 )
 
 type Publisher struct {
-	tokenFile string
-	repos     []string
-	root      string
-	client    *http.Client
+	tokenFile       string
+	codexConfigFile string
+	repos           []string
+	root            string
+	client          *http.Client
+	status          publishStatusCache
 }
 
 // New returns nil unless both operator flags are set. The credential is read on
 // each publish so a mounted Secret can rotate without an operator restart.
-func New(tokenFile, repositories string) (*Publisher, error) {
+func New(tokenFile, repositories, codexConfigFile string) (*Publisher, error) {
 	if tokenFile == "" || repositories == "" {
 		return nil, nil
+	}
+	if _, err := publishFallbackNames(codexConfigFile); err != nil {
+		return nil, err
 	}
 	repos, err := Repositories(repositories)
 	if err != nil {
 		return nil, err
 	}
 	return &Publisher{
-		tokenFile: tokenFile,
-		repos:     repos,
-		root:      githubAPI,
+		tokenFile:       tokenFile,
+		codexConfigFile: codexConfigFile,
+		repos:           repos,
+		root:            githubAPI,
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -67,14 +75,36 @@ func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req 
 	if err != nil {
 		return apiv1.PublishResult{}, err
 	}
-	if err := Validate(req); err != nil {
+	var fallbacks map[string]bool
+	if p.codexConfigFile != "" {
+		fallbacks, err = publishFallbackNames(p.codexConfigFile)
+		if err != nil {
+			return apiv1.PublishResult{}, err
+		}
+	}
+	if err := validate(req, fallbacks); err != nil {
 		return apiv1.PublishResult{}, fmt.Errorf("%w: %w", ErrInput, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	g := github{client: p.client, root: p.root, repo: repo, token: token}
+	g := github{client: p.client, root: p.root, repo: repo, token: token, fallbackNames: fallbacks}
 	return g.publish(ctx, "duet/"+session, digest([]byte(uid)), req, authorize)
+}
+
+func publishFallbackNames(path string) (map[string]bool, error) {
+	fallbacks, err := agentd.CodexPublishingFallbacks(path)
+	if err != nil || len(fallbacks) > 128 {
+		return nil, errors.New("publishing needs a valid mounted agentd Codex configuration")
+	}
+	names := make(map[string]bool, len(fallbacks))
+	for _, name := range fallbacks {
+		if strings.ContainsRune(name, '/') || !validPath(name) {
+			return nil, errors.New("publishing cannot verify a configured repository instruction file name")
+		}
+		names[fold(name)] = true
+	}
+	return names, nil
 }
 
 // RefUpdated reports a confirmed branch write followed by a failure to
@@ -171,7 +201,10 @@ func (g github) publish(ctx context.Context, branch, owner string, req apiv1.Pub
 	if err != nil {
 		return zero, err
 	}
-	title, body := defuse(req.Title), defuse(req.Body)
+	title, body := defuse(req.Title), pullReviewNotice
+	if req.Body != "" {
+		body += "\n\n" + defuse(req.Body)
+	}
 	if !repeat {
 		changes, err := index.plan(ctx, g, req.Files)
 		if err != nil {
@@ -295,7 +328,13 @@ func (g github) build(ctx context.Context, base gitCommit, message string, paren
 		if files[i].Delete {
 			continue
 		}
-		sha, err := g.writeBlob(ctx, *files[i].Content)
+		data := *files[i].Content
+		if utf8.Valid(data) && !slices.Contains(data, byte(0)) {
+			content := string(data)
+			changes[i].Content = &content
+			continue
+		}
+		sha, err := g.writeBlob(ctx, data)
 		if err != nil {
 			return "", err
 		}
@@ -312,9 +351,10 @@ func (g github) build(ctx context.Context, base gitCommit, message string, paren
 }
 
 const (
-	sessionTrailer = "Dev-Env-Publish-Session: "
-	baseTrailer    = "Dev-Env-Publish-Base: "
-	intentsTrailer = "Dev-Env-Publish-Intents: "
+	pullReviewNotice = "From a Claude Duet session. Review this change by reading it. Run it only in CI."
+	sessionTrailer   = "Dev-Env-Publish-Session: "
+	baseTrailer      = "Dev-Env-Publish-Base: "
+	intentsTrailer   = "Dev-Env-Publish-Intents: "
 )
 
 func publishMessage(title, owner, base string, keys []string) string {

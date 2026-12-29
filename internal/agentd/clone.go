@@ -247,6 +247,9 @@ func configureSharedGitPolicy(ctx context.Context, r Runner, s Settings, clone s
 // only fetches. It returns the workspace and the boot step that reports it.
 func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Session) (protocol.Workspace, Step) {
 	const name = "repo"
+	if isConfined(s) {
+		r = confinedBootGit{Runner: r, s: s}
+	}
 	ws := protocol.Workspace{
 		Clone:    s.ClonePath(sess.Repo),
 		Worktree: s.WorktreePath(sess.Name),
@@ -335,8 +338,9 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 			}
 		}
 	} else {
-		waited := waitForFile(ctx, s.GHTokenFile, s.TokenWait)
-		if !waited {
+		if isConfined(s) {
+			notes = append(notes, "cloning over anonymous HTTPS; the repository must be public")
+		} else if !waitForFile(ctx, s.GHTokenFile, s.TokenWait) {
 			notes = append(notes, "no GitHub token at "+s.GHTokenFile+"; cloning without one (public repos only)")
 		}
 		if privateProject != nil {
@@ -346,13 +350,21 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 			if err := cloneProjectReference(ctx, r, s, *privateProject); err != nil {
 				return ws, newStep(name, notes, err)
 			}
-			notes = append(notes, fmt.Sprintf("cloned %s (blob:none) on %s in %s", privateProject.URL(), privateProject.DefaultBranch, time.Since(start).Round(100*time.Millisecond)))
+			mode := " (blob:none)"
+			if isConfined(s) {
+				mode = ""
+			}
+			notes = append(notes, fmt.Sprintf("cloned %s%s on %s in %s", privateProject.URL(), mode, privateProject.DefaultBranch, time.Since(start).Round(100*time.Millisecond)))
 		} else {
 			took, err := cloneRepo(ctx, r, s, sess.Repo, ws.Clone)
 			if err != nil {
 				return ws, newStep(name, notes, err)
 			}
-			notes = append(notes, fmt.Sprintf("cloned %s (blob:none) in %s", s.RemoteURL(sess.Repo), took.Round(100*time.Millisecond)))
+			mode := " (blob:none)"
+			if isConfined(s) {
+				mode = ""
+			}
+			notes = append(notes, fmt.Sprintf("cloned %s%s in %s", s.RemoteURL(sess.Repo), mode, took.Round(100*time.Millisecond)))
 		}
 	}
 	if privateProject != nil {
@@ -615,6 +627,9 @@ func cloneRepo(ctx context.Context, r Runner, s Settings, repo, dst string) (tim
 			return time.Since(start), nil
 		}
 		lastErr = err
+		if errors.Is(err, errConfinedPublicRepo) {
+			return 0, err
+		}
 		if preserve {
 			if _, statErr := os.Lstat(tmp); !errors.Is(statErr, os.ErrNotExist) {
 				return 0, fmt.Errorf("clone failed; %s %s keeps partial or uncertain data, preserved%s: %s", kind, tmp, recovery, cmdDetail(err))

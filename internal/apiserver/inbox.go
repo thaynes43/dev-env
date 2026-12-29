@@ -400,25 +400,33 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 		}
 		return s.listArchivedInbox(ctx, c, project, recipient, limit, r.URL.Query().Get("continue"))
 	}
+	page := func(ctx context.Context, limit int64, cursor string) ([]coord.InboxMessage, string, error) {
+		if sent {
+			return s.Inbox.ListSent(ctx, project, *recipient, limit, cursor)
+		}
+		return s.Inbox.List(ctx, project, recipient, limit, cursor)
+	}
+	cursor := r.URL.Query().Get("continue")
 	var items []coord.InboxMessage
 	var next string
-	if sent {
-		// The caller's own sent messages, by the same original-Session proof
-		// that reads its inbox; it wrote every one of them.
-		items, next, err = s.Inbox.ListSent(ctx, project, *recipient, limit, r.URL.Query().Get("continue"))
+	if c.kind == kindConfined {
+		scope := "inbox\x00" + string(c.session.UID) + "\x00" + project + "\x00" + strconv.FormatBool(sent)
+		items, next, err = s.confinedInboxPage(ctx, scope, cursor, limit, page, func(m *coord.InboxMessage) bool {
+			return s.confinedInboxMessage(ctx, c, m, sent)
+		})
+		if err != nil {
+			return 0, nil, err
+		}
 	} else {
-		items, next, err = s.Inbox.List(ctx, project, recipient, limit, r.URL.Query().Get("continue"))
-	}
-	if err != nil {
-		return 0, nil, inboxUnknown()
+		items, next, err = page(ctx, limit, cursor)
+		if err != nil {
+			return 0, nil, inboxUnknown()
+		}
 	}
 	views := make([]apiv1.InboxMetadata, 0, len(items))
 	memo := map[coord.SessionIdentity]inboxEnded{}
 	replies := s.pageReplies(project, recipient, sent)
 	for i := range items {
-		if !s.confinedInboxMessage(ctx, c, &items[i], sent) {
-			continue
-		}
 		view := inboxMetadata(&items[i])
 		if thread {
 			view = withInboxCorrelation(view, &items[i])
@@ -428,9 +436,6 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	}
 	if err := s.inboxReadFence(ctx, c, project, recipient); err != nil {
 		return 0, nil, err
-	}
-	if c.kind == kindConfined && len(views) == 0 {
-		next = ""
 	}
 	list := apiv1.InboxList{Items: views, Continue: next}
 	if thread {

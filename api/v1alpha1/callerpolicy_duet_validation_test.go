@@ -21,6 +21,11 @@ func validDuetCallerPolicy() *v1alpha1.CallerPolicy {
 }
 
 func TestCallerPolicyDuetValidation(t *testing.T) {
+	sonnet := validDuetCallerPolicy()
+	sonnet.Spec.Models[0] = "claude-sonnet-5-6"
+	if err := k8s.Create(ctx(t), sonnet, client.DryRunAll); err != nil {
+		t.Fatalf("accept Duet Sonnet alongside future Codex models: %v", err)
+	}
 	for _, bounds := range []struct {
 		starts, workers, weekly int32
 		from, to                string

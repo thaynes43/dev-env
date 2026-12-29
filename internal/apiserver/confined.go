@@ -11,6 +11,8 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -32,6 +34,10 @@ func confinedCallerAllowed(c *caller, r *http.Request) error {
 	switch r.Method {
 	case http.MethodGet:
 		switch r.Pattern {
+		case apiv1.SessionPublishPattern:
+			if r.PathValue("name") == c.session.Name {
+				return nil
+			}
 		case apiv1.SessionsPath, apiv1.SessionsPath + "/{name}", apiv1.SessionsPath + "/{name}/log",
 			apiv1.InboxPath, apiv1.InboxPath + "/{message}", apiv1.InboxPath + "/{message}/ack",
 			apiv1.ParentNotesPath, apiv1.ParentNotesPath + "/{message}", apiv1.ParentNotesPath + "/{message}/wait", apiv1.ParentNotesWaitAnyPath:
@@ -132,6 +138,9 @@ func (s *Server) AuthorizeConfinedPublish(ctx context.Context, c *caller) error 
 }
 
 func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSession) error {
+	if err := s.checkConfinedProfile(ctx, sess.Spec.Agent); err != nil {
+		return err
+	}
 	if !s.now().Before(sess.ConfinedDeadline()) {
 		return forbidden("the Claude Duet session has reached its deadline")
 	}
@@ -165,10 +174,13 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 	return nil
 }
 
-func (s *Server) checkConfinedProfile(ctx context.Context) error {
+func (s *Server) checkConfinedProfile(ctx context.Context, agent v1alpha1.AgentKind) error {
 	if s.Templates != nil {
 		if t, err := s.Templates(ctx); err == nil && t != nil {
 			if _, p, err := t.Profile(duetProfile); err == nil && p.KubernetesAccess == templates.KubernetesAccessNone && p.ServiceAccount == "" {
+				if err := controller.CheckConfinedCredentials(p, agent); err != nil {
+					return forbidden("%v", err)
+				}
 				return nil
 			}
 		}
@@ -181,9 +193,24 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 		req.CoordinatorInstructionPublisher || req.CanaryID != "" {
 		return confinedDenied()
 	}
-	_, p, err := s.confinedWorkerAdmission(ctx, c.session)
+	root, p, err := s.confinedWorkerAdmission(ctx, c.session)
 	if err != nil {
 		return err
+	}
+	project := ""
+	if raw := root.Annotations[v1alpha1.AnnotationProjectSnapshot]; raw != "" {
+		snapshot, err := projectcatalog.ParseSnapshot([]byte(raw))
+		if err != nil || snapshot.Selected().Name != root.Spec.Repo {
+			return confinedDenied()
+		}
+		project = snapshot.Project()
+	}
+	if req.Project != "" && req.Project != project {
+		return invalid(fieldError("repo", "a Claude Duet worker uses its coordinator's repository"))
+	}
+	req.Project = project
+	if req.Repo == "" {
+		req.Repo = root.Spec.Repo
 	}
 	req.Profile = duetProfile
 	if req.Model == "" && req.Agent == string(c.session.Spec.Agent) {
@@ -207,7 +234,7 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 	if timeout, err := time.ParseDuration(req.Limits.Timeout); err != nil || timeout <= 0 || timeout > limit {
 		return invalid(fieldError("limits.timeout", "the worker timeout must be positive and at most %s", p.Spec.MaxTimeout))
 	}
-	return s.checkConfinedProfile(ctx)
+	return s.checkConfinedProfile(ctx, v1alpha1.AgentKind(req.Agent))
 }
 
 func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string) error {

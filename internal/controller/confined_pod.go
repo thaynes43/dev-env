@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"path"
+	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -16,10 +18,11 @@ import (
 
 const (
 	confinedScratchLimit = "128Mi"
-	duetGitHubSecret     = "dev-env-duet-gh-token"
+	confinedClaudeSecret = "dev-env-duet-claude-secret"
+	confinedHoldMargin   = 30 * time.Second
 )
 
-func validateConfinedPodInputs(s *v1alpha1.AgentSession, t *templates.Templates, p templates.Profile) error {
+func validateConfinedPodInputs(s *v1alpha1.AgentSession, p templates.Profile, hold bool) error {
 	if p.KubernetesAccess != templates.KubernetesAccessNone || p.ServiceAccount != "" {
 		return sessionInvalidError{errors.New("confined sessions require an ordinary profile with kubernetesAccess: none")}
 	}
@@ -29,8 +32,10 @@ func validateConfinedPodInputs(s *v1alpha1.AgentSession, t *templates.Templates,
 		s.Spec.Restore != "" || s.Spec.Caller != "" || s.Spec.CoordinatorInstructions || s.Spec.CoordinatorInstructionPublisher {
 		return sessionInvalidError{errors.New("confined pods require an ordinary private Claude or Codex task")}
 	}
-	if staticTokenFor(s) && (t.Claude.StaticToken.Name != "dev-env-claude-secret" || t.Claude.StaticToken.Key != "CLAUDE_CODE_OAUTH_TOKEN") {
-		return sessionInvalidError{errors.New("the confined Claude task needs the reviewed model credential")}
+	if !hold {
+		if err := CheckConfinedCredentials(p, s.Spec.Agent); err != nil {
+			return sessionInvalidError{err}
+		}
 	}
 	if s.Name == "" || s.Name != protocol.ConfinedSessionName(s.Annotations[v1alpha1.AnnotationDuetCreateAttempt]) {
 		return sessionInvalidError{errors.New("confined sessions need their reserved rescue directory name")}
@@ -49,14 +54,16 @@ func confinedStorage(s *v1alpha1.AgentSession, t *templates.Templates, p templat
 		{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &scratch}}},
 		{Name: "rescue", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: protocol.ConfinedRescueClaim}}},
 		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &tmpLimit}}},
-		operatorTokenVolume(),
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: "home", MountPath: templates.HomePath},
 		{Name: "scratch", MountPath: templates.SharedPath},
 		{Name: "rescue", MountPath: path.Join(templates.SharedPath, rescue), SubPath: rescue},
 		{Name: "tmp", MountPath: templates.TmpPath},
-		{Name: "api-token", MountPath: templates.APITokenDir, ReadOnly: true},
+	}
+	if !hold {
+		volumes = append(volumes, operatorTokenVolume())
+		mounts = append(mounts, corev1.VolumeMount{Name: "api-token", MountPath: templates.APITokenDir, ReadOnly: true})
 	}
 	// The image reads these GitOps config directories for session setup.
 	// ConfigMap name and destination must both match the reviewed inputs.
@@ -66,15 +73,12 @@ func confinedStorage(s *v1alpha1.AgentSession, t *templates.Templates, p templat
 			mounts = append(mounts, corev1.VolumeMount{Name: m.Name, MountPath: m.Path, ReadOnly: true})
 		}
 	}
-	for _, m := range p.Mounts {
-		key := ""
-		switch {
-		case m.Name == "gh-token" && m.Path == rescueGitHubMountPath && m.Secret == duetGitHubSecret && m.ConfigMap == "":
-			key = "gh_token"
-		case !hold && s.Spec.Agent == v1alpha1.AgentCodex && confinedCodexMount(m):
-			key = "access.json"
-		}
-		if key != "" {
+	if !hold && s.Spec.Agent == v1alpha1.AgentCodex {
+		for _, m := range p.Mounts {
+			if !confinedCodexMount(m) {
+				continue
+			}
+			const key = "access.json"
 			volumes = append(volumes, corev1.Volume{
 				Name: m.Name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 					SecretName: m.Secret, DefaultMode: m.DefaultMode,
@@ -113,6 +117,19 @@ func operatorTokenVolume() corev1.Volume {
 			Audience: APITokenAudience, ExpirationSeconds: ptr.To[int64](apiTokenSeconds), Path: "token",
 		}}},
 	}}}
+}
+
+// CheckConfinedCredentials also runs at API admission, before any start charge.
+func CheckConfinedCredentials(p templates.Profile, agent v1alpha1.AgentKind) error {
+	for _, m := range p.Mounts {
+		if m.Name == "gh-token" {
+			return errors.New("the Claude Duet profile must omit the gh-token mount")
+		}
+	}
+	if agent == v1alpha1.AgentCodex && !slices.ContainsFunc(p.Mounts, confinedCodexMount) {
+		return errors.New("Claude Duet Codex starts require a codex-access mount in the duet profile")
+	}
+	return nil
 }
 
 func confinedCodexMount(m templates.Mount) bool {

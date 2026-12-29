@@ -60,7 +60,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="maxStartsPerDay is required for Claude Duet and refused for other callers"
 // +kubebuilder:validation:XValidation:rule="has(self.startWindow) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="startWindow is required for Claude Duet and refused for other callers"
 // +kubebuilder:validation:XValidation:rule="has(self.weeklyAllowanceCutoffPercent) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="weeklyAllowanceCutoffPercent is required for Claude Duet and refused for other callers"
-// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.models) || self.models.all(m, m in ['claude-opus-5-6', 'gpt-6.3-astra', 'gpt-6.2-sol'])",message="Claude Duet models must be claude-opus-5-6, gpt-6.3-astra or gpt-6.2-sol"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.models) || self.models.all(m, m in ['claude-opus-5-6', 'claude-sonnet-5-6', 'gpt-6.3-astra', 'gpt-6.2-sol'])",message="Claude Duet models must be claude-opus-5-6, claude-sonnet-5-6, gpt-6.3-astra or gpt-6.2-sol"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-meatball' || !has(self.models) || self.models.all(m, m in ['claude-opus-5-5', 'gpt-6-astra', 'claude-fable-5-2'])",message="Meatball models must be claude-opus-5-5, gpt-6-astra or claude-fable-5-2"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxTimeout) || duration(self.maxTimeout) <= duration('3h')",message="Claude Duet maxTimeout is at most 3h"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || self.serviceAccount != 'dev-env-system/dev-env-claude-duet' || !has(self.maxWorkers) || self.maxWorkers <= 2",message="Claude Duet maxWorkers is at most 2"
@@ -85,7 +85,7 @@ type CallerPolicySpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=3
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:Enum=claude-opus-5-5;gpt-6-astra;claude-fable-5-2;claude-opus-5-6;gpt-6.3-astra;gpt-6.2-sol
+	// +kubebuilder:validation:items:Enum=claude-opus-5-5;gpt-6-astra;claude-fable-5-2;claude-opus-5-6;claude-sonnet-5-6;gpt-6.3-astra;gpt-6.2-sol
 	// +optional
 	Models []string `json:"models,omitempty"`
 	// +kubebuilder:validation:Minimum=1

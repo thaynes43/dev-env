@@ -13,6 +13,9 @@ func HeartbeatPath(session string) string {
 }
 
 // Boot phases: agentd's own view of its boot (DESIGN-001 3.6).
+// ConfinedHeartbeatInterval is the shortest regular agentd heartbeat interval.
+const ConfinedHeartbeatInterval = 10 * time.Second
+
 const (
 	BootBooting = "booting"
 	BootReady   = "ready"

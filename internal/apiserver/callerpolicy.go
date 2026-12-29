@@ -17,6 +17,7 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -90,6 +91,8 @@ func policyModelPreset(account, model string) (agent, effort string, ok bool) {
 	switch model {
 	case "claude-opus-5-6":
 		return "claude", "xhigh", true
+	case "claude-sonnet-5-6":
+		return "claude", "high", true
 	case "gpt-6.3-astra", "gpt-6.2-sol":
 		return "codex", "max", true
 	default:
@@ -162,8 +165,13 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 	if err != nil || profile.ServiceAccount != "" {
 		return req, forbidden("CallerPolicy requires %s to run as the ordinary session ServiceAccount", p.Profile)
 	}
-	if c.isDuetPolicy() && profile.KubernetesAccess != templates.KubernetesAccessNone {
-		return req, forbidden("confined sessions require the duet profile with no Kubernetes access")
+	if c.isDuetPolicy() {
+		if profile.KubernetesAccess != templates.KubernetesAccessNone {
+			return req, forbidden("confined sessions require the duet profile with no Kubernetes access")
+		}
+		if err := controller.CheckConfinedCredentials(profile, v1alpha1.AgentKind(agent)); err != nil {
+			return req, forbidden("%v", err)
+		}
 	}
 	req.Effort = effort
 	return req, nil

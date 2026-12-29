@@ -13,26 +13,17 @@ import (
 )
 
 const (
-	DuetGitHubSecret     = "dev-env-duet-gh-token"
 	SessionPublishSecret = "dev-env-session-publish-token"
 
-	duetGitHubType     corev1.SecretType = "dev-env.haynesops.com/duet-github-token"
 	sessionPublishType corev1.SecretType = "dev-env.haynesops.com/session-publish-token"
 )
 
 type DuetGitHubOptions struct {
-	ReadEnabled         bool
-	ReadRepositories    string
 	PublishEnabled      bool
 	PublishRepositories string
 }
 
-var (
-	duetGitHubRead = map[string]string{
-		"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "actions": "read",
-	}
-	duetGitHubPublish = map[string]string{"contents": "write", "pull_requests": "write"}
-)
+var duetGitHubPublish = map[string]string{"contents": "write", "pull_requests": "write", "checks": "read"}
 
 type duetMint struct {
 	name         string
@@ -44,12 +35,6 @@ type duetMint struct {
 
 func duetMints(o Options) []duetMint {
 	var mints []duetMint
-	if o.DuetGitHub.ReadEnabled {
-		mints = append(mints, duetMint{
-			name: "duet-gh-token", target: types.NamespacedName{Namespace: o.GHTokenSecret.Namespace, Name: DuetGitHubSecret},
-			secretType: duetGitHubType, repositories: o.DuetGitHub.ReadRepositories, permissions: duetGitHubRead,
-		})
-	}
 	if o.DuetGitHub.PublishEnabled {
 		mints = append(mints, duetMint{
 			name: "session-publish-token", target: types.NamespacedName{Namespace: o.Namespace, Name: SessionPublishSecret},

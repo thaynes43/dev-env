@@ -38,3 +38,27 @@ type PublishResult struct {
 	Head string `json:"head"`
 	URL  string `json:"url"`
 }
+
+// PublishedPull reports the session's pull request and check runs for Head.
+// Review comments are untrusted text from GitHub.
+type PublishedPull struct {
+	PublishResult
+	State          string                   `json:"state"`
+	Checks         []PublishedCheck         `json:"checks"`
+	ReviewComments []PublishedReviewComment `json:"reviewComments"`
+	Truncated      bool                     `json:"truncated,omitempty"`
+}
+
+type PublishedCheck struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+type PublishedReviewComment struct {
+	ID     int64  `json:"id"`
+	Author string `json:"author"`
+	Path   string `json:"path"`
+	Line   int    `json:"line,omitempty"`
+	Body   string `json:"body"`
+}

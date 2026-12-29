@@ -104,6 +104,7 @@ func main() {
 }
 
 type options struct {
+	confinedPageKey                  []byte
 	sessionPublisher                 *sessionpublish.Publisher
 	rescueIncidentOwners             *controller.RescueIncidentOwners
 	coordinatorInstructionAgentImage string
@@ -251,6 +252,8 @@ func parseFlags(args []string) (options, error) {
 	var o options
 	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
 	publishToken := fs.String("session-publish-token-file", "", "mounted GitHub installation token for confined publishing")
+	confinedPageKeyFile := fs.String("confined-cursor-key-file", "", "shared 32-byte key file for confined inbox continuations")
+	publishCodexConfig := fs.String("session-publish-codex-config-file", "", "mounted agentd codex/config.toml used to protect repository instructions")
 	publishRepos := fs.String("session-publish-repositories", "", "comma-separated GitHub owner/repository names approved for confined publishing")
 	rescueOwnersFile := fs.String("rescue-incident-owners-file", "", "optional deployment-owned bounded native rescue ownership acknowledgments; notification urgency only")
 	fs.Func("original-home-binding", "default-off exact original HOME JSON tuple; restricts existing lifecycle only", func(raw string) error {
@@ -896,7 +899,13 @@ func parseFlags(args []string) (options, error) {
 			return o, err
 		}
 	}
-	o.sessionPublisher, err = sessionpublish.New(*publishToken, *publishRepos)
+	if *confinedPageKeyFile != "" {
+		o.confinedPageKey, err = apiserver.ReadConfinedPageKey(*confinedPageKeyFile)
+		if err != nil {
+			return o, err
+		}
+	}
+	o.sessionPublisher, err = sessionpublish.New(*publishToken, *publishRepos, *publishCodexConfig)
 	return o, err
 }
 
@@ -1318,6 +1327,7 @@ func run(args []string) error {
 			SummonCreateKinds:          o.summonCreateKinds,
 			SummonedLanes:              o.summonedLanes,
 		}
+		api.ConfinedPageKey = o.confinedPageKey
 		if o.sessionPublisher != nil {
 			api.SessionPublisher = o.sessionPublisher
 		}
