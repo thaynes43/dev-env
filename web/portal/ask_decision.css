@@ -30,6 +30,7 @@ body {
   block-size: 100dvh;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   background: var(--background);
   color: var(--ink);
   font: 1rem/1.5 system-ui, sans-serif;
@@ -106,6 +107,7 @@ legend { padding-inline: .375rem; font-weight: 600; }
 }
 .actions {
   display: grid;
+  inline-size: 100%;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
   grid-auto-rows: 1fr;
   gap: .625rem;

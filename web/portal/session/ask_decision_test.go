@@ -132,7 +132,11 @@ func TestAskDecisionStates(t *testing.T) {
 				}
 			} else {
 				assertDecisionCopy(t, w, tc.status, ">Approve</button>", ">Deny</button>", ask.Scope.Target, "Valid until", "If you say no", "Answer before")
-				style := strings.Split(strings.Split(body, "<style>")[1], "</style>")[0]
+				_, rest, start := strings.Cut(body, "<style>")
+				style, _, end := strings.Cut(rest, "</style>")
+				if !start || !end {
+					t.Fatal("standalone page is missing its inline stylesheet")
+				}
 				digest := sha256.Sum256([]byte(style))
 				if !strings.Contains(w.Header().Get("Content-Security-Policy"), "'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'") {
 					t.Fatal("CSP failed to bind the stylesheet")
