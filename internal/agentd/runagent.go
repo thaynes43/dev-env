@@ -153,6 +153,12 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 		return 1
 	}
 	var res streamResult
+	// Use the original launch model, even when preflight changes the spawned
+	// argv or the CLI reports a different model in its init event.
+	res.requestedModel, _ = argvFlagValue(l.Argv, claudeValueFlags[claudeFlagModel])
+	if l.UsageSource != nil {
+		res.requestedModel = l.UsageSource.RequestedModel
+	}
 	protocolRefused := false
 	nativeLease, err := beginNativeInvocation(l, stateDir)
 	if err != nil {
@@ -344,6 +350,8 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 	// the registration view. Thread persistence, served-model lookup, the end
 	// post, and the task result read l only after that reader has finished.
 	registrationLaunch := l
+	stopMemoryGuard := startAgentMemoryGuard(registrationLaunch, stateDir, cmd.Process, pidErr == nil, pane)
+	defer stopMemoryGuard()
 	taskTimeout := l.Timeout
 	codex := codexStream{capture: capture}
 	cursor := cursorStream{}
@@ -394,12 +402,17 @@ func RunAgent(launchPath string, pane io.Writer, signals <-chan os.Signal, stopG
 		}
 	}()
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		stopMemoryGuard()
+		waitDone <- err
+	}()
 
 	var mu sync.Mutex
 	timedOut := false
 	var killTimer *time.Timer
 	stop := func(why string) {
+		stopMemoryGuard()
 		mu.Lock()
 		defer mu.Unlock()
 		if killTimer != nil {
@@ -574,7 +587,23 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 			_ = f.Close()
 		}
 	}
-	cmd := exec.Command(l.Argv[0], l.Argv[1:]...)
+	argv := l.Argv
+	var wake claudeWakeLaunch
+	if l.ClaudeWakeConfigDir != "" {
+		self, err := os.Executable()
+		if err == nil {
+			var settingsPath string
+			wake, settingsPath, err = prepareClaudeWakeLaunch(l, stateDir, os.Getenv("XDG_RUNTIME_DIR"), self, time.Now())
+			if err == nil {
+				defer func() { _ = os.Remove(settingsPath) }()
+				argv = append([]string{l.Argv[0], "--settings", settingsPath}, l.Argv[1:]...)
+			}
+		}
+		if err != nil {
+			note("Claude wake settings could not be written")
+		}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = l.Dir
 	cmd.Env = agentEnv(os.Environ(), l)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, pane, pane
@@ -615,7 +644,14 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		return 127
 	}
 	pid := cmd.Process.Pid
-	_ = writeJSONFile(filepath.Join(stateDir, pidFile), agentPid{Pid: pid, Start: procStartTime(pid)})
+	identity := agentPid{Pid: pid, Start: procStartTime(pid)}
+	pidErr := writeJSONFile(filepath.Join(stateDir, pidFile), identity)
+	if wake.ID != "" {
+		wake.CLI = identity
+		if err := saveClaudeWakeLaunch(stateDir, wake, nil, nil); err != nil {
+			note("Claude wake launch could not be confirmed")
+		}
+	}
 	if err := nativeLease.recordStarted(l, pid); err != nil {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -624,7 +660,10 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 		note("native startup receipt is unconfirmed")
 		return 1
 	}
+	stopMemoryGuard := startAgentMemoryGuard(l, stateDir, cmd.Process, pidErr == nil, pane)
+	defer stopMemoryGuard()
 	if err := publishTaskInstruction(nativeLease, l, false, nil, pid); err != nil {
+		stopMemoryGuard()
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		if nativeLease.afterWait(l, cmd.ProcessState, pid, time.Now()) == nil {
@@ -638,7 +677,11 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 	}
 
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		stopMemoryGuard()
+		waitDone <- err
+	}()
 	exited := make(chan struct{})
 	var mu sync.Mutex
 	var killTimer *time.Timer
@@ -648,6 +691,7 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 			case <-exited:
 				return
 			case sig := <-signals:
+				stopMemoryGuard()
 				mu.Lock()
 				if killTimer == nil {
 					note("received %s: SIGTERM to the agent (pid %d)", sig, pid)

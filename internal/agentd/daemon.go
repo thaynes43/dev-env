@@ -67,6 +67,15 @@ type Daemon struct {
 	loginStopPending bool
 	// claudeSyncErr is the last projection outcome logged (nil: applied).
 	claudeSyncErr error
+	// Log one hold until the wake verdict can be published again.
+	claudeWakePublicationHeld bool
+	claudeHold                claudeHoldMonitor
+	claudeSubagents           claudeSubagentMonitor
+	claudeLoginRejection      *claudeLoginRejectionReading
+	claudeLoginWake           *protocol.ClaudeLoginWake
+	// Keep the latest failure's reports in memory when the ledger is unwritable.
+	lastClaudeWakeFailure string
+	lastClaudeWakeReports claudeWakeReport
 	// rejectionFaults are the failure classes of the rejection marker already
 	// logged (cleared when the class succeeds); unpersisted is a rejection agentd
 	// saw but could not write, shown in the heartbeat so a failed write does not
@@ -209,6 +218,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return fmt.Errorf("state dir: %w", err)
 	}
 	rec := bootRecord{BootID: newBootID(), BootedAt: d.now().UTC(), Boot: protocol.BootBooting, CurrentStep: "admitting workspace"}
+	holdSession := d.projectsClaude() && d.Session.Mode != protocol.ModeTask
+	if holdSession {
+		d.claudeHold.start(d.S, rec.BootID)
+	}
 	if d.Session.SessionUID != "" && d.S.PodUID != "" {
 		rec.Daemon = &daemonProcess{SessionUID: d.Session.SessionUID, PodUID: d.S.PodUID, Pid: os.Getpid(), Start: procStartTime(os.Getpid())}
 	}
@@ -257,6 +270,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	progress("rendering configuration")
 	steps := Render(ctx, d.R, d.S, d.Session)
+	if holdSession {
+		d.claudeHold.checkRuntime(d.S, d.Log)
+	}
 	if d.S.PrivateProjectBootstrap {
 		progress("bootstrapping projects: reading catalog")
 		report, err := refreshPrivateProjects(ctx, d.R, d.S, d.ProjectCatalog, progress)
@@ -369,7 +385,7 @@ func (d *Daemon) startAgent(ctx context.Context, ws protocol.Workspace, repo Ste
 	if d.projectsClaude() {
 		// Projection mode: apply the keeper's login before anything starts.
 		// A pod-owned login on this HOME is a conflict, not a wait.
-		if err := syncClaudeAccess(d.S, d.now(), d.now, writeClaudePrivateAtomic); errors.Is(err, ErrClaudeLoginConflict) {
+		if err := d.applyClaudeAccessForWake(); errors.Is(err, ErrClaudeLoginConflict) {
 			return newStep(name, nil, err), err.Error()
 		}
 	}
@@ -451,6 +467,9 @@ func (d *Daemon) startAgent(ctx context.Context, ws protocol.Workspace, repo Ste
 	// immediately before the spawn (DESIGN-064 5.9, N2).
 	if why := startDeadlineRefusal(d.S.StartDeadline, false, d.now()); why != "" {
 		return d.refuseLaunch(ctx, why)
+	}
+	if launch.ClaudeWakeConfigDir != "" && claudeWakeUsesFileLogin(launch) {
+		d.claudeHold.initialize(d.S)
 	}
 	// A summoned session's launch record is never removed, even when the tmux
 	// start fails (OP780 fix round 2): its provider may have started.
@@ -711,15 +730,16 @@ func (d *Daemon) projectsClaude() bool {
 
 // pollClaude runs the per-poll steps that follow the Codex sync and the decision
 // dispatch, in a fixed order: merge a published Claude generation, observe a
-// provider rejection, poll the remote logins, then continue after a renewal. The
-// continue must run after the merge of the same poll.
+// provider rejection, poll the remote logins, then record auth and hook evidence.
+// The hook claims against the serialized result of the projection write.
 func (d *Daemon) pollClaude(ctx context.Context) {
 	d.syncClaudeAccess()
 	d.observeClaudeRejection()
 	d.pollRemoteLogin(ctx)
 	d.pollCodexRemote(ctx)
-	d.continueAfterRenewal(ctx)
-	d.observeClaudeAuthHistory()
+	subagents := d.observeClaudeAuthHistory()
+	d.observeClaudeWake()
+	d.observeClaudeSubagents(subagents)
 }
 
 // syncClaudeAccess follows the keeper's newest generation on each poll. It
@@ -728,7 +748,7 @@ func (d *Daemon) syncClaudeAccess() {
 	if !d.projectsClaude() {
 		return
 	}
-	err := syncClaudeAccess(d.S, d.now(), d.now, writeClaudePrivateAtomic)
+	err := d.applyClaudeAccessForWake()
 	if errors.Is(err, d.claudeSyncErr) || (err == nil && d.claudeSyncErr == nil) {
 		return
 	}
@@ -838,6 +858,7 @@ func (d *Daemon) beat(ctx context.Context) {
 	st := collectHeartbeatStatus(ctx, d.R, d.S, d.Session, d.now())
 	st.ConversationUsage = d.conversationUsage()
 	d.overlayRejection(&st)
+	st.ClaudeLoginState = d.claudeLoginHeartbeat()
 	st.HomeHeadroom = d.homeHeadroom.Sample(d.S.Home, d.now(), d.Log)
 	// A passive allowance reading rides the heartbeat (DESIGN-059). A refused
 	// one is not sent, and its step names the reason.
@@ -851,6 +872,11 @@ func (d *Daemon) beat(ctx context.Context) {
 
 func collectHeartbeatStatus(ctx context.Context, r Runner, s Settings, sess protocol.Session, now time.Time) protocol.Status {
 	st := CollectStatus(ctx, r, s, sess, now)
+	if sess.Agent == protocol.AgentCodex && sess.Mode == protocol.ModeRemote {
+		st.SessionMemory = st.CodexHostMemory
+	} else {
+		st.SessionMemory = SampleSessionMemory(now)
+	}
 	if sess.Agent == protocol.AgentClaude {
 		st.ClaudeAuthHistory = claudeAuthHeartbeat(s)
 	}

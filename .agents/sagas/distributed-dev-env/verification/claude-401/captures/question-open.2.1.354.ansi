@@ -1,0 +1,40 @@
+
+[38;5;174m ▐[48;5;16m▟███▟█[39m[49m   [1mClaude Code[0m[39m[49m [38;5;248mv2.1.354
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mSonnet 5.6 · Claude Max
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/tmp/claude-fixture/work
+
+[38;5;220m⚠[39m [38;5;220mCross-session messaging is off: its socket directory could not be set up: '/tmp' is world-writable without the sticky
+[39m  [38;5;220mbit (owner 0:1000, mode 2777) — chmod o-w /tmp (or chmod +t), or pass --messaging-socket-path[38;5;248m · restart with
+[39m  [38;5;248m--debug-file <path> to write a debug log explaining why
+
+[2m[39m▎[0m[39m[49m [38;5;248mDebug mode enabled · logging to /tmp/claude-fixture/cli.debug
+
+[48;5;236m❯ [38;5;231mfixture:question[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[49m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m[38;5;248m[49m · [39mFixture
+
+  Fixture: pick alpha or beta
+  [38;5;153m❯[39m [38;5;248m1.[39m [38;5;153malpha[39m
+       [38;5;248mFixture option alpha
+[39m    [38;5;248m2.[39m beta
+       [38;5;248mFixture option beta[39m
+    [38;5;248m3. Type something else
+
+[39m  [38;5;248m↑/↓ to navigate · enter to select · esc to cancel[39m

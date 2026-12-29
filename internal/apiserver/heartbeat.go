@@ -52,6 +52,9 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		Start             json.RawMessage `json:"start"`
 		Brief             json.RawMessage `json:"brief"`
 		ClaudeAuthHistory json.RawMessage `json:"claudeAuthHistory"`
+		ClaudeLoginState  json.RawMessage `json:"claudeLoginState"`
+		SessionMemory     json.RawMessage `json:"sessionMemory"`
+		HomeHeadroom      json.RawMessage `json:"homeHeadroom"`
 	}
 	if err := decodeJSON(w, r, maxHeartbeatBody, &body, false); err != nil {
 		return 0, nil, err
@@ -141,6 +144,11 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	// field of the body. A caller with no pod leaves it empty.
 	if c.pod != nil {
 		sess.Status.Agent.PodUID = string(c.pod.UID)
+		if c.pod.UID != "" {
+			now := s.now()
+			sess.Status.Agent.SessionMemory = heartbeatSessionMemory(body.SessionMemory, now)
+			sess.Status.Agent.HomeHeadroom = heartbeatHomeHeadroom(body.HomeHeadroom, now)
+		}
 	}
 	if task := sess.Status.Agent.Task; task != nil && st.Agent.Task.ExitSource != nil {
 		source := st.Agent.Task.ExitSource
@@ -178,6 +186,19 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	if base.Status.Agent != nil {
 		storedPod = base.Status.Agent.PodUID
 	}
+	if sess.Spec.Agent == v1alpha1.AgentClaude {
+		previous := base.Status.ClaudeLoginState
+		if previous != nil && storedPod != "" && callerPod != "" && storedPod != callerPod {
+			// The hold outcome is historical. The other observations describe
+			// the launch from the previous pod.
+			previous = &protocol.ClaudeLoginState{LastHold: previous.LastHold}
+		}
+		var launchedAt time.Time
+		if st.Agent.StartedAt != nil {
+			launchedAt = *st.Agent.StartedAt
+		}
+		sess.Status.ClaudeLoginState = mergeClaudeLoginState(previous, decodeClaudeLoginState(body.ClaudeLoginState), s.now(), launchedAt)
+	}
 	// Ruling S. A merge patch omits a field equal to this read. Clear the UID
 	// on the base copy after the lock has read the stored value, so a caller
 	// with a pod sends status.agent.podUID on every heartbeat. A caller with
@@ -186,7 +207,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		base.Status.Agent.PodUID = ""
 	}
 	patch := client.MergeFrom(base)
-	// Fence the snapshot and receipt time together. A heartbeat repeating the
+	// Fence each diagnostic snapshot with its timestamp. A heartbeat repeating the
 	// snapshot may patch only its receipt time, and a changed generations list
 	// may omit launch. Applying either patch after a concurrent write could
 	// pair data from different reports. The lock can return 409 on a concurrent
@@ -194,8 +215,13 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 	// next heartbeat.
 	if !apiequality.Semantic.DeepEqual(base.Status.ClaudeAuthHistory, sess.Status.ClaudeAuthHistory) ||
 		!apiequality.Semantic.DeepEqual(base.Status.ClaudeAuthHistoryReportedAt, sess.Status.ClaudeAuthHistoryReportedAt) ||
+		!apiequality.Semantic.DeepEqual(base.Status.ClaudeLoginState, sess.Status.ClaudeLoginState) ||
 		!apiequality.Semantic.DeepEqual(base.Status.Outcome, sess.Status.Outcome) || (storedPod != "" && storedPod != callerPod) {
 		patch = client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	}
+	patch, err = withHeartbeatReadings(&sess, patch)
+	if err != nil {
+		return 0, nil, err
 	}
 	if err := s.Client.Status().Patch(ctx, &sess, patch); err != nil {
 		return 0, nil, fromKubeError(err, "session "+key.Name+" status")

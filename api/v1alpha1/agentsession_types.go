@@ -68,6 +68,7 @@ const (
 // SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
 // numbers are template data in haynes-ops (D-04), not code.
 // +kubebuilder:validation:Enum=S;M;L
+// +kubebuilder:validation:MaxLength=1
 type SizeClass string
 
 const (
@@ -79,6 +80,7 @@ const (
 // OperatingMode is the desired state of the session's pod. Suspended deletes the
 // pod, after a rescue, and keeps the volume.
 // +kubebuilder:validation:Enum=Running;Suspended
+// +kubebuilder:validation:MaxLength=9
 type OperatingMode string
 
 const (
@@ -101,6 +103,7 @@ const (
 
 // SessionPhase is the lifecycle state of DESIGN-001 4.1.
 // +kubebuilder:validation:Enum=Pending;Running;Idle;Draining;Suspended;Archived;Failed
+// +kubebuilder:validation:MaxLength=9
 type SessionPhase string
 
 const (
@@ -141,9 +144,9 @@ const (
 )
 
 // AgentSessionSpec is what the caller asked for. The operator's /v1 API writes
-// it; agents never write AgentSession objects themselves (DESIGN-001 6.11). The
-// operator never writes spec either: what it resolves (the default profile and
-// tools, the timers per mode) it reads from the templates or records in status.
+// it; agents never write AgentSession objects themselves (DESIGN-001 6.11).
+// The operator resolves defaults from the templates and records observations in
+// status. Lifecycle and resize actions can change the Session's desired state.
 //
 // +kubebuilder:validation:XValidation:rule="(self.mode == 'task' && has(self.prompt)) || (self.mode == 'local' && !has(self.prompt)) || (self.mode == 'remote' && (has(self.caller) || !has(self.prompt)))",message="prompt is required in task mode, not allowed in local mode, and allowed in remote mode only for a summoned session"
 // +kubebuilder:validation:XValidation:rule="!has(self.limits) || self.mode == 'task'",message="limits apply to task mode only"
@@ -179,6 +182,8 @@ const (
 // default once. Any other add, remove, or value change is refused.
 // +kubebuilder:validation:XValidation:rule="(!has(self.coordinatorInstructions) && !has(oldSelf.coordinatorInstructions)) || (has(self.coordinatorInstructions) && has(oldSelf.coordinatorInstructions) && self.coordinatorInstructions == oldSelf.coordinatorInstructions) || (!has(oldSelf.coordinatorInstructions) && has(self.coordinatorInstructions) && self.coordinatorInstructions == false)",message="coordinator instruction opt-in is immutable"
 // +kubebuilder:validation:XValidation:rule="(!has(self.coordinatorInstructionPublisher) && !has(oldSelf.coordinatorInstructionPublisher)) || (has(self.coordinatorInstructionPublisher) && has(oldSelf.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher) || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher) && self.coordinatorInstructionPublisher == false)",message="coordinator instruction publisher selection is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.resources) == has(oldSelf.resources) && (!has(self.resources) || self.resources == oldSelf.resources)",message="resources are immutable after create"
+// +kubebuilder:validation:XValidation:rule="!has(self.resources) || (!has(self.caller) && !has(self.workspace) && !has(self.projectCanary) && !has(self.privatePilot))",message="resource choices require an ordinary private session"
 type AgentSessionSpec struct {
 	// PrivatePilot is authored only by the sealed operator route, never a caller override.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="private pilot binding is immutable"
@@ -280,11 +285,27 @@ type AgentSessionSpec struct {
 	// +optional
 	Prompt string `json:"prompt,omitempty"`
 
-	// Size picks the requests and limits preset.
+	// Size picks the initial requests and limits preset and HOME storage class.
 	// +kubebuilder:default=M
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="immutable after create; only operatingMode and lifecycle may change"
 	// +optional
 	Size SizeClass `json:"size,omitempty"`
+
+	// Resources holds the accepted resource choices for the session.
+	// +optional
+	Resources *SessionResources `json:"resources,omitempty"`
+
+	// ResourceResize holds cumulative grow-only CPU, memory and /tmp raises.
+	// +optional
+	ResourceResize *SessionResourceResize `json:"resourceResize,omitempty"`
+
+	// SizeResize records the latest accepted increase for the next regular pod.
+	// +optional
+	SizeResize *SessionSizeResize `json:"sizeResize,omitempty"`
+
+	// HomeResize records the most recent grow request for the retained claim.
+	// +optional
+	HomeResize *SessionHomeResize `json:"homeResize,omitempty"`
 
 	// TODO(plan 01 step 2, KICKOFF section 4): the operator resolves an empty
 	// profile to the templates' default when it builds the pod. It never writes
@@ -814,6 +835,7 @@ type CoordinatorInstructionStatus struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructionAttempt) || has(self.coordinatorInstructionAttempt)",message="instruction attempt evidence cannot be removed"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructionEndedAttempts) || (has(self.coordinatorInstructionEndedAttempts) && size(self.coordinatorInstructionEndedAttempts) >= size(oldSelf.coordinatorInstructionEndedAttempts) && oldSelf.coordinatorInstructionEndedAttempts.all(old, self.coordinatorInstructionEndedAttempts.exists(cur, cur.attemptID == old.attemptID && cur.sessionUID == old.sessionUID && cur.podUID == old.podUID)))",message="ended instruction attempts cannot be removed or rewritten"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.coordinatorInstructions) || (has(self.coordinatorInstructions) && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions) && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur, cur.key == old.key)))",message="instruction delivery records cannot be removed or replaced"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) || oldSelf.codexRemoteStop.phase != 'RemovalCommitted' || self.codexRemoteStop.phase != 'RecoveryRequired' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at) || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation) || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded) && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp || oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result || oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt",message="a consistent committed Codex stop removal cannot return to recovery"
 type AgentSessionStatus struct {
 	// +optional
 	SessionDirectory *SessionDirectoryReceipt `json:"sessionDirectory,omitempty"`
@@ -866,6 +888,10 @@ type AgentSessionStatus struct {
 	// heartbeat with a usable Claude auth history snapshot.
 	// +optional
 	ClaudeAuthHistoryReportedAt *metav1.Time `json:"claudeAuthHistoryReportedAt,omitempty"`
+	// ClaudeLoginState holds the last usable login observations. Each section
+	// carries its own observation time and has no authority over the login.
+	// +optional
+	ClaudeLoginState *protocol.ClaudeLoginState `json:"claudeLoginState,omitempty"`
 
 	// TaskResult is how a task-mode session's task ended, derived by the
 	// operator from agent.task (DESIGN-021). Phase stays the pod's: a session
@@ -927,6 +953,16 @@ type AgentSessionStatus struct {
 	// +optional
 	Rescue *RescueStatus `json:"rescue,omitempty"`
 
+	// CodexRemoteStopCapability binds the confirmed recovery protocol and
+	// pullable image digest to a pod and its original HOME.
+	// +optional
+	CodexRemoteStopCapability *CodexRemoteStopCapability `json:"codexRemoteStopCapability,omitempty"`
+
+	// CodexRemoteStop retains the current stop operation, including the original
+	// HOME binding after Complete.
+	// +optional
+	CodexRemoteStop *CodexRemoteStopStatus `json:"codexRemoteStop,omitempty"`
+
 	// Restart is the prepare-restart proof for an idle drain (DESIGN-001 5.2).
 	// The operator writes it before deletePod may remove that pod. It names
 	// the conversation the same volume resumes and the pod the proof was taken in.
@@ -982,6 +1018,108 @@ type AgentSessionStatus struct {
 	// +listMapKey=key
 	// +optional
 	CoordinatorInstructions []CoordinatorInstructionStatus `json:"coordinatorInstructions,omitempty"`
+}
+
+// SessionResources stores explicit raises in canonical whole millicores or bytes.
+// +kubebuilder:validation:MinProperties=1
+type SessionResources struct {
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be positive whole millicores up to 8 CPU"
+	CPU string `json:"cpu,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be positive whole bytes up to 24Gi"
+	Memory string `json:"memory,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be positive whole bytes up to 64Gi"
+	Tmp string `json:"tmp,omitempty"`
+	// Quantities with a binary suffix saturate at MaxInt64 when oversized.
+	// Every exact binary-suffixed value is an even integer below MaxInt64.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && (self.endsWith('i') ? quantity(self).isLessThan(quantity('9223372036854775807')) : !quantity(self).isGreaterThan(quantity('9223372036854775807')))",message="home must be positive whole bytes in the storage range"
+	Home string `json:"home,omitempty"`
+}
+
+// SessionComputeResources stores raises in canonical whole millicores or bytes.
+// +kubebuilder:validation:MinProperties=1
+type SessionComputeResources struct {
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))",message="cpu must be positive whole millicores up to 8 CPU"
+	CPU string `json:"cpu,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('24Gi'))",message="memory must be positive whole bytes up to 24Gi"
+	Memory string `json:"memory,omitempty"`
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') && !quantity(self).isGreaterThan(quantity('64Gi'))",message="tmp must be positive whole bytes up to 64Gi"
+	Tmp string `json:"tmp,omitempty"`
+}
+
+// SessionResourceResize records the cumulative overrides and the preceding
+// values of fields increased by the latest request. Their new values are in
+// Overrides.
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.cpu) || (has(self.overrides.cpu) && quantity(self.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))",message="recorded cpu must be an increase"
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.memory) || (has(self.overrides.memory) && quantity(self.overrides.memory).isGreaterThan(quantity(self.previous.memory)))",message="recorded memory must be an increase"
+// +kubebuilder:validation:XValidation:rule="!has(self.previous.tmp) || (has(self.overrides.tmp) && quantity(self.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))",message="recorded tmp must be an increase"
+// +kubebuilder:validation:XValidation:rule="self.homeUID == oldSelf.homeUID",message="a resource resize cannot move to a different HOME"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.cpu) ? (has(self.overrides.cpu) && (!has(oldSelf.overrides.cpu) || !quantity(oldSelf.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))) : (has(self.overrides.cpu) == has(oldSelf.overrides.cpu) && (!has(self.overrides.cpu) || self.overrides.cpu == oldSelf.overrides.cpu)))",message="a resource resize must retain or increase cpu and record each increase"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.memory) ? (has(self.overrides.memory) && (!has(oldSelf.overrides.memory) || !quantity(oldSelf.overrides.memory).isGreaterThan(quantity(self.previous.memory)))) : (has(self.overrides.memory) == has(oldSelf.overrides.memory) && (!has(self.overrides.memory) || self.overrides.memory == oldSelf.overrides.memory)))",message="a resource resize must retain or increase memory and record each increase"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf || (has(self.previous.tmp) ? (has(self.overrides.tmp) && (!has(oldSelf.overrides.tmp) || !quantity(oldSelf.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))) : (has(self.overrides.tmp) == has(oldSelf.overrides.tmp) && (!has(self.overrides.tmp) || self.overrides.tmp == oldSelf.overrides.tmp)))",message="a resource resize must retain or increase tmp and record each increase"
+type SessionResourceResize struct {
+	Overrides SessionComputeResources `json:"overrides"`
+	Previous  SessionComputeResources `json:"previous"`
+	At        metav1.Time             `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	HomeUID string `json:"homeUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string `json:"caller"`
+}
+
+// SessionSizeResize records a grow-only change to the next pod preset.
+// +kubebuilder:validation:XValidation:rule="(self.previous == 'S' && self.size in ['M', 'L']) || (self.previous == 'M' && self.size == 'L')",message="the next pod size may only increase"
+type SessionSizeResize struct {
+	Previous SizeClass   `json:"previous"`
+	Size     SizeClass   `json:"size"`
+	At       metav1.Time `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	HomeUID string `json:"homeUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string `json:"caller"`
+}
+
+// SessionHomeResizeState is the outcome of submitting a PVC storage request.
+// +kubebuilder:validation:Enum=Pending;Requested;Refused
+// +kubebuilder:validation:MaxLength=9
+type SessionHomeResizeState string
+
+const (
+	HomeResizePending   SessionHomeResizeState = "Pending"
+	HomeResizeRequested SessionHomeResizeState = "Requested"
+	HomeResizeRefused   SessionHomeResizeState = "Refused"
+)
+
+// SessionHomeResize binds an authorized request to the exact retained claim.
+// Requested confirms the PVC write. Kubernetes handles physical expansion.
+type SessionHomeResize struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	ClaimUID string `json:"claimUID"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Previous string `json:"previous"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Storage string      `json:"storage"`
+	At      metav1.Time `json:"at"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Caller string                 `json:"caller"`
+	State  SessionHomeResizeState `json:"state"`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Reason string `json:"reason,omitempty"`
 }
 
 // PrivateHistoryStatus retains private identity independently of live Pod fields.
@@ -1384,12 +1522,53 @@ type CodexHostMemoryStatus struct {
 	ObservedAt metav1.Time `json:"observedAt"`
 }
 
+// MaxSessionResourceReading bounds passive measurements to one pebibyte
+// for bytes and the same finite count for inodes.
+const MaxSessionResourceReading = 1 << 50
+
+// SessionMemoryStatus is the agent container's finite cgroup v2 measurement.
+type SessionMemoryStatus struct {
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1125899906842624
+	CurrentBytes int64 `json:"currentBytes"`
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1125899906842624
+	LimitBytes int64            `json:"limitBytes"`
+	ObservedAt metav1.MicroTime `json:"observedAt"`
+}
+
+// HomeHeadroomStatus is one statfs reading. Each dimension is optional.
+// +kubebuilder:validation:XValidation:rule="has(self.bytes) || has(self.inodes)",message="a HOME reading requires bytes or inodes"
+type HomeHeadroomStatus struct {
+	ObservedAt metav1.MicroTime `json:"observedAt"`
+	// +optional
+	Bytes *HomeHeadroomFigure `json:"bytes,omitempty"`
+	// +optional
+	Inodes *HomeHeadroomFigure `json:"inodes,omitempty"`
+}
+
+// HomeHeadroomFigure measures total space and space available to the agent.
+// +kubebuilder:validation:XValidation:rule="self.available <= self.total",message="available cannot exceed total"
+type HomeHeadroomFigure struct {
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1125899906842624
+	Total int64 `json:"total"`
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1125899906842624
+	Available int64 `json:"available"`
+}
+
 // AgentStatus is the agent's own state. The /v1 API copies it from agentd's
 // heartbeat (D-41, D-46); nothing else writes it.
 type AgentStatus struct {
 	// CodexHostMemory is known only for a measuring Codex remote host.
 	// +optional
 	CodexHostMemory *CodexHostMemoryStatus `json:"codexHostMemory,omitempty"`
+	// SessionMemory and HomeHeadroom are bound to PodUID from the same heartbeat.
+	// +optional
+	SessionMemory *SessionMemoryStatus `json:"sessionMemory,omitempty"`
+	// +optional
+	HomeHeadroom *HomeHeadroomStatus `json:"homeHeadroom,omitempty"`
 
 	// Status is the agent's state, agentd's: pending, busy, idle, waiting,
 	// exited, failed or interrupted. idle and waiting are Claude's own, for a
@@ -2116,12 +2295,14 @@ type RescueStatus struct {
 	// Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
 	// recorded it.
 	// +optional
+	// +kubebuilder:validation:MaxLength=128
 	Stamp string `json:"stamp,omitempty"`
 	// +optional
 	At *metav1.Time `json:"at,omitempty"`
 
 	// PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
 	// other, on this record.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	PodUID string `json:"podUID,omitempty"`
 
@@ -2240,6 +2421,25 @@ type RescuedRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.taskOutcome) || (has(self.status) && has(self.status.taskOutcome))",message="original task outcome cannot be erased"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.summon) || (has(self.status) && has(self.status.summon))",message="the summon record cannot be removed, including with status"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.agent) || !has(oldSelf.status.agent.start) || (has(self.status) && has(self.status.agent) && has(self.status.agent.start) && self.status.agent.start == oldSelf.status.agent.start)",message="a summoned task's start record never changes once recorded"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status) && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase == 'StopPending'",message="the first Codex stop record must be StopPending"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStop)",message="Codex stop evidence cannot be removed"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStopCapability)",message="Codex stop capability cannot be removed"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop evidence cannot be erased with status"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability) || oldSelf.spec.agent != 'codex' || oldSelf.spec.mode != 'remote' || has(oldSelf.spec.workspace) || has(self.status)",message="Codex stop capability cannot be erased with status"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.sizeResize) || (has(self.spec.sizeResize) && self.spec.sizeResize.homeUID == oldSelf.spec.sizeResize.homeUID)",message="a recorded size resize cannot be cleared or moved to a different HOME"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.homeResize) || (has(self.spec.homeResize) && self.spec.homeResize.claimUID == oldSelf.spec.homeResize.claimUID)",message="the HOME identity recorded by a HOME resize cannot change"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.sizeResize) || !has(self.spec.homeResize) || self.spec.sizeResize.homeUID == self.spec.homeResize.claimUID",message="size and HOME resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.sizeResize) || (has(oldSelf.spec.sizeResize) && self.spec.sizeResize == oldSelf.spec.sizeResize) || (has(oldSelf.status) && has(oldSelf.status.phase) && oldSelf.status.phase == 'Suspended' && has(self.status) && has(self.status.phase) && self.status.phase == 'Suspended' && !has(oldSelf.status.podName) && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == 'Suspended' && has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot) && self.spec.sizeResize.previous == (has(oldSelf.spec.sizeResize) ? oldSelf.spec.sizeResize.size : (has(oldSelf.spec.size) ? oldSelf.spec.size : 'M')))",message="the next pod size may only increase on a suspended session with no pod"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.homeResize) || self.spec.homeResize.state != 'Pending' || (has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && has(self.status) && has(self.status.phase) && self.status.phase == 'Suspended' && !has(self.status.podName) && !has(self.status.archivedAt) && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot))",message="a pending HOME resize requires a suspended session with no pod"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state != 'Pending' || (has(self.spec.homeResize) && self.spec.homeResize.claimUID == oldSelf.spec.homeResize.claimUID && self.spec.homeResize.previous == oldSelf.spec.homeResize.previous && self.spec.homeResize.storage == oldSelf.spec.homeResize.storage && self.spec.homeResize.caller == oldSelf.spec.homeResize.caller && self.spec.homeResize.at == oldSelf.spec.homeResize.at)",message="a pending HOME resize request cannot be replaced"
+// +kubebuilder:validation:XValidation:rule="(!has(self.spec.sizeResize) && !has(self.spec.homeResize)) || has(self.status)",message="resize records require an existing session"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.homeResize) || self.spec.homeResize.state == 'Pending' || (has(oldSelf.spec.homeResize) && (oldSelf.spec.homeResize.state == 'Pending' || self.spec.homeResize == oldSelf.spec.homeResize))",message="a HOME resize starts Pending before its result is recorded"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || oldSelf.hasValue()",optionalOldSelf=true,message="resource resize records require an existing session"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.resourceResize) || has(self.spec.resourceResize)",message="a resource resize cannot be cleared"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || !has(self.spec.sizeResize) || self.spec.resourceResize.homeUID == self.spec.sizeResize.homeUID",message="resource and size resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || !has(self.spec.homeResize) || self.spec.homeResize.state == 'Refused' || self.spec.resourceResize.homeUID == self.spec.homeResize.claimUID",message="resource and accepted HOME resize records must refer to the same HOME"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || (has(oldSelf.spec.resourceResize) && self.spec.resourceResize == oldSelf.spec.resourceResize) || (has(oldSelf.status) && has(oldSelf.status.phase) && oldSelf.status.phase == 'Suspended' && has(self.status) && has(self.status.phase) && self.status.phase == 'Suspended' && !has(oldSelf.status.podName) && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == 'Suspended' && has(self.spec.operatingMode) && self.spec.operatingMode == 'Suspended' && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary) && !has(self.spec.privatePilot) && (!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state != 'Pending') && (!has(self.spec.homeResize) || self.spec.homeResize.state != 'Pending'))",message="resources may only increase on a suspended session with no pod or pending HOME resize"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.resourceResize) || has(oldSelf.spec.resourceResize) || (has(self.spec.resourceResize.previous.cpu) == has(self.spec.resourceResize.overrides.cpu) && has(self.spec.resourceResize.previous.memory) == has(self.spec.resourceResize.overrides.memory) && has(self.spec.resourceResize.previous.tmp) == has(self.spec.resourceResize.overrides.tmp))",message="the first resource resize must record every increase"
 type AgentSession struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

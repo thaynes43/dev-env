@@ -12,15 +12,16 @@ import (
 )
 
 // buildHomeClaim returns the session volume (D-22): one RWO claim, mounted at
-// /home/dev, on the size class's storage class. Like the pod, it is never updated
-// after create: a later change to the templates' size or class reaches new
-// sessions only. Archive (plan 01 step 5) deletes it and lifts its finalizer.
+// /home/dev, on the creation preset's storage class. Later template changes
+// reach new claims only. An explicit HOME resize can increase the request on
+// an existing claim. Archive (plan 01 step 5) deletes it and lifts its finalizer.
 func buildHomeClaim(s *v1alpha1.AgentSession, t *templates.Templates) (*corev1.PersistentVolumeClaim, error) {
 	profile, _, err := t.Profile(s.Spec.Profile)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.Size(s.Spec.Size); err != nil {
+	resolved, err := t.EffectiveResources(s)
+	if err != nil {
 		return nil, err
 	}
 	annotations := sessionAnnotations(s)
@@ -42,10 +43,10 @@ func buildHomeClaim(s *v1alpha1.AgentSession, t *templates.Templates) (*corev1.P
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			StorageClassName: ptr.To(t.StorageClassFor(s.Spec.Size)),
+			StorageClassName: ptr.To(resolved.StorageClass),
 			VolumeMode:       ptr.To(corev1.PersistentVolumeFilesystem),
 			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: t.Home.Size.DeepCopy()},
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resolved.Home},
 			},
 		},
 	}, nil

@@ -177,11 +177,11 @@ func qualifiedClaudeVersion(output string) bool {
 	return qualifiedClaudeVersions[strings.TrimSpace(output)]
 }
 
-// Both exact versions retain the audited account/quota contract. Existing hosts
+// These exact versions retain the audited account/quota contract. Existing hosts
 // remain on their installed CLI until a separately authorized upgrade.
 func qualifiedCodexVersion(version string) bool {
 	switch strings.TrimSpace(version) {
-	case "codex-cli 0.160.1", "codex-cli 0.169.1":
+	case "codex-cli 0.160.1", "codex-cli 0.169.1", "codex-cli 0.177.3":
 		return true
 	default:
 		return false

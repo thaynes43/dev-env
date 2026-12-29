@@ -68,3 +68,8 @@ func codexHostMemory(sess protocol.Session, now time.Time) *protocol.CodexHostMe
 	}
 	return sampleCodexHostMemory(now, os.ReadFile)
 }
+
+// SampleSessionMemory reads the agent container's cgroup for the session view.
+func SampleSessionMemory(now time.Time) *protocol.CodexHostMemory {
+	return sampleCodexHostMemory(now, os.ReadFile)
+}

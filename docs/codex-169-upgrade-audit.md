@@ -1,5 +1,7 @@
 # Agent-only Codex 0.169.1 candidate (OP921)
 
+The [0.177.3 audit](codex-177-upgrade-audit.md) covers the newer agent image pin.
+
 Fix round 1 supersedes draft PR #1220 under the coordinator's 2026-11-18
 K1–K5 rulings. The login helper and keeper remain out of scope; the helper stays
 on 0.160.1. No platform default, privileged coordinator model/effort, deployment
@@ -18,7 +20,7 @@ this source PR itself changes a running session.
 ## Exact source and lowest catalog version
 
 The candidate is `rust-v0.169.1`, commit
-`c376cf7396eff83ce4c6ac61b9553df142e7a0be`. [Source audit manifest](codex-cli-source-audit.json)
+`c376cf7396eff83ce4c6ac61b9553df142e7a0be`. [Source audit manifest at OP921](https://github.com/thaynes43/dev-env/blob/298841e61d05e60ff281eed988874e51910a0690/docs/codex-cli-source-audit.json)
 pins 32 relied-on source file hashes, checked against immutable commit bytes.
 Baseline `rust-v0.160.1` is commit
 `d27764b82f7118f674371e6d6e76271d9d606edb`.

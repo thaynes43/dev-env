@@ -1,5 +1,128 @@
 # Changelog
 
+## [2.121.0](https://github.com/thaynes43/dev-env/compare/v2.120.0...v2.121.0) (2026-12-25)
+
+
+### Features
+
+* **codex:** task titles for native threads, set at launch or by exact thread ID (OP1502) ([#1369](https://github.com/thaynes43/dev-env/issues/1369)) ([98a385a](https://github.com/thaynes43/dev-env/commit/98a385a6785564985378cf9c153ef5c5d9ae1868))
+
+## [2.120.0](https://github.com/thaynes43/dev-env/compare/v2.119.1...v2.120.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** show Claude login changes in session status ([#1370](https://github.com/thaynes43/dev-env/issues/1370)) ([4151892](https://github.com/thaynes43/dev-env/commit/4151892115b6950a8898cb7b94924f596655f5e5))
+
+
+### Bug Fixes
+
+* **agentd:** record Claude subagent interruptions ([#1367](https://github.com/thaynes43/dev-env/issues/1367)) ([cb2aca0](https://github.com/thaynes43/dev-env/commit/cb2aca02da356066e420a97613023fdee6930765))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([#1371](https://github.com/thaynes43/dev-env/issues/1371)) ([e5067c3](https://github.com/thaynes43/dev-env/commit/e5067c36f127e1944eee42f6e8733e83554b094e))
+
+## [2.119.1](https://github.com/thaynes43/dev-env/compare/v2.119.0...v2.119.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agentd:** hold Claude between tool batches during login refresh ([#1365](https://github.com/thaynes43/dev-env/issues/1365)) ([21d4a0d](https://github.com/thaynes43/dev-env/commit/21d4a0d560c168ee178f7781ecba2a075a653fe7))
+* **agentd:** wake Claude after a renewed login ([#1363](https://github.com/thaynes43/dev-env/issues/1363)) ([96416cc](https://github.com/thaynes43/dev-env/commit/96416cc8a862f44f060f2dc131248194bb6741d9))
+
+## [2.119.0](https://github.com/thaynes43/dev-env/compare/v2.118.0...v2.119.0) (2026-12-24)
+
+
+### Features
+
+* **agentd:** add an opt-in session memory guard ([#1351](https://github.com/thaynes43/dev-env/issues/1351)) ([7f31bd7](https://github.com/thaynes43/dev-env/commit/7f31bd7fd40d1bbfa2e1df1964f3e86fba48de74))
+* **sessions:** allow bounded resource choices at create ([#1350](https://github.com/thaynes43/dev-env/issues/1350)) ([2d334fd](https://github.com/thaynes43/dev-env/commit/2d334fd08a1c4453ca2c536f1a82581644006798))
+* **sessions:** bound suspended resource and HOME resizes ([#1360](https://github.com/thaynes43/dev-env/issues/1360)) ([e0dfaa2](https://github.com/thaynes43/dev-env/commit/e0dfaa21c458680440da03e7fcd8c4a1ada5267b))
+
+
+### Bug Fixes
+
+* **agentd:** retry memory guard confirmation after one timeout ([#1353](https://github.com/thaynes43/dev-env/issues/1353)) ([a9072b1](https://github.com/thaynes43/dev-env/commit/a9072b11964e1158e99ce3e306c8f5b391213070))
+
+## [2.118.0](https://github.com/thaynes43/dev-env/compare/v2.117.0...v2.118.0) (2026-12-24)
+
+
+### Features
+
+* **agent-run:** choose the size of a Claude coordinator ([#1343](https://github.com/thaynes43/dev-env/issues/1343)) ([53a2bf5](https://github.com/thaynes43/dev-env/commit/53a2bf5be0e7321183b2aeee21adf8e587cdce74))
+* **operator:** resize suspended sessions ([#1347](https://github.com/thaynes43/dev-env/issues/1347)) ([65e280b](https://github.com/thaynes43/dev-env/commit/65e280bb445cbd808d6cc96a7f7537809d64d987))
+
+## [2.117.0](https://github.com/thaynes43/dev-env/compare/v2.116.1...v2.117.0) (2026-12-22)
+
+
+### Features
+
+* support Claude Opus 5.6 and Sonnet 5.6 (OP1357) ([#1340](https://github.com/thaynes43/dev-env/issues/1340)) ([ffcb52f](https://github.com/thaynes43/dev-env/commit/ffcb52f7167629e43f39c23d81dd9e9c587d2319))
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#1331](https://github.com/thaynes43/dev-env/issues/1331)) ([ca51c6c](https://github.com/thaynes43/dev-env/commit/ca51c6cdb7b781645df9266fda2ac750a4a8b4c2))
+* **deps:** update module k8s.io/streaming to v0.38.0 ([#1291](https://github.com/thaynes43/dev-env/issues/1291)) ([ba52dbe](https://github.com/thaynes43/dev-env/commit/ba52dbe76830b950c0a9c57fa168df35f6fb5b73))
+* **keeper:** record Codex refresh outcomes (OP1154) ([#1328](https://github.com/thaynes43/dev-env/issues/1328)) ([019ed33](https://github.com/thaynes43/dev-env/commit/019ed333808bbf6fd0c13575d2ac210cf9c6b6a7))
+
+## [2.116.1](https://github.com/thaynes43/dev-env/compare/v2.116.0...v2.116.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **operator:** integrated review fixes and the 2.116.0 recovery floor (DESIGN-068 slice E, OP877) ([#1324](https://github.com/thaynes43/dev-env/issues/1324)) ([5d71a18](https://github.com/thaynes43/dev-env/commit/5d71a181f7bae584a1b3fc725b96046ac9bc5426))
+* **operator:** plain recovery wording and the Q-068 rulings (DESIGN-068 slice E, OP877) ([#1326](https://github.com/thaynes43/dev-env/issues/1326)) ([83cea58](https://github.com/thaynes43/dev-env/commit/83cea584c3afd76a52985a60342156aa72e566e7))
+
+## [2.116.0](https://github.com/thaynes43/dev-env/compare/v2.115.0...v2.116.0) (2026-12-13)
+
+
+### Features
+
+* **agent-run:** read-only launch readiness preflight and a pinned Codex catalog check (OP831) ([#1309](https://github.com/thaynes43/dev-env/issues/1309)) ([081c082](https://github.com/thaynes43/dev-env/commit/081c08292a92ab742b943a083317512e7b229a1d))
+* **codex:** explicit effort choice on the guarded coordinator route (OP1089) ([#1314](https://github.com/thaynes43/dev-env/issues/1314)) ([2745f6d](https://github.com/thaynes43/dev-env/commit/2745f6d1bb407ed0c47bc0bc02d4305ee343c1a1))
+* **operator:** refused-stop manual recovery and recovery holds, inactive (DESIGN-068 slice C, OP877) ([#1321](https://github.com/thaynes43/dev-env/issues/1321)) ([2b9a2dc](https://github.com/thaynes43/dev-env/commit/2b9a2dc478a8cb91699a38838d043909b675acb3))
+* **operator:** refused-stop phone wording and proof preparation, inactive (DESIGN-068 slice D, OP877) ([#1323](https://github.com/thaynes43/dev-env/issues/1323)) ([04eee56](https://github.com/thaynes43/dev-env/commit/04eee5618aabf9b0f078b345e23a08233cc9bc87))
+* **operator:** refused-stop recovery operation records and bound stop path, inactive (DESIGN-068 slice B1, OP877) ([#1317](https://github.com/thaynes43/dev-env/issues/1317)) ([f24dfdc](https://github.com/thaynes43/dev-env/commit/f24dfdcb339294b9c5154b541478490dedd5d0f9))
+* **operator:** refused-stop recovery protocol and schema, inert (DESIGN-068 slice A, OP877) ([#1313](https://github.com/thaynes43/dev-env/issues/1313)) ([0eebcbd](https://github.com/thaynes43/dev-env/commit/0eebcbda0b940a535c455bb2833116ebb5a9f35e))
+* **operator:** refused-stop removal, completion and pod loss, inactive (DESIGN-068 slice B2, OP877) ([#1319](https://github.com/thaynes43/dev-env/issues/1319)) ([62f20d4](https://github.com/thaynes43/dev-env/commit/62f20d42e9ae48152ef5e9b7e7f977ec2f26d3d4))
+
+
+### Bug Fixes
+
+* **codex:** explicit per-model effort allowlist on the coordinator route (OP1089) ([#1316](https://github.com/thaynes43/dev-env/issues/1316)) ([d8fd0b4](https://github.com/thaynes43/dev-env/commit/d8fd0b4f133b524e5023c4e603cad27c3c35d7e6))
+
+## [2.115.0](https://github.com/thaynes43/dev-env/compare/v2.114.0...v2.115.0) (2026-12-13)
+
+
+### Features
+
+* **codex:** gpt-6.3-astra at high effort on the guarded coordinator route (OP1088) ([#1303](https://github.com/thaynes43/dev-env/issues/1303)) ([5634fbc](https://github.com/thaynes43/dev-env/commit/5634fbc6ae3a84baa4ed73b1cc0b181adce437c9))
+
+## [2.114.0](https://github.com/thaynes43/dev-env/compare/v2.113.0...v2.114.0) (2026-12-13)
+
+
+### Features
+
+* **agent-run:** warn before creating a lead that cannot dispatch (OP831) ([#1276](https://github.com/thaynes43/dev-env/issues/1276)) ([f20eb8a](https://github.com/thaynes43/dev-env/commit/f20eb8aad01b45aeb3dbff6297df42715fd4af5d))
+* **codex:** Codex client 0.177.3 in the agent image and explicit gpt-6.3-astra admission (OP1088) ([#1298](https://github.com/thaynes43/dev-env/issues/1298)) ([e1d1c8d](https://github.com/thaynes43/dev-env/commit/e1d1c8d0987fbcdce8c32208d3fa7dd4b341e274))
+* **frontdoor:** MCP catalog, operating rules and work-item handoff resources, and a retired-session dry run (OP528) ([#1256](https://github.com/thaynes43/dev-env/issues/1256)) ([941e448](https://github.com/thaynes43/dev-env/commit/941e4485e24448bb601dd60eaf8473cadfe09f00))
+* **grants:** pod-exec grants, a time-limited shell in one named pod approved by Tom (OP945) ([#1253](https://github.com/thaynes43/dev-env/issues/1253)) ([b113a50](https://github.com/thaynes43/dev-env/commit/b113a5051c0dcd5cf38393f0d69134564033fae4))
+* **keeper:** early recovery from a revoked Claude access token, off by default (DESIGN-069 slice 6, OP938) ([#1238](https://github.com/thaynes43/dev-env/issues/1238)) ([c2908cb](https://github.com/thaynes43/dev-env/commit/c2908cb4f9bbd42c28417f74bbd64486879a1979))
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.37.3 ([#1272](https://github.com/thaynes43/dev-env/issues/1272)) ([54aa52b](https://github.com/thaynes43/dev-env/commit/54aa52bba04bf6183087c3bbda7f80bce544895d))
+* **deps:** update kubernetes monorepo to v0.37.4 ([#1290](https://github.com/thaynes43/dev-env/issues/1290)) ([ddfc80b](https://github.com/thaynes43/dev-env/commit/ddfc80b1ff7c77c0b7848cab70d7e38d174fe42d))
+* **deps:** update module github.com/coreos/go-oidc/v3 to v3.22.0 ([#1283](https://github.com/thaynes43/dev-env/issues/1283)) ([bdd95ea](https://github.com/thaynes43/dev-env/commit/bdd95ea82fb456d470848ad61601ea6ec872ec89))
+* **deps:** update module golang.org/x/crypto to v0.60.0 ([#1284](https://github.com/thaynes43/dev-env/issues/1284)) ([f815a7d](https://github.com/thaynes43/dev-env/commit/f815a7d7d9e62a805fa6233ffdcf73ae8273e1f1))
+* **deps:** update module golang.org/x/crypto to v0.61.0 ([#1293](https://github.com/thaynes43/dev-env/issues/1293)) ([6728b2c](https://github.com/thaynes43/dev-env/commit/6728b2c80e0b9949b1411ca63f46fd1a364572e4))
+* **deps:** update module golang.org/x/net to v0.64.0 ([#1288](https://github.com/thaynes43/dev-env/issues/1288)) ([2d9fd05](https://github.com/thaynes43/dev-env/commit/2d9fd05548856a69f4bc61ee5192070faf2a82ea))
+* **deps:** update module golang.org/x/sys to v0.51.0 ([#1295](https://github.com/thaynes43/dev-env/issues/1295)) ([8c184cd](https://github.com/thaynes43/dev-env/commit/8c184cd69caf7ec308fafc7eeb7ece1e551b9de8))
+* **deps:** update module golang.org/x/text to v0.45.0 ([#1296](https://github.com/thaynes43/dev-env/issues/1296)) ([3f52373](https://github.com/thaynes43/dev-env/commit/3f5237327e6839b3ae6fcd54a4fcd0fc0359e4c7))
+* **keeper:** login notices point to the standby agent, not a shell command (OP1009) ([#1285](https://github.com/thaynes43/dev-env/issues/1285)) ([965636d](https://github.com/thaynes43/dev-env/commit/965636de8591e63f290af607a22266adc376b510))
+* **keeper:** slice 6 enablement prep, coalesced diagnostic classes, closing probe kept, guard tests (DESIGN-069, OP939) ([#1241](https://github.com/thaynes43/dev-env/issues/1241)) ([5deb7fd](https://github.com/thaynes43/dev-env/commit/5deb7fd5dddd113321192c503761eaef73773015))
+* **portal:** return to the selected Ask after sign-in (OP945) ([#1266](https://github.com/thaynes43/dev-env/issues/1266)) ([ce5a6eb](https://github.com/thaynes43/dev-env/commit/ce5a6eb91db2501b00f0daa95d09be8e2ab30f9f))
+
 ## [2.113.0](https://github.com/thaynes43/dev-env/compare/v2.112.0...v2.113.0) (2026-11-19)
 
 

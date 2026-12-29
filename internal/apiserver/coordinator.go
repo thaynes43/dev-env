@@ -104,16 +104,29 @@ func (s *Server) authorizeChildMutation(ctx context.Context, sess *v1alpha1.Agen
 	if err != nil || fresh.ResourceVersion != sess.ResourceVersion {
 		return coordinatorDenied()
 	}
+	_, err = s.authorizeLifecycleMutation(ctx, sess, c)
+	return err
+}
+
+// authorizeLifecycleMutation consumes the caller's live Session snapshot.
+// Its caller uses the same resource version to fence the write.
+func (s *Server) authorizeLifecycleMutation(ctx context.Context, sess *v1alpha1.AgentSession, c *caller) (*corev1.Pod, error) {
+	if c.kind != kindCoordinator {
+		return nil, nil
+	}
+	if sess.UID == "" || sess.Spec.Parent != c.parent {
+		return nil, coordinatorDenied()
+	}
 	var pod corev1.Pod
-	err = s.Live.Get(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Name}, &pod)
+	err := s.Live.Get(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Name}, &pod)
 	if apierrors.IsNotFound(err) {
-		return nil
+		return nil, nil
 	}
 	if err != nil || pod.UID == "" || !metav1.IsControlledBy(&pod, sess) ||
 		pod.Spec.ServiceAccountName != s.Policy.SessionServiceAccount {
-		return coordinatorDenied()
+		return nil, coordinatorDenied()
 	}
-	return nil
+	return &pod, nil
 }
 
 func (s *Server) authorizeChildExec(ctx context.Context, sess *v1alpha1.AgentSession, pod *corev1.Pod, c *caller) error {

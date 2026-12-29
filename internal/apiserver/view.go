@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -43,6 +44,9 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 		Node:           s.Status.NodeName,
 		Revision:       s.Status.Revision,
 		Outdated:       meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionOutdated),
+	}
+	if s.Spec.SizeResize != nil {
+		v.Size = string(s.NextPodSize())
 	}
 	if _, present := titleAnnotation(s); present && !ignored && title != s.Spec.Title {
 		created := s.Spec.Title
@@ -136,7 +140,22 @@ func view(s *v1alpha1.AgentSession, withPrompt bool) apiv1.Session {
 	if issue := s.Status.UsageConflict; issue != nil {
 		v.UsageConflict = &apiv1.UsageConflict{State: issue.State, Reason: issue.Reason, IncomingSHA256: issue.IncomingSHA256, ObservedAt: issue.ObservedAt.UTC()}
 	}
-	for _, c := range s.Status.Conditions {
+	status := s.Status
+	if op := status.CodexRemoteStop; op != nil {
+		status.Conditions = slices.Clone(status.Conditions)
+		waiting := controller.ProjectCodexStopStatus(s, &status)
+		if waiting {
+			v.Phase, v.Pending, v.SuspendedAt = string(status.Phase), status.PendingReason, timeOf(status.SuspendedAt)
+		}
+		condition := apiv1.Condition{Type: apiv1.ConditionCodexStopWaiting, Status: "False", Reason: "Complete", Message: op.OperationID}
+		if waiting {
+			condition.Status, condition.Reason = "True", "Active"
+		}
+		if waiting || op.Phase == v1alpha1.CodexRemoteStopComplete {
+			v.Conditions = append(v.Conditions, condition)
+		}
+	}
+	for _, c := range status.Conditions {
 		v.Conditions = append(v.Conditions, apiv1.Condition{
 			Type: c.Type, Status: string(c.Status), Reason: c.Reason, Message: c.Message,
 		})

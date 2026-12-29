@@ -40,10 +40,14 @@ func pinnedCodexBinary(t *testing.T) string {
 
 func TestPinnedCodexPreviousHostStarts(t *testing.T) {
 	binary := pinnedCodexBinary(t)
-	for _, fixture := range []struct{ receipt, pkg string }{
-		{previousPinnedCodexVersion, previousPinnedCodexVersion},
-		{"0.168.0", previousPinnedCodexVersion},
-		{previousPinnedCodexVersion, "0.168.0"},
+	for _, fixture := range []struct {
+		receipt, pkg string
+		upgrade      bool
+	}{
+		{"0.160.1", "0.160.1", true},
+		{"0.169.1", "0.169.1", true},
+		{"0.168.0", "0.169.1", false},
+		{"0.169.1", "0.168.0", false},
 	} {
 		t.Run("receipt-"+fixture.receipt+"/package-"+fixture.pkg, func(t *testing.T) {
 			version := fixture.pkg
@@ -128,7 +132,7 @@ func TestPinnedCodexPreviousHostStarts(t *testing.T) {
 				}
 			})
 			err := startCodexHost(ctx, s, o, d)
-			if fixture.receipt != previousPinnedCodexVersion || fixture.pkg != previousPinnedCodexVersion {
+			if !fixture.upgrade {
 				if err == nil || starts != 0 || updates != 0 {
 					t.Fatal("unknown version was not refused before native action")
 				}
@@ -159,6 +163,14 @@ func TestPinnedCodexPreviousHostStarts(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(s.CodexHome, "auth.json")); !os.IsNotExist(err) {
 				t.Fatal("native package migration touched auth")
+			}
+			stop, err := pinnedCodexCommand(ctx, binary, s.Home, "remote-control", "stop", "--json").Output()
+			if err != nil || verifyHostStopACK(s, stop) != nil {
+				t.Fatal("local daemon did not return the pinned stop acknowledgment", err)
+			}
+			absent, err := d.process(s)
+			if err != nil || absent.State != "Absent" {
+				t.Fatal("native stop did not establish process absence", err)
 			}
 		})
 	}

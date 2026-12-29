@@ -61,7 +61,6 @@ const (
 	// eviction never helps (DESIGN-001 3.6).
 	tolerationSeconds = 3600
 	uid               = 1000
-	tmpSizeLimit      = "8Gi"
 	grantsSizeLimit   = "16Mi"
 	apiTokenSeconds   = 3600
 	runtimeDir        = "/dev/shm/run-1000"
@@ -194,10 +193,9 @@ func (r *Reconciler) sessionPod(s *v1alpha1.AgentSession, t *templates.Templates
 	if err != nil {
 		return nil, err
 	}
-	if r.CodexRemoteStopHosts.Names(s) && s.UID == "" {
-		return nil, errors.New("codex remote stop requires its Session UID")
+	if err := r.applyCodexRemoteStop(pod, s); err != nil {
+		return nil, err
 	}
-	r.applyCodexRemoteStop(pod, s)
 	templatesImage := agentImage(pod)
 	if _, scheduled := s.Annotations[v1alpha1.AnnotationScheduledWorkStartDeadline]; scheduled && (s.Spec.CoordinatorInstructions || s.Spec.CoordinatorInstructionPublisher) {
 		return nil, sessionInvalidError{errScheduledInstructions}
@@ -343,18 +341,15 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, err
 		}
 	}
-	sizeClass := s.Spec.Size
+	intent := s
 	if hold {
-		sizeClass = v1alpha1.SizeS
+		intent = &v1alpha1.AgentSession{Spec: v1alpha1.AgentSessionSpec{Size: v1alpha1.SizeS}}
 	}
-	size, err := t.Size(sizeClass)
+	resolved, err := t.EffectiveResources(intent)
 	if err != nil {
 		return nil, err
 	}
-	tmpLimit := resource.MustParse(tmpSizeLimit)
-	if size.TmpSizeLimit != nil {
-		tmpLimit = size.TmpSizeLimit.DeepCopy()
-	}
+	sizeClass, tmpLimit := resolved.Preset, resolved.Tmp
 	doc, err := sessionDocument(s, retentionLatch && !hold)
 	if err != nil {
 		return nil, err
@@ -362,13 +357,13 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 
 	labels := sessionLabels(s, profileName)
 	maps.Copy(labels, profile.Labels)
+	labels[v1alpha1.LabelSize] = string(sizeClass)
 	revision, err := sessionTemplateRevision(s, t)
 	if err != nil {
 		return nil, err
 	}
 	labels[v1alpha1.LabelRevision] = revision
 	if hold {
-		labels[v1alpha1.LabelSize] = string(v1alpha1.SizeS)
 		labels[v1alpha1.LabelHold] = "true"
 	}
 
@@ -578,7 +573,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 			return nil, commonrules.ErrRefused
 		}
 	}
-	resources := corev1.ResourceRequirements{Requests: size.Requests.DeepCopy(), Limits: size.Limits.DeepCopy()}
+	resources := resolved.Requirements
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{

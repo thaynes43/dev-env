@@ -10,6 +10,8 @@ func TestClaudeEffortLevels(t *testing.T) {
 		"claude-fable-5-1":           fullEffort,
 		"claude-opus-5-5":            fullEffort,
 		"claude-sonnet-5-5":          fullEffort,
+		"claude-opus-5-6":            {"low", "medium", "high", "xhigh", "max"},
+		"claude-sonnet-5-6":          {"low", "medium", "high", "xhigh", "max"},
 		"claude-opus-5":              fullEffort,
 		"claude-opus-4-8":            fullEffort,
 		"claude-opus-4-7[1m]":        fullEffort,
@@ -35,6 +37,8 @@ func TestClaudeEffortLevels(t *testing.T) {
 	}{
 		{"claude-opus-5-5", "xhigh", true},
 		{"claude-opus-5-5", "ultracode", true},
+		{"claude-opus-5-6", "ultracode", true},
+		{"claude-sonnet-5-6", "ultracode", true},
 		{"claude-opus-4-6", "ultracode", false},
 		{"claude-opus-4-6", "max", true},
 		{"claude-haiku-4-5", "low", false},

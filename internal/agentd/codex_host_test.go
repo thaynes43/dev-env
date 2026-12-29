@@ -76,7 +76,7 @@ func hostDeps(t *testing.T, s Settings, o CodexHostOptions) (codexHostDeps, *[]s
 	return codexHostDeps{preflight: func(Settings) error { return nil }, process: func(Settings) (codexHostProcess, error) { return live, nil }, native: func(_ context.Context, _ Settings, _ string, args []string, w io.Writer) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) == 1 && args[0] == "--version" {
-			return []byte("codex-cli 0.169.1\n"), nil
+			return []byte("codex-cli 0.177.3\n"), nil
 		}
 		if w != nil {
 			_, _ = io.WriteString(w, "SYNTHETIC_PRIVATE_PAIR_CODE")
@@ -206,7 +206,7 @@ func TestCodexHostNativeProcessProof(t *testing.T) {
 func TestCodexHostConfigPreservesNativeStateAndTrustProvenance(t *testing.T) {
 	s, o := hostFixture(t)
 	existingRoot := filepath.Join(s.Home, "codex", "sample")
-	config := fmt.Sprintf("developer_instructions = 'ORIGINAL_RULES'\nproject_doc_fallback_filenames = ['README.rules']\n[mcp_servers.fixture]\ncommand='retained-command'\n[projects.%q]\ntrust_level='trusted'\n", existingRoot)
+	config := fmt.Sprintf("model = 'gpt-6.3-astra'\nmodel_reasoning_effort = 'low'\ndeveloper_instructions = 'ORIGINAL_RULES'\nproject_doc_fallback_filenames = ['README.rules']\n[mcp_servers.fixture]\ncommand='retained-command'\n[projects.%q]\ntrust_level='trusted'\n", existingRoot)
 	writeHostFixture(t, filepath.Join(s.CodexHome, "config.toml"), config)
 	writeHostFixture(t, filepath.Join(s.CodexHome, "history.sqlite"), "HISTORY_CANARY")
 	if codexHostConfig(s, o, true) != nil {
@@ -221,6 +221,9 @@ func TestCodexHostConfigPreservesNativeStateAndTrustProvenance(t *testing.T) {
 	var parsed map[string]any
 	if toml.Unmarshal(data, &parsed) != nil || parsed["developer_instructions"] != "ORIGINAL_RULES\n\nROOT_REVIEWED_GUARD" || parsed["mcp_servers"] == nil {
 		t.Fatal("native settings were replaced")
+	}
+	if parsed["model"] != "gpt-6-astra" || parsed["model_reasoning_effort"] != "max" {
+		t.Fatal("managed host lost its explicit model or effort")
 	}
 	newer := strings.Replace(projectTestCatalog, "sample", "another", 1)
 	writeHostFixture(t, o.CatalogFile, newer)
@@ -313,7 +316,7 @@ func TestCodexHostFailedStartIsNotAutomaticallyRetried(t *testing.T) {
 	starts := 0
 	d.native = func(_ context.Context, _ Settings, _ string, args []string, _ io.Writer) ([]byte, error) {
 		if args[0] == "--version" {
-			return []byte("codex-cli 0.169.1"), nil
+			return []byte("codex-cli 0.177.3"), nil
 		}
 		starts++
 		return nil, errors.New("lost native ack")
@@ -411,7 +414,7 @@ func TestCodexHostLiveAfterUnconfirmedStartRemainsNeedsReview(t *testing.T) {
 			d.native = func(_ context.Context, _ Settings, _ string, args []string, _ io.Writer) ([]byte, error) {
 				switch strings.Join(args, " ") {
 				case "--version":
-					return []byte("codex-cli 0.169.1"), nil
+					return []byte("codex-cli 0.177.3"), nil
 				case "remote-control start --json":
 					starts++
 					var err error
@@ -591,7 +594,7 @@ func TestCodexHostMonitorRetainsInitialStartFailure(t *testing.T) {
 				if args[0] == "--version" {
 					versions++
 					if mode == "lost-ack" {
-						return []byte("codex-cli 0.169.1"), nil
+						return []byte("codex-cli 0.177.3"), nil
 					}
 				} else {
 					starts++
@@ -712,7 +715,7 @@ func hostRPCFixture(t *testing.T, answer func(string) any, notification bool) Se
 func hostRPCAnswer(method string) any {
 	switch method {
 	case "initialize":
-		return map[string]any{"userAgent": "codex/0.169.1 fixture", "private": "PRIVATE_ACCOUNT"}
+		return map[string]any{"userAgent": "codex/0.177.3 fixture", "private": "PRIVATE_ACCOUNT"}
 	case "remoteControl/status/read":
 		return map[string]any{"status": "connected", "installationId": "PRIVATE_INSTALLATION"}
 	case "thread/loaded/list":
@@ -767,7 +770,7 @@ func TestCodexHostCompletedLifecyclePermitsExactlyOneNewStart(t *testing.T) {
 	d.native = func(_ context.Context, _ Settings, _ string, args []string, _ io.Writer) ([]byte, error) {
 		switch strings.Join(args, " ") {
 		case "--version":
-			return []byte("codex-cli 0.169.1"), nil
+			return []byte("codex-cli 0.177.3"), nil
 		case "remote-control start --json":
 			starts++
 			process = codexHostProcess{State: "Live", PID: 123 + starts, Identity: codexHostIdentity{BootID: "fixture", StartTicks: uint64(45 + starts)}}
@@ -831,7 +834,7 @@ func TestCodexHostFailedOrUnknownStopCannotCompleteOrReplay(t *testing.T) {
 			stopCalls, startCalls := 0, 0
 			d.native = func(_ context.Context, _ Settings, _ string, args []string, _ io.Writer) ([]byte, error) {
 				if args[0] == "--version" {
-					return []byte("codex-cli 0.169.1"), nil
+					return []byte("codex-cli 0.177.3"), nil
 				}
 				if args[1] == "stop" {
 					stopCalls++

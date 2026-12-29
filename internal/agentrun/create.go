@@ -54,6 +54,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	}
 	cmd := newCommand(cmdName, outputName, outputJSON)
 	fs := cmd.fs
+	choiceFlags := resourceChoiceFlags(fs)
 	var (
 		prompt, promptFile, repo, project, agent, model, effort, base, size, profile, timeout, key, titleFlag string
 		idleAfter, archiveAfter, dryRun                                                                       string
@@ -99,6 +100,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	if err != nil {
 		return err
 	}
+	choices := resourceChoices(choiceFlags)
 	if freshHost && (agent != protocol.AgentCodex || !interactive || restoring || local) {
 		return usageError("--fresh-host requires a new --agent codex --interactive host")
 	}
@@ -112,6 +114,9 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 	})
 	if dryRunGiven && (dryRun != "server" || project == "" || restoring || local || interactive) {
 		return usageError("--dry-run=server requires a new declared-project task")
+	}
+	if dryRunGiven && choices != nil {
+		return usageError("a sealed pilot dry-run uses its fixed resource preset")
 	}
 	if once && (project == "" || key == "" || restoring || local || interactive || dryRunGiven || wait != 0 || cmd.c.output != outputJSON) {
 		return usageError("--once requires a new --project task, explicit --idempotency-key, --wait=0 and -o json; no dry-run or restore")
@@ -310,6 +315,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 		Effort:                          effort,
 		Prompt:                          prompt,
 		Size:                            size,
+		Resources:                       choices,
 		Profile:                         profile,
 		Limits:                          limits,
 		Lifecycle:                       lifecycle,
@@ -329,7 +335,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 				return next
 			}
-			return codexProjectHint(err, req)
+			return codexProjectHint(resourceCreateRefusal(err, choices), req)
 		}
 		var result apiv1.PilotPreflight
 		d := json.NewDecoder(strings.NewReader(string(raw)))
@@ -356,14 +362,16 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 			if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 				return next
 			}
-			return codexProjectHint(err, req)
+			return codexProjectHint(resourceCreateRefusal(err, choices), req)
 		}
 		if (status != http.StatusOK && status != http.StatusCreated) || !strictWireJSON(raw, reflect.TypeFor[apiv1.Session]()) {
 			return unconfirmed(http.MethodPost, apiv1.SessionsPath, "invalid one-shot Session receipt")
 		}
 		return a.printJSON(raw)
 	}
-	if interactive && agent == protocol.AgentCodex && !restoring {
+	// A resource-bearing request must reach the create route. Its host
+	// admission can refuse reuse, and a same-key retry can return its original.
+	if interactive && agent == protocol.AgentCodex && !restoring && choices == nil {
 		cont, err := a.codexBeforeCreate(ctx, c, repo, profile, freshHost)
 		if err != nil {
 			return err
@@ -389,7 +397,7 @@ func (a *app) createSession(ctx context.Context, args []string, restoring bool) 
 		if next := titleRefusal(err, req.Title); !errors.Is(next, err) {
 			return next
 		}
-		return codexProjectHint(err, req)
+		return codexProjectHint(resourceCreateRefusal(err, choices), req)
 	}
 	if cmd.c.output == outputText {
 		if status == http.StatusOK && givenKey {
@@ -505,6 +513,7 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 	// The deadline is on env's clock, so tests can run it on a fake one.
 	deadline := a.env.Now().Add(wait)
 	seenUnschedulable := false
+	stopOperation, _ := sess.CodexStop()
 	for {
 		if err := a.env.Sleep(ctx, pollInterval); err != nil {
 			return sess, nil
@@ -515,6 +524,18 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 				return sess, nil
 			}
 			return sess, err
+		}
+		operation, _ := cur.CodexStop()
+		if stopOperation != "" && (cur.UID != sess.UID || operation != stopOperation) {
+			// A cached GET can predate the operation in the resume response.
+			// Only an observation of that operation can finish this wait.
+			if !a.env.Now().Before(deadline) {
+				return sess, nil
+			}
+			continue
+		}
+		if operation != "" {
+			stopOperation = operation
 		}
 		sess = cur
 		if settled(sess, resuming) {
@@ -536,6 +557,13 @@ func (a *app) waitForPod(ctx context.Context, c *conn, sess apiv1.Session, wait 
 
 // settled is a session whose start is over, one way or the other.
 func settled(s apiv1.Session, resuming bool) bool {
+	operation, waiting := s.CodexStop()
+	if s.Reaping && (waiting || operation != "") {
+		return true
+	}
+	if waiting || codexStopReplacementUnready(s) {
+		return false
+	}
 	switch s.Phase {
 	case "Running", "Idle", "Failed", "Archived":
 		return true
@@ -543,6 +571,15 @@ func settled(s apiv1.Session, resuming bool) bool {
 		return !resuming
 	}
 	return s.Reaping
+}
+
+func codexStopReplacementUnready(s apiv1.Session) bool {
+	operation, waiting := s.CodexStop()
+	if operation == "" || waiting || (s.Phase != "Running" && s.Phase != "Idle") {
+		return false
+	}
+	ready := podReady(s)
+	return ready == nil || ready.Status != "True"
 }
 
 func podReady(s apiv1.Session) *apiv1.Condition {

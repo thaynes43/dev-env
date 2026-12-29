@@ -158,6 +158,9 @@ func (w *codexWorker) refreshOnce(ctx context.Context, expected uint64) CodexCon
 		return CodexControlResponse{Code: "GenerationMismatch"}
 	}
 	if err != nil {
+		if codexRefreshReason(err) != "" {
+			w.logTickError(err)
+		}
 		code := "Unavailable"
 		if w.halted || errors.Is(err, errCodexRefresh) {
 			code = "NeedsLogin"

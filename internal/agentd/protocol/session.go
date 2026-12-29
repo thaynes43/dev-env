@@ -56,6 +56,10 @@ const SessionInputAnnotation = "dev-env.haynesops.com/retained-session-input"
 // the spec's (DESIGN-001 3.3), plus the session's name. Unknown fields are
 // ignored, so a newer operator can add fields an older agentd does not read.
 type Session struct {
+	// CodexStopRecovery is written only into a named, eligible pod's
+	// operator-owned session document. The resolved c1 environment alone
+	// cannot identify where Kubernetes obtained its value.
+	CodexStopRecovery bool `json:"codexStopRecovery,omitempty"`
 	// PrivateHistoryRetained is the operator-owned retention latch; workspace absence alone is insufficient.
 	PrivateHistoryRetained bool            `json:"privateHistoryRetained,omitempty"`
 	CommonRules            json.RawMessage `json:"commonRules,omitempty"`
@@ -373,12 +377,10 @@ func ValidateCodexModel(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("model is empty")
 	}
-	switch id {
-	case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5":
+	if model, exists := codexModels[id]; exists && model.notAdopted == "" {
 		return nil
-	default:
-		return fmt.Errorf("model must be a full supported Codex model id")
 	}
+	return fmt.Errorf("model must be a full supported Codex model id")
 }
 
 // CursorEffortRefusal and CursorModeRefusal are the one wording agentd, the
@@ -412,11 +414,11 @@ func ValidateCodexEffort(model, effort string) error {
 	case "", "low", "medium", "high", "xhigh":
 		return nil
 	case "max":
-		if model != "gpt-5.5" {
+		if !codexModels[model].noMax {
 			return nil
 		}
 	case "ultra":
-		if model != "gpt-5.5" && model != "gpt-6-luna" && model != "gpt-5.6-luna" {
+		if !codexModels[model].noUltra {
 			return nil
 		}
 	}

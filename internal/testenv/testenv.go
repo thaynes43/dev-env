@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -37,6 +38,16 @@ type Env struct {
 // the binaries or the CRD directory cannot be found, so a suite never passes by
 // not running.
 func Start() (*Env, error) {
+	return start(nil)
+}
+
+// StartWithCRDs starts the same local control plane with explicit CRDs for
+// testing mixed schema versions.
+func StartWithCRDs(crds ...*apiextensionsv1.CustomResourceDefinition) (*Env, error) {
+	return start(crds)
+}
+
+func start(crds []*apiextensionsv1.CustomResourceDefinition) (*Env, error) {
 	root, err := moduleRoot()
 	if err != nil {
 		return nil, err
@@ -47,6 +58,10 @@ func Start() (*Env, error) {
 	}
 
 	env := environment(root, assets)
+	if len(crds) != 0 {
+		env.CRDDirectoryPaths = nil
+		env.CRDs = crds
+	}
 	cfg, err := env.Start()
 	if err != nil {
 		return nil, fmt.Errorf("start envtest (binaries in %s): %w", assets, err)

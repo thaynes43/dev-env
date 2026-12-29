@@ -42,13 +42,14 @@ type threadFake struct {
 	daemon   string
 	remote   string
 	// all and shown answer the all-sources and default lists after a launch.
-	all, shown []codexThreadSummary
-	turns      []codexTurnObservation // one per poll; the last repeats
-	listErrs   int
-	allListErr bool // status only: the all-sources read fails
-	state      string
-	launches   []codexWrapperCall
-	polls      int
+	all, shown  []codexThreadSummary
+	turns       []codexTurnObservation // one per poll; the last repeats
+	listErrs    int
+	allListErr  bool // status only: the all-sources read fails
+	state       string
+	launches    []codexWrapperCall
+	polls       int
+	titleWrites int
 }
 
 func (f *threadFake) deps() codexThreadDeps {
@@ -101,6 +102,13 @@ func (f *threadFake) deps() codexThreadDeps {
 			return f.turns[i], nil
 		},
 		trust: func(context.Context, Settings, int, string) error { return nil },
+		title: func(context.Context, Settings, int, string, string, string) error {
+			f.titleWrites++
+			return nil
+		},
+		listNames: func(context.Context, Settings, int) ([]codexThreadNameMetadata, error) { return nil, nil },
+		readName:  func(context.Context, Settings, int, string, string) (string, error) { return "", nil },
+		lockTitle: func(Settings, string) (func(), error) { return func() {}, nil },
 		launch: func(_ context.Context, c codexWrapperCall) ([]byte, error) {
 			f.launches = append(f.launches, c)
 			state := f.state
@@ -195,6 +203,10 @@ func TestCodexThreadResponded(t *testing.T) {
 	if got.Outcome != apiv1.ThreadResponded || got.Error != nil || got.ThreadID != newThread || got.Source != "vscode" || got.Cwd != cwd || got.Host != sess.Name {
 		t.Fatalf("result %+v", got)
 	}
+	if phase := got.Phases[apiv1.ThreadPhaseThreadCreated]; phase.Reason != "title_binding_unconfirmed" ||
+		got.TotalMs != 6000 || f.polls != 3 || f.titleWrites != 0 {
+		t.Fatalf("partial preview: phase %+v, elapsed %d ms, turn polls %d, title writes %d", phase, got.TotalMs, f.polls, f.titleWrites)
+	}
 	for phase, state := range map[string]string{
 		apiv1.ThreadPhaseHostReady: "ok", apiv1.ThreadPhasePaired: "unknown", apiv1.ThreadPhaseClientStarted: "ok",
 		apiv1.ThreadPhaseThreadCreated: "ok", apiv1.ThreadPhaseSourceVisible: "ok", apiv1.ThreadPhaseHandoff: "ok", apiv1.ThreadPhaseFirstResponse: "ok",
@@ -224,6 +236,90 @@ func TestCodexThreadResponded(t *testing.T) {
 	}
 	if !slices.Contains(c.Env, "HOME="+s.Home) || !slices.Contains(c.Env, "CODEX_HOME="+s.CodexHome) {
 		t.Errorf("env lacks HOME/CODEX_HOME")
+	}
+}
+
+func TestCodexThreadFallbackRetriesResponseRead(t *testing.T) {
+	s, sess, cwd := threadHost(t)
+	f := newThreadFake(cwd)
+	req := goodThreadRequest()
+	d := f.deps()
+	d.lockTitle = lockCodexThreadTitle
+	list := d.list
+	initialPoll := true
+	d.list = func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error) {
+		if all && len(f.launches) == 1 && initialPoll {
+			initialPoll = false
+			return nil, nil
+		}
+		if !all {
+			for _, key := range []string{codexTitleKey(defaultCodexThreadTitle(req.Model, "dev-env", req.Name)), codexBindingKey(cwd, req.Handoff)} {
+				unlock, err := d.lockTitle(s, key)
+				if err != nil {
+					t.Fatalf("launch lock still held during visibility: %v", err)
+				}
+				unlock()
+			}
+		}
+		return list(ctx, s, pid, cwd, all)
+	}
+	turn := d.turn
+	reads := 0
+	d.turn = func(ctx context.Context, s Settings, pid int, id string) (codexTurnObservation, error) {
+		reads++
+		if reads == 1 {
+			return codexTurnObservation{}, errCodexHostUnknown
+		}
+		return turn(ctx, s, pid, id)
+	}
+	got := startCodexThread(context.Background(), s, sess, req, d)
+	if got.Outcome != apiv1.ThreadResponded || got.Error != nil || got.TotalMs != 10000 || reads != 4 {
+		t.Fatalf("response after transient read failure: %s/%+v, elapsed %d ms, reads %d", got.Outcome, got.Error, got.TotalMs, reads)
+	}
+	created := got.Phases[apiv1.ThreadPhaseThreadCreated]
+	if created.FirstObservedAt == nil || !created.FirstObservedAt.Equal(threadNow.Add(2*time.Second)) ||
+		created.SinceRequestMs == nil || *created.SinceRequestMs != 2000 {
+		t.Fatalf("first candidate observation should precede fallback by one poll: %+v", created)
+	}
+}
+
+func TestCodexThreadExactPreviewAfterTitleWindow(t *testing.T) {
+	for _, recheck := range []struct {
+		name string
+		err  error
+	}{
+		{"candidate temporarily absent", nil},
+		{"read error", errCodexHostUnknown},
+	} {
+		t.Run(recheck.name, func(t *testing.T) {
+			s, sess, cwd := threadHost(t)
+			f := newThreadFake(cwd)
+			req := goodThreadRequest()
+			d := f.deps()
+			list := d.list
+			polls := 0
+			d.list = func(ctx context.Context, s Settings, pid int, cwd string, all bool) ([]codexThreadSummary, error) {
+				if all && len(f.launches) == 1 {
+					polls++
+					switch polls {
+					case 2:
+						return nil, recheck.err
+					case 3:
+						f.all[0].Preview = req.Handoff
+					}
+				}
+				return list(ctx, s, pid, cwd, all)
+			}
+			got := startCodexThread(context.Background(), s, sess, req, d)
+			created := got.Phases[apiv1.ThreadPhaseThreadCreated]
+			if got.Outcome != apiv1.ThreadResponded || got.ThreadID != newThread || f.titleWrites != 0 || polls != 3 ||
+				created.Reason != "title_binding_unconfirmed" {
+				t.Fatalf("exact preview after the window: %+v, title writes %d, binding polls %d", got, f.titleWrites, polls)
+			}
+			if created.FirstObservedAt == nil || !created.FirstObservedAt.Equal(threadNow) {
+				t.Fatalf("reappearing candidate lost its initial observation: %+v", created)
+			}
+		})
 	}
 }
 
@@ -330,6 +426,37 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 		got := launchThread(t, f, s, sess, goodThreadRequest())
 		if got.Outcome != apiv1.ThreadTimedOut || got.Error.Code != "thread_not_observed" {
 			t.Fatalf("got %s/%+v", got.Outcome, got.Error)
+		}
+	})
+	t.Run("partial candidate disappears before the deadline", func(t *testing.T) {
+		s, sess, cwd := threadHost(t)
+		f := newThreadFake(cwd)
+		d := f.deps()
+		sleep := d.sleep
+		d.sleep = func(ctx context.Context, delay time.Duration) error {
+			f.all = f.shown[1:]
+			return sleep(ctx, delay)
+		}
+		req := goodThreadRequest()
+		req.Wait = 4 * time.Second
+		got := startCodexThread(context.Background(), s, sess, req, d)
+		if got.Outcome != apiv1.ThreadTimedOut || got.ThreadID != "" || got.Error == nil || got.Error.Code != "thread_not_observed" {
+			t.Fatalf("got %s %s/%+v", got.Outcome, got.ThreadID, got.Error)
+		}
+	})
+	t.Run("caller cancels while the preview is pending", func(t *testing.T) {
+		s, sess, cwd := threadHost(t)
+		f := newThreadFake(cwd)
+		d := f.deps()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d.sleep = func(ctx context.Context, _ time.Duration) error {
+			cancel()
+			return ctx.Err()
+		}
+		got := startCodexThread(ctx, s, sess, goodThreadRequest(), d)
+		if got.ThreadID != "" || f.polls != 0 {
+			t.Fatalf("observed a candidate after cancellation: %+v, turn polls %d", got, f.polls)
 		}
 	})
 	t.Run("old thread at the same cwd is not new", func(t *testing.T) {
@@ -444,12 +571,12 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 	})
 }
 
-// codexThreadFixture is one Thread as thread/list returns it (0.169.1): the
+// codexThreadFixture is one Thread as thread/list returns it (0.177.3): the
 // fields this adapter reads, plus the others the schema requires.
 func codexThreadFixture(id, cwd, preview string, created int64, source any) map[string]any {
 	return map[string]any{
 		"id": id, "cwd": cwd, "source": source, "preview": preview, "createdAt": created,
-		"cliVersion": "0.169.1", "ephemeral": false, "modelProvider": "openai", "projectId": nil,
+		"cliVersion": "0.177.3", "ephemeral": false, "modelProvider": "openai", "projectId": nil,
 		"sessionId": id, "status": map[string]any{"type": "idle"}, "turns": []any{}, "updatedAt": created,
 	}
 }
@@ -502,13 +629,22 @@ func threadRPCFixture(t *testing.T, answer func(method string, params map[string
 			}
 			result := answer(request.Method, request.Params)
 			if request.Method == "initialize" {
-				// InitializeResponse requires these four fields (0.169.1).
+				// InitializeResponse requires these four fields (0.177.3).
 				result = map[string]any{
-					"userAgent": "codex/0.169.1 fixture", "codexHome": home,
+					"userAgent": "codex/0.177.3 fixture", "codexHome": home,
 					"platformFamily": "unix", "platformOs": "linux",
 				}
 			}
-			if conn.WriteJSON(map[string]any{"id": *request.ID, "result": result}) != nil {
+			reply := map[string]any{"id": *request.ID}
+			switch value := result.(type) {
+			case error:
+				return // the connection closes after receiving the request
+			case codexRPCFault:
+				reply["error"] = value
+			default:
+				reply["result"] = value
+			}
+			if conn.WriteJSON(reply) != nil {
 				return
 			}
 		}
@@ -613,7 +749,7 @@ func TestCodexFirstTurnReadsNestedThreadItem(t *testing.T) {
 		case "thread/turns/list":
 			return map[string]any{"data": []any{map[string]any{"id": turnID, "status": "completed", "items": []any{}}}}
 		case "thread/items/list":
-			// The shape the old decoder accepted, which 0.169.1 does not return.
+			// The shape the old decoder accepted, which 0.177.3 does not return.
 			return map[string]any{"data": []any{map[string]any{"type": "agentMessage", "id": "i1", "text": "Done."}}}
 		}
 		return nil
@@ -656,7 +792,7 @@ func TestCodexThreadObserverRefusesMalformed(t *testing.T) {
 	}
 }
 
-// The observer's requests and fields exist in the pinned 0.169.1 protocol.
+// The observer's requests and fields exist in the pinned 0.177.3 protocol.
 func TestCodexThreadPinnedSchema(t *testing.T) {
 	read := func(name, digest string) map[string]any {
 		raw, err := os.ReadFile(filepath.Join("testdata", "codex_thread_launch", name+".json"))
@@ -675,7 +811,7 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 	}
 	props := func(m map[string]any) map[string]any { return m["properties"].(map[string]any) }
 	defs := func(m map[string]any) map[string]any { return m["definitions"].(map[string]any) }
-	list := read("ThreadListParams", "3c54429c202b25ab3df5c5d27aad6b13bf1203fd410b99b0a838d27ad48f9787")
+	list := read("ThreadListParams", "d6208d0b4c584972710ef8e58e7fb2a5433380c6dd2a72321eec3430941083d0")
 	for _, f := range []string{"cwd", "limit", "sourceKinds"} {
 		if props(list)[f] == nil {
 			t.Fatal("thread/list lacks", f)
@@ -691,19 +827,29 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 	if !slices.Equal(kinds, codexAllSourceKinds) {
 		t.Fatalf("ThreadSourceKind %v", kinds)
 	}
-	thread := defs(read("ThreadListResponse", "b81cf2ac844a39731f380105a8f960d8444e116519c7d6cfb6f1f9a190f93c39"))["Thread"].(map[string]any)
+	thread := defs(read("ThreadListResponse", "c0866913c12d096183ec106c4f30a87fa3d6c4ecd564824da2478de223f18e36"))["Thread"].(map[string]any)
 	for _, f := range []string{"id", "cwd", "source", "preview", "createdAt"} {
 		if !slices.Contains(thread["required"].([]any), any(f)) {
 			t.Fatal("Thread no longer requires", f)
 		}
 	}
-	turns := read("ThreadTurnsListParams", "2a8b93d7d4437cc25e16a1dde16d8db3c338d39e16c5eece2a56e943a21577d7")
+	turns := read("ThreadTurnsListParams", "ded9e82df2393876f74ccfaba4b838d7838a771ce05c1d2485261449b8b015b8")
 	for _, f := range []string{"threadId", "limit", "sortDirection", "itemsView"} {
 		if props(turns)[f] == nil {
 			t.Fatal("thread/turns/list lacks", f)
 		}
 	}
-	turn := defs(read("ThreadTurnsListResponse", "1771280212d97d8f5c745dfd8b95280cd2c4927ea58d4e3d6de6f6a0326dd1d0"))
+	turnResponse := read("ThreadTurnsListResponse", "c8ef4f58f691d3245c879d35257c98e89adbcd67150e87ebf87c4e08f5f0a27e")
+	turn := defs(turnResponse)
+	turnItems := props(turnResponse)["data"].(map[string]any)["items"].(map[string]any)
+	if turnItems["$ref"] != "#/definitions/ThreadTurnsListTurn" {
+		t.Fatal("thread/turns/list has unexpected entries")
+	}
+	for _, field := range []string{"id", "status"} {
+		if !slices.Contains(turn["ThreadTurnsListTurn"].(map[string]any)["required"].([]any), any(field)) {
+			t.Fatal("thread/turns/list entry no longer requires", field)
+		}
+	}
 	var statuses []string
 	for _, s := range turn["TurnStatus"].(map[string]any)["enum"].([]any) {
 		statuses = append(statuses, s.(string))
@@ -717,7 +863,7 @@ func TestCodexThreadPinnedSchema(t *testing.T) {
 			t.Fatal("thread/items/list lacks", f)
 		}
 	}
-	itemsResponse := read("ThreadItemsListResponse", "85a74b025af54fd5ac26ee333dc96bf4e1d90974cccab8ac4df4970e7d7d2306")
+	itemsResponse := read("ThreadItemsListResponse", "43ec8f1ce0f1a8e8af689b92b720633ec4519b0325503969997b43267b62fe62")
 	entry := defs(itemsResponse)["ThreadItemEntry"].(map[string]any)
 	for _, f := range []string{"item", "turnId"} {
 		if !slices.Contains(entry["required"].([]any), any(f)) {
