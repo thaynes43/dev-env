@@ -417,7 +417,7 @@ func renderCodexAgentsMD(s Settings, cfg string) Step {
 // then refuses to replace the multi-valued key.
 func renderGit(ctx context.Context, r Runner, s Settings) Step {
 	const name = "git"
-	if isConfined(s) {
+	if s.Confined {
 		// The agent's Git gets an identity and no credential helper. Agentd
 		// itself never reads this file when it runs Git in a confined pod.
 		path := filepath.Join(s.Home, ".gitconfig")
@@ -469,7 +469,7 @@ const ghWrapperMarker = "# dev-env-managed: agentd's gh wrapper"
 // from the agent's environment (D-42). ~/.local/bin leads the image's PATH.
 func renderGHWrapper(s Settings) Step {
 	const name = "gh-wrapper"
-	if isConfined(s) {
+	if s.Confined {
 		return skipStep(name, "confined sessions use anonymous HTTPS and operator publishing")
 	}
 	path := s.Getenv("PATH")

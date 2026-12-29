@@ -18,10 +18,6 @@ import (
 
 var errConfinedGit = errors.New("confined rescue refused Git storage it could not verify")
 
-func isConfined(s Settings) bool {
-	return s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true"
-}
-
 // confinedGitCommand is also used for the initial anonymous clone, when
 // there is no repository config yet. A rescue supplies its own Git directory.
 func confinedGitCommand(s Settings, args ...string) Cmd {

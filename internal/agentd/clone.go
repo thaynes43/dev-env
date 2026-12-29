@@ -252,7 +252,7 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 		Worktree: s.WorktreePath(sess.Name),
 		Branch:   "agent/" + sess.Name,
 	}
-	if isConfined(s) {
+	if s.Confined {
 		if _, err := os.Lstat(filepath.Join(ws.Clone, ".git")); !errors.Is(err, os.ErrNotExist) {
 			return resumeConfinedRepo(ctx, r, s, sess, ws)
 		}
@@ -341,7 +341,7 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 			}
 		}
 	} else {
-		if isConfined(s) {
+		if s.Confined {
 			notes = append(notes, "cloning over anonymous HTTPS; the repository must be public")
 		} else if !waitForFile(ctx, s.GHTokenFile, s.TokenWait) {
 			notes = append(notes, "no GitHub token at "+s.GHTokenFile+"; cloning without one (public repos only)")
@@ -354,7 +354,7 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 				return ws, newStep(name, notes, err)
 			}
 			mode := " (blob:none)"
-			if isConfined(s) {
+			if s.Confined {
 				mode = ""
 			}
 			notes = append(notes, fmt.Sprintf("cloned %s%s on %s in %s", privateProject.URL(), mode, privateProject.DefaultBranch, time.Since(start).Round(100*time.Millisecond)))
@@ -364,7 +364,7 @@ func PrepareRepo(ctx context.Context, r Runner, s Settings, sess protocol.Sessio
 				return ws, newStep(name, notes, err)
 			}
 			mode := " (blob:none)"
-			if isConfined(s) {
+			if s.Confined {
 				mode = ""
 			}
 			notes = append(notes, fmt.Sprintf("cloned %s%s in %s", s.RemoteURL(sess.Repo), mode, took.Round(100*time.Millisecond)))
@@ -590,7 +590,7 @@ func cloneRepo(ctx context.Context, r Runner, s Settings, repo, dst string) (tim
 	// holds bootstrap's preserved staging or this session's own interrupted
 	// clone, which agentd cannot tell apart: neither is ever deleted here, and
 	// a human recovers it (DESIGN-006).
-	preserve := s.WorkspaceID != "" || s.PrivateProjectBootstrap || isConfined(s)
+	preserve := s.WorkspaceID != "" || s.PrivateProjectBootstrap || s.Confined
 	kind, recovery := "shared staging clone", ""
 	if s.WorkspaceID == "" {
 		kind, recovery = "staging clone", "; inspect it and remove it before another clone attempt"

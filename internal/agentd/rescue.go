@@ -139,7 +139,7 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
-	if isConfined(s) && len(repos) > 0 {
+	if s.Confined && len(repos) > 0 {
 		confined, err := newConfinedRescueGit(ctx, r, s, repos)
 		if err != nil {
 			return protocol.RescueReport{}, err

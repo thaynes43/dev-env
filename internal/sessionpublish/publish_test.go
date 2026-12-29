@@ -272,7 +272,7 @@ func (f *fakeGitHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if query.Get("per_page") != "25" || query.Get("sort") != "updated" {
 			f.t.Error("status did not request bounded recent review comments")
 		}
-		answer([]map[string]any{{"id": 3, "body": "Review. " + "ghs_" + strings.Repeat("fictional", 5),
+		answer([]map[string]any{{"id": 3, "body": "Review.\x1b " + "ghs_" + strings.Repeat("fictional", 5),
 			"path": "example.go", "line": 4, "user": map[string]string{"login": "reviewer"}}})
 	case r.Method == "POST" && path == "/pulls", r.Method == "PATCH" && path == "/pulls/7":
 		var input map[string]string

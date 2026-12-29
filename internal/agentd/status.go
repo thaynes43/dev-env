@@ -111,7 +111,7 @@ func CollectStatus(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 	}
 	if boot.Workspace != nil {
 		ws := *boot.Workspace
-		if !isConfined(s) {
+		if !s.Confined {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if b, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 				ws.Branch = b

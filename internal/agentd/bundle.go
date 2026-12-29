@@ -193,7 +193,7 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 		rb.Base = "refs/remotes/origin/HEAD"
 		if _, err := s.git(ctx, r, rr.Path, "rev-parse", "--verify", "--quiet", rb.Base); err != nil {
 			rb.Base = "--remotes=origin"
-			if isConfined(s) {
+			if s.Confined {
 				rb.Base = ""
 			}
 		}

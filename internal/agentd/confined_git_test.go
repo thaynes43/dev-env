@@ -46,6 +46,7 @@ func (r *confinedGitFixtureRunner) Run(ctx context.Context, cmd Cmd) (Result, er
 
 func confinedRescueFixtureSettings(s Settings) Settings {
 	s.RemoteBase = "https://github.com/example"
+	s.Confined = true
 	s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
 	return s
 }
