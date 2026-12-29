@@ -156,7 +156,7 @@ other's account. Proposed values:
 | Weekly allowance | no start once that provider's weekly use reaches 70 %. A missing or day-old reading also refuses | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3 | operator |
-| Workers each | 2 | operator |
+| Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
 | Starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
 | Board writes and messages | 60 an hour | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
@@ -174,7 +174,7 @@ removed. It carries down to every worker.
 | --- | --- | --- |
 | Other sessions: message, read, log, suspend, resume, reap | only its own direct children; its parent only through parent notes; nobody else | operator, positive route list |
 | Delete a session | refused, its own children included. It can suspend them | operator |
-| Start sessions | on profile `duet` only, confined, inside Duet's worker limit | operator |
+| Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
 | `kubectl`, `flux`, exec, Secrets | the pod gets no Kubernetes API token | pod template |
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
