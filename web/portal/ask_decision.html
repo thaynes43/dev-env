@@ -16,6 +16,7 @@
 <header class="heading">
 {{if .Kind}}<p class="kind">{{.Kind}}</p>{{end}}
 <h1 id="request-title">{{if .Ask}}<bdi>{{.Title}}</bdi>{{else}}{{.Title}}{{end}}</h1>
+{{if .Confirm}}<p class="confirm-guide">Check the details below. The button to approve is at the end.</p>{{end}}
 {{if .AgentHeadline}}<p class="attribution">Agent’s words</p>{{end}}
 </header>
 {{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}

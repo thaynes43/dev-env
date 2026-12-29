@@ -153,6 +153,9 @@ func decisionTime(at, now time.Time) askDecisionTime {
 		amount = fmt.Sprintf("%d d", elapsed/(24*time.Hour))
 	case elapsed >= time.Hour:
 		amount = fmt.Sprintf("%d hr", elapsed/time.Hour)
+		if minutes := elapsed % time.Hour / time.Minute; minutes != 0 {
+			amount += fmt.Sprintf(" %d min", minutes)
+		}
 	case elapsed >= time.Minute:
 		amount = fmt.Sprintf("%d min", elapsed/time.Minute)
 	default:

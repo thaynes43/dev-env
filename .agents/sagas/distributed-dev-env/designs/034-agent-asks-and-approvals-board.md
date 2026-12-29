@@ -513,10 +513,13 @@ or executable attachments. Refresh shows current facts; no background
 polling is required. Unavailable counts never render as zero.
 
 OP219 adds a standalone prototype at `/portal/projects/dev-env/environments/internal/asks/<id>`
-and a same-origin POST to `.../asks/<id>/answer`. Sign-in returns to the exact
-detail path. The page contains one request with thumb-reachable Approve and
-Deny controls that move into the page flow when there is too little room for
-a fixed footer. The confirmation button follows the exact target, access,
+and a same-origin POST to `.../asks/<id>/answer`. A GET or HEAD to that exact
+receipt address redirects to the detail path without reading the Ask.
+Sign-in returns to the exact detail path. The page contains one request with
+thumb-reachable Approve and Deny controls that move into the page flow when
+there is too little room for a fixed footer. The confirmation tells the
+person to check the details and find the button at the end. The button follows
+the exact target, access,
 expiry or duration, and any pod-exec safety text. It names the duration for
 grants. Only Cancel is in the confirmation footer. Deny records the decision
 on one submission. Both paths work without script.
@@ -527,12 +530,16 @@ stable between the portal's re-read and the operator's answer.
 
 An unclear answer can be retried with a fresh reservation bound to the same
 answer and request digest in the original reservation. If that reservation
-already exists, the portal re-reads the Ask once and shows a receipt only for
-an identical answer from the same person. A conflicting replay may have
-followed a successful save, so it reports that uncertainty. The immediate
-receipt confirms the save and offers the next open request when known.
-History shows when the answer was recorded. Times use New York local time
-with the zone and a relative phrase computed when the page is built.
+already exists, the portal re-reads the Ask once and shows a receipt for
+an identical answer from the same person. It shows other fresh records
+read-only. A send that loses to an existing answer can also show the
+fresh record read-only. Conflicts and unavailable answers link back to
+the detail page. A conflicting form that prevents checking the prior answer
+reports the uncertainty. The immediate receipt confirms the save and offers
+the next open request when known. Loss of access after a confirmed save
+shows a generic confirmation. History shows when the answer was recorded.
+Times use New York local time with the zone and a relative phrase computed
+when the page is built, with hours and minutes for times under a day.
 The push still uses the board link. Prototype testing uses fake sign-in.
 
 ## 9. Notifications
