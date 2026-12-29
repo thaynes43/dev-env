@@ -220,6 +220,7 @@ type Reconciler struct {
 	// Now is the clock of the terminal record and its lease check; nil is
 	// time.Now.
 	Now                      func() time.Time
+	confinedRescueWait       time.Duration
 	RetainedCommonRules      bool
 	SessionDirectory         *sessiondirectory.KubeStore
 	PrivatePilot             *projectcanary.PilotPolicy
@@ -355,6 +356,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, opts ...func(*ctrl.Build
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("agentsession").
 		For(&v1alpha1.AgentSession{}).
+		Watches(&v1alpha1.AgentSession{}, handler.EnqueueRequestsFromMapFunc(enqueueConfinedCoordinator)).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.sessionsForTemplates)).
@@ -422,6 +424,41 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 			r.forgetTerminalRefusal(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	var confinedUntil time.Time
+	var workerStop *metav1.Condition
+	if s.Spec.Confined {
+		if !wantsPodGone(&s) {
+			deadline, stopReason, err := r.confinedDeadline(ctx, &s)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if stopReason != "" {
+				err := r.suspendConfined(ctx, &s, stopReason)
+				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+					err = nil
+				}
+				return ctrl.Result{RequeueAfter: time.Second}, err
+			}
+			confinedUntil = deadline
+			checkIn := deadline.Add(confinedDeadlineGrace).Sub(r.now())
+			if !s.IsConfinedCoordinator() {
+				checkIn = min(checkIn, confinedParentRecheck)
+			}
+			defer func() {
+				if outcomeErr == nil {
+					out = sooner(out, ctrl.Result{RequeueAfter: max(time.Second, checkIn)})
+				}
+			}()
+		}
+		workerStop = r.confinedWorkerStopStatus(ctx, &s)
+		if workerStop != nil && workerStop.Status == metav1.ConditionFalse {
+			defer func() {
+				if outcomeErr == nil {
+					out = sooner(out, ctrl.Result{RequeueAfter: confinedStopRetry})
+				}
+			}()
+		}
 	}
 	if s.HomeResizePending() {
 		return r.reconcileHomeResize(ctx, &s)
@@ -599,6 +636,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (out ctrl.
 	}
 	t, tErr := r.loadTemplates(ctx)
 	obs := observation{pod: pod, claim: claim, templates: t, templatesErr: tErr, now: time.Now(), homeExpiryOn: r.homeExpiryOn(),
+		confinedUntil: confinedUntil, confinedWorkerStop: workerStop,
 		taskCleanupOn: r.taskCleanupOn(), taskCleanupGrace: r.taskCleanupGrace()}
 	obs.codexHost = r.resolveCodexHost(&s, t)
 	// During a templates outage an owned pod proves its current account.
@@ -865,16 +903,30 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		return ctrl.Result{}, false, nil
 	}
 	if needsRescue(s, pod, time.Now(), r.holdRetry()) {
-		// A rescue takes minutes and stops the agent: run it only on the
-		// newest session and pod, not on a cache that has not caught up with
-		// the operator's own writes, so its record does not conflict.
-		if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
+		confinedExecutor := s.Spec.Confined && !isHoldPod(pod) && wantsPodGone(s)
+		if confinedExecutor {
+			var err error
+			pod, err = r.confinedRescueTarget(ctx, s, pod)
+			if err != nil || pod == nil {
+				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
+			}
+		} else if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
+			// On the ordinary path, wait for the cache before recording a
+			// rescue that changes the pod and may take minutes.
 			return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 		}
 		rec, reason, cur, err := r.rescue(ctx, s, pod)
 		if err != nil {
-			obs.removalBlocked = fmt.Errorf("the rescue could not run in pod %s, so the pod stays; retrying in %s: %w", pod.Name, rescueRetry, err)
-			return ctrl.Result{RequeueAfter: rescueRetry}, false, nil
+			if !confinedExecutor {
+				obs.removalBlocked = fmt.Errorf("the rescue could not run in pod %s, so the pod stays; retrying in %s: %w", pod.Name, rescueRetry, err)
+				return ctrl.Result{RequeueAfter: rescueRetry}, false, nil
+			}
+			var readErr error
+			cur, readErr = r.confinedRescueTarget(ctx, s, pod)
+			if readErr != nil || cur == nil {
+				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(readErr)
+			}
+			rec, reason = r.failedConfinedRescue(s, cur, err)
 		}
 		// A failure for a transient reason only runs again by itself
 		// (DESIGN-001 4.4, #486), where a hold pod may run it.
@@ -1139,6 +1191,8 @@ func (r *Reconciler) rescueWithProof(ctx context.Context, s *v1alpha1.AgentSessi
 			return nil, "", nil, errors.New("shared rescue has no fresh-proof executor")
 		}
 		rep, err = shared.RescueWorkspace(ctx, pod, proof)
+	} else if s.Spec.Confined {
+		rep, err = rescueConfined(ctx, r.Rescuer, pod, r.confinedRescueTimeout())
 	} else {
 		rep, err = r.Rescuer.Rescue(ctx, pod)
 	}
@@ -1588,7 +1642,16 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 			return err
 		}
 	}
-	pod, err := r.sessionPod(s, t, obs.codexHost)
+	podSession := s
+	if s.Spec.Confined {
+		remaining := obs.confinedUntil.Sub(r.now())
+		if remaining <= 0 {
+			return nil
+		}
+		podSession = s.DeepCopy()
+		podSession.Spec.Limits.Timeout.Duration = remaining
+	}
+	pod, err := r.sessionPod(podSession, t, obs.codexHost)
 	if err != nil {
 		obs.buildErr = err
 		return nil
@@ -1743,6 +1806,23 @@ func (r *Reconciler) ensure(ctx context.Context, s *v1alpha1.AgentSession, t *te
 		obs.removalBlocked = err
 		return nil
 	}
+	if s.Spec.Confined {
+		var live v1alpha1.AgentSession
+		if r.APIReader == nil {
+			return errors.New("the live confined launch reader is unavailable")
+		}
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(s), &live); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if live.UID != s.UID || live.Generation != s.Generation || wantsPodGone(&live) {
+			return nil
+		}
+		until, stopReason, err := r.confinedDeadline(ctx, &live)
+		if err != nil || stopReason != "" || !r.now().Before(until) {
+			return err
+		}
+		setConfinedPodDeadline(pod, until.Sub(r.now())+confinedDeadlineGrace+r.confinedRescueTimeout())
+	}
 	if err := r.create(ctx, "pod", pod); err != nil {
 		return err
 	}
@@ -1811,13 +1891,15 @@ func describeOwner(o metav1.Object) string {
 
 // observation is what one reconcile found.
 type observation struct {
-	codexHost    *codexHostBuild
-	codexHostErr error
-	pod          owned[*corev1.Pod]
-	claim        owned[*corev1.PersistentVolumeClaim]
-	templates    *templates.Templates
-	templatesErr error
-	buildErr     error
+	confinedUntil      time.Time
+	confinedWorkerStop *metav1.Condition
+	codexHost          *codexHostBuild
+	codexHostErr       error
+	pod                owned[*corev1.Pod]
+	claim              owned[*corev1.PersistentVolumeClaim]
+	templates          *templates.Templates
+	templatesErr       error
+	buildErr           error
 	// removalBlocked is why the guard keeps a pod or volume the session asks
 	// to be rid of (suspend or delete).
 	removalBlocked error
@@ -1891,6 +1973,13 @@ func observe(s *v1alpha1.AgentSession, obs observation, st *v1alpha1.AgentSessio
 	}
 
 	phase, ready := podPhase(s, obs)
+	if condition := obs.confinedWorkerStop; condition != nil {
+		meta.SetStatusCondition(&st.Conditions, *condition)
+		if phase == v1alpha1.PhaseSuspended && condition.Status != metav1.ConditionTrue {
+			phase = v1alpha1.PhasePending
+			ready = metav1.Condition{Status: metav1.ConditionFalse, Reason: condition.Reason, Message: condition.Message}
+		}
+	}
 	ready.Reason = conditionReason(ready.Reason)
 	ready.Message = truncate(ready.Message)
 	st.Phase = phase

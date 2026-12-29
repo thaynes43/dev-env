@@ -208,6 +208,7 @@ func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 	p := duetPolicy()
 	*p.Spec.MaxStartsPerDay = 1
 	f := meatballFixture(t, meatballPolicy(), p)
+	f.now = time.Date(2026, 10, 7, 1, 30, 0, 0, time.UTC)
 	bindDuetFixture(t, f)
 	installDuetLedger(t, f)
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
@@ -218,7 +219,7 @@ func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 	}
 	// The human can resume the same record after the start window closes and
 	// while it still uses the only daily slot.
-	f.now = time.Date(2026, 10, 7, 7, 0, 0, 0, time.UTC)
+	f.now = time.Date(2026, 10, 7, 3, 30, 0, 0, time.UTC)
 	if r := f.do(http.MethodPost, apiv1.SessionResumePath(first.Name), tokHuman, nil); r.Code != http.StatusAccepted {
 		t.Fatalf("human resume: %d %s", r.Code, r.Body.String())
 	}

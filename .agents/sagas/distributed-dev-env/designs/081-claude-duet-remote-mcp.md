@@ -135,9 +135,9 @@ Duet's own claim, and is refused while one of its coordinators is live on that i
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
 
-**Stop.** `session_stop` asks the operator to suspend: rescue first, then the pod goes, and
-the volume stays. It returns `stopping` and does not claim success. `session_status` shows
-`Suspended` and the rescue result. The front door then writes one comment on the session's
+**Stop.** `session_stop` asks the operator to suspend the coordinator and its workers.
+It returns `stopping`. `session_status` shows `Suspended` once the tree stops and
+includes the coordinator's rescue result. The front door then writes one comment on the session's
 item. The platform's usual retention applies afterwards (ADR-020).
 
 ## 6. Identity and limits
@@ -156,7 +156,7 @@ other's account. Proposed values:
 | Limit | Value | Enforced by |
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
-| Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
+| Coordinator start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
 | Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
@@ -177,6 +177,20 @@ removed. It carries down to every worker. Suspending a coordinator suspends its 
 so stopping one leaves nothing running. The operator does not trust what a confined pod says
 about itself: a slot is free only when the operator sees the pod gone or ended, and the
 operator suspends a session that passes its hours, whatever its heartbeat reports.
+
+The operator measures hours from the Kubernetes Session creation time. A suspend or
+resume leaves that clock in place. It cuts a worker's timeout to the coordinator's
+remaining time and refuses the start without a charge when less than ten minutes
+remain. A confined session is suspended at its limit plus ten minutes of grace.
+Rescue of a running executor has two minutes to finish. If the rescue fails or times
+out, the operator records the failure, stops the pod and keeps HOME. The pod also
+carries a kubelet deadline in case the controller is interrupted.
+
+The coordinator is marked suspended before its workers. Each worker carries the
+coordinator run it was admitted under, so even a late create from the old run cannot
+get a pod after the coordinator resumes. The controller retries partial failures
+and publishes progress in `ConfinedWorkersStopped`. An authorized resume of the
+coordinator starts only that session.
 
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
@@ -293,7 +307,8 @@ start, message, reply and stop.
 2. Turn the publish route off. Nothing more reaches a `duet/` branch.
 3. Suspend Duet's running coordinators, which suspends their workers. Their volumes stay.
 4. Remove the `duet` Kustomization from git, which prunes the route, pod, policy and network
-   rules. Without the policy the operator refuses every start and resume in Duet's tree.
+   rules. Without the policy the operator refuses every start, publish and resume in
+   Duet's tree. An authorized suspend still works.
 5. Remove the operator's write token for `duet/` branches, and the Authentik blueprint
    entries with `state: absent`.
 

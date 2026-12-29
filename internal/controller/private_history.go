@@ -43,7 +43,7 @@ func privateHistoryProtected(s *v1alpha1.AgentSession) bool {
 // (ADR-008). Remote and local sessions are never marked, so they suspend through
 // the rescue path; one already marked, and any canary or pilot, stays protected.
 func (r *Reconciler) privateHistoryEnabled(s *v1alpha1.AgentSession) bool {
-	return s.Spec.Workspace == nil && (r.PrivateHistoryRetention && s.Spec.Mode == v1alpha1.ModeTask || privateHistoryProtected(s))
+	return s.Spec.Workspace == nil && (r.PrivateHistoryRetention && s.Spec.Mode == v1alpha1.ModeTask && !s.Spec.Confined || privateHistoryProtected(s))
 }
 
 func (r *Reconciler) privateHistorySession(ctx context.Context, s *v1alpha1.AgentSession) (*v1alpha1.AgentSession, error) {

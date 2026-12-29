@@ -480,7 +480,7 @@ func TestConfinedCreateRequiresAFreeRescueDirectory(t *testing.T) {
 	}}
 	req := duetRequest()
 	req.IdempotencyKey = "coordinator-1"
-	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), 409, apiv1.CodeConflict)
+	wantDuetStartReason(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req), 409, apiv1.ReasonStartCharged)
 	if len(sessionsIn(t, f)) != 0 {
 		t.Fatal("a Session was created over an existing rescue path")
 	}
@@ -489,7 +489,7 @@ func TestConfinedCreateRequiresAFreeRescueDirectory(t *testing.T) {
 		t.Fatalf("retry did not reserve a fresh name: %v", reserved)
 	}
 	f.srv.Shelf = nil
-	wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), 503, apiv1.CodeUnavailable)
+	wantDuetStartReason(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), 503, apiv1.ReasonStartCharged)
 	if len(sessionsIn(t, f)) != 1 {
 		t.Fatal("a Session was created with no usable shelf")
 	}
@@ -516,7 +516,7 @@ func TestConfinedCreateRechecksPolicyAfterTheShelfReservation(t *testing.T) {
 				reserved = true
 				return true, f.c.Delete(ctx, duetPolicy())
 			}}
-			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, token, req), 403, apiv1.CodeForbidden)
+			wantDuetStartReason(t, f.do(http.MethodPost, apiv1.SessionsPath, token, req), 403, apiv1.ReasonStartCharged)
 			if !reserved || len(sessionsIn(t, f)) != sessions {
 				t.Fatal("a Session started after the shelf reservation removed the policy")
 			}

@@ -73,6 +73,9 @@ func TestDuetWeeklyAllowance(t *testing.T) {
 			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.reason) {
 				t.Fatalf("allowance gate: %d %s", w.Code, w.Body.String())
 			}
+			if tc.status != http.StatusCreated {
+				wantDuetStartReason(t, w, tc.status, apiv1.ReasonStartNotCharged)
+			}
 		})
 	}
 }
@@ -107,7 +110,7 @@ func TestDuetWindowUsesEasternTimeAndReportsNextOpening(t *testing.T) {
 				return
 			}
 			w := f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest())
-			e := wantError(t, w, http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+			e := wantDuetStartReason(t, w, http.StatusTooManyRequests, apiv1.ReasonStartNotCharged)
 			if !strings.Contains(e.Message, tc.opening) {
 				t.Fatal(e.Message)
 			}

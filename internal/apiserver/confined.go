@@ -116,12 +116,11 @@ func (s *Server) AuthorizeConfinedPublish(ctx context.Context, c *caller) error 
 	}
 	own, err := s.confinedSession(ctx, types.NamespacedName{Namespace: c.session.Namespace, Name: c.session.Name}, c, true)
 	if err != nil || !confinedOwn(c, own) || own.Spec.OperatingMode == v1alpha1.OperatingModeSuspended ||
-		!own.DeletionTimestamp.IsZero() || own.Status.ArchivedAt != nil || !s.now().Before(own.ConfinedDeadline()) {
+		!own.DeletionTimestamp.IsZero() || own.Spec.Profile != duetProfile || own.Status.ArchivedAt != nil || !s.now().Before(own.ConfinedDeadline()) {
 		return confinedDenied()
 	}
-	root := own
 	if !own.IsConfinedCoordinator() {
-		root, err = s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: own.Namespace, Name: own.Spec.Parent}, types.UID(own.Annotations[callerParentUID]))
+		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: own.Namespace, Name: own.Spec.Parent}, types.UID(own.Annotations[callerParentUID]))
 		if err != nil || !root.OwnsConfinedWorker(own) || root.Annotations[v1alpha1.AnnotationDuetRun] != own.Annotations[v1alpha1.AnnotationDuetRun] ||
 			!s.now().Before(root.ConfinedDeadline()) {
 			return confinedDenied()
@@ -142,6 +141,10 @@ func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSe
 	} else {
 		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Spec.Parent}, types.UID(sess.Annotations[callerParentUID]))
 		if err != nil || !root.OwnsConfinedWorker(sess) || !s.now().Before(root.ConfinedDeadline()) {
+			return confinedDenied()
+		}
+		if sess.Spec.OperatingMode != v1alpha1.OperatingModeSuspended &&
+			sess.Annotations[v1alpha1.AnnotationDuetRun] != root.Annotations[v1alpha1.AnnotationDuetRun] {
 			return confinedDenied()
 		}
 	}

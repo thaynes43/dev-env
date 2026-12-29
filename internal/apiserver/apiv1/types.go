@@ -849,8 +849,8 @@ type ErrorResponse struct {
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// Reason is a fixed code for a conflict the caller can branch on, such
-	// as title_changed. Other refusals leave it empty.
+	// Reason is an optional code the caller can branch on, such as
+	// title_changed or a Claude Duet start outcome.
 	Reason string       `json:"reason,omitempty"`
 	Fields []FieldError `json:"fields,omitempty"`
 }

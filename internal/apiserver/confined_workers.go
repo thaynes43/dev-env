@@ -151,12 +151,13 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 		// Start the executor write deadline before persisting its reservation.
 		// A delayed ledger acknowledgement cannot give the write a fresh window.
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
+		ledgerUID, ledgerRV := cm.UID, cm.ResourceVersion
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
 			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
-			return 0, nil, err
+			return 0, nil, s.duetStartLedgerRefusal(ctx, err, ledgerUID, ledgerRV, attempt, hold.At, true)
 		}
 		if err := s.reserveConfinedRescueDirectory(writeCtx, sess.Name); err != nil {
 			cancel()
@@ -168,6 +169,15 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 			s.settleDuetWorker(ctx, attempt)
 			return 0, nil, withStartReason(err, apiv1.ReasonStartCharged)
 		}
+		// The shelf reservation may have taken time. The controller also
+		// caps the worker by the parent's absolute deadline at pod launch.
+		remaining = parent.ConfinedDeadline().Sub(s.now())
+		if remaining <= 0 {
+			cancel()
+			s.settleDuetWorker(ctx, attempt)
+			return 0, nil, withStartReason(forbidden("the Claude Duet coordinator has reached its deadline"), apiv1.ReasonStartCharged)
+		}
+		sess.Spec.Limits.Timeout.Duration = min(requested, remaining)
 		err = s.createWithCallerCap(writeCtx, sess, c)
 		cancel()
 		if err == nil || definiteSessionWriteRefusal(err) {

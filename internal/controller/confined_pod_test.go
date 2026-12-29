@@ -192,7 +192,8 @@ func TestConfinedTaskSuspendsWithRescueAndResumes(t *testing.T) {
 	op := startOperator(t, func(r *Reconciler) { r.APIURL = "https://operator.example.invalid" })
 	sess := newSession(t, func(s *v1alpha1.AgentSession) {
 		bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000002")
-		s.Spec.Profile = "duet"
+		s.Spec.Profile, s.Spec.Parent = "duet", v1alpha1.DuetServiceAccount
+		s.Spec.Limits = &v1alpha1.SessionLimits{Timeout: &metav1.Duration{Duration: 3 * time.Hour}}
 	})
 	claim := waitClaim(t, sess.Name)
 	pod := markRunning(t, waitPod(t, sess.Name), "fixture-node")

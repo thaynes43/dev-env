@@ -159,7 +159,7 @@ func TestDuetDailyLedgerSurvivesReapsAndRestart(t *testing.T) {
 		t.Fatalf("expected all six session records to be removed, got %d", len(got))
 	}
 	f = secondDuetReplica(f)
-	e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
+	e := wantDuetStartReason(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusTooManyRequests, apiv1.ReasonStartNotCharged)
 	if !strings.Contains(e.Message, "6 starts in 24 hours") {
 		t.Fatal(e.Message)
 	}
@@ -244,7 +244,7 @@ func TestDuetLedgerRefusesToStartWithoutWritableState(t *testing.T) {
 			f := readyDuetFixture(t, duetPolicy())
 			cm, _ := currentDuetLedger(t, f)
 			tc.change(f, cm)
-			e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusServiceUnavailable, apiv1.CodeUnavailable)
+			e := wantDuetStartReason(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusServiceUnavailable, apiv1.ReasonStartNotCharged)
 			if !strings.Contains(e.Message, tc.detail) || len(sessionsIn(t, f)) != 0 {
 				t.Fatalf("unexpected admission outcome: %+v", e)
 			}

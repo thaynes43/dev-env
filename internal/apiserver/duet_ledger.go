@@ -192,8 +192,45 @@ func (s *Server) writeDuetLedger(ctx context.Context, cm *corev1.ConfigMap, entr
 	case definiteSessionWriteRefusal(err):
 		return duetLedgerUnavailable("could not be written")
 	default:
-		return withStartReason(duetLedgerUnavailable("write is unconfirmed"), apiv1.ReasonStartUnknown)
+		return &duetLedgerWriteUnconfirmed{duetLedgerUnavailable("could not be written")}
 	}
+}
+
+type duetLedgerWriteUnconfirmed struct{ *apiError }
+
+func (e *duetLedgerWriteUnconfirmed) Unwrap() error { return e.apiError }
+
+// No Session write followed this ledger error. A new live read may prove
+// whether the exact charge landed. If it cannot, the claim stays with Duet.
+func (s *Server) duetStartLedgerRefusal(ctx context.Context, err error, ledgerUID types.UID, ledgerRV, attempt string, at time.Time, worker bool) error {
+	var uncertain *duetLedgerWriteUnconfirmed
+	if !errors.As(err, &uncertain) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)
+	defer cancel()
+	if cm, entry, err := s.readDuetLedger(ctx); err == nil && cm.UID == ledgerUID {
+		charged := false
+		if worker {
+			charged = slices.ContainsFunc(entry.WorkerCharges, func(ch duetWorkerCharge) bool { return ch.Attempt == attempt })
+		} else {
+			charged = slices.ContainsFunc(entry.Charges, func(ch duetCharge) bool { return ch.Attempt == attempt })
+		}
+		if charged {
+			if worker {
+				s.settleDuetWorker(ctx, attempt)
+			} else {
+				s.settleDuetCharge(ctx, attempt, duetFailed)
+			}
+			return withStartReason(duetLedgerUnavailable("write was confirmed after its acknowledgement was lost; no session was started"), apiv1.ReasonStartCharged)
+		}
+		// A later resourceVersion fences the old CAS. The clock check rules
+		// out a charge that landed and has already rolled out of the window.
+		if cm.ResourceVersion != ledgerRV && entry.Clock.Sub(at) <= duetLedgerWindow {
+			return withStartReason(duetLedgerUnavailable("write did not land; no session was started"), apiv1.ReasonStartNotCharged)
+		}
+	}
+	return withStartReason(duetLedgerUnavailable("charge is unknown; no session was started"), apiv1.ReasonStartUnknown)
 }
 
 type duetSessions struct {

@@ -352,26 +352,43 @@ The policy requires `startWindow` with `timezone: America/New_York` and
 `from` and `to` in `HH:MM` format. Starts include the opening minute and
 exclude the closing minute. The operator uses Eastern daylight saving time
 and reports the next opening on refusal. An earlier closing time crosses
-midnight. The two times must differ.
+midnight. The two times must differ. Start hours apply to coordinators.
 
 `weeklyAllowanceCutoffPercent` is required, from 1 to 95. The operator reads
-the requested provider's weekly window from `dev-env-session-allowances`.
+the requested provider's weekly window from `dev-env-session-allowances`
+for every coordinator and worker start. The requested provider can differ
+from the coordinator's. Confined sessions cannot update the reading.
 Use at or above the cutoff refuses a start. After its reported reset, a
 reading counts as zero while it is fresh. A missing reading or one older
 than 24 hours refuses a start.
 
 Duet can list and create sessions, read its own sessions, and suspend them
 with `POST /v1/sessions/{name}/suspend`. Suspend returns 202 when requested
-and 200 when already suspended. The reconciler rescues the session before
-stopping its pod and keeps the volume. Missing and foreign sessions get
-the same refusal. A worker started by a Duet coordinator belongs to that
-coordinator. Delete, resume and raise are outside Duet's route list.
+and 200 when already suspended. The operator marks the coordinator first.
+The controller suspends its unfinished workers and retries partial failures.
+The coordinator's `ConfinedWorkersStopped` condition shows progress and
+retry status. The controller attempts rescue for each running pod and keeps
+each HOME volume. A confined executor's rescue has up to two minutes.
+A failed or timed-out rescue is reported before the operator removes the
+pod. An authorized resume of a coordinator brings back only the coordinator.
+Missing and foreign sessions get the same refusal. Delete, resume and raise
+are outside Duet's route list. Suspend of an owned session still works
+after policy removal.
 
-`maxStartsPerDay` is required, from 1 to 24. The operator counts starts
-charged in the last 24 hours. It checks the policy, start window, allowance
-and unfinished session limit before recording a charge. The charge survives
-suspension, reap, record cleanup and failed creates. The ledger retains its
-highest recorded clock value, so a clock rollback cannot free a start.
+The operator measures each limit from the Kubernetes Session creation time.
+Queue time and suspend time spend that budget. A worker's timeout is capped
+by its coordinator's remaining time. A coordinator with less than ten
+minutes left cannot start a worker. The operator suspends expired confined
+sessions after a ten-minute grace period, even without a heartbeat. A
+replacement pod gets only the time left on the original Session.
+
+`maxStartsPerDay` is required, from 1 to 24, for coordinators.
+`maxWorkerStartsPerDay` is required for Duet alone, from 1 to 12, across
+all its coordinators and providers. The proposed limits are 6 and 12.
+The two counts use the same ledger and separate 24-hour budgets.
+A charge survives suspension, reap, record cleanup and failed creates.
+The ledger retains its highest recorded clock, so a clock rollback cannot
+free a start.
 
 Each create attempt that reaches the Session write has its own charge. A repeat
 with the same key and request returns an unfinished session without another
@@ -382,6 +399,19 @@ read after the ledger can release the slot if it finds no matching write.
 The start remains charged. Resumes take a concurrency slot without a daily
 charge. The ledger's resource version serializes these reservations across
 API replicas.
+
+Every error on an authenticated Duet create has a reason in `error.reason`.
+
+| Reason | Result |
+| --- | --- |
+| `start_not_charged` | The operator made no session and used no start. |
+| `start_charged` | The operator made no session and used one start. |
+| `start_unknown` | A Session write or the charge is unconfirmed, or an idempotency key is already bound. Check `session_list` before releasing the item. |
+
+If Kubernetes loses the ledger write acknowledgement, the operator reads
+back the attempt. An unresolved charge gets `start_unknown` and a message
+saying the operator made no Session write. The claim stays in place while
+the front door treats the result as unknown.
 
 GitOps creates this ConfigMap once in `dev-env-system` and preserves its
 data through subsequent reconciles. Keep the object writable and preserve it

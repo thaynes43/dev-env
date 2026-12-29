@@ -94,12 +94,13 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		// Start the executor write deadline before persisting its reservation.
 		// A delayed ledger acknowledgement cannot give the write a fresh window.
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
+		ledgerUID, ledgerRV := cm.UID, cm.ResourceVersion
 		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
 			cancel()
 			if apierrors.IsConflict(err) {
 				continue
 			}
-			return 0, nil, err
+			return 0, nil, s.duetStartLedgerRefusal(ctx, err, ledgerUID, ledgerRV, attempt, ch.At, false)
 		}
 
 		err = s.writeDuetSession(writeCtx, sess, c, ch)
