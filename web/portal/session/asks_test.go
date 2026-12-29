@@ -917,17 +917,18 @@ func TestAsksSignInReturnsToSelectedAsk(t *testing.T) {
 			}
 			body := w.Body.String()
 			selected := strings.Contains(body, `id="`+selectedID+`"`)
+			selectedSection := strings.Contains(body, `aria-labelledby="selected-ask"`)
 			switch {
 			case tc.noAccess:
-				if w.Code != http.StatusForbidden || o.reads != 0 || selected {
+				if w.Code != http.StatusForbidden || o.reads != 0 || selected || selectedSection {
 					t.Fatal("the return target bypassed fresh Ask authorization")
 				}
 			case tc.state == "":
-				if w.Code != http.StatusOK || selected || !strings.Contains(body, "The selected ask could not be read.") {
+				if w.Code != http.StatusOK || selected || selectedSection || !strings.Contains(body, "The selected ask could not be read.") {
 					t.Fatal("unknown Ask did not show the selection notice")
 				}
 			default:
-				if w.Code != http.StatusOK || !selected {
+				if w.Code != http.StatusOK || !selected || !selectedSection {
 					t.Fatal("authorized GET did not render the selected Ask directly")
 				}
 			}
