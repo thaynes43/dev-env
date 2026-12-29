@@ -117,8 +117,8 @@ func (s *Shelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, 
 	if s == nil || s.Reader == nil || s.Exec == nil {
 		return false, ErrNoShelf
 	}
-	if !protocol.ValidSessionName(name) {
-		return false, errors.New("invalid rescue session name")
+	if !protocol.IsConfinedSessionName(name) {
+		return false, errors.New("invalid confined rescue session name")
 	}
 	var result protocol.RescueDirectoryReservation
 	err := s.run(ctx, []string{"agentd", "ctl", "reserve-rescue-dir", name}, nil, &result)

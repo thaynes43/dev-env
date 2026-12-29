@@ -672,6 +672,10 @@ func expiryReleaseAllowed(s *v1alpha1.AgentSession) error {
 // remove it (D-45). With the storage class's Delete policy the RBD image goes
 // with it, so this is where work is lost if the rescue was wrong.
 func deleteVolume(ctx context.Context, c client.Client, s *v1alpha1.AgentSession, claim *corev1.PersistentVolumeClaim, podExists, archiveDue bool) error {
+	if s.Spec.Confined && (claim == nil || claim.UID == "" || claim.Namespace != s.Namespace ||
+		claim.Name != HomeClaimName(s.Name) || !controlledBySessionObject(claim, s)) {
+		return errors.New("the claim is not the confined Session's HOME")
+	}
 	if err := volumeRemovalAllowed(s, podExists, archiveDue); err != nil {
 		return err
 	}

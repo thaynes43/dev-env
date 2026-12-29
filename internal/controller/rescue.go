@@ -294,6 +294,13 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 		}
 	}
 
+	if s.Spec.Confined && !confinedRescueReportPaths(s, rep) {
+		rec.LastBundle = ""
+		rec.Result = v1alpha1.RescueFailed
+		rec.Message = "the confined rescue report named a path outside its assigned rescue directory"
+		return rec, "ReportMismatch"
+	}
+
 	if rep.Session != s.Name {
 		setReason("ReportMismatch")
 		add("the report is for session %q", rep.Session)
@@ -507,6 +514,33 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 		}
 		return rec, string(v1alpha1.RescueVerified)
 	}
+}
+
+// A report's own name and bundle paths are claims from the executor. Even
+// when the report is otherwise valid, it cannot refer to another rescue.
+func confinedRescueReportPaths(s *v1alpha1.AgentSession, rep protocol.RescueReport) bool {
+	if !protocol.ValidRescueName(rep.Stamp) || rep.Session != s.Name {
+		return false
+	}
+	dir := ""
+	if rep.Bundle != nil && rep.Bundle.Manifest != "" {
+		dir = path.Dir(rep.Bundle.Manifest)
+		id, ok := strings.CutPrefix(dir, protocol.RescueRoot+"/")
+		session, stamp, err := protocol.ParseRescueID(id)
+		if !ok || err != nil || session != s.Name || (stamp != rep.Stamp && !strings.HasPrefix(stamp, rep.Stamp+"-")) ||
+			dir != protocol.RescueDir(session, stamp) || rep.Bundle.Dir != dir ||
+			rep.Bundle.Manifest != path.Join(dir, protocol.ManifestFile) {
+			return false
+		}
+	}
+	for _, repo := range rep.Repos {
+		if b := repo.Bundle; b != nil && b.File != "" &&
+			(dir == "" || path.Dir(b.File) != dir || !protocol.ValidHistoryGitFileName(path.Base(b.File)) ||
+				b.File != path.Join(dir, path.Base(b.File)) || path.Base(b.File) == protocol.ManifestFile) {
+			return false
+		}
+	}
+	return true
 }
 
 func firstNonEmpty(a ...string) string {

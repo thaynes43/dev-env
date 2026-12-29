@@ -321,8 +321,8 @@ func TestConfinedDefaultDenyWalksTheMux(t *testing.T) {
 				token string
 				rules map[string]string
 			}{{tokDuet, direct}, {coordinator, confined}, {worker, confined}} {
-				if slices.Contains(strings.Split(caller.rules[pattern], ", "), method) &&
-					!(caller.token == worker && pattern == apiv1.SessionsPath && method == http.MethodPost) {
+				workerCreate := caller.token == worker && pattern == apiv1.SessionsPath && method == http.MethodPost
+				if slices.Contains(strings.Split(caller.rules[pattern], ", "), method) && !workerCreate {
 					continue
 				}
 				t.Run(method+" "+pattern+" "+caller.token, func(t *testing.T) {
@@ -397,9 +397,10 @@ func TestConfinedWorkerConcurrentAdmissionUsesLedger(t *testing.T) {
 			status <- res.Code
 		}()
 	}
-	a, b := <-status, <-status
-	if !((a == 201 && b == 429) || (a == 429 && b == 201)) || conflicts.Load() != 1 {
-		t.Fatalf("both replicas raced for one slot: statuses %d/%d, conflicts %d", a, b, conflicts.Load())
+	results := []int{<-status, <-status}
+	slices.Sort(results)
+	if !slices.Equal(results, []int{201, 429}) || conflicts.Load() != 1 {
+		t.Fatalf("both replicas raced for one slot: statuses %v, conflicts %d", results, conflicts.Load())
 	}
 	var sessions v1alpha1.AgentSessionList
 	if err := f.c.List(t.Context(), &sessions, client.InNamespace(pod.Namespace)); err != nil {

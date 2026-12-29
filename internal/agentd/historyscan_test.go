@@ -297,11 +297,11 @@ func scanHistoryExport(t *testing.T, paths []string) scanResult {
 }
 
 func TestHistoryExportReadsOnly(t *testing.T) {
-	res := scanHistoryExport(t, []string{"historyexport.go", "historyexport_layout.go"})
+	res := scanHistoryExport(t, []string{"historyexport.go", "historyexport_layout.go", "historyexport_rescue.go"})
 	for _, v := range res.violations {
 		t.Error(v)
 	}
-	for want, n := range map[string]int{
+	wanted := map[string]int{
 		"os.OpenFile historyBaseFlags in openBeneath":          1,
 		"syscall.Openat historyDirFlags in openBeneath":        1,
 		"syscall.Openat flags in openBeneath":                  1,
@@ -309,12 +309,14 @@ func TestHistoryExportReadsOnly(t *testing.T) {
 		"openBeneath historyOpenFlags in openHistoryFileLinks": 1,
 		"openBeneath historyDirFlags in readHistoryDir":        1,
 		"os.OpenFile os.O_RDONLY in readCredentialReference":   1,
-	} {
+		"openBeneath historyDirFlags in planRescue":            1,
+	}
+	for want, n := range wanted {
 		if res.seen[want] != n {
 			t.Errorf("%s: seen %d times, want %d", want, res.seen[want], n)
 		}
 	}
-	if len(res.seen) != 7 {
+	if len(res.seen) != len(wanted) {
 		t.Errorf("the export opens files in more places than the scan expects: %v", res.seen)
 	}
 }

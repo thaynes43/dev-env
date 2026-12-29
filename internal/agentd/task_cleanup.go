@@ -258,7 +258,13 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 			return refuse(protocol.RescueVerifyBundleMissing, "%s is not a directory", relShared(s, d))
 		}
 	}
-	data, err := readRegular(filepath.Join(abs, protocol.ManifestFile), maxManifestBytes)
+	confined := protocol.IsConfinedSessionName(session)
+	var data []byte
+	if confined {
+		_, data, err = readConfinedManifest(s.SharedDir, session, name)
+	} else {
+		data, err = readRegular(filepath.Join(abs, protocol.ManifestFile), maxManifestBytes)
+	}
 	switch {
 	case isNotExist(err):
 		return refuse(protocol.RescueVerifyBundleMissing, "no manifest at %s", res.Manifest)
@@ -266,6 +272,8 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 		return refuse(protocol.RescueVerifyBundleMissing, "%s is not a regular file", res.Manifest)
 	case errors.Is(err, errTooLarge):
 		return refuse(protocol.RescueVerifyBundleMismatch, "%s is larger than %d bytes", res.Manifest, maxManifestBytes)
+	case err != nil && confined:
+		return refuse(protocol.RescueVerifyBundleMismatch, "the confined rescue manifest is invalid or unreadable")
 	case err != nil:
 		return res, err
 	}
@@ -298,12 +306,24 @@ func VerifyRescue(ctx context.Context, s Settings, id string) (protocol.RescueVe
 		if filepath.Dir(file) != abs {
 			return refuse(protocol.RescueVerifyBundleMismatch, "the bundle %.200q is not in %s", b.File, dir)
 		}
-		size, got, err := hashRegular(ctx, file)
+		var size int64
+		var got string
+		if confined {
+			var info fs.FileInfo
+			info, got, err = copyConfinedRescueFile(ctx, s.SharedDir, file, b.Size, io.Discard)
+			if err == nil {
+				size = info.Size()
+			}
+		} else {
+			size, got, err = hashRegular(ctx, file)
+		}
 		switch {
 		case isNotExist(err):
 			return refuse(protocol.RescueVerifyBundleMissing, "%s is gone", b.File)
 		case errors.Is(err, errNotRegular):
 			return refuse(protocol.RescueVerifyBundleMissing, "%s is not a regular file", b.File)
+		case err != nil && confined:
+			return refuse(protocol.RescueVerifyBundleMismatch, "the confined rescue bundle is invalid or unreadable")
 		case err != nil:
 			return res, err
 		case size != b.Size:

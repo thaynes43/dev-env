@@ -45,30 +45,6 @@ var sharedIsMounted = func(shared, home string) error {
 	return nil
 }
 
-// sessionRescueMounted verifies the durable mount before bundle creation or
-// export. In a confined pod the parent is emptyDir, so checking only that
-// parent would accept a bundle that disappears when kubelet deletes the pod.
-func sessionRescueMounted(s Settings, session string) error {
-	if s.Getenv == nil || s.Getenv(protocol.ConfinedEnv) != "true" {
-		return sharedIsMounted(s.SharedDir, s.Home)
-	}
-	if !protocol.ValidSessionName(session) {
-		return errors.New("invalid session rescue directory")
-	}
-	root := filepath.Join(s.SharedDir, protocol.RescueRoot)
-	dir := filepath.Join(root, session)
-	for _, p := range []string{root, dir} {
-		info, err := os.Lstat(p)
-		if err != nil || !info.IsDir() {
-			return errors.New("the confined session's rescue directory is not mounted")
-		}
-	}
-	if err := sharedIsMounted(dir, s.SharedDir); err != nil {
-		return fmt.Errorf("the confined session's rescue directory is not mounted: %w", err)
-	}
-	return nil
-}
-
 // writeBundles is D-10 step 2 (D-48). For each clone with unpushed refs it
 // writes one git bundle of those refs, thin against origin's default branch,
 // into rescue/<session>/<name>/<clone>.bundle on the shared volume, checks it
@@ -100,7 +76,21 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		fail(err.Error())
 		return
 	}
-	name, abs, err := makeRescueDir(s.SharedDir, rep.Session, rep.Stamp)
+	var name, abs string
+	var err error
+	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
+		parent := filepath.Join(s.SharedDir, protocol.RescueRoot, rep.Session)
+		dir, openErr := openBeneath(s.SharedDir, parent, historyDirFlags)
+		if openErr != nil {
+			fail("rescue directory: " + openErr.Error())
+			return
+		}
+		name, _, err = makeRescueStamp(fmt.Sprintf("/proc/self/fd/%d", dir.Fd()), rep.Stamp)
+		_ = dir.Close()
+		abs = filepath.Join(parent, name)
+	} else {
+		name, abs, err = makeRescueDir(s.SharedDir, rep.Session, rep.Stamp)
+	}
 	if err != nil {
 		fail("rescue directory: " + err.Error())
 		return
@@ -126,7 +116,12 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 	}
 	// The manifest goes last, so a directory without one is a rescue that
 	// did not finish. It is written even when a bundle failed, to say so.
-	if err := writeManifest(filepath.Join(abs, protocol.ManifestFile), m); err != nil {
+	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
+		err = writeConfinedManifest(ctx, s.SharedDir, filepath.Join(abs, protocol.ManifestFile), m)
+	} else {
+		err = writeManifest(filepath.Join(abs, protocol.ManifestFile), m)
+	}
+	if err != nil {
 		fail("manifest: " + err.Error())
 		return
 	}
@@ -141,6 +136,10 @@ func makeRescueDir(shared, session, stamp string) (string, string, error) {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", "", err
 	}
+	return makeRescueStamp(parent, stamp)
+}
+
+func makeRescueStamp(parent, stamp string) (string, string, error) {
 	for i := 1; i <= 50; i++ {
 		name := stamp
 		if i > 1 {
@@ -226,6 +225,14 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 
 	rb.File = relDir + "/" + filepath.Base(rr.Path) + ".bundle"
 	dst := filepath.Join(absDir, filepath.Base(rr.Path)+".bundle")
+	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
+		sum, size, err := copyConfinedBundle(ctx, s, local, dst)
+		if err != nil {
+			return fail("copy to the confined rescue directory: %v", err)
+		}
+		rb.SHA256, rb.Size, rb.Verified = sum, size, true
+		return rb
+	}
 	sum, size, err := copyDurable(local, dst)
 	if err != nil {
 		return fail("copy to the shared volume: %v", err)
@@ -399,6 +406,55 @@ func writeManifest(path string, m protocol.RescueManifest) error {
 	}
 	if !bytes.Equal(back, data) {
 		return errors.New("read back: the manifest differs from what was written")
+	}
+	return nil
+}
+
+// The local bundle has already passed git's verification. Read the shelf's
+// bytes back through the confined file checks and compare their size and
+// digest, rather than giving git a path that may now name a pipe or a link.
+func copyConfinedBundle(ctx context.Context, s Settings, local, dst string) (string, int64, error) {
+	f, info, err := openHistoryFile(s.Home, local)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = f.Close() }()
+	if info.Size() > historyBounds.totalBytes {
+		return "", 0, errTooLarge
+	}
+	sum, n, err := writeConfinedRescueFile(s.SharedDir, dst, ctxReader{ctx: ctx, r: f}, info.Size())
+	if err != nil {
+		return "", 0, err
+	}
+	back, got, err := copyConfinedRescueFile(ctx, s.SharedDir, dst, n, io.Discard)
+	if err != nil {
+		return "", 0, err
+	}
+	if n != info.Size() || back.Size() != n || got != sum {
+		return "", 0, errors.New("the backed-up confined bundle changed")
+	}
+	return sum, n, nil
+}
+
+func writeConfinedManifest(ctx context.Context, shared, dst string, m protocol.RescueManifest) error {
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > maxConfinedManifestSize {
+		return errTooLarge
+	}
+	sum, n, err := writeConfinedRescueFile(shared, dst, bytes.NewReader(data), maxConfinedManifestSize)
+	if err != nil {
+		return err
+	}
+	back, got, err := copyConfinedRescueFile(ctx, shared, dst, n, io.Discard)
+	if err != nil {
+		return err
+	}
+	if back.Size() != n || got != sum {
+		return errors.New("the confined rescue manifest changed")
 	}
 	return nil
 }

@@ -225,15 +225,15 @@ func TestShelfReservationAndSelectionExcludeSessionPods(t *testing.T) {
 	other := shelfPod("duet-session", now.Add(time.Minute), corev1.PodRunning, true)
 	session := &v1alpha1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "duet-session", UID: "fixture"}}
 	other.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(session, v1alpha1.GroupVersion.WithKind("AgentSession"))}
-	exec := &fakeExec{out: `{"session":"duet-new","created":true}`}
+	exec := &fakeExec{out: `{"session":"duet-00000000000040008000000000000001","created":true}`}
 	s := &Shelf{Reader: newClient(t, real, other), Exec: exec, Namespace: ns}
-	created, err := s.ReserveRescueDirectory(t.Context(), "duet-new")
+	created, err := s.ReserveRescueDirectory(t.Context(), "duet-00000000000040008000000000000001")
 	if err != nil || !created || len(exec.pods) != 1 || exec.pods[0] != ns+"/real-shelf/"+Container ||
-		exec.cmds[0] != "agentd ctl reserve-rescue-dir duet-new" {
+		exec.cmds[0] != "agentd ctl reserve-rescue-dir duet-00000000000040008000000000000001" {
 		t.Fatalf("reservation did not use the dedicated shelf: %v, %v, %+v", created, err, exec)
 	}
 	exec.out = `{"session":"unrelated","created":true}`
-	if created, err := s.ReserveRescueDirectory(t.Context(), "duet-new"); err == nil || created {
+	if created, err := s.ReserveRescueDirectory(t.Context(), "duet-00000000000040008000000000000001"); err == nil || created {
 		t.Fatal("the shelf's receipt for a different directory was accepted")
 	}
 	s.Reader = newClient(t, other)

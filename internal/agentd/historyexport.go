@@ -870,7 +870,13 @@ func planRescue(s Settings, o HistoryExportOptions) (*protocol.HistoryGit, error
 			return nil, protocol.HistoryErrorf(protocol.HistoryErrUnexpectedEntry, p, "not a directory")
 		}
 	}
-	m, err := readRescueManifestNoFollow(s.SharedDir, filepath.Join(abs, protocol.ManifestFile))
+	confined := protocol.IsConfinedSessionName(session)
+	var m protocol.RescueManifest
+	if confined {
+		m, _, err = readConfinedManifest(s.SharedDir, session, stamp)
+	} else {
+		m, err = readRescueManifestNoFollow(s.SharedDir, filepath.Join(abs, protocol.ManifestFile))
+	}
 	if err != nil {
 		return nil, protocol.HistoryErrorf(protocol.HistoryErrIO, path.Join(dir, protocol.ManifestFile), "%v", err)
 	}
@@ -887,7 +893,18 @@ func planRescue(s Settings, o HistoryExportOptions) (*protocol.HistoryGit, error
 		}
 		want[path.Base(r.Bundle.File)] = r.Bundle
 	}
-	names, err := readHistoryDir(s.SharedDir, abs)
+	var names []string
+	if confined {
+		d, openErr := openBeneath(s.SharedDir, abs, historyDirFlags)
+		if openErr != nil {
+			return nil, protocol.HistoryErrorf(protocol.HistoryErrIO, dir, "%v", openErr)
+		}
+		names, err = boundedRescueNames(d, protocol.MaxHistoryGitFiles)
+		_ = d.Close()
+		sort.Strings(names)
+	} else {
+		names, err = readHistoryDir(s.SharedDir, abs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -901,7 +918,17 @@ func planRescue(s Settings, o HistoryExportOptions) (*protocol.HistoryGit, error
 		if name != protocol.ManifestFile && !isBundle {
 			return nil, protocol.HistoryErrorf(protocol.HistoryErrUnexpectedEntry, path.Join(dir, name), "the manifest does not name it")
 		}
-		sum, _, fi, err := hashHistoryFile(s.SharedDir, filepath.Join(abs, name))
+		var sum string
+		var fi fs.FileInfo
+		if confined {
+			limit := int64(maxConfinedManifestSize)
+			if isBundle {
+				limit = b.Size
+			}
+			fi, sum, err = hashConfinedRescueFile(s.SharedDir, filepath.Join(abs, name), limit)
+		} else {
+			sum, _, fi, err = hashHistoryFile(s.SharedDir, filepath.Join(abs, name))
+		}
 		if err != nil {
 			return nil, protocol.HistoryErrorf(protocol.HistoryErrUnexpectedEntry, path.Join(dir, name), "%v", err)
 		}

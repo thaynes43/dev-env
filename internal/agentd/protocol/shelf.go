@@ -28,6 +28,7 @@ const MinPruneAge = 24 * time.Hour
 // with -2, -3 and so on for a later rescue in the same minute (D-48).
 var rescueName = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}(-[0-9]+)?$`)
 
+var confinedName = regexp.MustCompile(`^duet-[a-f0-9]{32}$`)
 var confinedAttempt = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
 // ConfinedSessionName derives the separate name space used for shelf
@@ -38,6 +39,10 @@ func ConfinedSessionName(attempt string) string {
 	}
 	return "duet-" + strings.ReplaceAll(attempt, "-", "")
 }
+
+// IsConfinedSessionName selects the shelf rules for server-generated Duet
+// names, including after a Session object has been removed.
+func IsConfinedSessionName(name string) bool { return confinedName.MatchString(name) }
 
 // ValidSessionName reports whether name can be a session's: an RFC 1123 label
 // of at most 63 characters.

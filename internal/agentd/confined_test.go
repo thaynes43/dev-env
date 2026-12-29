@@ -118,7 +118,7 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 
 func TestShelfReservesOnlyANewRescueDirectory(t *testing.T) {
 	s := shelfDir(t)
-	const session = "duet-fixture"
+	const session = "duet-00000000000040008000000000000001"
 	claim, err := ReserveRescueDirectory(s, session)
 	if err != nil || !claim.Created || claim.Session != session {
 		t.Fatalf("reserve: %+v, %v", claim, err)
@@ -132,15 +132,15 @@ func TestShelfReservesOnlyANewRescueDirectory(t *testing.T) {
 	if err != nil || again.Created {
 		t.Fatalf("a previously reserved empty directory was reused: %+v, %v", again, err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(s.SharedDir, protocol.RescueRoot, "existing-link")); err != nil {
+	if err := os.Symlink(t.TempDir(), filepath.Join(s.SharedDir, protocol.RescueRoot, "duet-00000000000040008000000000000002")); err != nil {
 		t.Fatal(err)
 	}
-	link, err := ReserveRescueDirectory(s, "existing-link")
+	link, err := ReserveRescueDirectory(s, "duet-00000000000040008000000000000002")
 	if err != nil || link.Created {
 		t.Fatalf("a symlink counted as a free path: %+v, %v", link, err)
 	}
 	s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
-	if _, err := ReserveRescueDirectory(s, "other"); err == nil {
+	if _, err := ReserveRescueDirectory(s, "duet-00000000000040008000000000000003"); err == nil {
 		t.Fatal("confined container accepted a shelf reservation")
 	}
 }

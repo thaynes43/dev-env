@@ -54,6 +54,14 @@ func ListRescues(s Settings, session string) (protocol.RescueList, error) {
 		if session != "" && sd.Name() != session {
 			continue
 		}
+		if protocol.IsConfinedSessionName(sd.Name()) {
+			entries, err := confinedRescueEntries(s, sd.Name())
+			if err != nil {
+				list.Unrecognized = append(list.Unrecognized, rel)
+			}
+			list.Rescues = append(list.Rescues, entries...)
+			continue
+		}
 		rescues, err := os.ReadDir(filepath.Join(root, sd.Name()))
 		if err != nil {
 			return list, err
@@ -84,8 +92,8 @@ func ReserveRescueDirectory(s Settings, name string) (protocol.RescueDirectoryRe
 	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
 		return result, errors.New("a confined pod cannot reserve shelf directories")
 	}
-	if !protocol.ValidSessionName(name) {
-		return result, errors.New("invalid rescue session name")
+	if !protocol.IsConfinedSessionName(name) {
+		return result, errors.New("invalid confined rescue session name")
 	}
 	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
 		return result, err
@@ -227,7 +235,13 @@ func Prune(s Settings, req protocol.PruneRequest, now time.Time) (protocol.Prune
 		}
 		p := protocol.PrunedPath{Path: e.Dir, Session: e.Session, Age: age.Round(time.Minute).String(), Bytes: e.Bytes}
 		if !req.DryRun {
-			if err := removeDir(filepath.Join(s.SharedDir, filepath.FromSlash(e.Dir))); err != nil {
+			var err error
+			if protocol.IsConfinedSessionName(e.Session) {
+				err = removeConfinedRescue(s, e)
+			} else {
+				err = removeDir(filepath.Join(s.SharedDir, filepath.FromSlash(e.Dir)))
+			}
+			if err != nil {
 				rep.Errors = append(rep.Errors, e.Dir+": "+err.Error())
 				continue
 			}
@@ -304,6 +318,9 @@ func HoldRescue(s Settings, id string, now time.Time) (protocol.HoldResult, erro
 		return protocol.HoldResult{}, err
 	}
 	defer unlock()
+	if protocol.IsConfinedSessionName(session) {
+		return holdConfinedRescue(s, session, name, now)
+	}
 	abs := filepath.Join(s.SharedDir, filepath.FromSlash(protocol.RescueDir(session, name)))
 	fi, err := os.Lstat(abs)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -341,15 +358,21 @@ func removeDir(p string) error {
 // and SHA-256 and pass `git bundle verify` before anything is fetched. When
 // origin could not be refreshed, offlineBase must name a ref this bundle holds.
 func restoreRescue(ctx context.Context, r Runner, s Settings, sess protocol.Session, clone, offlineBase string) (string, error) {
-	dir, err := protocol.RescueDirOf(sess.Restore)
+	source, stamp, err := protocol.ParseRescueID(sess.Restore)
 	if err != nil {
 		return "", err
 	}
+	dir := protocol.RescueDir(source, stamp)
 	if err := sharedIsMounted(s.SharedDir, s.Home); err != nil {
 		return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
 	}
 	abs := filepath.Join(s.SharedDir, filepath.FromSlash(dir))
-	m, err := readManifest(filepath.Join(abs, protocol.ManifestFile))
+	var m protocol.RescueManifest
+	if protocol.IsConfinedSessionName(source) {
+		m, _, err = readConfinedManifest(s.SharedDir, source, stamp)
+	} else {
+		m, err = readManifest(filepath.Join(abs, protocol.ManifestFile))
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("restore %s: no manifest at %s: the rescue is gone or never finished", sess.Restore, path.Join(dir, protocol.ManifestFile))
 	}
@@ -375,7 +398,14 @@ func restoreRescue(ctx context.Context, r Runner, s Settings, sess protocol.Sess
 	if rel, err := filepath.Rel(abs, file); err != nil || b.File == "" || strings.HasPrefix(rel, "..") || rel == "." {
 		return "", fmt.Errorf("restore %s: the manifest's bundle %q is not inside %s", sess.Restore, b.File, dir)
 	}
-	if err := checkBundleFile(file, b.Size, b.SHA256); err != nil {
+	if protocol.IsConfinedSessionName(source) {
+		local, clean, err := stageConfinedRestore(ctx, s, b)
+		if err != nil {
+			return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
+		}
+		defer clean()
+		file = local
+	} else if err := checkBundleFile(file, b.Size, b.SHA256); err != nil {
 		return "", fmt.Errorf("restore %s: %w", sess.Restore, err)
 	}
 	if _, err := s.git(ctx, r, clone, "bundle", "verify", "--quiet", file); err != nil {

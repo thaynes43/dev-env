@@ -66,8 +66,11 @@ func confinedOwn(c *caller, sess *v1alpha1.AgentSession) bool {
 
 func (s *Server) confinedSession(ctx context.Context, key types.NamespacedName, c *caller, allowSelf bool) (*v1alpha1.AgentSession, error) {
 	var sess v1alpha1.AgentSession
-	if s.Live == nil || s.Live.Get(ctx, key, &sess) != nil ||
-		!((allowSelf && confinedOwn(c, &sess)) || confinedChild(c.session, &sess)) {
+	if s.Live == nil || s.Live.Get(ctx, key, &sess) != nil {
+		return nil, confinedDenied()
+	}
+	own := allowSelf && confinedOwn(c, &sess)
+	if !own && !confinedChild(c.session, &sess) {
 		return nil, confinedDenied()
 	}
 	return &sess, nil

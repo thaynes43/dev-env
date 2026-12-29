@@ -1,15 +1,20 @@
 package controller
 
 import (
+	"encoding/json"
 	"path"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/projectcanary"
+	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -206,5 +211,77 @@ func TestConfinedTaskSuspendsWithRescueAndResumes(t *testing.T) {
 	assertConfinedPod(t, replacement)
 	if replacement.UID == pod.UID || waitClaim(t, sess.Name).UID != claim.UID {
 		t.Fatal("resume did not replace the executor on the original HOME")
+	}
+}
+
+func TestConfinedCodexProjectGetsAPod(t *testing.T) {
+	s := taskSession()
+	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000003")
+	s.Spec.Agent, s.Spec.Model, s.Spec.Effort = v1alpha1.AgentCodex, "gpt-6.2-sol", "max"
+	s.Spec.Repo, s.Spec.Base, s.Spec.Profile, s.Spec.Limits.MaxTurns = "dev-env", "main", "duet", 0
+	catalog, err := projectcatalog.Parse([]byte(`{"version":1,"repositories":{"dev-env":{"github":"thaynes43/dev-env"}},"projects":{"dev-env":{"repositories":[{"name":"dev-env"}],"rules":"fixture"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := catalog.Snapshot("dev-env", "dev-env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Annotations[v1alpha1.AnnotationProjectSnapshot] = string(raw)
+	tmpl := exampleTemplates(t)
+	tmpl.Profiles["duet"] = templates.Profile{KubernetesAccess: "none", Mounts: []templates.Mount{
+		{Name: "codex-access", Path: projectcanary.CodexAccessPath, Secret: projectcanary.CodexAccessSecret},
+	}}
+	pod, err := buildPod(s, tmpl, "https://operator.example.invalid", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertConfinedPod(t, pod)
+	executor := pod.Spec.Containers[0]
+	se := envOf(executor, protocol.SessionEnv)
+	access := envOf(executor, "AGENTD_CODEX_ACCESS_FILE")
+	gate := envOf(executor, "AGENTD_ENABLE_CODEX_TASKS")
+	doc, err := protocol.ParseSession([]byte(se.Value))
+	if err != nil || string(doc.ProjectSnapshot) != string(raw) || gate == nil || gate.Value != "true" ||
+		access == nil || access.Value != projectcanary.CodexAccessPath+"/access.json" {
+		t.Fatalf("managed Codex lost the admitted project or access-only login: %v", err)
+	}
+}
+
+func TestConfinedRescueReportCannotClaimAnotherSessionsStorage(t *testing.T) {
+	s := taskSession()
+	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000004")
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "fixture-pod"}}
+	now := metav1.NewTime(time.Date(2026, 10, 6, 18, 0, 0, 0, time.UTC))
+	rep := goodReport("other-session")
+	rep.Session = s.Name
+	verdictResult, reason := verdict(s, pod, rep, now)
+	if reason != "ReportMismatch" || verdictResult.Result != v1alpha1.RescueFailed || verdictResult.LastBundle != "" {
+		t.Fatalf("foreign rescue data was accepted: %+v", verdictResult)
+	}
+
+	// Even an accepted clean report only supplies evidence for this one
+	// Session. The deletion fence independently checks the PVC's owner UID.
+	cleanReport := protocol.RescueReport{
+		Session: s.Name, Stamp: "20261006-1800", OK: true, CleanAndPushed: true,
+		VolumeEmpty: true, Agent: &protocol.AgentStop{},
+	}
+	s.Status.Rescue, _ = verdict(s, pod, cleanReport, now)
+	s.Spec.OperatingMode, s.Status.ArchivedAt = v1alpha1.OperatingModeSuspended, &now
+	if err := volumeRemovalAllowed(s, false, true); err != nil {
+		t.Fatalf("the fixture did not reach the archive delete boundary: %v", err)
+	}
+	foreign := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: HomeClaimName(s.Name), Namespace: s.Namespace, UID: "other-home",
+		OwnerReferences: []metav1.OwnerReference{{Name: s.Name, UID: "different-session", Kind: "AgentSession",
+			APIVersion: v1alpha1.GroupVersion.String(), Controller: ptr.To(true)}},
+	}}
+	if err := deleteVolume(t.Context(), nil, s, foreign, false, true); err == nil ||
+		!strings.Contains(err.Error(), "not the confined Session's HOME") {
+		t.Fatalf("an accepted report bypassed the HOME owner guard: %v", err)
 	}
 }

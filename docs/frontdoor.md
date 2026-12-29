@@ -465,3 +465,12 @@ Confined task pods take only the reviewed configuration mounts. A Codex
 task can use only the keeper's access-only model projection. The profile's
 GitHub mount is limited to `gh_token` from `dev-env-duet-gh-token`.
 The separate GitHub delivery order provisions that read-only credential.
+
+Shelf commands treat files inside a confined rescue directory as untrusted.
+Listing and pruning bound the work per directory so a bad rescue cannot hide
+another one. Trusted readers take only bounded regular files with one link.
+Restore stages the checked bytes in private storage before handing them to
+Git. Archive and clean-up verify names and digests within the saved Session's
+directory. A confined rescue report cannot name someone else's rescue. Its
+own HOME still requires the operator's normal UID, owner and lifecycle
+checks before removal.
