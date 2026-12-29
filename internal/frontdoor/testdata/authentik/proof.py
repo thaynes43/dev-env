@@ -126,7 +126,6 @@ class Browser:
             require(interface_status == 200, f"flow interface returned HTTP {interface_status}")
             slug = url.path.removeprefix("/if/flow/").strip("/")
             require(slug in ("default-authentication-flow",
-                             "default-invalidation-flow",
                              "default-provider-authorization-explicit-consent"),
                     "unexpected Authentik flow")
             executor = f"/api/v3/flows/executor/{slug}/?" + urlencode({"query": url.query})
@@ -163,8 +162,18 @@ class Browser:
         require(json_object(body)["user"]["username"] == username, "wrong signed-in fixture user")
 
     def logout(self):
-        start = "/flows/-/default/invalidation/?" + urlencode({"next": "/api/v3/core/users/me/"})
-        self.follow_flow(self.request(start))
+        slug = "default-invalidation-flow"
+        query = urlencode({"next": "/if/user/"})
+        interface = f"/if/flow/{slug}/?{query}"
+        require(self.request(interface)[0] == 200, "could not open the Authentik logout flow")
+        # Run the browser logout stage and check the redirect without following
+        # it into the anonymous user's sign-in flow.
+        executor = f"/api/v3/flows/executor/{slug}/?" + urlencode({"query": query})
+        status, headers, body = self.request(executor, headers={"Referer": self.origin + interface})
+        require(status == 200 and headers.get_content_type() == "application/json",
+                f"logout flow executor returned HTTP {status}")
+        require(json_object(body).get("component") == "xak-flow-redirect",
+                "logout flow did not return its redirect")
         self.check_logged_out()
 
     def check_logged_out(self):
