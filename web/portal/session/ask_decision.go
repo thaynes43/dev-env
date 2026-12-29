@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -158,7 +159,10 @@ func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noM
 	if err != nil {
 		return "", false
 	}
-	asks, complete, err := c.Asks.readOpen(r.Context(), token)
+	// Leave time to release the receipt even if this secondary read stalls.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	asks, complete, err := c.Asks.readOpen(ctx, token)
 	if err != nil {
 		return "", false
 	}
@@ -181,7 +185,7 @@ func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 	if page.Ask != nil && page.Ask.EffectiveState(page.Now) == apiv1.AskStateOpen && !page.ReadOnly {
 		_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
 		if page.Ask.Type == apiv1.AskTypeGrant {
-			page.CanAnswer = page.CanAnswer && canAnswerGrant(username)
+			page.CanAnswer = page.CanAnswer && apiv1.ValidAskUsername(username)
 		}
 		if page.CanAnswer {
 			page.CSRF = record.CSRF

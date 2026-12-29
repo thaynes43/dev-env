@@ -35,7 +35,7 @@
 <div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}OP{{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
 {{template "decision-scope" .}}
 {{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
-{{else if .Approval}}<div><dt>If you say no</dt><dd>The agent receives a denial for this action.</dd></div>{{end}}
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
 <div><dt>Answer before</dt><dd>{{if .AskExpiry}}<time datetime="{{.Ask.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.AskExpiry}}</time>{{else}}Open until answered or withdrawn{{end}}</dd></div>
 </dl>
 {{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}

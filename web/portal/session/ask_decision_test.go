@@ -540,6 +540,17 @@ func TestAskDecisionQuestionAndNextRequest(t *testing.T) {
 			if strings.Contains(w.Body.String(), next.Question) || strings.Contains(w.Body.String(), "Nothing else needs you.") {
 				t.Fatal("receipt projected another request")
 			}
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == apiv1.PortalAsksPath {
+					return askResponse(http.StatusServiceUnavailable, "{}"), nil
+				}
+				return o.trip(r)
+			})}
+			w = decisionRequest(f, h, http.MethodGet, path, nil)
+			assertDecisionCopy(t, w, http.StatusOK, "Saved. The agent sees it when it next checks.", "Open requests")
+			if strings.Contains(w.Body.String(), "Nothing else needs you.") || strings.Contains(w.Body.String(), "Next open request") {
+				t.Fatal("receipt claimed a queue state after the list read failed")
+			}
 		})
 	}
 }

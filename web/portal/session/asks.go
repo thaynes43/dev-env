@@ -529,7 +529,7 @@ func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Ha
 	}
 	page.PortalHost = origin.Hostname()
 	_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
-	page.CanAnswerGrant = canAnswerGrant(username)
+	page.CanAnswerGrant = apiv1.ValidAskUsername(username)
 	page.ClaimsNav = c.Claims != nil
 	body, policy, err := portal.RenderAsks(page, maximumResponse*7/8)
 	if err != nil {
@@ -588,10 +588,6 @@ func freshAskAuthorization(c AssemblyConfig, r *http.Request, key Handle, record
 	return request, username, nil
 }
 
-func canAnswerGrant(username string) bool {
-	return apiv1.ValidAskUsername(username)
-}
-
 type askAnswerBinding struct {
 	viewDigest, retryOf string
 }
@@ -605,7 +601,7 @@ func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record,
 	wantKeys := 5
 	request := apiv1.AskAnswerRequest{OptionID: r.PostForm.Get("optionId"), Text: apiv1.NormalizeAskText(r.PostForm.Get("text")), Actor: apiv1.AskActor{Issuer: record.Principal.Issuer, Subject: record.Principal.Subject}}
 	if ask.Type == apiv1.AskTypeGrant {
-		if !canAnswerGrant(username) {
+		if !apiv1.ValidAskUsername(username) {
 			return portal.ErrDenied
 		}
 		request.Actor.Username = username
