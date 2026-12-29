@@ -235,3 +235,19 @@ func TestDuetBackendErrorsStayInServerDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestDuetStopSuspendsWithoutAnItemAndOnlySkipsTheComment(t *testing.T) {
+	p := newDuetProof(t)
+	token := p.login().AccessToken
+	p.wantTool(token, "session_stop", map[string]any{"name": "duet-no-item"}, false,
+		"state: stopping", "tracker comment: skipped", "work item could not be verified")
+	if res := p.wantTool(token, "session_stop", map[string]any{"name": "duet-no-item-fail"}, true,
+		"state: suspend unconfirmed", "tracker comment: skipped"); strings.Contains(res, "state: stopping") {
+		t.Fatal("a refused suspend reported it was stopping")
+	}
+	calls, _ := p.operator.snapshot()
+	if !slices.Contains(calls, "POST "+apiv1.SessionSuspendPath("duet-no-item")) ||
+		!slices.Contains(calls, "POST "+apiv1.SessionSuspendPath("duet-no-item-fail")) || p.workCalls() != "" {
+		t.Fatalf("stop without item did not suspend or skipped more than the comment: %v", calls)
+	}
+}

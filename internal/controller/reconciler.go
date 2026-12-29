@@ -906,11 +906,11 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 	}
 	endedConfinedHold := s.Spec.Confined && wantsPodGone(s) && isHoldPod(pod) && podEnded(pod) && !rescueRanIn(s, pod)
 	if endedConfinedHold {
-		rec, reason := r.failedConfinedRescue(s, pod, errors.New("hold pod ended before rescue"))
-		if written, err := r.recordRescue(ctx, s, rec, reason); err != nil || !written {
+		rec := r.endedConfinedHoldRescue(s, pod)
+		if written, err := r.recordRescue(ctx, s, rec, confinedHoldEnded); err != nil || !written {
 			return ctrl.Result{RequeueAfter: time.Second}, true, err
 		}
-		r.event(s, eventType(rec), "Rescue", reason, rec.Message)
+		r.event(s, eventType(rec), "Rescue", confinedHoldEnded, rec.Message)
 	}
 	if needsRescue(s, pod, time.Now(), r.holdRetry()) {
 		confinedStop := s.Spec.Confined && wantsPodGone(s)
@@ -919,6 +919,9 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 			pod, err = r.confinedRescueTarget(ctx, s, pod)
 			if err != nil || pod == nil {
 				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
+			}
+			if isHoldPod(pod) && pod.Status.Phase != corev1.PodRunning {
+				return ctrl.Result{RequeueAfter: time.Second}, true, nil
 			}
 		} else if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
 			// On the ordinary path, wait for the cache before recording a
@@ -937,10 +940,13 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(readErr)
 			}
 			rec, reason = r.failedConfinedRescue(s, cur, err)
+			if isHoldPod(cur) && podEnded(cur) {
+				rec, reason = r.endedConfinedHoldRescue(s, cur), confinedHoldEnded
+			}
 		}
 		// A failure for a transient reason only runs again by itself
 		// (DESIGN-001 4.4, #486), where a hold pod may run it.
-		if r.transientRetryRefused(s) == nil {
+		if reason != confinedHoldEnded && r.transientRetryRefused(s) == nil {
 			scheduleTransientRetry(s, rec, reason, r.holdRetry())
 		}
 		// The record goes to the API server before the pod is deleted, so a

@@ -36,7 +36,7 @@ func (s *Server) takePublishFence(ctx context.Context, c *caller) (publishFence,
 		return fence, newError(http.StatusServiceUnavailable, apiv1.CodePublishRefused, "the operator could not reserve the session's publish")
 	}
 	sess, err := s.confinedSession(ctx, fence.key, c, true)
-	if err != nil || !confinedOwn(c, sess) {
+	if err != nil || !confinedOwn(c, sess) || publishRun(sess) != publishRun(c.session) {
 		return fence, confinedDenied()
 	}
 	now := s.now().UTC()

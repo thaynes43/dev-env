@@ -343,3 +343,27 @@ func TestARetryMakesNoHoldPodWhereArchiveWouldNot(t *testing.T) {
 		}
 	})
 }
+
+func TestOrdinaryHoldRetryKeepsItsExactMessage(t *testing.T) {
+	s := taskSession()
+	s.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	at := metav1.NewTime(time.Date(2026, 12, 29, 21, 0, 0, 0, time.UTC))
+	s.Status.Rescue = &v1alpha1.RescueStatus{
+		At: &at, Result: v1alpha1.RescueFailed, TransientFailures: 2, Message: "fixture fetch failure",
+	}
+	tmpl := exampleTemplates(t)
+	pvc, err := buildHomeClaim(s, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := privateHistoryClient(s, pvc)
+	r := &Reconciler{Client: c, APIReader: c}
+	obs := observation{now: at.Add(time.Hour), templates: tmpl, claim: owned[*corev1.PersistentVolumeClaim]{obj: pvc}}
+	if _, err := r.retryTransientRescue(t.Context(), s, &obs); err != nil {
+		t.Fatal(err)
+	}
+	want := errHoldStarting.Error() + ": created it, because a transient rescue failure is retried: the newest rescue failed for a transient reason only (transient failure 2 in a row), so a hold pod runs it again (D-55): fixture fetch failure"
+	if obs.removalBlocked == nil || obs.removalBlocked.Error() != want {
+		t.Fatalf("ordinary retry message = %q, want %q", obs.removalBlocked, want)
+	}
+}

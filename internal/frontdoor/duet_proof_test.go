@@ -625,6 +625,8 @@ func (o *proofOperator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"duet-coord":        proofSession("duet-coord", duetAccount, 5),
 		"duet-comment-fail": proofSession("duet-comment-fail", duetAccount, 9),
 		"duet-suspend-fail": proofSession("duet-suspend-fail", duetAccount, 10),
+		"duet-no-item":      proofSession("duet-no-item", duetAccount, 0),
+		"duet-no-item-fail": proofSession("duet-no-item-fail", duetAccount, 0),
 		"other-coord":       proofSession("other-coord", "fixture/foreign", 3),
 	}
 	live := proofSession("duet-live", duetAccount, 12)
@@ -655,7 +657,7 @@ func (o *proofOperator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/suspend"):
 		name := strings.TrimSuffix(strings.TrimPrefix(path, apiv1.SessionsPath+"/"), "/suspend")
 		session := sessions[name]
-		if session.Parent != duetAccount || name == "duet-suspend-fail" {
+		if session.Parent != duetAccount || name == "duet-suspend-fail" || name == "duet-no-item-fail" {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}

@@ -135,13 +135,18 @@ the outcome is unknown, the item stays claimed and the answer says to look at
 even when it failed. Setting an item to `Ungroomed` with `backlog_status` also gives up
 Duet's own claim, and is refused while one of its coordinators is live on that item.
 
+**Comments.** `backlog_show` gives short excerpts with comment numbers. Pass
+`comment` with the item ID to read one complete comment, up to 16 KiB. The front door
+redacts the full text before making an excerpt.
+
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
 
 **Stop.** `session_stop` asks the operator to suspend: rescue first, then the pod goes, and
-the volume stays. It returns `stopping` and does not claim success. `session_status` shows
-`Suspended` and the rescue result. The front door then writes one comment on the session's
-item. The platform's usual retention applies afterwards (ADR-020).
+the volume stays. It returns `stopping` after the operator confirms the request.
+`session_status` shows `Suspended` and the rescue result. If the session's item number
+is missing, the tool still requests suspension and reports that it skipped the comment.
+The platform's usual retention applies afterwards (ADR-020).
 
 ## 6. Identity and limits
 
@@ -182,6 +187,9 @@ so stopping one leaves nothing running. The operator does not trust what a confi
 about itself. An executor pod holds its slot by owner UID until Kubernetes shows it gone
 or stopped, even if the Session record is gone. Rescue-only hold pods use no executor slot.
 The operator suspends a session that passes its hours, whatever its heartbeat reports.
+Each operator replica allows a burst of four heartbeats per confined pod, with one
+new heartbeat every ten seconds. Confined list reads share a burst of four per
+pod and refill one every five seconds. A list request looks up each peer once.
 
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
@@ -249,7 +257,10 @@ In haynes-ops several jobs hold the right to publish packages, so a pull request
 be an indirect power. A repository joins the list after its workflows are checked.
 
 A session can publish 12 times in a run, and all of Duet 6 times an hour, because the write
-token shares its GitHub request limit with every other session's.
+token shares its GitHub request limit with every other session's. The request and the
+GitHub base tree must pass read-only checks before the publish takes a fence and spends
+a charge. On each operator replica, a confined pod can make a burst of six publish
+requests and gets one additional attempt every ten seconds.
 
 No new GitHub App and no change to a `main` rule is needed. The write token is down-scoped from
 the existing App. Creating it is an access change and waits for the gate.
@@ -258,9 +269,11 @@ the existing App. Creating it is an access change and waits for the gate.
 code. It may then start only read-only or design work until a reviewed alternative exists.
 
 *Rescue.* A rescue runs Git on files a hostile agent wrote, so it takes no setting, hook or
-filter from them. A pod that only rescues holds no model or GitHub login and has a deadline.
-If the rescue fails, that pod goes and the volume stays. When four such volumes are waiting,
-Duet can start nothing more until a person has looked at them.
+filter from them. A hold pod has no model or GitHub login. Its outer deadline is 15 minutes.
+The container's 150-second limit starts after image pull and volume attach.
+A failed rescue keeps the volume. A partial rescue publishes any safe bundles with an
+incomplete manifest that names missing work. Four HOMEs still held after a failed rescue
+pause Duet starts.
 
 **What remains.** A confined session can waste its
 budget, write poor code or tell Duet untrue things. Code on a `duet/` branch is to be read, not

@@ -1348,6 +1348,9 @@ func run(args []string) error {
 		api.ConfinedPageTLSKeyFile = filepath.Join(o.apiTLSDir, "tls.key")
 		if o.sessionPublisher != nil {
 			api.SessionPublisher = o.sessionPublisher
+			if err := o.sessionPublisher.ConfigError(); err != nil {
+				ctrl.Log.WithName("session-publish").Error(err, "publishing is refused until its configuration is valid")
+			}
 		}
 		if o.codexHostSelect {
 			api.CodexHosts = &apiserver.CodexHostConfig{

@@ -30,7 +30,7 @@ func (s *Server) checkDuetKeptHomes(ctx context.Context, sessions duetSessions) 
 		}
 		sess := sessions.sessions[owner.Name]
 		if sess == nil || sess.UID == "" || sess.UID != owner.UID || !sess.Spec.Confined ||
-			sess.Status.Rescue == nil || sess.Status.Rescue.Result != v1alpha1.RescueFailed {
+			sess.Status.Rescue == nil || sess.Status.Rescue.Superseded || sess.Status.Rescue.Result != v1alpha1.RescueFailed {
 			continue
 		}
 		kept++

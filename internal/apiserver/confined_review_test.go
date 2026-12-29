@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -144,7 +145,24 @@ func TestConfinedStopWinsInterleavedStatusAndLimitsHeartbeatWrites(t *testing.T)
 	other := secondDuetReplica(f)
 	path := apiv1.SessionPath(root.Name) + "/heartbeat"
 	body := protocol.Status{Session: root.Name}
+	f.now = f.now.Add(750 * time.Millisecond)
+	body.Boot = protocol.BootBooting
 	wantStatus(t, f.do(http.MethodPost, path, token, body), 200)
+	f.now = f.now.Add(protocol.ConfinedHeartbeatInterval)
+	wantStatus(t, f.do(http.MethodPost, path, token, body), 200)
+	body.Boot = protocol.BootReady
+	wantStatus(t, f.do(http.MethodPost, path, token, body), 200)
+	body.Agent.State = protocol.AgentExited
+	wantStatus(t, f.do(http.MethodPost, path, token, body), 200)
+	// The shutdown snapshot can follow the exit immediately.
+	body.Agent.Error = "fixture final status"
+	wantStatus(t, f.do(http.MethodPost, path, token, body), 200)
+	if got := f.session(root.Name).Status.Agent.Message; got != "fixture final status" {
+		t.Fatalf("the final heartbeat was lost: %q", got)
+	}
+	for range 4 {
+		wantStatus(t, other.do(http.MethodPost, path, token, body), 204)
+	}
 	before := f.session(root.Name).ResourceVersion
 	wantStatus(t, f.do(http.MethodPost, path, token, body), 429)
 	wantStatus(t, other.do(http.MethodPost, path, token, body), 429)
@@ -169,6 +187,36 @@ func TestConfinedStopWinsInterleavedStatusAndLimitsHeartbeatWrites(t *testing.T)
 	after := f.session(root.Name)
 	if !interleaved || after.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || after.Status.Agent.Status != protocol.AgentBusy {
 		t.Fatalf("the stop lost or overwrote the interleaved heartbeat: %+v", after)
+	}
+}
+
+func TestConfinedSuspendRetriesWithinTheOrdinaryConflictBound(t *testing.T) {
+	for _, conflicts := range []int{1, 5} {
+		t.Run(fmt.Sprintf("%d conflicts", conflicts), func(t *testing.T) {
+			f, root, _ := confinedFixture(t)
+			patches := 0
+			f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					patches++
+					if patches <= conflicts {
+						return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("agentsessions").GroupResource(), obj.GetName(), fmt.Errorf("fixture conflict"))
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			res := f.do(http.MethodPost, apiv1.SessionSuspendPath(root.Name), tokDuet, nil)
+			if conflicts == 1 {
+				wantStatus(t, res, http.StatusAccepted)
+				if patches != 2 || f.session(root.Name).Spec.OperatingMode != v1alpha1.OperatingModeSuspended {
+					t.Fatalf("suspend did not recover after one conflict: %d patches", patches)
+				}
+			} else {
+				wantStatus(t, res, http.StatusConflict)
+				if patches != 5 || f.session(root.Name).Spec.OperatingMode == v1alpha1.OperatingModeSuspended {
+					t.Fatalf("suspend did not stop after five conflicts: %d patches", patches)
+				}
+			}
+		})
 	}
 }
 
@@ -241,5 +289,68 @@ func TestConfinedPagingSkipsHiddenRowsAndSealsCursorAcrossReplicas(t *testing.T)
 	}
 	if _, _, err := b.confinedInboxPage(t.Context(), "inbox-for-one", cursor, 1, read, show); err == nil || !strings.Contains(err.Error(), "Start the list again") {
 		t.Fatalf("cursor key rotation did not explain how to continue: %v", err)
+	}
+}
+
+func TestConfinedListsReadEachPeerOnceAndLimitRequests(t *testing.T) {
+	f, _, rootToken := confinedFixture(t)
+	child := createConfinedWorker(t, f, rootToken)
+	worker := bindDuetSessionPod(t, f, child.Name)
+	const foreignName = "outside-fixture-tree"
+	outside := claimSession(t, f, foreignName, humanSA)
+	for _, key := range []string{"hidden-1", "hidden-2", "hidden-3"} {
+		wantStatus(t, f.do(http.MethodPost, apiv1.InboxPath, outside, inboxRequest(f, child.Name, key)), 201)
+	}
+	peerReads := 0
+	f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1alpha1.AgentSession); ok && key.Name == foreignName {
+				peerReads++
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	path := apiv1.InboxPath + "?project=sample"
+	for i := 1; i <= 4; i++ {
+		resp := f.do(http.MethodGet, path, worker, nil)
+		wantStatus(t, resp, 200)
+		if page := decode[apiv1.InboxList](t, resp); len(page.Items) != 0 || peerReads != i {
+			t.Fatalf("list %d disclosed a foreign message or made extra peer reads: %d reads", i, peerReads)
+		}
+	}
+	wantStatus(t, f.do(http.MethodGet, path, worker, nil), 429)
+	wantStatus(t, f.do(http.MethodGet, apiv1.ParentNotesPath, worker, nil), 429)
+	if peerReads != 4 {
+		t.Fatal("a rate-limited list reached the peer lookup")
+	}
+}
+
+func TestDuetDoesNotCountAHOMEAfterItsFailedRescueWasSuperseded(t *testing.T) {
+	f := readyDuetFixture(t, duetPolicy())
+	sessions := duetSessions{sessions: make(map[string]*v1alpha1.AgentSession)}
+	for i := range 4 {
+		key := fmt.Sprintf("kept-fixture-%d", i)
+		sess := &v1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: sessionNS, UID: types.UID(key)},
+			Spec:       v1alpha1.AgentSessionSpec{Confined: true, OperatingMode: v1alpha1.OperatingModeSuspended},
+			Status:     v1alpha1.AgentSessionStatus{Rescue: &v1alpha1.RescueStatus{Result: v1alpha1.RescueFailed}},
+		}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: controller.HomeClaimName(key), Namespace: sessionNS,
+			Labels:          map[string]string{v1alpha1.LabelProfile: duetProfile},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sess, v1alpha1.GroupVersion.WithKind("AgentSession"))},
+		}}
+		if err := f.c.Create(t.Context(), claim); err != nil {
+			t.Fatal(err)
+		}
+		sessions.sessions[key] = sess
+	}
+	if err := f.srv.checkDuetKeptHomes(t.Context(), sessions); err == nil {
+		t.Fatal("four unresolved kept HOMEs did not pause new starts")
+	}
+	sessions.sessions["kept-fixture-0"].Spec.OperatingMode = v1alpha1.OperatingModeRunning
+	sessions.sessions["kept-fixture-0"].Status.Rescue.Superseded = true
+	if err := f.srv.checkDuetKeptHomes(t.Context(), sessions); err != nil {
+		t.Fatalf("an active HOME counts as kept after a failed rescue: %v", err)
 	}
 }

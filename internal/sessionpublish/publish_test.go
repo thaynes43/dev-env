@@ -330,23 +330,23 @@ func TestPublishOnlyGitHubDataAndPullRequestCalls(t *testing.T) {
 	first := intent(testOld, "A change from @someone", content("first.txt", modeFile, "\x00"), apiv1.PublishFile{Path: "old.txt", Delete: true})
 	allowed := 0
 	authorize := func(context.Context) error { allowed++; return nil }
-	result, err := publisher.Publish(t.Context(), "Example/Publish", testSession, "session-uid", first, authorize)
+	result, err := publisher.Publish(t.Context(), "Example/Publish", testSession, "session-uid", first, allow, authorize)
 	if err != nil || result.URL != "https://github.com/example/publish/pull/7" || !ValidHead(result.Head) || allowed != 2 {
 		t.Fatalf("first publish = %+v, %v, authorization checks = %d", result, err, allowed)
 	}
-	again, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", first, authorize)
+	again, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", first, allow, authorize)
 	if err != nil || again != result || allowed != 2 {
 		t.Fatalf("repeated publish = %+v, %v, authorization checks = %d", again, err, allowed)
 	}
 	second := intent(testMain, "Another change", content("second.txt", modeExec, ""))
-	next, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", second, authorize)
+	next, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", second, allow, authorize)
 	if err != nil || next.URL != result.URL || next.Head == result.Head || allowed != 4 {
 		t.Fatalf("update = %+v, %v, authorization checks = %d", next, err, allowed)
 	}
-	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", first, authorize); !errors.Is(err, ErrConflict) {
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", first, allow, authorize); !errors.Is(err, ErrConflict) {
 		t.Fatalf("earlier intent = %v", err)
 	}
-	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "replacement-uid", second, authorize); !errors.Is(err, ErrConflict) {
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "replacement-uid", second, allow, authorize); !errors.Is(err, ErrConflict) {
 		t.Fatalf("reused session name = %v", err)
 	}
 
@@ -418,7 +418,7 @@ func TestPublishConflictsAndUnknownOutcomes(t *testing.T) {
 				}
 				return nil
 			}
-			if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, auth); !errors.Is(err, want) {
+			if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, auth); !errors.Is(err, want) {
 				t.Fatalf("publish error = %v, want %v", err, want)
 			}
 			mutations := f.mutations()
@@ -434,7 +434,7 @@ func TestPublishConflictsAndUnknownOutcomes(t *testing.T) {
 					t.Fatal("publish overwrote a moved branch or wrote its pull request")
 				}
 			case "unknown ref", "unknown PR":
-				out, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow)
+				out, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow)
 				if err != nil || out.URL == "" || len(f.mutations()) != 4 {
 					t.Fatalf("retry wrote a second ref, commit or PR: %+v, %v, %v", out, err, f.mutations())
 				}
@@ -454,7 +454,7 @@ func TestPublishConflictsAndUnknownOutcomes(t *testing.T) {
 func TestPublishStatusReportsOwnPullAndCachesGitHubReads(t *testing.T) {
 	f, publisher := newFakeGitHub(t)
 	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid",
-		intent(testMain, "Status fixture", content("example.go", modeFile, "package example")), allow); err != nil {
+		intent(testMain, "Status fixture", content("example.go", modeFile, "package example")), allow, allow); err != nil {
 		t.Fatal(err)
 	}
 	before := len(f.calls)
@@ -483,7 +483,7 @@ func TestPublishWritesInlineTextAndOnlyCreatesBlobForBinary(t *testing.T) {
 		content("binary.dat", modeFile, "\x00\xff"))
 	req.Body = ""
 	req.Key = IntentKey(req)
-	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); err != nil {
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow); err != nil {
 		t.Fatal(err)
 	}
 	writes := f.mutations()

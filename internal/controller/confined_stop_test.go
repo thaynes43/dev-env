@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -331,5 +333,90 @@ func TestConfinedAutomaticHoldRetriesStopAfterTwoSpacedAttempts(t *testing.T) {
 			t.Fatal("automatic hold retry started too early")
 		}
 		now = next
+	}
+}
+
+func TestConfinedHoldRescueClockStartsAfterImagePull(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	tmpl := exampleTemplates(t)
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess, profile.Mounts = templates.KubernetesAccessNone, nil
+	tmpl.Profiles["duet"] = profile
+	hold, err := buildHoldPod(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.UID, hold.Spec.NodeName = "fixture-hold", "fixture-node"
+	now := root.CreationTimestamp.Add(8 * time.Minute)
+	hold.Status.StartTime = &root.CreationTimestamp
+	hold.Status.Phase = corev1.PodRunning
+	c := privateHistoryClient(root, hold)
+	calls := 0
+	r := &Reconciler{Client: c, APIReader: c, Now: func() time.Time { return now },
+		Rescuer: confinedStopRescuer(func(ctx context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
+			calls++
+			limit := pod.Spec.ActiveDeadlineSeconds
+			deadline, timed := ctx.Deadline()
+			if limit == nil || *limit != 15*60 || !timed || time.Until(deadline) < time.Minute {
+				t.Errorf("the rescue did not get its own deadline: pod=%v, context=%v", limit, deadline)
+			}
+			return protocol.RescueReport{}, errors.New("fixture rescue did not finish")
+		}),
+	}
+	var current v1alpha1.AgentSession
+	key := client.ObjectKeyFromObject(root)
+	if err := c.Get(t.Context(), key, &current); err != nil {
+		t.Fatal(err)
+	}
+	obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+	if _, _, err := r.removePod(t.Context(), &current, &obs); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("rescue calls after the image pull: %d", calls)
+	}
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("hold pod remained after rescue failure: %v", err)
+	}
+}
+
+func TestConfinedHoldThatEndsBeforeRescueConsumesOneTransientAttempt(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	tmpl := exampleTemplates(t)
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess, profile.Mounts = templates.KubernetesAccessNone, nil
+	tmpl.Profiles["duet"] = profile
+	now := root.CreationTimestamp.Add(15 * time.Minute)
+	c := privateHistoryClient(root)
+	r := &Reconciler{Client: c, APIReader: c, Now: func() time.Time { return now }}
+	key := client.ObjectKeyFromObject(root)
+	var current v1alpha1.AgentSession
+	if err := c.Get(t.Context(), key, &current); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		hold, err := buildHoldPod(root, tmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold.UID = types.UID(fmt.Sprintf("hold-%d", i))
+		hold.Status.Phase = corev1.PodFailed
+		if err := c.Create(t.Context(), hold); err != nil {
+			t.Fatal(err)
+		}
+		obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+		if _, _, err := r.removePod(t.Context(), &current, &obs); err != nil {
+			t.Fatal(err)
+		}
+		rec := current.Status.Rescue
+		if rec == nil || rec.TransientFailures != int32(i) || rec.Result != v1alpha1.RescueFailed {
+			t.Fatalf("attempt %d was not recorded as a transient failure: %+v", i, rec)
+		}
+		if wait, allowed := confinedRescueRetryAllowed(&current, now, r.holdRetry()); allowed || (wait > 0) != (i < 3) {
+			t.Fatalf("retry after attempt %d: wait=%v allowed=%v", i, wait, allowed)
+		}
+		now = now.Add(30 * time.Minute)
 	}
 }

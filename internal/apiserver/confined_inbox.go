@@ -9,15 +9,41 @@ import (
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 )
 
+type confinedPeerRead struct {
+	session *v1alpha1.AgentSession
+	err     error
+}
+
+type confinedPeerReads map[types.NamespacedName]confinedPeerRead
+type confinedPeerReadsKey struct{}
+
+func withConfinedPeerReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, confinedPeerReadsKey{}, make(confinedPeerReads))
+}
+
 func (s *Server) confinedInboxPeer(ctx context.Context, sess *v1alpha1.AgentSession, id coord.SessionIdentity, allowParent bool) bool {
 	if id.Namespace != sess.Namespace || id.Name == "" || id.UID == "" {
 		return false
 	}
-	var peer v1alpha1.AgentSession
-	if s.Live.Get(ctx, types.NamespacedName{Namespace: id.Namespace, Name: id.Name}, &peer) != nil || sessionIdentity(&peer) != id {
+	peer, err := s.readInboxPeer(ctx, id)
+	if err != nil || sessionIdentity(peer) != id {
 		return false
 	}
-	return confinedChild(sess, &peer) || (allowParent && confinedChild(&peer, sess))
+	return confinedChild(sess, peer) || (allowParent && confinedChild(peer, sess))
+}
+
+func (s *Server) readInboxPeer(ctx context.Context, id coord.SessionIdentity) (*v1alpha1.AgentSession, error) {
+	key := types.NamespacedName{Namespace: id.Namespace, Name: id.Name}
+	memo, _ := ctx.Value(confinedPeerReadsKey{}).(confinedPeerReads)
+	if read, ok := memo[key]; ok {
+		return read.session, read.err
+	}
+	var live v1alpha1.AgentSession
+	err := s.Live.Get(ctx, key, &live)
+	if memo != nil {
+		memo[key] = confinedPeerRead{session: &live, err: err}
+	}
+	return &live, err
 }
 
 func (s *Server) confinedInboxMessage(ctx context.Context, c *caller, m *coord.InboxMessage, sent bool) bool {

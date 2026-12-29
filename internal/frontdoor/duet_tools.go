@@ -80,8 +80,8 @@ func buildDuetTools(models []string) []map[string]any {
 	}
 	text := map[string]any{"type": "string"}
 	reuse("backlog_find", "epic")
-	add(tool("backlog_show", "Read one work item with its lock, full scope, acceptance and constraints, and a bounded comment view.",
-		hints(true, false, true, false), map[string]any{"id": id}, []string{"id"}))
+	add(tool("backlog_show", "Read a work item and its latest comment excerpts. Supply a comment number to read that whole comment.",
+		hints(true, false, true, false), map[string]any{"id": id, "comment": id}, []string{"id"}))
 	add(tool("backlog_comment", "Add a Claude Duet comment to any item in the project.",
 		hints(false, false, false, false), map[string]any{"id": id, "text": text}, []string{"id", "text"}))
 	add(tool("backlog_create", "Create a story under an epic. Search for an existing story first.",
@@ -313,18 +313,19 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 		if err != nil {
 			return "", err
 		}
-		if ownsDuetSession(out.Session, name) && out.Item > 0 {
-			_, suspendErr = h.op.SuspendCoordinator(ctx, name)
+		if ownsDuetSession(out.Session, name) {
+			receipt, err := h.op.SuspendCoordinator(ctx, name)
+			suspendErr = err
+			if suspendErr == nil && (!ownsDuetSession(receipt.Session, name) || receipt.Session.UID != out.Session.UID) {
+				suspendErr = errors.New("the operator returned a suspend receipt for a different session")
+			}
 		}
 	}
 	if !ownsDuetSession(out.Session, name) {
 		return "", errors.New("refused: no session owned by this caller matches the name")
 	}
 	auditSession(ctx, name)
-	if out.Item <= 0 {
-		return "", errors.New("refused: the session's work item could not be verified")
-	}
-	if a := requestAudit(ctx); a != nil {
+	if a := requestAudit(ctx); a != nil && out.Item > 0 {
 		a.Item = out.Item
 	}
 	state := "stopping"
@@ -336,7 +337,9 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 	// The write limit never holds back a stop. It only skips the comment.
 	comment := "recorded"
 	var commentErr error
-	if h.oauth != nil && !h.writes.take(time.Now()).IsZero() {
+	if out.Item <= 0 {
+		comment = "skipped, the session's work item could not be verified"
+	} else if h.oauth != nil && !h.writes.take(time.Now()).IsZero() {
 		comment = "skipped, the hourly write limit is reached"
 	} else if _, commentErr = h.duetComment(ctx, out.Item, note); commentErr != nil {
 		comment = "not confirmed"

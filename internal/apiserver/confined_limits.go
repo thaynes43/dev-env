@@ -13,27 +13,34 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
-type confinedWriteLimiter struct {
+type confinedRequestLimiter struct {
 	mu      sync.Mutex
-	pods    map[types.UID]confinedWrites
+	pods    map[types.UID]confinedRequests
 	sweepAt time.Time
 }
 
-type confinedWrites struct {
-	heartbeat, outcome, create, child, other *rate.Limiter
-	lastSeen                                 time.Time
+type confinedRequests struct {
+	heartbeat, outcome, create, child, other, list, publish *rate.Limiter
+	lastSeen                                                time.Time
 }
 
-func (s *Server) limitConfinedWrite(w http.ResponseWriter, c *caller, r *http.Request) error {
-	if c.kind != kindConfined || r.Method == http.MethodGet {
+func (s *Server) limitConfinedRequest(w http.ResponseWriter, c *caller, r *http.Request) error {
+	if c.kind != kindConfined {
 		return nil
+	}
+	if r.Method == http.MethodGet {
+		switch r.Pattern {
+		case apiv1.SessionsPath, apiv1.InboxPath, apiv1.ParentNotesPath:
+		default:
+			return nil
+		}
 	}
 	if c.pod == nil || c.pod.UID == "" {
 		return confinedDenied()
 	}
 
 	now := s.now()
-	limiter := &s.confinedWrites
+	limiter := &s.confinedRequests
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 	if !now.Before(limiter.sweepAt) {
@@ -45,21 +52,25 @@ func (s *Server) limitConfinedWrite(w http.ResponseWriter, c *caller, r *http.Re
 		limiter.sweepAt = now.Add(time.Minute)
 	}
 	if limiter.pods == nil {
-		limiter.pods = make(map[types.UID]confinedWrites)
+		limiter.pods = make(map[types.UID]confinedRequests)
 	}
 	entry, known := limiter.pods[c.pod.UID]
 	if !known && len(limiter.pods) >= 256 {
 		return tooManyRequests("confined request capacity is full")
 	}
 	bucket, interval, burst := &entry.other, time.Second, 16
-	switch r.Pattern {
-	case apiv1.SessionsPath + "/{name}/heartbeat":
-		bucket, interval, burst = &entry.heartbeat, protocol.ConfinedHeartbeatInterval, 1
-	case apiv1.SessionsPath + "/{name}/outcome":
+	switch {
+	case r.Method == http.MethodGet:
+		bucket, interval, burst = &entry.list, 5*time.Second, 4
+	case r.Pattern == apiv1.SessionPublishPattern:
+		bucket, interval, burst = &entry.publish, 10*time.Second, 6
+	case r.Pattern == apiv1.SessionsPath+"/{name}/heartbeat":
+		bucket, interval, burst = &entry.heartbeat, protocol.ConfinedHeartbeatInterval, 4
+	case r.Pattern == apiv1.SessionsPath+"/{name}/outcome":
 		bucket, interval, burst = &entry.outcome, 5*time.Second, 2
-	case apiv1.SessionsPath:
+	case r.Pattern == apiv1.SessionsPath:
 		bucket, interval, burst = &entry.create, 5*time.Second, 16
-	case apiv1.SessionsPath + "/{name}/messages", apiv1.SessionsPath + "/{name}/resume", apiv1.SessionsPath + "/{name}/suspend":
+	case r.Pattern == apiv1.SessionsPath+"/{name}/messages", r.Pattern == apiv1.SessionsPath+"/{name}/resume", r.Pattern == apiv1.SessionsPath+"/{name}/suspend":
 		bucket, interval, burst = &entry.child, time.Second, 32
 	}
 	if *bucket == nil {

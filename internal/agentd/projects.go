@@ -193,7 +193,7 @@ func syncProject(ctx context.Context, r Runner, s Settings, catalog *projectcata
 		if !bytes.Equal(before, now) {
 			return errors.New("accepted project snapshot changed before publication")
 		}
-		declared := []string{"AGENTS.md", "CLAUDE.md"}
+		declared := protocol.ProjectWrapperInstructionNames()
 		for _, repo := range repos {
 			declared = append(declared, repo.Name)
 		}
@@ -791,7 +791,7 @@ func writeProjectWrappers(s Settings, snapshot projectcatalog.Snapshot, root str
 		return errors.New("project wrapper ownership is uncertain")
 	}
 	data := []byte(snapshot.ProjectRules())
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+	for _, name := range protocol.ProjectWrapperInstructionNames() {
 		path := filepath.Join(root, name)
 		if _, err := os.Lstat(path); err == nil {
 			if err := noSymlinkComponents(path); err != nil {
@@ -812,7 +812,7 @@ func writeProjectWrappers(s Settings, snapshot projectcatalog.Snapshot, root str
 			return err
 		}
 	}
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+	for _, name := range protocol.ProjectWrapperInstructionNames() {
 		if err := writeFileAtomic(filepath.Join(root, name), data, 0o644); err != nil {
 			return err
 		}

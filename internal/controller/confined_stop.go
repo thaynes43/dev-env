@@ -26,6 +26,8 @@ const (
 
 	confinedDeadlineGrace = 10 * time.Minute
 	confinedRescueLimit   = 2 * time.Minute
+	confinedHoldDeadline  = 15 * time.Minute
+	confinedHoldEnded     = "ConfinedHoldEndedBeforeRescue"
 	confinedStopRetry     = 5 * time.Second
 	confinedParentRecheck = 30 * time.Second
 )
@@ -189,6 +191,15 @@ func (r *Reconciler) confinedRescueTarget(ctx context.Context, s *v1alpha1.Agent
 		return nil, err
 	}
 	return owned.obj, nil
+}
+
+func (r *Reconciler) endedConfinedHoldRescue(s *v1alpha1.AgentSession, pod *corev1.Pod) *v1alpha1.RescueStatus {
+	rec, _ := r.failedConfinedRescue(s, pod, nil)
+	rec.Message = "The confined hold pod ended before it could rescue the HOME. Its HOME volume stays."
+	if r.transientRetryRefused(s) == nil {
+		scheduleTransientRetry(s, rec, confinedHoldEnded, r.holdRetry())
+	}
+	return rec
 }
 
 func (r *Reconciler) confinedRescueTimeout() time.Duration {

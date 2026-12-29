@@ -162,8 +162,12 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 			}
 			assertConfinedPod(t, pod)
 			if isHoldPod(pod) {
-				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 150 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
-					t.Fatalf("confined hold pod must end within 150 seconds: %+v", pod.Spec.ActiveDeadlineSeconds)
+				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 900 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+					t.Fatalf("confined hold pod must end within 15 minutes: %+v", pod.Spec.ActiveDeadlineSeconds)
+				}
+				c := pod.Spec.Containers[0]
+				if strings.Join(c.Command, " ") != "/usr/local/bin/tini -- /usr/bin/sleep" || strings.Join(c.Args, " ") != "150" {
+					t.Fatalf("confined hold needs a container-started 150 second limit: %v %v", c.Command, c.Args)
 				}
 				return
 			}
@@ -348,5 +352,34 @@ func TestConfinedModelGateURLIsExecutorOnly(t *testing.T) {
 	}
 	if envOf(ordinary.Spec.Containers[0], "ANTHROPIC_BASE_URL") != nil || envOf(ordinary.Spec.Containers[0], "CLAUDE_CODE_OAUTH_TOKEN") == nil {
 		t.Fatal("model-gate configuration changed ordinary model credentials")
+	}
+}
+
+func TestConfinedRescueAllowsFullExtraBundleAndKeepsPartialHome(t *testing.T) {
+	s := taskSession()
+	bindConfinedPodFixture(s, "00000000-0000-4000-8000-000000000014")
+	s.Spec.Repo, s.Spec.OperatingMode = "haynes-ops", v1alpha1.OperatingModeSuspended
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "fixture-pod"}}
+	now := metav1.NewTime(time.Date(2026, 10, 6, 18, 0, 0, 0, time.UTC))
+	report := goodReport(s.Name)
+	extra := protocol.RepoRescue{
+		Path: "/home/dev/repos/extra", FullBundle: true,
+		UnpushedRefs: []protocol.Ref{{Name: "refs/heads/main", Commit: "cccc"}},
+		Bundle: &protocol.RepoBundle{
+			File: report.Bundle.Dir + "/extra.bundle", Verified: true,
+			Refs: []protocol.BundleRef{{Name: "refs/heads/main", Source: "refs/heads/main", Commit: "cccc"}},
+		},
+	}
+	report.Repos = append(report.Repos, extra)
+	s.Status.Rescue, _ = verdict(s, pod, report, now)
+	if s.Status.Rescue.Result != v1alpha1.RescueVerified {
+		t.Fatalf("an offline bundle should count as preserved work: %+v", s.Status.Rescue)
+	}
+	report.OK = false
+	report.Repos = append(report.Repos, protocol.RepoRescue{Path: "/home/dev/repos/refused", Error: "unverified Git storage"})
+	s.Status.Rescue, _ = verdict(s, pod, report, now)
+	if s.Status.Rescue.Result != v1alpha1.RescueFailed || s.Status.Rescue.LastBundle != report.Bundle.Manifest ||
+		!strings.Contains(s.Status.Rescue.Message, "repos/refused") || volumeRemovalAllowed(s, false, true) == nil {
+		t.Fatalf("partial rescue did not preserve HOME and the known bundle: %+v", s.Status.Rescue)
 	}
 }

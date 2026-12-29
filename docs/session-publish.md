@@ -79,7 +79,9 @@ on the operator to enable publishing. The repository list is comma-separated
 GitHub `owner/repository` names. The initial list is dev-env. Mount the same
 Codex `config.toml` source agentd reads and pass its path to
 `--session-publish-codex-config-file`. Publishing needs this file to protect
-the configured instruction names.
+the configured instruction names. The operator reads it on each
+publish. While it is missing or invalid, every publish is refused and the rest of
+the operator works.
 
 The keeper's `--enable-session-publish-token` and
 `--session-publish-repositories` mint one token from the dev GitHub App.
