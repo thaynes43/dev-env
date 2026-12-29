@@ -57,9 +57,9 @@ func writeAskDecisions(dir string, now time.Time) error {
 		{"unclear-deny", portal.AskDecisionPage{Ask: &grant, CanAnswer: true, Retry: true, RetryDecision: "deny", Notice: "We couldn’t confirm that your answer was saved."}},
 		{"sign-in-ended", portal.AskDecisionPage{FailureTitle: "Your sign-in ended.", Notice: "Nothing was sent.", RecoveryHref: "ask-decision-grant.html", RecoveryLabel: "Sign in again"}},
 		{"access-removed", portal.AskDecisionPage{FailureTitle: "You’re no longer allowed to answer this request.", Notice: "Nothing was sent."}},
+		{"identity-unavailable", portal.AskDecisionPage{FailureTitle: "Your access could not be verified.", Notice: "Nothing was sent."}},
 		{"form-refused", portal.AskDecisionPage{FailureTitle: "This form could not be accepted.", Notice: "Nothing was sent.", RecoveryHref: "ask-decision-approval.html", RecoveryLabel: "Open the request again"}},
 		{"reservation-conflict", portal.AskDecisionPage{FailureTitle: "Your first answer may have been saved."}},
-		{"replay-open", portal.AskDecisionPage{Ask: &approval, ReadOnly: true, Notice: "This request is still open."}},
 		{"replay-answered", portal.AskDecisionPage{Ask: &answered, ReadOnly: true}},
 		{"operator-refused", portal.AskDecisionPage{FailureTitle: "Your answer was not accepted.", RecoveryHref: "ask-decision-approval.html", RecoveryLabel: "Open the request again"}},
 		{"receipt-refused", portal.AskDecisionPage{FailureTitle: "You’re no longer allowed to answer this request.", Notice: "Your answer was saved."}},
@@ -74,7 +74,7 @@ func writeAskDecisions(dir string, now time.Time) error {
 			f.page.DetailHref = "ask-decision-grant.html"
 		}
 		switch f.name {
-		case "unavailable", "changed", "unclear", "unclear-deny", "replay-open", "replay-answered":
+		case "unavailable", "changed", "unclear", "unclear-deny", "identity-unavailable", "reservation-conflict", "replay-answered":
 			f.page.RecoveryHref, f.page.RecoveryLabel = "ask-decision-approval.html", "Open the request again"
 		}
 		body, _, err := portal.RenderAskDecision(f.page, 896<<10)

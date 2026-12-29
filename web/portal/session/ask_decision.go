@@ -140,9 +140,6 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	}
 	if errors.Is(err, errAskReplayMismatch) {
 		page.Ask, page.ReadOnly = result.ask, true
-		if result.ask.EffectiveState(c.Now()) == apiv1.AskStateOpen {
-			page.Notice = "This request is still open."
-		}
 		renderAskDecision(w, r, c, key, record, page, http.StatusConflict)
 		return
 	}
@@ -190,16 +187,21 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	renderAskDecision(w, r, c, key, record, page, status)
 }
 
-// A matching reservation is never sent again. Only a fresh, identical answer
-// from the same actor can resolve it as a receipt.
+// Reusing a reservation only reads the Ask. An identical recorded answer
+// resolves it as a receipt. An open Ask can still receive the first send.
 func readReservedAskAnswer(r *http.Request, c AssemblyConfig, id, digest string, request apiv1.AskAnswerRequest) (askAnswerResult, error) {
 	ask, err := c.Asks.readAsk(r.Context(), id)
 	if err != nil {
 		return askAnswerResult{}, errAskNotRecorded
 	}
 	freshDigest, err := askViewDigest(ask)
-	if err == nil && freshDigest == digest && ask.State == apiv1.AskStateAnswered && sameAskAnswer(ask.Answer, request) {
-		return askAnswerResult{ask: &ask}, nil
+	if err == nil && freshDigest == digest {
+		if ask.State == apiv1.AskStateAnswered && sameAskAnswer(ask.Answer, request) {
+			return askAnswerResult{ask: &ask}, nil
+		}
+		if ask.EffectiveState(c.Now()) == apiv1.AskStateOpen {
+			return askAnswerResult{}, errAskNotRecorded
+		}
 	}
 	return askAnswerResult{ask: &ask}, errAskReplayMismatch
 }
@@ -211,6 +213,7 @@ func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyCo
 		status, title = http.StatusForbidden, "You’re no longer allowed to answer this request."
 		if errors.Is(err, errAskReservation) {
 			title = "Your first answer may have been saved."
+			link, label = href, reopenAskLabel
 		}
 		if _, sessionErr := c.Session.Authenticate(r); errors.Is(sessionErr, portal.ErrDenied) {
 			if errors.Is(err, errAskReservation) {
@@ -220,6 +223,8 @@ func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyCo
 			link = "/auth/login?" + url.Values{loginReturnParam: {href}}.Encode()
 			label = "Sign in again"
 		}
+	} else {
+		link, label = href, reopenAskLabel
 	}
 	writeAskDecisionFailure(w, r, status, title, notice, link, label)
 }

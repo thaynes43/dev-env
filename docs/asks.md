@@ -226,15 +226,19 @@ the request was answered. Times use New York’s local time and a relative
 phrase based on when the page was built, with hours and minutes for times
 under a day. If a read confirms another request is open, the receipt links to it.
 
-If sign-in ended before submission, the page links to sign in again and
-return to this request. A refused form, conflict, or unavailable answer
-links back to the request. After an unclear result, the retry names the
-answer and checks the earlier reservation. Reusing a reservation reads the
-request again and shows a receipt if the same answer is already recorded
-for this person. A fresh read showing an open request or a different answer
-is shown read-only. A send that loses to an existing answer shows the
-current record when available. If a conflicting form prevents checking the
-earlier reservation, the page says the first answer may have been saved.
+If sign-in ended, the page links to sign in again and return to this request.
+If access was removed, the page gives no recovery link. A refused form,
+conflict, or unavailable answer links back to the request, including when
+the identity provider is unavailable or a reservation conflicts during a
+live sign-in. A reservation conflict says the first answer may have been saved.
+
+After an unclear result, the retry names the answer and checks the earlier
+reservation. Reusing a reservation reads the request again without sending
+an answer. The page shows a receipt if the same answer is already recorded
+for this person. If the request still matches and is open, the first send
+may still land. The page offers only a resend of the same answer, bound to
+the first attempt. Other fresh records are shown read-only. A send that
+loses to an existing answer shows the current record when available.
 The operator keeps one final answer per request.
 
 Generate offline board and decision previews with

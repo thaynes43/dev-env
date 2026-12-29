@@ -323,15 +323,18 @@ func TestAskDecisionHostileRoutesAndForms(t *testing.T) {
 }
 
 func TestAskDecisionPostRefusals(t *testing.T) {
-	for _, name := range []string{"ended session", "removed group", "bad origin", "bad form token", "reservation conflict", "session ended during replay"} {
+	for _, name := range []string{"ended session", "removed group", "identity unavailable", "bad origin", "bad form token", "reservation conflict", "session ended during replay"} {
 		t.Run(name, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			o.items[0] = decisionApproval(f.now)
 			path := AsksPath + "/" + o.items[0].ID
-			allowed, writes := true, 0
+			allowed, unavailable, writes := true, false, 0
 			var originalDispatched bool
 			replay := name == "reservation conflict" || name == "session ended during replay"
 			c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
+				if unavailable {
+					return askResponse(http.StatusServiceUnavailable, "{}"), nil
+				}
 				if !allowed {
 					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
 				}
@@ -352,6 +355,8 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
 			form.Set("decision", "deny")
 			origin := f.e.config.Origin
+			status := http.StatusForbidden
+			reopen := `href="` + path + `">Open the request again`
 			var want []string
 			switch name {
 			case "ended session":
@@ -361,6 +366,9 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 			case "removed group":
 				allowed = false
 				want = []string{"You’re no longer allowed to answer this request."}
+			case "identity unavailable":
+				unavailable, status = true, http.StatusServiceUnavailable
+				want = []string{"Your access could not be verified.", reopen}
 			case "bad origin":
 				origin = "https://foreign.example"
 			case "bad form token":
@@ -370,7 +378,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 				assertDecisionCopy(t, unclear, http.StatusServiceUnavailable, "Send Deny again")
 				form.Set("decision", "approve")
 				form.Set("confirm", "yes")
-				want = []string{"Your first answer may have been saved."}
+				want = []string{"Your first answer may have been saved.", reopen}
 				if name == "session ended during replay" {
 					// The initial authorization succeeds. Expire the session on the
 					// fresh Ask read just before the reservation refuses the replay.
@@ -380,7 +388,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 				}
 			}
 			if name == "bad origin" || name == "bad form token" {
-				want = []string{"This form could not be accepted.", `href="` + path + `">Open the request again`}
+				want = []string{"This form could not be accepted.", reopen}
 			}
 			if !replay {
 				want = append(want, "Nothing was sent.")
@@ -390,10 +398,10 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			assertDecisionCopy(t, w, http.StatusForbidden, want...)
+			assertDecisionCopy(t, w, status, want...)
 			body := w.Body.String()
 			if w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("Location") != "" || writes != 0 || len(o.answers) != 0 ||
-				strings.Contains(body, "PRIVATE-") || strings.Contains(body, "<form") || strings.Contains(body, o.items[0].Question) {
+				strings.Contains(body, "PRIVATE-") || strings.Contains(body, "<form") || strings.Contains(body, "<button") || strings.Contains(body, o.items[0].Question) {
 				t.Fatal("refusal leaked data, offered a decision, or reached the operator write endpoint")
 			}
 			if name == "removed group" && strings.Contains(body, "<a ") || replay && strings.Contains(body, "Nothing was sent.") {
@@ -521,10 +529,13 @@ func TestAskDecisionConfirmationControlsFollowScope(t *testing.T) {
 }
 
 func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
-	for _, name := range []string{"identical", "different answer", "different person", "still open"} {
+	for _, name := range []string{"identical", "different answer", "different person", "open", "changed digest", "expired"} {
 		t.Run(name, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			o.items[0] = decisionApproval(f.now)
+			if name == "expired" {
+				o.items[0].ExpiresAt = f.now.Add(time.Second)
+			}
 			ask := o.items[0]
 			path := AsksPath + "/" + ask.ID
 			var firstRequest apiv1.AskAnswerRequest
@@ -533,6 +544,9 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPost {
 					sends++
+					if sends > 1 {
+						return o.trip(r)
+					}
 					if err := json.NewDecoder(r.Body).Decode(&firstRequest); err != nil {
 						t.Fatal(err)
 					}
@@ -540,9 +554,17 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 				}
 				if replaying && r.URL.Path == apiv1.PortalAskPath(ask.ID) {
 					detailReads++
-					if detailReads == 2 && name != "still open" {
+					if detailReads == 2 {
 						answer := apiv1.AskAnswer{Approved: firstRequest.Approved, Text: firstRequest.Text, AnsweredBy: firstRequest.Actor, AnsweredAt: f.now}
 						switch name {
+						case "open":
+							return o.trip(r)
+						case "changed digest":
+							o.items[0].Question = "Changed synthetic request"
+							return o.trip(r)
+						case "expired":
+							f.now = ask.ExpiresAt
+							return o.trip(r)
 						case "different answer":
 							answer.Text = "Some other answer"
 						case "different person":
@@ -563,6 +585,9 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 			replaying = true
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 			reopen := `href="` + path + `">Open the request again`
+			if sends != 1 || len(o.answers) != 0 || detailReads != 2 {
+				t.Fatalf("replay read %d details, sent %d times, and saved %d answers", detailReads, sends, len(o.answers))
+			}
 			switch name {
 			case "identical":
 				assertDecisionCopy(t, w, http.StatusOK, "Already answered", "Approved", "Exact synthetic answer")
@@ -570,12 +595,30 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Some other answer", reopen)
 			case "different person":
 				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Exact synthetic answer", reopen)
-			case "still open":
-				assertDecisionCopy(t, w, http.StatusConflict, "This request is still open.", ask.Question, ask.Scope.Target, reopen)
+			case "changed digest":
+				assertDecisionCopy(t, w, http.StatusConflict, "Changed synthetic request", reopen)
+			case "expired":
+				assertDecisionCopy(t, w, http.StatusConflict, "Request expired", reopen)
+			case "open":
+				assertDecisionCopy(t, w, http.StatusConflict, "We couldn’t confirm that your answer was saved.", "Send Approve again", reopen)
+				if strings.Count(w.Body.String(), "<button") != 1 {
+					t.Fatal("open replay offered another decision")
+				}
+				retry := decisionForm(t, w)
+				if retry.Get("requestID") == form.Get("requestID") || retry.Get("retryOf") != form.Get("requestID") ||
+					retry.Get("decision") != "approve" || retry.Get("text") != form.Get("text") || retry.Get("digest") != form.Get("digest") {
+					t.Fatal("retry was not bound to the first answer")
+				}
+				w = decisionRequest(f, h, http.MethodPost, path+"/answer", retry)
+				assertDecisionCopy(t, w, http.StatusOK, "Saved. The agent sees it", "Approved")
+				if sends != 2 || len(o.answers) != 1 {
+					t.Fatalf("retry sent %d times and saved %d answers in total", sends, len(o.answers))
+				}
+				return
 			}
-			if sends != 1 || detailReads != 2 || strings.Contains(w.Body.String(), "<form") ||
+			if strings.Contains(w.Body.String(), "<form") ||
 				strings.Contains(w.Body.String(), "may have been saved") || strings.Contains(w.Body.String(), "Saved. The agent sees it") {
-				t.Fatalf("replay read %d details and sent %d times", detailReads, sends)
+				t.Fatal("closed or changed replay offered an answer or showed an incorrect receipt")
 			}
 		})
 	}
