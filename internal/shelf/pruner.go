@@ -2,6 +2,7 @@ package shelf
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
@@ -92,6 +93,9 @@ func (p *Pruner) PruneConfined(ctx context.Context, dryRun bool) (protocol.Prune
 		OlderThan: t.BundleRetention().String(), Keep: keep, DryRun: dryRun,
 	}}
 	first, err := p.Shelf.PruneConfined(ctx, req)
+	if errors.Is(err, ErrNoConfinedShelf) {
+		return first.PruneReport, nil
+	}
 	if err != nil || len(first.Candidates) == 0 {
 		return first.PruneReport, err
 	}

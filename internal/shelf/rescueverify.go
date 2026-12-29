@@ -60,7 +60,11 @@ func (v *RescueVerifier) verify(ctx context.Context, id string, confined bool) (
 		return res, ErrSlotsBusy
 	}
 	defer release()
-	pod, err := s.Pod(ctx)
+	selectPod := s.Pod
+	if confined {
+		selectPod = s.ConfinedPod
+	}
+	pod, err := selectPod(ctx)
 	if err != nil {
 		return res, err
 	}

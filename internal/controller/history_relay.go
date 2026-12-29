@@ -136,11 +136,15 @@ func (e *ExecHistoryRelay) slot() (func(), error) {
 	return release, nil
 }
 
-func (e *ExecHistoryRelay) shelfPod(ctx context.Context) (string, error) {
+func (e *ExecHistoryRelay) shelfPod(ctx context.Context, confined bool) (string, error) {
 	if e.Exec == nil || e.Shelf == nil || e.Shelf.Reader == nil {
 		return "", fmt.Errorf("%w: this operator cannot exec into the shelf", errShelfUnavailable)
 	}
-	name, err := e.Shelf.Pod(ctx)
+	selectPod := e.Shelf.Pod
+	if confined {
+		selectPod = e.Shelf.ConfinedPod
+	}
+	name, err := selectPod(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errShelfUnavailable, err)
 	}
@@ -162,7 +166,7 @@ func (e *ExecHistoryRelay) Archive(ctx context.Context, hold *corev1.Pod, args H
 
 	// The shelf and a slot first: a plan hashes the whole history, so it runs
 	// only when put can follow it at once.
-	shelfPod, err := e.shelfPod(ctx)
+	shelfPod, err := e.shelfPod(ctx, args.Confined)
 	if err != nil {
 		return res, err
 	}
@@ -307,7 +311,7 @@ func (e *ExecHistoryRelay) planMax() int {
 // Verify implements HistoryRelay.
 func (e *ExecHistoryRelay) Verify(ctx context.Context, sessionUID, contentSHA256 string) (protocol.HistoryVerifyResult, error) {
 	var res protocol.HistoryVerifyResult
-	shelfPod, err := e.shelfPod(ctx)
+	shelfPod, err := e.shelfPod(ctx, false)
 	if err != nil {
 		return res, err
 	}

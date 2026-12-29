@@ -57,9 +57,9 @@ func (w *confinedTree) empty(fd, depth int) (bool, error) {
 		return false, err
 	}
 	if st.Mode&0o700 != 0o700 {
-		// O_PATH pins even a mode-000 directory. This procfd is built from
-		// our live descriptor and does not resolve any name in the tree.
-		if err := os.Chmod(fmt.Sprintf("/proc/self/fd/%d", fd), 0o700); err != nil {
+		// O_PATH pins even a mode-000 directory. Change its mode without
+		// resolving an attacker-controlled name or opening its contents.
+		if err := unix.Fchmodat(fd, "", 0o700, unix.AT_EMPTY_PATH); err != nil {
 			return false, err
 		}
 	}

@@ -36,6 +36,9 @@ const (
 // ErrNoShelf is the answer while no shelf pod runs and is ready.
 var ErrNoShelf = errors.New("no shelf pod (app.kubernetes.io/name=" + AppName + ") is running and ready")
 
+// ErrNoConfinedShelf means the ready shelf does not declare the dedicated mount.
+var ErrNoConfinedShelf = errors.New("the shelf pod has no writable " + protocol.ConfinedRescueClaim + " mount")
+
 // Executor runs a command in a pod's container (podexec.Executor).
 type Executor interface {
 	Run(ctx context.Context, namespace, pod, container string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -56,10 +59,53 @@ type Shelf struct {
 // Pod is the shelf pod to exec into: Running, Ready, not being deleted, the
 // newest if a rollout leaves two.
 func (s *Shelf) Pod(ctx context.Context) (string, error) {
+	pod, err := s.readyPod(ctx)
+	if err != nil {
+		return "", err
+	}
+	return pod.Name, nil
+}
+
+// ConfinedPod checks the selected shelf's pod spec before the command checks
+// the actual mount. A different claim mounted at the setting's path is refused.
+func (s *Shelf) ConfinedPod(ctx context.Context) (string, error) {
+	pod, err := s.readyPod(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, volume := range pod.Spec.Volumes {
+		pvc := volume.PersistentVolumeClaim
+		if pvc == nil || pvc.ClaimName != protocol.ConfinedRescueClaim || pvc.ReadOnly {
+			continue
+		}
+		for _, c := range pod.Spec.Containers {
+			if c.Name == Container && hasConfinedMount(c, volume.Name) {
+				return pod.Name, nil
+			}
+		}
+	}
+	return "", ErrNoConfinedShelf
+}
+
+func hasConfinedMount(c corev1.Container, volume string) bool {
+	for _, mount := range c.VolumeMounts {
+		if mount.Name != volume || mount.ReadOnly || mount.SubPath != "" || mount.SubPathExpr != "" {
+			continue
+		}
+		for _, env := range c.Env {
+			if env.Name == protocol.ConfinedRescueDirEnv && env.Value == mount.MountPath && env.Value != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Shelf) readyPod(ctx context.Context) (*corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := s.Reader.List(ctx, &pods, client.InNamespace(s.Namespace),
 		client.MatchingLabels{"app.kubernetes.io/name": AppName}); err != nil {
-		return "", fmt.Errorf("list the shelf pods: %w", err)
+		return nil, fmt.Errorf("list the shelf pods: %w", err)
 	}
 	var best *corev1.Pod
 	for i := range pods.Items {
@@ -78,9 +124,9 @@ func (s *Shelf) Pod(ctx context.Context) (string, error) {
 		}
 	}
 	if best == nil {
-		return "", ErrNoShelf
+		return nil, ErrNoShelf
 	}
-	return best.Name, nil
+	return best, nil
 }
 
 func ready(p *corev1.Pod) bool {
@@ -106,7 +152,7 @@ func (s *Shelf) List(ctx context.Context, session string) (protocol.RescueList, 
 // ListConfined reads one confined session without involving the ordinary list.
 func (s *Shelf) ListConfined(ctx context.Context, session string) (protocol.RescueList, error) {
 	var list protocol.RescueList
-	err := s.run(ctx, []string{"agentd", "ctl", "rescues", "--confined", "--session", session}, nil, &list)
+	err := s.runOn(ctx, s.ConfinedPod, []string{"agentd", "ctl", "rescues", "--confined", "--session", session}, nil, &list)
 	return list, err
 }
 
@@ -128,7 +174,7 @@ func (s *Shelf) ReserveRescueDirectory(ctx context.Context, name string) (bool, 
 		return false, errors.New("invalid confined rescue session name")
 	}
 	var result protocol.RescueDirectoryReservation
-	err := s.run(ctx, []string{"agentd", "ctl", "reserve-confined-rescue-dir", name}, nil, &result)
+	err := s.runOn(ctx, s.ConfinedPod, []string{"agentd", "ctl", "reserve-confined-rescue-dir", name}, nil, &result)
 	if err == nil && result.Session != name {
 		err = errors.New("the shelf answered for a different rescue directory")
 	}
@@ -153,15 +199,19 @@ func (s *Shelf) PruneConfined(ctx context.Context, req protocol.ConfinedPruneReq
 	if err != nil {
 		return rep, err
 	}
-	err = s.run(ctx, []string{"agentd", "ctl", "prune-confined-rescues"}, bytes.NewReader(body), &rep)
+	err = s.runOn(ctx, s.ConfinedPod, []string{"agentd", "ctl", "prune-confined-rescues"}, bytes.NewReader(body), &rep)
 	return rep, err
 }
 
 func (s *Shelf) run(ctx context.Context, cmd []string, stdin io.Reader, out any) error {
+	return s.runOn(ctx, s.Pod, cmd, stdin, out)
+}
+
+func (s *Shelf) runOn(ctx context.Context, selectPod func(context.Context) (string, error), cmd []string, stdin io.Reader, out any) error {
 	if s.Exec == nil {
 		return errors.New("this operator cannot exec into pods")
 	}
-	pod, err := s.Pod(ctx)
+	pod, err := selectPod(ctx)
 	if err != nil {
 		return err
 	}

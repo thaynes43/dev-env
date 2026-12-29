@@ -55,6 +55,18 @@ func shelfPod(name string, created time.Time, phase corev1.PodPhase, ready bool)
 	}
 }
 
+func withConfinedClaim(pod *corev1.Pod, claim string) *corev1.Pod {
+	const mount = "/test/duet-rescue"
+	pod.Spec.Volumes = []corev1.Volume{{Name: "rescue", VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim},
+	}}}
+	pod.Spec.Containers = []corev1.Container{{
+		Name: Container, VolumeMounts: []corev1.VolumeMount{{Name: "rescue", MountPath: mount}},
+		Env: []corev1.EnvVar{{Name: protocol.ConfinedRescueDirEnv, Value: mount}},
+	}}
+	return pod
+}
+
 func newClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -221,7 +233,7 @@ func TestExecSlotsLimitAndRelease(t *testing.T) {
 
 func TestShelfReservationAndSelectionExcludeSessionPods(t *testing.T) {
 	now := time.Now()
-	real := shelfPod("real-shelf", now, corev1.PodRunning, true)
+	real := withConfinedClaim(shelfPod("real-shelf", now, corev1.PodRunning, true), protocol.ConfinedRescueClaim)
 	other := shelfPod("duet-session", now.Add(time.Minute), corev1.PodRunning, true)
 	session := &v1alpha1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "duet-session", UID: "fixture"}}
 	other.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(session, v1alpha1.GroupVersion.WithKind("AgentSession"))}
@@ -235,6 +247,11 @@ func TestShelfReservationAndSelectionExcludeSessionPods(t *testing.T) {
 	exec.out = `{"session":"unrelated","created":true}`
 	if created, err := s.ReserveRescueDirectory(t.Context(), "duet-00000000000040008000000000000001"); err == nil || created {
 		t.Fatal("the shelf's receipt for a different directory was accepted")
+	}
+	wrongClaim := withConfinedClaim(shelfPod("shelf-wrong-claim", now.Add(time.Hour), corev1.PodRunning, true), "dev-env-shared")
+	s.Reader = newClient(t, real, wrongClaim, other)
+	if created, err := s.ReserveRescueDirectory(t.Context(), "duet-00000000000040008000000000000001"); !errors.Is(err, ErrNoConfinedShelf) || created || len(exec.cmds) != 2 {
+		t.Fatalf("a wrong or absent mount reached agentd: %v %v %v", created, err, exec.cmds)
 	}
 	s.Reader = newClient(t, other)
 	if _, err := s.Pod(t.Context()); !errors.Is(err, ErrNoShelf) {
@@ -271,7 +288,7 @@ func (e *confinedPruneExec) Run(_ context.Context, _, _, _ string, cmd []string,
 
 func TestConfinedPruneListsLiveSessionsAfterShelfRecordsAbsence(t *testing.T) {
 	const name = "duet-0123456789abcdef0123456789abcdef"
-	c := newClient(t, shelfPod("shelf-1", time.Now(), corev1.PodRunning, true))
+	c := newClient(t, withConfinedClaim(shelfPod("shelf-1", time.Now(), corev1.PodRunning, true), protocol.ConfinedRescueClaim))
 	exec := &confinedPruneExec{t: t, create: func() error {
 		return c.Create(t.Context(), &v1alpha1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

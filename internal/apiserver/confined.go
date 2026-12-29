@@ -207,7 +207,7 @@ func (s *Server) reserveConfinedRescueDirectory(ctx context.Context, name string
 	created, err := shelf.ReserveRescueDirectory(ctx, name)
 	if err != nil {
 		s.Log.Error(err, "reserve Claude Duet rescue directory", "session", name)
-		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet needs a writable dev-env-duet-rescue claim mounted in the shelf")
+		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet needs a writable %s claim mounted in the shelf", protocol.ConfinedRescueClaim)
 	}
 	if !created {
 		return newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet rescue directory already exists")

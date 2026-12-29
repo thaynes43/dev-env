@@ -109,6 +109,8 @@ func shelfError(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, shelf.ErrNoConfinedShelf):
+		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "%v", err)
 	case errors.Is(err, shelf.ErrNoShelf):
 		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "%v: rescues are listed and restored through it (D-67)", err)
 	default:
