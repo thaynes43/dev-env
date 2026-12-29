@@ -15,6 +15,15 @@ import (
 
 const sessionResourceReadTimeout = 2 * time.Second
 
+func mayReadResourceSizing(kind callerKind) bool {
+	switch kind {
+	case kindHuman, kindClient, kindSession:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) readResourcePod(ctx context.Context, sess *v1alpha1.AgentSession) []corev1.Pod {
 	if s.Live == nil || sess.UID == "" {
 		return nil
