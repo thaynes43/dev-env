@@ -44,15 +44,15 @@ env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 nice -n 19 python3 -B .age
 | --- | --- |
 | New prompt | No refusal. The first request used the new login and carried the prompt once. |
 | Two prompts in one hold | No refusal. Each prompt arrived once. |
-| New subagent | No refusal for the subagent or its parent. |
-| Escape during the hold | The wait ended before the release. No request was sent and the prompt stayed on the screen. |
+| New background subagent | No refusal. The parent's next request had none either, through the `PostToolBatch` hold. |
+| Escape during the hold | The wait ended before the release. No request was sent and the typed text went back to the input line. |
 | Controls: prompt, subagent | Each got two refusals on the old login. |
 
 ## Measurements
 
 With a 3 s fixture gap, `UserPromptSubmit` delayed the first request by 3.042 s.
 `SubagentStart` delayed the subagent's first request by 3.032 s. Both requests
-used the new login and carried used the new login and carried the exact prompt. The launch settings use both
+used the new login and carried the exact prompt. The launch settings use both
 events since OP1583.
 
 Fifty measurements per command included starting and reaping the shell. With no

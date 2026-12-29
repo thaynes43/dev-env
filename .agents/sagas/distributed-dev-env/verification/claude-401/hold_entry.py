@@ -24,6 +24,13 @@ CASES = ("prompt", "two-prompts", "subagent", "interrupt",
          "prompt-control", "subagent-control")
 
 
+def in_composer(screen):
+    # The composer is the last block between two borders. Earlier rows are history.
+    rows = screen.splitlines()
+    borders = [i for i, row in enumerate(rows) if row.startswith("────────────────")]
+    return len(borders) >= 2 and OWNER in " ".join(rows[borders[-2] + 1:borders[-1]])
+
+
 class Entry(HookCase):
     """A login change that starts just before the request under test."""
 
@@ -76,7 +83,7 @@ class Entry(HookCase):
                 server.cut = server.elapsed()
                 return 200, [tool("Agent", "entry_worker", description="Start a fixture subagent",
                                   subagent_type="general-purpose", prompt=WORKER,
-                                  run_in_background=False)]
+                                  run_in_background=True)]
         return (401, []) if status == 401 else (200, [block_text(DONE)])
 
 
@@ -126,7 +133,7 @@ def run(cli, agentd, name):
             owner_copies=max((row["owner"] for row in server.rows if row["turn"]), default=0),
             second_copies=max((row["second"] for row in server.rows if row["turn"]), default=0),
             hooks=[row["event"] for row in objects(case.trace)],
-            prompt_on_screen=OWNER in pane.screen())
+            prompt_in_composer=in_composer(pane.screen()))
     return case, result
 
 
@@ -135,9 +142,10 @@ def check(case, result):
         assert result["refusals"] and result["requests"][0][:2] == ("a", 401), result
         return
     assert case.event in result["hooks"] and result["refusals"] == 0, result
+    assert result["other_refusals"] == 0, result
     if case.kind == "interrupt":
         assert result["ended_before_release"] and not result["requests"], result
-        assert result["prompt_on_screen"], result
+        assert result["prompt_in_composer"], result
         return
     assert result["status_shown"] and result["requests"][0] == ("b", 200, True), result
     assert result["owner_copies"] == 1, result
