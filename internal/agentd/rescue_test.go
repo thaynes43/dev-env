@@ -591,6 +591,14 @@ func TestRescueRefusesRegisteredNestedWorktreeProof(t *testing.T) {
 	}
 }
 
+// Rescue can prepend Git configuration overrides before -C.
+func rescueTestGitArgs(args []string) []string {
+	for len(args) >= 2 && args[0] == "-c" && strings.Contains(args[1], "=") {
+		args = args[2:]
+	}
+	return args
+}
+
 // Run real Git for every command except the selected proof query. The changed
 // answer models Git seeing different paths than the filesystem proof did.
 type rescueProofRunner struct {
@@ -599,7 +607,8 @@ type rescueProofRunner struct {
 }
 
 func (r rescueProofRunner) Run(ctx context.Context, cmd Cmd) (Result, error) {
-	if len(cmd.Args) == 4 && cmd.Args[1] == r.worktree && cmd.Args[2] == "rev-parse" && cmd.Args[3] == r.option {
+	args := rescueTestGitArgs(cmd.Args)
+	if slices.Equal(args, []string{"-C", r.worktree, "rev-parse", r.option}) {
 		return Result{Stdout: []byte(r.path + "\n")}, nil
 	}
 	return r.Runner.Run(ctx, cmd)
@@ -758,7 +767,8 @@ func TestRescueRefusesNestedRootReplacedAfterDiscovery(t *testing.T) {
 	writeFile(t, filepath.Join(parent, "parent.txt"), "parent snapshot")
 	swapped := false
 	runner := &hookRunner{Runner: rig.r, hook: func(_ context.Context, cmd Cmd) (bool, error) {
-		if !swapped && len(cmd.Args) > 2 && cmd.Args[1] == parent && slices.Contains(cmd.Args, "status") {
+		args := rescueTestGitArgs(cmd.Args)
+		if !swapped && len(args) > 2 && args[0] == "-C" && args[1] == parent && slices.Contains(args[2:], "status") {
 			swapped = true
 			if err := os.Rename(child, filepath.Join(rig.g.root, "original-child")); err != nil {
 				t.Fatal(err)
@@ -787,7 +797,8 @@ func TestRescueRechecksNestedAdminDirectoryAfterChildSnapshot(t *testing.T) {
 	admin := gitRun(t, env, child, "rev-parse", "--absolute-git-dir")
 	swapped := false
 	runner := &hookRunner{Runner: rig.r, hook: func(_ context.Context, cmd Cmd) (bool, error) {
-		if !swapped && len(cmd.Args) > 2 && cmd.Args[1] == child && slices.Contains(cmd.Args, "status") {
+		args := rescueTestGitArgs(cmd.Args)
+		if !swapped && len(args) > 2 && args[0] == "-C" && args[1] == child && slices.Contains(args[2:], "status") {
 			swapped = true
 			original := filepath.Join(rig.g.root, "original-admin")
 			if err := os.Rename(admin, original); err != nil {

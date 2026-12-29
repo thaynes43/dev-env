@@ -69,7 +69,8 @@ bundle proof. A passing report can satisfy its existing volume-removal guard.
 The switch is off unless its value is `true`. The templates' top-level `env`
 reaches new session and hold pods. A profile's `env` or a Secret or ConfigMap
 referenced by its `envFrom` can also set the switch in a session pod because the
-variable is absent from `ReservedEnv`. Only haynes-ops can change those
+variable is absent from `ReservedEnv`. A profile's `remote.env` can set the
+switch in a remote agent pod. Only haynes-ops can change those
 templates and sources. Turning on the switch is a haynes-ops change subject to
 the live-use approvals below.
 
