@@ -530,15 +530,20 @@ The memory reading is the cgroup working set and limit. HOME shows the
 filesystem's available and total bytes and inodes. Missing readings and
 readings older than three minutes are Unknown. The `/tmp` cap shares node disk.
 A suspended session can still show its requested resources and HOME claim.
-The fleet table gives one row per bound pod. Read the per-resource comparisons
-and exact JSON figures in `show`. When a current reading is near its limit,
+Fleet text lists every session that holds or waits for a pod in its first
+table. A second table gives one row per bound pod with memory use and limit,
+CPU limit, HOME free space and resource marks. A Pending pod's scheduler
+reason appears there when the first table lacks it. If sizing is unavailable,
+`Resource sizing: Unknown` appears below the session table.
+Read the per-resource comparisons and exact JSON figures in `show`. When a current reading is near its limit,
 text `show` gives a size increase within the enabled ceiling or an inspection
 command when growth is unavailable. Task hints apply to starting a new run.
 
 Use `agent-run show NAME --resources -o json` or
 `agent-run fleet --resource-sizing -o json` for the resource view in JSON.
 `show --json --once` has its original wire format. `fleet --resources` keeps
-its existing pod spec view with ordinary and init container resources.
+its existing pod spec view with ordinary and init container resources. Add
+`--resource-sizing` to print the sizing table below that view in text.
 
 ### Resize a suspended session
 

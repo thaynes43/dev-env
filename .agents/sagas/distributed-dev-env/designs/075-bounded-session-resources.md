@@ -67,7 +67,7 @@ Reuse `fleet_resources.go`'s bounded live reads and Session/Pod UID ownership ch
 
 Extend the `?resize=v1` view to include resource sizing and use the same opt-in query on fleet. Text `show` and `fleet`, explicit JSON `show --resources` and `fleet --resource-sizing`, and authorized portal reads use it. Absent sizing details mean Unknown in text and unavailable for explicit JSON. Keep ordinary JSON, `show --json --once`, usage export and the existing fleet `--resources` payload unchanged. Reject `show --resources --once` before connecting. Only preset promotions change the existing `size` field.
 
-Fleet text summarizes each bound pod on one line and counts sessions without a bound pod. Text `show` and the portal put current use first, then compare the three sources per resource. Use binary units in the display and exact byte counts in JSON.
+Fleet text keeps the session table, including sessions waiting for a pod. Below it, a resource table summarizes memory use and limit, CPU limit, HOME free space and resource marks in one row per bound pod. Put a Pending pod's scheduler reason there when the session table lacks it. If sizing is unavailable, print `Resource sizing: Unknown` below the session table. With `--resources`, the Pod spec view stays as before and `--resource-sizing` adds the sizing table below it. Text `show` and the portal put current use first, then compare the three sources per resource. Include the cgroup memory limit when it differs from the kubelet's limit by at least one page. Use binary units in the display and exact byte counts in JSON.
 
 ## 5. Capacity and warnings
 

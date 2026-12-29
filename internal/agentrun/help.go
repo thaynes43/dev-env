@@ -1594,10 +1594,10 @@ phase, how many session pods each node runs, the sessions on an older revision,
 and every session that holds or waits for a pod, with the scheduler's reason for
 each that waits. It reports; it gates nothing.
 
-Text summarizes resource sizing in one row per bound pod. Use show for
-the requested, configured and actual values per resource. Use
---resource-sizing -o json to include the same view in JSON. Missing or stale
-measurements show as Unknown.
+Text prints the session table first, then a resource table with one row per
+bound pod. If sizing is unavailable, it prints Resource sizing: Unknown
+below the session table. Use show for requested, configured and actual values
+per resource. Use --resource-sizing -o json to include sizing in JSON.
 
 --resources asks for Dev-Env-Fleet: resources-v1 and adds the bound Pod UID,
 the Pod spec node, and each ordinary and init container's configured CPU and
@@ -1606,6 +1606,7 @@ measured use or free node capacity. Unknown means the binding or the server
 did not supply the observation. absent means the spec does not set that
 quantity. 0 means the spec sets zero. An older operator omits the observation
 and the command shows Unknown. The request is not sent again without the header.
+Add --resource-sizing to print the resource table below the Pod spec view.
 `,
 	"version": `Usage: agent-run version
 

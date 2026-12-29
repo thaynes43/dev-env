@@ -841,14 +841,6 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		a.outf("\nNo session holds or waits for a pod.\n")
 		return nil
 	}
-	if showSizing {
-		for _, session := range f.Sessions {
-			if sizing := session.ResourceSizing; sizing != nil && !sizing.Unavailable {
-				return a.printSizedFleet(f.Sessions, resources)
-			}
-		}
-		a.outf("Resource sizing: Unknown\n")
-	}
 	a.outf("\n")
 	now := a.env.Now()
 	tw := a.table()
@@ -872,7 +864,17 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Phase, dash(s.AgentState), dash(s.Node),
 			beat, age(now, s.CreatedAt), strings.Join(parts, "; "))
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil || !showSizing {
+		return err
+	}
+	a.outf("\n")
+	for _, session := range f.Sessions {
+		if sizing := session.ResourceSizing; sizing != nil && !sizing.Unavailable {
+			return a.printSizedFleet(f.Sessions)
+		}
+	}
+	a.outf("Resource sizing: Unknown\n")
+	return nil
 }
 
 func (a *app) printResourceSizing(sizing *apiv1.ResourceSizing) {

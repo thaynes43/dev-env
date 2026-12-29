@@ -7,19 +7,12 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
-func (a *app) printSizedFleet(sessions []apiv1.FleetSession, legacyResources bool) error {
-	a.outf("\n")
+func (a *app) printSizedFleet(sessions []apiv1.FleetSession) error {
 	tw := a.table()
-	header := "NAME\tPHASE\tNODE\tMEMORY IN USE\tMEMORY LIMIT\tCPU LIMIT\tHOME FREE\tNOTE"
-	if legacyResources {
-		header += "\tPOD\tSPEC NODE\tRESOURCES"
-	}
-	_, _ = fmt.Fprintln(tw, header)
-	withoutPod := 0
+	_, _ = fmt.Fprintln(tw, "NAME\tMEMORY IN USE\tMEMORY LIMIT\tCPU LIMIT\tHOME FREE\tNOTE")
 	for _, session := range sessions {
 		sizing := session.ResourceSizing
 		if sizing == nil || sizing.Configured == nil {
-			withoutPod++
 			continue
 		}
 		request, actual := apiv1.RequestedResources{}, apiv1.ActualResources{}
@@ -34,8 +27,8 @@ func (a *app) printSizedFleet(sessions []apiv1.FleetSession, legacyResources boo
 			enacted = *actual.Compute
 		}
 		configured := sizing.Configured.Compute
-		notes := fleetSessionNotes(session)
-		if session.Phase == "Pending" && session.Pending == "" && sizing.Configured.Pending != "" {
+		var notes []string
+		if sizing.Configured.Pending != "" && (session.Phase != "Pending" || session.Pending == "") {
 			notes = append(notes, sizing.Configured.Pending)
 		}
 		if actual.Memory != nil && actual.Memory.NearLimit {
@@ -54,22 +47,14 @@ func (a *app) printSizedFleet(sessions []apiv1.FleetSession, legacyResources boo
 			}
 		}
 		fields := []string{
-			session.Name, session.Phase, dash(session.Node), actual.Memory.InUseText(false),
+			session.Name, actual.Memory.InUseText(false),
 			fleetMemoryLimitText(request.MemoryLimit, configured.MemoryLimit, enacted.MemoryLimit, actual.Memory),
 			fleetLimitText(request.CPULimit, configured.CPULimit, enacted.CPULimit),
 			homeFree, strings.Join(strings.Fields(strings.Join(notes, " · ")), " "),
 		}
-		if legacyResources {
-			uid, node, resources := formatFleetResources(session.Resources)
-			fields = append(fields, uid, node, resources)
-		}
 		_, _ = fmt.Fprintln(tw, strings.Join(fields, "\t"))
 	}
-	if err := tw.Flush(); err != nil {
-		return err
-	}
-	a.outf("%d sessions without a bound pod. Details in agent-run show NAME.\n", withoutPod)
-	return nil
+	return tw.Flush()
 }
 
 func fleetMemoryLimitText(requested, configured, enacted string, reading *apiv1.MemoryReading) string {
