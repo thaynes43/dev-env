@@ -174,8 +174,12 @@ catalog dev-env/dev-env, may later be wired. No broad helper token, session-deta
 fallback, prompts, logs, streams, downloads, mutation or grants.
 
 The callback defaults to dev-env/internal Sessions. When sign-in started from an
-Asks link, the callback uses the allowlisted path and query in the consumed
-login transaction (OP945). Exact TLS Host
+Asks link, a successful callback uses the allowlisted path and query in the
+consumed login transaction (OP945). A failed callback serves a static page
+with a link to start again. If the login cookie and state match an available
+record, the link uses its validated return target, even if the record has
+expired. Otherwise the link opens the Asks page. A matched record is consumed
+once. An expired record can only provide a retry target (OP219). Exact TLS Host
 checks remain; forwarded headers cannot establish trust. Future GitOps must use
 verified Traefik-to-Go TLS, same-namespace backend, per-backend CA/serverName
 ServersTransport and isolation. Shared insecureSkipVerify is forbidden for this
