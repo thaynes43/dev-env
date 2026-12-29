@@ -252,11 +252,16 @@ func (g *confinedRescueGit) registeredTree(repo, admin, common, original string)
 		return admin, "", errConfinedGit
 	}
 	path := strings.TrimRight(string(gitfile), "\r\n")
+	if path == "" || filepath.Clean(path) != path {
+		return admin, "", errConfinedGit
+	}
 	if !filepath.IsAbs(path) {
-		path = admin + string(filepath.Separator) + path
+		// Only leading ".." components are possible in this clean path.
+		// The registration directory itself was checked for symlinks.
+		path = filepath.Join(admin, path)
 	}
 	wt := filepath.Dir(path)
-	if filepath.Clean(path) != path || filepath.Base(path) != ".git" || wt == repo ||
+	if filepath.Base(path) != ".git" || wt == repo ||
 		strings.ContainsAny(path, "\r\n\x00") || !strings.HasPrefix(wt, g.s.Home+string(filepath.Separator)) {
 		return admin, "", errConfinedGit
 	}

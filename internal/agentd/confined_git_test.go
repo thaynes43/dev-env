@@ -236,6 +236,12 @@ func TestConfinedRescueKeepsRealSessionWorktreeAndMissingDetachedHead(t *testing
 	gitRun(t, g.env, missing, "add", "gone-work.txt")
 	gitRun(t, g.env, missing, "commit", "-qm", "detached work")
 	detached := gitRun(t, g.env, missing, "rev-parse", "HEAD")
+	admin := filepath.Join(clone, ".git", "worktrees", filepath.Base(missing))
+	relative, err := filepath.Rel(admin, filepath.Join(missing, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(admin, "gitdir"), relative+"\n")
 	if err := os.RemoveAll(missing); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +275,9 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 	s := confinedFixtureSession(t, rig.s, name, "demo")
 	runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
 	writeFile(t, filepath.Join(rig.ws.Worktree, "first-work.txt"), "primary work")
+	badWorktree := s.WorktreePath("bad-checkout")
+	gitRun(t, rig.g.env, rig.ws.Clone, "worktree", "add", "-b", "bad-checkout", badWorktree)
+	writeFile(t, filepath.Join(badWorktree, "visible-nested", ".git", "HEAD"), "unignored metadata")
 	for i, remote := range []string{
 		"https://github.com/thaynes43/extra-0",
 		"https://github.com/thaynes43/extra-1.git",
@@ -287,6 +296,9 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 	rep, err := Rescue(t.Context(), runner, s, name, rescueNow, RescueOptions{StopAgent: true})
 	if err != nil || rep.OK || rep.Bundle == nil || runner.fetches != 2 {
 		t.Fatalf("expected partial rescue and two allowed fetches: %+v, fetches=%d, %v", rep, runner.fetches, err)
+	}
+	if got := rig.worktree(t, rep, badWorktree); !strings.Contains(got.Refused, "nested Git metadata") {
+		t.Fatalf("an unignored nested checkout was accepted: %+v", got)
 	}
 	for _, rr := range rep.Repos {
 		switch filepath.Base(rr.Path) {
