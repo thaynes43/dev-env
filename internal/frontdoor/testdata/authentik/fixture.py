@@ -1,0 +1,94 @@
+"""Run by the Authentik worker's Django shell against its disposable database."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+
+from authentik.blueprints.v1.importer import Importer
+from authentik.core.models import User
+from authentik.crypto.builder import CertificateBuilder, PrivateKeyAlg
+from authentik.events.models import Event, EventAction
+from authentik.flows.models import Flow
+from authentik.providers.oauth2.models import OAuth2Provider, ScopeMapping
+from authentik.tenants.models import Tenant
+
+
+def emit(**data):
+    print("DUET_PROOF " + json.dumps(data), flush=True)
+
+
+def seed():
+    flows = (
+        "default-authentication-flow",
+        "default-provider-authorization-explicit-consent",
+        "default-provider-invalidation-flow",
+    )
+    if not all(Flow.objects.filter(slug=slug).exists() for slug in flows):
+        return {"waiting": True}
+    if not ScopeMapping.objects.filter(scope_name="offline_access").exists():
+        return {"waiting": True}
+
+    for username in ("duet-proof-owner", "duet-proof-second"):
+        user = User(username=username, name=username, is_active=True)
+        user.set_password("synthetic-browser-password")
+        user.save()
+
+    # The infrastructure supplies this named signing key in the source blueprint.
+    cert = CertificateBuilder("jwt-signing-key-rsa-longterm")
+    cert.alg = PrivateKeyAlg.RSA
+    cert.build()
+    cert.save()
+
+    subject = str(User.objects.get(username="duet-proof-owner").uuid)
+    source = Path("/proof/100-dev-env-duet-oidc.yaml").read_text()
+    placeholder = 'OWNER_SHA256 = "' + "0" * 64 + '"'
+    if source.count(placeholder) != 2:
+        return {"failure": "expected two owner hash placeholders"}
+    owner_hash = sha256(subject.encode()).hexdigest()
+    importer = Importer.from_string(
+        source.replace(placeholder, f'OWNER_SHA256 = "{owner_hash}"')
+    )
+    valid, logs = importer.validate()
+    if not valid:
+        # Report only fixed event names. Attributes can contain provider data.
+        return {"failure": "blueprint validation failed", "events": [log.event for log in logs]}
+    if not importer.apply():
+        return {"failure": "blueprint application failed"}
+    provider = OAuth2Provider.objects.get(client_id="dev-env-duet")
+    return {"subject": subject, "client_secret": provider.client_secret}
+
+
+def run():
+    mode = os.environ["PROOF_MODE"]
+    tenants = Tenant.objects.filter(ready=True)
+    if mode == "seed" and not tenants.exists():
+        return {"waiting": True}
+    with tenants.get():
+        if mode == "seed":
+            return seed()
+        if mode in ("disable", "enable"):
+            owner = User.objects.get(username="duet-proof-owner")
+            owner.is_active = mode == "enable"
+            owner.save(update_fields=["is_active"])
+            owner.refresh_from_db()
+            return {"active": owner.is_active}
+        if mode == "raise":
+            # After the unmodified mapping has run, inject a fault in this throwaway
+            # database so the refresh exercises Authentik's mapping error path.
+            mapping = ScopeMapping.objects.get(name="dev-env-duet")
+            mapping.expression = 'raise RuntimeError("duet-proof mapping fault")'
+            mapping.save(update_fields=["expression"])
+        if mode in ("raise", "mapping-errors"):
+            errors = Event.objects.filter(
+                action=EventAction.CONFIGURATION_ERROR,
+                context__message="Failed to evaluate property-mapping: 'dev-env-duet'",
+            ).count()
+            return {"errors": errors}
+        return {"failure": "unknown fixture operation"}
+
+
+try:
+    emit(**run())
+except Exception as error:
+    emit(failure=type(error).__name__)
