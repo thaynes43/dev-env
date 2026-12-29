@@ -124,15 +124,6 @@
       matchDatasources: ['npm'],
       minimumReleaseAge: '3 days',
     },
-    // kubectl supports one minor version of difference to the API server. The cluster
-    // runs 1.35, so 1.36 is the newest kubectl that fits. Raise this with the cluster:
-    // cluster 1.36 -> '<1.38.0'.
-    {
-      description: 'kubectl: at most one minor version ahead of the cluster (OP622)',
-      matchDatasources: ['github-releases'],
-      matchPackageNames: ['kubernetes/kubernetes'],
-      allowedVersions: '<1.37.0',
-    },
     {
       description: "pinned to Kyverno 1.19.1's cel-go; bump together with the Kyverno version and source-provenance.json",
       matchFileNames: ['tools/h7-metadata-checker/celhelper/go.mod'],
