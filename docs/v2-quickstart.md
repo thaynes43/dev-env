@@ -482,6 +482,7 @@ host are outside its scope.
   <session>/<stamp> --local` starts a new session that holds the saved work in a
   Git ref, `refs/rescued/heads/rescue/<session>-<stamp>`. The files are not put
   in its worktree; copy them from that ref (`git checkout <ref> -- <path>`).
+  For Claude Duet sessions, see [manual recovery](confined-rescue.md).
 - By default a session suspended for 7 days is archived. After that it can be
   restored from its rescue, but not resumed.
 - Proven from a session, 2026-10-20, on `--local` sessions: reap with

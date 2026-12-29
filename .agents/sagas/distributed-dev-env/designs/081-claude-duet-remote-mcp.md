@@ -225,7 +225,10 @@ the open web. It can waste its budget, write poor code or tell Duet untrue thing
 and their volumes are kept; no other session's rescue is touched. The claim's size does not
 limit the number of files. The shelf removes a confined session's whole directory once its
 Session has been gone for the prune age, by a time the shelf recorded itself, whatever the
-directory contains. Merging
+directory contains. It refreshes the live list before removing anything. Ordinary sessions
+cannot start from a confined bundle. A person can verify and copy the bundle through the shelf
+and fetch its refs into a private clone. See the [confined rescue runbook](../../../../docs/confined-rescue.md).
+Merging
 stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
 it has to review it.
 

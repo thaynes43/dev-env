@@ -46,16 +46,24 @@ func copyConfinedRescueFile(ctx context.Context, shared, abs string, limit int64
 // shelf list stays independent of this mount.
 func ListConfinedRescues(s Settings, session string) (protocol.RescueList, error) {
 	list := protocol.RescueList{Rescues: []protocol.RescueEntry{}}
-	s, err := confinedShelfSettings(s, session)
+	confined, err := confinedShelfSettings(s, session)
 	if err != nil {
 		return list, err
 	}
-	entries, err := confinedRescueEntries(s, session)
+	entries, err := confinedRescueEntries(confined, session)
 	if errors.Is(err, fs.ErrNotExist) {
 		return list, nil
 	}
 	if err != nil {
 		return list, err
+	}
+	records := confinedPrune{state: filepath.Join(s.SharedDir, confinedPruneState)}
+	record, err := records.record(session)
+	for i := range entries {
+		entries[i].Confined = true
+		if err == nil {
+			entries[i].GoneAt = &record.GoneAt
+		}
 	}
 	list.Rescues = append(list.Rescues, entries...)
 	sortRescues(list.Rescues)
@@ -158,7 +166,7 @@ func holdConfinedRescue(s Settings, session, stamp string) (protocol.HoldResult,
 // writeConfinedRescueFile uses an already opened directory for the temporary
 // file, rename and sync. It never writes through a name the agent can replace
 // with a symlink. The existing durable writer only uses these paths itself.
-func writeConfinedRescueFile(shared, dst string, src io.Reader, limit int64) (string, int64, error) {
+var writeConfinedRescueFile = func(shared, dst string, src io.Reader, limit int64) (string, int64, error) {
 	d, err := openBeneath(shared, filepath.Dir(dst), historyDirFlags)
 	if err != nil {
 		return "", 0, err

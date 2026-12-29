@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
@@ -236,6 +237,54 @@ func TestConfinedInboxAndParentNotes(t *testing.T) {
 	sentUp := tellParentNote(t, f, rootToken, apiv1.TellParentRequest{Key: "up-result", Text: "root fixture result", Kind: inbox.KindResult}, 201)
 	wantStatus(t, f.do(http.MethodGet, apiv1.ParentNotesPath+"/"+sentUp.Name, tokDuet, nil), 200)
 	wantError(t, f.do(http.MethodGet, apiv1.ParentNotesPath+"/"+sentUp.Name, workerToken, nil), 404, apiv1.CodeNotFound)
+}
+
+func TestConfinedEmptyInboxPageHidesCursor(t *testing.T) {
+	f, _, rootToken := confinedFixture(t)
+	child := createConfinedWorker(t, f, rootToken)
+	worker := bindDuetSessionPod(t, f, child.Name)
+	outside := claimSession(t, f, "outside-fixture-tree", humanSA)
+	msg := decode[apiv1.InboxResult](t,
+		f.do(http.MethodPost, apiv1.InboxPath, outside, inboxRequest(f, child.Name, "hidden-fixture"))).Message
+	f.srv.Inbox.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, obj client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if list, ok := obj.(*coord.InboxMessageList); ok && len(list.Items) == 1 && list.Items[0].Name == msg.Name {
+				list.Continue = "fixture-cursor"
+			}
+			return nil
+		},
+	})
+	path := apiv1.InboxPath + "?project=sample&limit=1"
+	rep := f.do(http.MethodGet, path, worker, nil)
+	wantStatus(t, rep, 200)
+	if page := decode[apiv1.InboxList](t, rep); len(page.Items) != 0 || strings.Contains(rep.Body.String(), "continue") {
+		t.Fatalf("the filtered inbox exposed a continuation: %+v", page)
+	}
+	rep = f.do(http.MethodGet, path+"&box=sent", outside, nil)
+	wantStatus(t, rep, 200)
+	if page := decode[apiv1.InboxList](t, rep); len(page.Items) != 1 || page.Continue != "fixture-cursor" {
+		t.Fatalf("the ordinary inbox changed: %+v", page)
+	}
+}
+
+func TestReservedConfinedNamesRefusedAtCreate(t *testing.T) {
+	const name = "duet-0123456789abcdef0123456789abcdef"
+	f := newFixture(t)
+	req := task()
+	req.Name = name
+	err := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokHuman, req), http.StatusForbidden, apiv1.CodeForbidden)
+	if !strings.Contains(err.Message, "reserved for Claude Duet") || f.sessionCount() != 0 {
+		t.Fatalf("ordinary create result: %+v", err)
+	}
+	f = summonFixture(t)
+	body := `{"name":"` + name + `","mode":"task","lane":"remediation","data":{"alert":"fixture"}}`
+	err = wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokStranger, body), http.StatusForbidden, apiv1.CodeForbidden)
+	if !strings.Contains(err.Message, "reserved for Claude Duet") || f.sessionCount() != 0 {
+		t.Fatalf("summon create result: %+v", err)
+	}
 }
 
 type recordingAPIMux struct {

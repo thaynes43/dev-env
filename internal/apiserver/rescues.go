@@ -86,6 +86,9 @@ func (s *Server) confinedRescueSource(ctx context.Context, name string) (bool, e
 	if !protocol.IsConfinedSessionName(name) {
 		return false, nil
 	}
+	if s.Live == nil {
+		return false, noShelf()
+	}
 	var source v1alpha1.AgentSession
 	err := s.Live.Get(ctx, types.NamespacedName{Namespace: s.Policy.SessionNamespace, Name: name}, &source)
 	if apierrors.IsNotFound(err) {
@@ -128,7 +131,11 @@ func rescueView(e protocol.RescueEntry, sessionExists bool, retention time.Durat
 			v.Repos = append(v.Repos, rr)
 		}
 	}
-	if !sessionExists {
+	if !sessionExists && e.Confined && e.GoneAt != nil {
+		after := e.GoneAt.Add(retention).UTC()
+		v.PruneAfter = &after
+	}
+	if !sessionExists && !e.Confined {
 		at := e.CreatedAt
 		if e.ModifiedAt.After(at) {
 			at = e.ModifiedAt

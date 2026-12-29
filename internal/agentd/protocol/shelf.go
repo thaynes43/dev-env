@@ -80,6 +80,9 @@ type RescueEntry struct {
 	Name    string `json:"name"`
 	// Dir is rescue/<session>/<name>, relative to the shared volume's root.
 	Dir string `json:"dir"`
+	// Confined and GoneAt describe the shelf's retention for a confined rescue.
+	Confined bool       `json:"confined,omitempty"`
+	GoneAt   *time.Time `json:"goneAt,omitempty"`
 	// CreatedAt is the manifest's, or the directory's modification time for a
 	// rescue that wrote no manifest.
 	CreatedAt time.Time `json:"createdAt"`

@@ -229,7 +229,7 @@ func TestShelfReservationAndSelectionExcludeSessionPods(t *testing.T) {
 	s := &Shelf{Reader: newClient(t, real, other), Exec: exec, Namespace: ns}
 	created, err := s.ReserveRescueDirectory(t.Context(), "duet-00000000000040008000000000000001")
 	if err != nil || !created || len(exec.pods) != 1 || exec.pods[0] != ns+"/real-shelf/"+Container ||
-		exec.cmds[0] != "agentd ctl reserve-rescue-dir duet-00000000000040008000000000000001" {
+		exec.cmds[0] != "agentd ctl reserve-confined-rescue-dir duet-00000000000040008000000000000001" {
 		t.Fatalf("reservation did not use the dedicated shelf: %v, %v, %+v", created, err, exec)
 	}
 	exec.out = `{"session":"unrelated","created":true}`
@@ -239,5 +239,51 @@ func TestShelfReservationAndSelectionExcludeSessionPods(t *testing.T) {
 	s.Reader = newClient(t, other)
 	if _, err := s.Pod(t.Context()); !errors.Is(err, ErrNoShelf) {
 		t.Fatalf("a session pod became the fallback shelf: %v", err)
+	}
+}
+
+type confinedPruneExec struct {
+	t       *testing.T
+	create  func() error
+	request []protocol.ConfinedPruneRequest
+}
+
+func (e *confinedPruneExec) Run(_ context.Context, _, _, _ string, cmd []string, stdin io.Reader, stdout, _ io.Writer) error {
+	if strings.Join(cmd, " ") != "agentd ctl prune-confined-rescues" {
+		e.t.Fatalf("wrong shelf command %v", cmd)
+	}
+	var req protocol.ConfinedPruneRequest
+	if err := json.NewDecoder(stdin).Decode(&req); err != nil {
+		return err
+	}
+	e.request = append(e.request, req)
+	var rep protocol.ConfinedPruneReport
+	if req.Candidates == nil {
+		rep.Candidates = []protocol.ConfinedPruneCandidate{
+			{Session: "duet-0123456789abcdef0123456789abcdef", Inode: 1, GoneAt: time.Now().Add(-45 * 24 * time.Hour)},
+		}
+		if err := e.create(); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(stdout).Encode(rep)
+}
+
+func TestConfinedPruneListsLiveSessionsAfterShelfRecordsAbsence(t *testing.T) {
+	const name = "duet-0123456789abcdef0123456789abcdef"
+	c := newClient(t, shelfPod("shelf-1", time.Now(), corev1.PodRunning, true))
+	exec := &confinedPruneExec{t: t, create: func() error {
+		return c.Create(t.Context(), &v1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		})
+	}}
+	p := &Pruner{Shelf: &Shelf{Reader: c, Namespace: ns, Exec: exec}, Reader: c, Namespace: ns,
+		Templates: func(context.Context) (*templates.Templates, error) { return &templates.Templates{}, nil }}
+	if _, err := p.PruneConfined(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(exec.request) != 2 || len(exec.request[0].Keep) != 0 ||
+		len(exec.request[1].Candidates) != 1 || len(exec.request[1].Keep) != 1 || exec.request[1].Keep[0] != name {
+		t.Fatalf("prune did not refresh the keep list after the shelf's first pass: %+v", exec.request)
 	}
 }
