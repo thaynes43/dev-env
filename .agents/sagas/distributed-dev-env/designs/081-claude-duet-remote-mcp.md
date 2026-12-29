@@ -186,25 +186,31 @@ operator suspends a session that passes its hours, whatever its heartbeat report
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
 | `kubectl`, `flux`, exec, Secrets | the pod's one projected token has the `dev-env-operator` audience, which the Kubernetes API refuses. It serves parent notes, workers and publishing. There is no API-server token | pod template |
 | The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | not mounted at all. Confined rescues have their own claim, `dev-env-duet-rescue`, with a fixed size, and a pod sees only its own directory there. The operator never runs shelf work in a confined pod | pod template and operator |
-| The fleet's model logins | not in the pod. Claude has its own token; Codex is off. See *Model login* | operator and pod template |
-| The open web | not reachable. DNS and connections only to the operator, `api.anthropic.com`, GitHub and the Go module proxy, by name | network policy |
+| Model logins, the fleet's or Duet's own | none in the pod. Model calls go through the model gate. See *Model login* | operator, pod template and gate |
+| The open web | not reachable. DNS and connections only to the operator, the model gate, GitHub and the Go module proxy, by name | network policy |
 | Any other volume, mount or token | refused unless it is on the confined pod's positive list | operator |
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
 | Merge, push, change a workflow, enable auto-merge, comment as the bot | it has no GitHub token. It clones the public repository without one, and reads its own pull request through the operator | nothing to use |
 | Deliver code | `agent-run publish`, below | operator |
 | Board | no token and no network path. The front door puts the item's text in the brief, as data. The session reports to Duet in parent notes, and Duet writes to the board | nothing to use |
 
-*Model login.* A session needs a model login, and the agent in the pod can read it. If it were
-the fleet's login, a hostile agent could take it away and use it outside every limit above,
-and withdrawing it would stop every other session. So Duet's Claude sessions use their own
-`claude setup-token`, in Secret `dev-env-duet-claude-secret`, with no fallback to the
-fleet's. It is still Tom's subscription. Anthropic's documentation does not say how one such
-token is withdrawn, and users report mixed results, so the install creates one, withdraws it
-in Claude's settings and shows that it stops working, before the real one goes in. If that
-fails, Tom hears it before the switch goes on. Codex has a single login, owned by the keeper
-and good for days, so Codex models stay off for Duet until it has a login of its own. That is a
-later story. The name list in the network policy keeps the token from an arbitrary address.
-It is not a perfect wall: a hostile agent could still send it to a GitHub or Anthropic account.
+*Model login.* An agent with a shell can read any login in its pod, and could take it away and
+use it outside every limit above. So a Duet session holds none. A small server, the **model
+gate**, runs outside the session, in `dev-env-system`. The session sends its model calls there
+with its own pod token. The gate asks the operator whether that session is live and which
+models it may use, adds the real credential, and forwards only model calls to Anthropic.
+When a session is stopped, its calls stop within 15 seconds. This is the pattern in
+[Anthropic's deployment guide](https://code.claude.com/docs/en/agent-sdk/secure-deployment).
+
+The gate's credential is Duet's own, never the fleet's. Tom chooses which kind (section 9):
+
+| Kind | Cost | Withdrawing it alone |
+| --- | --- | --- |
+| A Claude Console API key in its own workspace, with a spend limit | billed per token, on top of the plan | documented, at once |
+| A separate `claude setup-token` | inside Tom's plan | not documented; users report mixed results. Anthropic's terms are written for people using Claude Code itself, and do not plainly cover a stored token that a gate adds |
+
+Codex has a single login, owned by the keeper, for all sessions. Codex models stay off for Duet
+until it has a login of its own and a gate for it. That is a later story.
 
 *Publishing.* `agent-run publish` sends the changed files to the operator. The operator holds
 the only write token and has no code that merges. For the calling session it can do exactly
@@ -247,7 +253,7 @@ filter from them. A pod that only rescues holds no model or GitHub login and has
 If the rescue fails, that pod goes and the volume stays. When four such volumes are waiting,
 Duet can start nothing more until a person has looked at them.
 
-**What remains.** A confined session can read its own model login (above). It can waste its
+**What remains.** A confined session can waste its
 budget, write poor code or tell Duet untrue things. Code on a `duet/` branch is to be read, not
 run, outside CI: another agent that ran it would run it with its own rights. The pull request says
 so in its first line. It can also fill
@@ -349,11 +355,12 @@ with a fresh count.
 | C3. A separate, fixed-size claim for confined rescues, and removal of what a gone session left there | dev-env | after C. Review, CI |
 | D. `agent-run publish`, and the change to `claude-code-review.yml` and `claude.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. Those workflow changes are on `main` before the route is switched on |
 | G and H. Fixes from the second and third review, and a joint test of the real front door, operator and `opwork` | dev-env | after D. Review of the fixes, CI |
+| J. The model gate, and confined pods without a model login | dev-env | after H. Review, CI. Inert until deployed |
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
 | F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
 | F2. Manifests: pod, policy, start ledger, network, route, blueprint, rescue claim and its shelf mount, profile | haynes-ops | held draft. The profile change lands only after the operator that can read it runs |
 | I. Tom's approval | | section 9 |
-| J. Install and live acceptance | haynes-ops | after I |
+| K. Install and live acceptance | haynes-ops | after I |
 
 Step E has to show, against Authentik itself: no PKCE and `plain` refused, a wrong verifier
 refused, the second account refused, exact `aud`, `iss` and `sub`, `state` returned

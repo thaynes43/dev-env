@@ -25,8 +25,8 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
    and the weekly allowance included. The front door's own limits are additional.
 7. Coordinators this caller starts, and their workers, are `confined`: a server-set mark that
    the operator enforces with a positive route list. They hold no Kubernetes API
-   token, no GitHub token, no OpenProject token and none of the fleet's model logins. They
-   have their own Claude token, and reach only named hosts.
+   token, no GitHub token, no OpenProject token and no model login, and they reach
+   only named hosts. A gate outside the pod adds Duet's own model credential to their calls.
 8. A confined session delivers code only through the operator, which can add commits to that
    session's own branch and open its pull request, and has no code that merges.
 
@@ -46,14 +46,11 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
   publish route does it without either.
 - **Let Duet use Meatball's door.** Breaks separate identity and audit. Rejected.
 
-- **Let Duet's sessions use the fleet's model logins.** A stolen login would escape every
-  limit, and withdrawing it would stop every session. Rejected; Codex waits for its own login.
-- **A proxy that holds the model login.** Stronger, because the pod would hold no login at
-  all. It is a new service in the path of every model call. Not built now; it is the next step if
-  one token cannot be withdrawn alone.
+- **Let Duet's sessions use the fleet's model logins, or hold one of their own.** The agent can
+  read what its pod holds, so a stolen login would escape every limit. Rejected.
 
 ## Consequences
 
-One more public host and one more pod to maintain. Rotating Authentik's signing key needs a
+One more public host and two more pods to maintain: the front door and the model gate. Rotating Authentik's signing key needs a
 pull request, or Duet's calls stop. Duet's coordinators work only in repositories whose
 pull-request workflows have been checked. The operator holds one more credential.
