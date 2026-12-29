@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// What the shelf (D-67) and the operator exchange: the list of rescues on the
-// shared volume, and a prune. The shelf is a pod that mounts only the shared
-// volume and runs `agentd shelf`; the operator reaches it by exec.
+// The shelf and operator exchange rescue lists and prune requests by exec.
+// The shelf reads ordinary data from the shared claim and confined data from
+// the dedicated claim.
 
 // LogsRoot is the shared volume's directory of session logs (D-65):
 // logs/<session>.log.
