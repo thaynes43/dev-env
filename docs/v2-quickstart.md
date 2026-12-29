@@ -455,7 +455,7 @@ host are outside its scope.
 | Command | What it does |
 |---|---|
 | `agent-run list` | Every session, newest first. `--mine` shows yours. |
-| `agent-run show <name>` | One session in detail. |
+| `agent-run show <name>` | One session in detail, including requested, configured and actual resources. Add `--resources -o json` for resource data in JSON. |
 | `agent-run log <name>` | The end of its log. |
 | `agent-run msg <name> "<text>"` | Types a message into its TUI. |
 | `agent-run suspend <name>` | Saves its Git work, stops the pod, keeps the volume. Tasks differ, below. |
@@ -464,7 +464,7 @@ host are outside its scope.
 | `agent-run resize <name> --home 40Gi` | Requests more storage on the suspended session's existing HOME. |
 | `agent-run resume <name>` | A new pod on the same volume, same conversation. |
 | `agent-run reap <name>` | Saves its Git work, stops it, removes its volume. Tasks differ, below. |
-| `agent-run fleet` | What runs where, and what is on an old version. |
+| `agent-run fleet` | What runs where, which sessions use an old version, and their resources. Add `--resource-sizing -o json` for the sizing view in JSON. |
 
 **Interactive sessions** (`--interactive`, `--local`, the standby, a Codex host):
 
