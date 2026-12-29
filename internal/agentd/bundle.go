@@ -101,14 +101,17 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		Version: protocol.ManifestVersion, Session: rep.Session, Stamp: rep.Stamp, Dir: b.Dir,
 		CreatedAt: now.UTC(), Complete: true, Repos: []protocol.ManifestRepo{},
 	}
-	if s.Confined && !rep.OK {
-		m.Complete = false
+	if s.Confined {
+		m.Complete = rep.OK
 		if rep.StrictHome != nil && rep.StrictHome.Refused != "" {
 			m.Refused = append(m.Refused, rep.StrictHome.Refused)
 		}
 		for _, rr := range rep.Repos {
 			if rr.Error != "" {
 				m.Refused = append(m.Refused, rr.Path+": "+rr.Error)
+			} else if !rr.Fetched && (!rr.FullBundle || rr.FetchError != "") {
+				m.Complete = false
+				m.Refused = append(m.Refused, rr.Path+": origin could not be fetched")
 			}
 			for _, wt := range rr.Worktrees {
 				if wt.Refused != "" {
@@ -122,16 +125,13 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		rb := bundleRepo(ctx, r, s, *rr, abs, b.Dir)
 		rr.Bundle = &rb
 		if rb.Error != "" {
-			m.Complete = false
+			m.Complete, rep.OK = false, false
+			b.Error = "a bundle could not be written; see the repos"
 		}
 		m.Repos = append(m.Repos, protocol.ManifestRepo{Path: rr.Path, Remote: originURL(ctx, r, s, rr.Path), Bundle: rb})
 	}
-	if !m.Complete {
-		rep.OK = false
-		b.Error = "a bundle could not be written; see the repos"
-		if s.Confined && len(m.Refused) > 0 {
-			b.Error = "some Git work could not be rescued; see the repos and manifest"
-		}
+	if s.Confined && len(m.Refused) > 0 && b.Error == "" {
+		b.Error = "some Git work could not be rescued; see the repos and manifest"
 	}
 	// The manifest goes last, so a directory without one is a rescue that
 	// did not finish. It is written even when a bundle failed, to say so.

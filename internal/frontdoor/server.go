@@ -485,7 +485,7 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 			redact = func(text string) string { return scrubDuet(text, bearer) }
 			ctx = h.withDuetDiagnostics(ctx, bearer)
 		}
-		text, err := h.callTool(ctx, call.Name, call.Arguments)
+		text, err := h.callTool(ctx, call.Name, call.Arguments, redact)
 		if err != nil {
 			if audit := requestAudit(ctx); audit == nil || audit.Outcome != "rate_limited" {
 				auditOutcome(ctx, "tool_error")

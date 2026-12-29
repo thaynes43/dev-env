@@ -48,8 +48,9 @@ DESIGN-081.
 ## Clear a kept HOME
 
 A failed rescue keeps the HOME. A confined hold pod has a 15-minute outer
-deadline for startup and rescue. Once the container is running, the rescue
-has two minutes. The operator removes the pod on failure. It retries a
+deadline for startup and rescue. Its container ends 150 seconds after it
+starts. The rescue command has a two-minute limit. The operator removes
+the pod on failure. It retries a
 transient fetch failure or a hold pod that ended before rescue at most
 twice, after 15 and then 30 minutes with the default retry interval. Four
 HOMEs held after failed rescue pause new Duet starts.

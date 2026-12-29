@@ -325,6 +325,7 @@ func (s *Server) listParentNotes(ctx context.Context, _ http.ResponseWriter, r *
 	var items []coord.InboxMessage
 	var next string
 	if c.kind == kindConfined {
+		ctx = withConfinedPeerReads(ctx)
 		scope := "parent-notes\x00" + string(c.session.UID) + "\x00" + q.box
 		items, next, err = s.confinedInboxPage(ctx, scope, q.cursor, q.limit,
 			func(ctx context.Context, limit int64, cursor string) ([]coord.InboxMessage, string, error) {

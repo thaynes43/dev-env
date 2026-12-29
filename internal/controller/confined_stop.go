@@ -193,24 +193,6 @@ func (r *Reconciler) confinedRescueTarget(ctx context.Context, s *v1alpha1.Agent
 	return owned.obj, nil
 }
 
-// A pod's deadline starts before volume attach and image pull. Only
-// shorten it once the hold container is up and rescue is about to start.
-// Kubelet can still kill the pod if the controller stops during an exec.
-func (r *Reconciler) armConfinedHoldRescue(ctx context.Context, pod *corev1.Pod) error {
-	if pod.Status.StartTime == nil {
-		return nil
-	}
-	remaining := r.confinedRescueTimeout() + confinedHoldMargin
-	elapsed := max(0, r.now().Sub(pod.Status.StartTime.Time))
-	seconds := int64((elapsed + remaining + time.Second - 1) / time.Second)
-	if pod.Spec.ActiveDeadlineSeconds != nil && *pod.Spec.ActiveDeadlineSeconds <= seconds {
-		return nil
-	}
-	before := pod.DeepCopy()
-	pod.Spec.ActiveDeadlineSeconds = ptr.To(seconds)
-	return r.Client.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-}
-
 func (r *Reconciler) endedConfinedHoldRescue(s *v1alpha1.AgentSession, pod *corev1.Pod) *v1alpha1.RescueStatus {
 	rec, _ := r.failedConfinedRescue(s, pod, nil)
 	rec.Message = "The confined hold pod ended before it could rescue the HOME. Its HOME volume stays."

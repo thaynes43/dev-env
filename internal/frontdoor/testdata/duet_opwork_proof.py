@@ -166,6 +166,16 @@ class MCPFixture(Fixture):
             assert raw.startswith("**[claude-duet]** ") and "\nOrigin: claude-duet\n" in raw
             self.board["comments"].append(raw)
             return 201, {"id": len(self.board["comments"])}
+        if method == "GET" and path.startswith("/api/v3/activities/"):
+            number = int(path.rsplit("/", 1)[-1])
+            comments = self.board["comments"]
+            if number == 999:
+                return 200, {"id": number, "comment": {"raw": "foreign checkpoint"},
+                             "_links": {"workPackage": {"href": "/api/v3/work_packages/40"}}}
+            if 0 < number <= len(comments):
+                return 200, {"id": number, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": comments[number - 1]},
+                             "_links": {"workPackage": {"href": item_url}}}
+            return 404, {}
         if path in (item_url + "/activities", item_url + "/activities?pageSize=100&offset=1"):
             rows = [{"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": raw}}
                     for n, raw in enumerate(self.board["comments"], 1)]

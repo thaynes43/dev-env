@@ -246,8 +246,13 @@ func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.Agent
 		obs.removalBlocked = errors.New("a person requested a retry on the kept confined HOME")
 	} else {
 		n := transientFailures(s)
-		obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only, so a hold pod runs it again (D-55): %s",
-			errTransientRetry, s.Status.Rescue.Message)
+		if s.Spec.Confined {
+			obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only, so a hold pod runs it again (D-55): %s",
+				errTransientRetry, s.Status.Rescue.Message)
+		} else {
+			obs.removalBlocked = fmt.Errorf("%w: the newest rescue failed for a transient reason only (transient failure %d in a row), so a hold pod runs it again (D-55): %s",
+				errTransientRetry, n, s.Status.Rescue.Message)
+		}
 		log.FromContext(ctx).Info("retrying a transiently failed rescue in a hold pod", "failures", n, "stamp", s.Status.Rescue.Stamp)
 	}
 	return ctrl.Result{}, r.startHoldPod(ctx, s, obs)

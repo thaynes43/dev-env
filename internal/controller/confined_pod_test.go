@@ -169,6 +169,10 @@ func TestConfinedAgentAndHoldPodTemplates(t *testing.T) {
 				if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds != 900 || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
 					t.Fatalf("confined hold pod must end within 15 minutes: %+v", pod.Spec.ActiveDeadlineSeconds)
 				}
+				c := pod.Spec.Containers[0]
+				if strings.Join(c.Command, " ") != "/usr/local/bin/tini -- /usr/bin/sleep" || strings.Join(c.Args, " ") != "150" {
+					t.Fatalf("confined hold needs a container-started 150 second limit: %v %v", c.Command, c.Args)
+				}
 				return
 			}
 			for _, name := range []string{"gh-token", "codex-access"} {

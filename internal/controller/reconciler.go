@@ -918,16 +918,8 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 			if err != nil || pod == nil {
 				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 			}
-			if isHoldPod(pod) {
-				if pod.Status.Phase != corev1.PodRunning {
-					return ctrl.Result{RequeueAfter: time.Second}, true, nil
-				}
-				if err := r.armConfinedHoldRescue(ctx, pod); err != nil {
-					if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-						return ctrl.Result{RequeueAfter: time.Second}, true, nil
-					}
-					return ctrl.Result{}, true, err
-				}
+			if isHoldPod(pod) && pod.Status.Phase != corev1.PodRunning {
+				return ctrl.Result{RequeueAfter: time.Second}, true, nil
 			}
 		} else if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
 			// On the ordinary path, wait for the cache before recording a

@@ -65,10 +65,11 @@ func (p *Publisher) Allows(repo string) bool {
 }
 
 // Publish receives the repository and identity from the operator, never from
-// the request. authorize is called immediately before each visible GitHub write.
-func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, authorize func(context.Context) error) (apiv1.PublishResult, error) {
+// the request. admit is called after the read-only checks and before any
+// write. authorize is called again immediately before each visible write.
+func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, admit, authorize func(context.Context) error) (apiv1.PublishResult, error) {
 	repo = strings.ToLower(repo)
-	if !p.Allows(repo) || !sessionName.MatchString(session) || uid == "" || authorize == nil {
+	if !p.Allows(repo) || !sessionName.MatchString(session) || uid == "" || admit == nil || authorize == nil {
 		return apiv1.PublishResult{}, ErrRepo
 	}
 	token, err := readToken(p.tokenFile)
@@ -89,7 +90,7 @@ func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req 
 	defer cancel()
 
 	g := github{client: p.client, root: p.root, repo: repo, token: token, fallbackNames: fallbacks}
-	return g.publish(ctx, "duet/"+session, digest([]byte(uid)), req, authorize)
+	return g.publish(ctx, "duet/"+session, digest([]byte(uid)), req, admit, authorize)
 }
 
 func publishFallbackNames(path string) (map[string]bool, error) {
@@ -117,7 +118,7 @@ type RefUpdated struct {
 func (e *RefUpdated) Error() string { return e.Err.Error() }
 func (e *RefUpdated) Unwrap() error { return e.Err }
 
-func (g github) publish(ctx context.Context, branch, owner string, req apiv1.PublishRequest, authorize func(context.Context) error) (result apiv1.PublishResult, failure error) {
+func (g github) publish(ctx context.Context, branch, owner string, req apiv1.PublishRequest, admit, authorize func(context.Context) error) (result apiv1.PublishResult, failure error) {
 	var zero apiv1.PublishResult
 	repo, err := g.repository(ctx)
 	if err != nil {
@@ -210,6 +211,9 @@ func (g github) publish(ctx context.Context, branch, owner string, req apiv1.Pub
 		if err != nil {
 			return zero, fmt.Errorf("%w: %w", ErrInput, err)
 		}
+		if err := admit(ctx); err != nil {
+			return zero, err
+		}
 		message := publishMessage(title, owner, req.Base, append(keys, req.Key))
 		commit, err := g.build(ctx, base, message, parents, changes, req.Files)
 		if err != nil {
@@ -261,6 +265,11 @@ func (g github) publish(ctx context.Context, branch, owner string, req apiv1.Pub
 	// precondition. Confirm the reported head and read it again after writing.
 	if err := g.requireHead(ctx, branch, head); err != nil {
 		return zero, err
+	}
+	if repeat {
+		if err := admit(ctx); err != nil {
+			return zero, err
+		}
 	}
 	if err := authorize(ctx); err != nil {
 		return zero, err

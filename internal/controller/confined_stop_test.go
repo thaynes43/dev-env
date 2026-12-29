@@ -358,7 +358,7 @@ func TestConfinedHoldRescueClockStartsAfterImagePull(t *testing.T) {
 			calls++
 			limit := pod.Spec.ActiveDeadlineSeconds
 			deadline, timed := ctx.Deadline()
-			if limit == nil || *limit != 8*60+150 || !timed || time.Until(deadline) < time.Minute {
+			if limit == nil || *limit != 15*60 || !timed || time.Until(deadline) < time.Minute {
 				t.Errorf("the rescue did not get its own deadline: pod=%v, context=%v", limit, deadline)
 			}
 			return protocol.RescueReport{}, errors.New("fixture rescue did not finish")

@@ -216,9 +216,8 @@ func (s *Server) inboxRecipientState(ctx context.Context, id coord.SessionIdenti
 		return got
 	}
 	answer := inboxEndedUnknown
-	var sess v1alpha1.AgentSession
 	if id.Namespace == s.Policy.SessionNamespace {
-		err := s.Live.Get(ctx, types.NamespacedName{Namespace: id.Namespace, Name: id.Name}, &sess)
+		sess, err := s.readInboxPeer(ctx, id)
 		switch {
 		case apierrors.IsNotFound(err):
 			answer = inboxRecipientEnded

@@ -19,7 +19,7 @@ import (
 
 type sessionPublisher interface {
 	Allows(repo string) bool
-	Publish(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
+	Publish(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error, func(context.Context) error) (apiv1.PublishResult, error)
 }
 
 func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
@@ -41,17 +41,20 @@ func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *h
 	if err := readPublishRequest(w, r, &req); err != nil {
 		return 0, nil, err
 	}
-	fence, err := s.takePublishFence(ctx, c)
-	if err != nil {
-		return 0, nil, err
-	}
-	if err := s.chargePublish(ctx, c, fence); err != nil {
-		s.releasePublishFence(ctx, c, fence)
-		return 0, nil, err
+	var fence publishFence
+	admitted := false
+	admit := func(ctx context.Context) error {
+		var err error
+		fence, err = s.takePublishFence(ctx, c)
+		if err != nil {
+			return err
+		}
+		admitted = true
+		return s.chargePublish(ctx, c, fence)
 	}
 	result, err := s.SessionPublisher.Publish(ctx, snapshot.Selected().GitHub, c.session.Name, string(c.session.UID), req,
-		func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
-	if !errors.Is(err, sessionpublish.ErrUnknown) {
+		admit, func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
+	if admitted && !errors.Is(err, sessionpublish.ErrUnknown) {
 		s.releasePublishFence(ctx, c, fence)
 	}
 	if err != nil {

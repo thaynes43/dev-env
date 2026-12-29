@@ -141,6 +141,7 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		return protocol.RescueReport{}, err
 	}
 	var confined *confinedRescueGit
+	var primary string
 	if s.Confined {
 		confined, err = newConfinedRescueGit(r, s)
 		if err != nil {
@@ -154,7 +155,7 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		if s.Getenv != nil {
 			sess, _ = LoadSession(s.Getenv)
 		}
-		primary := s.ClonePath(sess.Repo)
+		primary = s.ClonePath(sess.Repo)
 		if sess.Repo == "" && len(repos) == 1 {
 			primary = repos[0]
 		}
@@ -206,7 +207,7 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		} else {
 			rr = rescueRepo(ctx, r, s, repo, rep.Stamp)
 		}
-		if rr.Error != "" {
+		if rr.Error != "" || confined != nil && !rr.Fetched && !rr.FullBundle {
 			rep.OK = false
 		}
 		if rr.Error != "" || !rr.Fetched || len(rr.UnpushedRefs) > 0 {
@@ -224,6 +225,21 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 	}
 	if len(repos) == 0 {
 		rep.NoClone = noCloneProof(s)
+	}
+	if confined != nil && !rep.OK {
+		// Keep a self-contained snapshot of the primary repository even
+		// when all its refs were pushed and some other work was refused.
+		for i := range rep.Repos {
+			rr := &rep.Repos[i]
+			if rr.Path == primary && rr.Error == "" && len(rr.UnpushedRefs) == 0 {
+				rr.UnpushedRefs, err = rescueRefs(ctx, r, s, primary, true)
+				rr.FullBundle = true
+				if err != nil || len(rr.UnpushedRefs) == 0 {
+					rr.Error = "the session clone has no verified refs for a full bundle"
+				}
+				break
+			}
+		}
 	}
 	writeBundles(ctx, r, s, &rep, now)
 	rep.FinishedAt = time.Now().UTC()
@@ -622,14 +638,9 @@ func createRescueRef(ctx context.Context, r Runner, s Settings, wt, stamp, commi
 	return "", fmt.Errorf("could not create a rescue branch %s: %s", base, cmdDetail(lastErr))
 }
 
-// unpushedRefs lists the local branches and tags, and every stash entry,
-// whose commits origin's refs do not contain. refs/stash names only the newest
-// entry; the older ones live only in its reflog, so each entry is listed as
-// stash@{n}, which step 5 anchors before it bundles.
-func unpushedRefs(ctx context.Context, r Runner, s Settings, repo string) ([]protocol.Ref, error) {
-	return rescueRefs(ctx, r, s, repo, false)
-}
-
+// rescueRefs lists local branches, tags and stashes for bundling. An
+// offline bundle also keeps remote-tracking refs and notes. Older stashes
+// are listed as stash@{n} so the bundle writer can give each one a ref.
 func rescueRefs(ctx context.Context, r Runner, s Settings, repo string, offline bool) ([]protocol.Ref, error) {
 	args := []string{"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"}
 	if offline {

@@ -332,3 +332,34 @@ func TestDuetClaimRecoveryThroughMCP(t *testing.T) {
 	p.wantTool(token, "backlog_status", releaseArgs, true, "another owner")
 	check(foreign, "In progress")
 }
+
+func TestDuetShowsRedactedCommentExcerptsAndReadsOneWholeCheckpoint(t *testing.T) {
+	p, path := newDuetOpworkProof(t)
+	token := p.login().AccessToken
+	const credential = "ghp_made_up_fixture_1234567890"
+	// The token starts before the preview boundary and ends after it.
+	prefix := strings.Repeat("work ", 54)
+	const tail = "checkpoint gives the next action"
+	checkpoint := prefix + credential + "\n" + tail
+	writeFile(t, path, string(mustJSON(t, duetProofBoard{
+		Item:     map[string]any{"lockVersion": 4, "subject": "Fixture item"},
+		Comments: []string{checkpoint, strings.Repeat("x", duetCommentBytes+1)},
+	})))
+	preview := p.wantTool(token, "backlog_show", map[string]any{"id": 41}, false,
+		"work work", " [truncated]", "comment exceeds the size limit")
+	if strings.Contains(preview, "ghp_") || strings.Contains(preview, tail) || strings.Contains(preview, "checkp") {
+		t.Fatalf("preview exposed a cut credential or word: %q", preview)
+	}
+	full := p.wantTool(token, "backlog_show", map[string]any{"id": 41, "comment": 1}, false, "[1 ", "[redacted]", tail)
+	if strings.Contains(full, "ghp_") || strings.Contains(full, "[truncated]") || strings.Contains(full, "Fixture item") {
+		t.Fatalf("full comment was truncated, leaked a credential, or returned other content: %q", full)
+	}
+	p.wantTool(token, "backlog_show", map[string]any{"id": 41, "comment": 2}, true, "full comment exceeds the size limit")
+	for _, n := range []int{998, 999} {
+		got := p.wantTool(token, "backlog_show", map[string]any{"id": 41, "comment": n}, true, "No comment with that number belongs to this item")
+		if strings.Contains(got, "foreign checkpoint") {
+			t.Fatal("foreign comment text was disclosed")
+		}
+	}
+	p.wantTool(token, "backlog_show", map[string]any{"id": 41, "comment": 1.5}, true, "positive whole comment number")
+}

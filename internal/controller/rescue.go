@@ -473,9 +473,10 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 		}
 		add("bundle: %s", msg)
 	}
-	if !rep.OK && (len(problems) == 0 || transientRescueReason(reason)) {
+	if !rep.OK && (len(problems) == 0 || !s.Spec.Confined && transientRescueReason(reason)) {
 		// agentd's not-ok has a cause this verdict does not name: no problem
-		// above, or transient ones only, which never make agentd not ok. An
+		// above, or transient ones only on the ordinary path. A confined
+		// report may explicitly flag a failed fetch as incomplete. An
 		// unknown cause is permanent.
 		setReason("RescueFailed")
 		add("agentd reported the rescue not ok")

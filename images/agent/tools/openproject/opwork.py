@@ -742,6 +742,13 @@ def cmd_show(t, a, session):
     w = t.resolve_item(a.id)
     if a.edit_state:
         return duet_edit_state(t, w, a.start_context, a.output_limit)
+    if a.comment_id is not None or a.comments_json:
+        if not duet_write(session):
+            raise Fail("This comment view is only available to Claude Duet.", 3)
+        limit = min(max(a.comment_limit or 16384, 1), 16384)
+        if a.comment_id is not None:
+            return duet_read_comment(t, w, a.comment_id, limit)
+        return duet_comment_view(t, w, a.output_limit or 24000, limit)
     if a.comments:
         return duet_show_comments(t, w, a.output_limit or 24000)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
@@ -789,11 +796,7 @@ def duet_identity(value):
     return re.sub("meatball", "[redacted]", value, flags=re.IGNORECASE)
 
 
-def duet_show_comments(t, w, output_limit):
-    def quote(value, limit):
-        # Cutting an excerpt can expose the start of an unrecognized credential.
-        return json.dumps(value if len(value) <= limit else "[truncated]", ensure_ascii=False)
-
+def duet_show_fields(w, output_limit):
     out = [line(w), "  source-key: " + duet_identity(text_of(w.get(SOURCE_KEY))),
            "  repos: " + text_of(w.get(REPOS))]
     more = "  [more activities or comments may exist]"
@@ -807,6 +810,57 @@ def duet_show_comments(t, w, output_limit):
             label = "scope (description)" if name == "description" else name
             raise Fail("REFUSED: %s would be cut by the output cap. No partial field was returned." % label, 3)
         out.append(row)
+    return out, size, more
+
+
+def duet_activity_comment(activity, limit):
+    number = positive_id(activity.get("id"))
+    date = utc_time(activity.get("createdAt"))
+    text = text_of(activity.get("comment"))
+    if not number or not text:
+        return None
+    user = activity.get("_links", {}).get("user", {}).get("title") or "unknown"
+    user = duet_identity(user) if isinstance(user, str) and len(user.encode("utf-8")) <= 256 else "unknown"
+    over_limit = len(text.encode("utf-8")) > limit
+    return {"id": number, "createdAt": date.isoformat() if date else "", "author": user,
+            "text": "" if over_limit else text, "overLimit": over_limit}
+
+
+def duet_comment_view(t, w, output_limit, limit):
+    lines, _, _ = duet_show_fields(w, output_limit)
+    activities, complete = activity_page(t, w["id"])
+    comments = [row for act in activities if (row := duet_activity_comment(act, limit)) is not None]
+    comments.sort(key=lambda row: (row["createdAt"], row["id"]), reverse=True)
+    return json.dumps({"lines": lines, "comments": comments[:10], "more": not complete or len(comments) > 10},
+                      ensure_ascii=False)
+
+
+def duet_read_comment(t, w, number, limit):
+    missing = "No comment with that number belongs to this item."
+    if not positive_id(number):
+        raise Fail(missing, 3)
+    try:
+        act = t.get("/api/v3/activities/%d" % number)
+    except TrackerGetFail as err:
+        if err.status in (403, 404):
+            raise Fail(missing, 3) from err
+        raise
+    if act.get("id") != number or act.get("_links", {}).get("workPackage", {}).get("href") != "/api/v3/work_packages/%d" % w["id"]:
+        raise Fail(missing, 3)
+    row = duet_activity_comment(act, limit)
+    if row is None:
+        raise Fail(missing, 3)
+    if row["overLimit"]:
+        raise Fail("The full comment exceeds the size limit.", 3)
+    return json.dumps(row, ensure_ascii=False)
+
+
+def duet_show_comments(t, w, output_limit):
+    def quote(value, limit):
+        # Cutting an excerpt can expose the start of an unrecognized credential.
+        return json.dumps(value if len(value) <= limit else "[truncated]", ensure_ascii=False)
+
+    out, size, more = duet_show_fields(w, output_limit)
     out.append("  comments:")
     activities, complete = activity_page(t, w["id"])
     comments = [a for a in activities if text_of(a.get("comment"))]
@@ -1410,6 +1464,9 @@ def build_parser():
     add("show", cmd_show, wp, (("--history",), {"action": "store_true"}), (("--relations",), {"action": "store_true"}),
         (("--full",), {"action": "store_true", "help": "no truncation of history text"}),
         (("--comments",), {"action": "store_true", "help": "include a bounded comment view"}),
+        (("--comments-json",), {"action": "store_true", "help": argparse.SUPPRESS}),
+        (("--comment-id",), {"type": int, "help": argparse.SUPPRESS}),
+        (("--comment-limit",), {"type": int, "help": argparse.SUPPRESS}),
         (("--edit-state",), {"action": "store_true", "help": "machine-readable scoped item state and lock"}),
         (("--start-context",), {"action": "store_true", "help": "include bounded context with --edit-state"}),
         (("--output-limit",), {"type": int, "help": "byte budget for the comment view or start context"}),

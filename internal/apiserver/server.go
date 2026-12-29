@@ -133,8 +133,8 @@ type Server struct {
 	// routes answer 503 to an authenticated caller and store nothing.
 	ParentNotes bool
 	// parentWaits counts held waits on this Server. Each API replica has its own.
-	parentWaits    parentWaitSlots
-	confinedWrites confinedWriteLimiter
+	parentWaits      parentWaitSlots
+	confinedRequests confinedRequestLimiter
 	// Every API replica mounts the same operator-only TLS key.
 	ConfinedPageTLSKeyFile string
 	confinedPageCursors    confinedPageCursors
@@ -585,7 +585,7 @@ func (s *Server) serve(rt route) protectedRoute {
 			}
 			duetStart = duetStart || create && c.kind == kindConfined
 			if create {
-				if err := s.limitConfinedWrite(w, c, r); err != nil {
+				if err := s.limitConfinedRequest(w, c, r); err != nil {
 					return 0, err
 				}
 			}
@@ -593,7 +593,7 @@ func (s *Server) serve(rt route) protectedRoute {
 				return 0, err
 			}
 			if !create {
-				if err := s.limitConfinedWrite(w, c, r); err != nil {
+				if err := s.limitConfinedRequest(w, c, r); err != nil {
 					return 0, err
 				}
 			}

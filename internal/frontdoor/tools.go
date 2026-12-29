@@ -138,7 +138,7 @@ func tool(name, description string, annotations, properties map[string]any, requ
 	return map[string]any{"name": name, "description": description, "inputSchema": schema, "annotations": annotations}
 }
 
-func (h *handler) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+func (h *handler) callTool(ctx context.Context, name string, raw json.RawMessage, redact func(string) string) (string, error) {
 	args, err := decodeArgs(raw, h.oauth != nil)
 	if err != nil {
 		return "", err
@@ -155,7 +155,7 @@ func (h *handler) callTool(ctx context.Context, name string, raw json.RawMessage
 	case "backlog_find":
 		return h.backlogFind(ctx, args)
 	case "backlog_show":
-		return h.backlogShow(ctx, args)
+		return h.backlogShow(ctx, args, redact)
 	case "backlog_comment":
 		return h.backlogComment(ctx, args)
 	case "backlog_create":
@@ -222,8 +222,12 @@ func (h *handler) backlogFind(ctx context.Context, args map[string]any) (string,
 	return h.work.call(ctx, argv...)
 }
 
-func (h *handler) backlogShow(ctx context.Context, args map[string]any) (string, error) {
-	if err := only(args, "id"); err != nil {
+func (h *handler) backlogShow(ctx context.Context, args map[string]any, redact func(string) string) (string, error) {
+	keys := []string{"id"}
+	if h.oauth != nil {
+		keys = append(keys, "comment")
+	}
+	if err := only(args, keys...); err != nil {
 		return "", err
 	}
 	id, ok, err := intArg(args, "id")
@@ -231,10 +235,14 @@ func (h *handler) backlogShow(ctx context.Context, args map[string]any) (string,
 		return "", need(err, "id")
 	}
 	argv := []string{"show", strconv.FormatInt(id, 10)}
-	if h.oauth != nil {
-		argv = append(argv, "--comments", opt("output-limit", strconv.Itoa(opworkOutputCap)))
+	if h.oauth == nil {
+		return h.work.call(ctx, argv...)
 	}
-	return h.work.call(ctx, argv...)
+	comment, hasComment, err := intArg(args, "comment")
+	if err != nil || hasComment && (comment <= 0 || comment > workItemMaximum) {
+		return "", errors.New("comment must be a positive whole comment number")
+	}
+	return h.duetShowBoard(ctx, argv, comment, redact)
 }
 
 func (h *handler) backlogCreate(ctx context.Context, args map[string]any) (string, error) {

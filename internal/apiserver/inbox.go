@@ -332,6 +332,9 @@ func (s *Server) readInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	if sent {
 		return 0, nil, badRequest("box=sent is a list view only")
 	}
+	if c.kind == kindConfined {
+		ctx = withConfinedPeerReads(ctx)
+	}
 	m, archivedAt, err := s.authorizedInbox(ctx, r, c, true)
 	if err != nil {
 		return 0, nil, err
@@ -410,6 +413,7 @@ func (s *Server) listInbox(ctx context.Context, _ http.ResponseWriter, r *http.R
 	var items []coord.InboxMessage
 	var next string
 	if c.kind == kindConfined {
+		ctx = withConfinedPeerReads(ctx)
 		scope := "inbox\x00" + string(c.session.UID) + "\x00" + project + "\x00" + strconv.FormatBool(sent)
 		items, next, err = s.confinedInboxPage(ctx, scope, cursor, limit, page, func(m *coord.InboxMessage) bool {
 			return s.confinedInboxMessage(ctx, c, m, sent)
@@ -456,6 +460,9 @@ func (s *Server) ackInbox(ctx context.Context, _ http.ResponseWriter, r *http.Re
 	}
 	if empty == nil || len(empty) != 0 {
 		return 0, nil, badRequest("expected one empty inbox acknowledgement object")
+	}
+	if c.kind == kindConfined {
+		ctx = withConfinedPeerReads(ctx)
 	}
 	m, archivedAt, err := s.authorizedInbox(ctx, r, c, true)
 	if err != nil {

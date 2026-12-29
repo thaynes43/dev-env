@@ -1,6 +1,7 @@
 package sessionpublish
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -131,7 +132,7 @@ func TestPublishResolvesSymlinksAndBasePaths(t *testing.T) {
 				f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: "existing", Mode: modeLink, Type: "blob", SHA: testMoved})
 				f.mu.Unlock()
 			}
-			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Symlink example", fixture.change), allow)
+			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Symlink example", fixture.change), allow, allow)
 			writes := f.mutations()
 			if fixture.allow {
 				if err != nil || !slices.Contains(writes, "POST /git/refs") {
@@ -150,7 +151,7 @@ func TestPublishRefusesSymlinkAtProtectedBasePath(t *testing.T) {
 	f.blobs[testMoved] = []byte("old.txt")
 	f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: "AGENTS.md", Mode: modeLink, Type: "blob", SHA: testMoved})
 	f.mu.Unlock()
-	_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Update", content("old.txt", modeFile, "new content")), allow)
+	_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Update", content("old.txt", modeFile, "new content")), allow, allow)
 	if !errors.Is(err, ErrInput) || len(f.mutations()) != 0 {
 		t.Fatalf("protected link target change: %v, %v", err, f.mutations())
 	}
@@ -183,7 +184,7 @@ func TestPublishChecksNamesThroughInheritedAndSubmittedSymlinks(t *testing.T) {
 							content(alias, modeLink, "notes"))
 					}
 					req := intent(testMain, "Review fixture", files...)
-					if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); err == nil {
+					if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow); err == nil {
 						t.Fatalf("publish accepted a protected alias %q", alias)
 					}
 					if len(f.mutations()) != 0 {
@@ -204,7 +205,7 @@ func TestPublishChecksNestedAliasesAndAllowsOtherAgentFiles(t *testing.T) {
 				content("nested/first-hop", modeLink, "notes"),
 				content("nested/notes/"+directory, modeLink, "../target"),
 				content("nested/target/work.txt", modeFile, "fixture"))
-			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow)
+			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow)
 			if directory == "skills" && !errors.Is(err, ErrInput) || directory == "designs" && err != nil {
 				t.Fatalf("nested alias policy for %s: %v", directory, err)
 			}
@@ -225,7 +226,7 @@ func TestPublishProtectsConfiguredCodexInstructionSource(t *testing.T) {
 		for _, dir := range []string{"", "sub/"} {
 			for _, mode := range []string{modeFile, modeLink} {
 				req := intent(testMain, "New fallback", content(dir+name, mode, "old.txt"))
-				if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow); !errors.Is(err, ErrInput) {
+				if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow); !errors.Is(err, ErrInput) {
 					t.Fatalf("accepted published instruction input %q, mode %s: %v", dir+name, mode, err)
 				}
 			}
@@ -243,4 +244,19 @@ func addTreeFixture(f *fakeGitHub, name, mode, sha string) {
 		}
 	}
 	f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: name, Mode: mode, Type: "blob", SHA: sha})
+}
+
+func TestPublishChecksInputsAndBaseBeforeAdmission(t *testing.T) {
+	f, publisher := newFakeGitHub(t)
+	cases := []apiv1.PublishRequest{
+		intent(testMain, "Protected path", content("CLAUDE.md", modeFile, "fixture")),
+		intent(testMain, "Unusable path", content("old.txt/child", modeFile, "fixture")),
+	}
+	for _, req := range cases {
+		_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req,
+			func(context.Context) error { t.Fatal("admitted an invalid publish"); return nil }, allow)
+		if !errors.Is(err, ErrInput) || len(f.mutations()) != 0 {
+			t.Fatalf("invalid publish got %v, GitHub writes %v", err, f.mutations())
+		}
+	}
 }

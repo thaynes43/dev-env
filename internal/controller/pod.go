@@ -678,6 +678,12 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 		pod.Spec.RestartPolicy = corev1.RestartPolicyNever
 		pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](0)
 		setConfinedPodDeadline(pod, confinedHoldDeadline)
+		// The outer deadline includes image pull and volume attach. Start
+		// the shorter clock inside the container. When tini exits as PID 1,
+		// the container ends with every process still running inside it.
+		c := &pod.Spec.Containers[0]
+		c.Command = []string{"/usr/local/bin/tini", "--", "/usr/bin/sleep"}
+		c.Args = []string{fmt.Sprint((confinedRescueLimit + confinedHoldMargin) / time.Second)}
 	}
 	if budgetBound(s) {
 		pod.Annotations["k8tz.io/inject"] = "false"

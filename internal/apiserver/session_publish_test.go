@@ -14,13 +14,22 @@ import (
 )
 
 type publishProbe struct {
-	repo  string
-	write func(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
+	repo     string
+	validate func(apiv1.PublishRequest) error
+	write    func(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
 }
 
 func (p publishProbe) Allows(repo string) bool { return repo == p.repo }
 
-func (p publishProbe) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, auth func(context.Context) error) (apiv1.PublishResult, error) {
+func (p publishProbe) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, admit, auth func(context.Context) error) (apiv1.PublishResult, error) {
+	if p.validate != nil {
+		if err := p.validate(req); err != nil {
+			return apiv1.PublishResult{}, err
+		}
+	}
+	if err := admit(ctx); err != nil {
+		return apiv1.PublishResult{}, err
+	}
 	return p.write(ctx, repo, session, uid, req, auth)
 }
 
@@ -202,5 +211,29 @@ func TestConfinedPublishLimitsAreSharedAndPerRun(t *testing.T) {
 	_, ledger := currentDuetLedger(t, f)
 	if len(ledger.Publishes) != 13 {
 		t.Fatalf("publish budget did not persist confirmed attempts across replicas: %+v", ledger.Publishes)
+	}
+}
+
+func TestConfinedPublishRefusalsSpendNoLedgerChargeAndAreBounded(t *testing.T) {
+	f, root, token := confinedFixture(t)
+	attempts := 0
+	f.srv.SessionPublisher = publishProbe{
+		repo: "thaynes43/actual-source",
+		validate: func(apiv1.PublishRequest) error {
+			attempts++
+			if f.session(root.Name).Annotations[sessionPublishFenceAnnotation] != "" {
+				t.Fatal("publish took a fence before validation")
+			}
+			return sessionpublish.ErrInput
+		},
+	}
+	path := apiv1.SessionPublishPath(root.Name)
+	for range 6 {
+		wantStatus(t, f.do(http.MethodPost, path, token, apiv1.PublishRequest{Title: "Fixture"}), http.StatusUnprocessableEntity)
+	}
+	wantStatus(t, f.do(http.MethodPost, path, token, apiv1.PublishRequest{Title: "Fixture"}), http.StatusTooManyRequests)
+	_, ledger := currentDuetLedger(t, f)
+	if attempts != 6 || len(ledger.Publishes) != 0 {
+		t.Fatalf("refused publishes were unbounded or spent a charge: attempts=%d charges=%d", attempts, len(ledger.Publishes))
 	}
 }

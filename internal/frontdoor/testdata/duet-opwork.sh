@@ -12,9 +12,8 @@ shift
 printf '%s\n' "$*" >> "$dir/opwork.calls"
 case "$1:${2-}" in
     show:* )
-        if [ "$3" = --comments ]; then
-            printf '%s\n' 'comment result-marker opapi-aaaaaaaaaaaaaaaaaaaa ghp_bbbbbbbbbbbbbbbbbbbb github_pat_cccccccccccccccccccc sk-ant-dddddddddddddddddddd sk-proj-eeeeeeeeeeeeeeeeeeee eyJ0eXAiOiJKV1QifQ.eyJmb28iOiJiYXIifQ.signature Bearer fixture-header-secret Meatball'
-            printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'fixture-key-contents' '-----END PRIVATE KEY-----'
+        if [ "$3" = --comments-json ]; then
+            printf '%s\n' '{"lines":["fixture"],"comments":[{"id":1,"text":"comment result-marker opapi-aaaaaaaaaaaaaaaaaaaa ghp_bbbbbbbbbbbbbbbbbbbb github_pat_cccccccccccccccccccc sk-ant-dddddddddddddddddddd sk-proj-eeeeeeeeeeeeeeeeeeee eyJ0eXAiOiJKV1QifQ.eyJmb28iOiJiYXIifQ.signature Bearer fixture-header-secret Meatball\n-----BEGIN PRIVATE KEY-----\nfixture-key-contents\n-----END PRIVATE KEY-----"}]}'
             exit 0
         fi
         test "$3" = --edit-state

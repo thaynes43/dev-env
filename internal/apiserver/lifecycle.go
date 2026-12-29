@@ -51,7 +51,8 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		}
 		return 0, nil, err
 	}
-	var policyTarget types.UID
+	var policyTarget, stopUID types.UID
+	var stopRun string
 	for range 5 {
 		var sess v1alpha1.AgentSession
 		if err := s.Live.Get(ctx, key, &sess); err != nil {
@@ -134,7 +135,15 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			return http.StatusOK, view(&sess, false), nil
 		}
 		if sess.Spec.Confined && mode == v1alpha1.OperatingModeSuspended {
+			run := sess.Annotations[v1alpha1.AnnotationDuetRun]
+			if stopUID != "" && (sess.UID != stopUID || run != stopRun) {
+				return 0, nil, newError(http.StatusConflict, apiv1.CodeConflict, "session %s changed runs during suspend", key.Name)
+			}
+			stopUID, stopRun = sess.UID, run
 			stopped, err := controller.PatchConfinedSuspend(ctx, s.Client, &sess, c.String())
+			if apierrors.IsConflict(err) {
+				continue
+			}
 			if err != nil {
 				return 0, nil, fromKubeError(err, "suspend confined session "+key.Name)
 			}
