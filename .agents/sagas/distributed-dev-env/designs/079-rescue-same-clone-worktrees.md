@@ -88,20 +88,22 @@ and suspend on the same HOME, with the archive hold in effect through acceptance
 ## Test plan
 
 - Check the exact existing parent refusal with the switch unset. Enable the
-  switch and verify clean proof with pushed parent and child. Restore two dirty snapshots
-  from a verified bundle into a disposable clone and compare staged, unstaged
-  and untracked file contents. Check for duplicate refs, parent gitlinks and
+  switch and verify clean proof with pushed parent and child. Restore two dirty
+  snapshots from a verified bundle into a disposable clone and compare staged,
+  unstaged and untracked file contents. Check for duplicate refs, parent gitlinks and
   changes to source indexes, HEADs or files. Check that a sibling file whose
   name starts with the child name stays in the parent snapshot.
 - Restore clean and dirty detached child commits. Check the local-only child
   branch inventory and rescue a locked child with its lock intact.
-- Exercise the Git-reported refusal for foreign Git directories and gitfiles.
+- Exercise the Git-reported refusal for foreign Git directories and unregistered
+  gitfiles.
   Exercise proof failures for listed children with foreign common storage,
   redirected or inconsistent Git top levels, a gitfile that points to a peer's
-  admin directory, inconsistent Git admin paths and symlinked backlinks or
-  gitfiles. Check duplicate registrations, tracked overlap and a locked child
-  whose index cannot be read. Exercise unusual names and the 50 MiB limit and
-  its next byte.
+  admin directory, a missing admin directory, inconsistent Git admin paths and
+  symlinked backlinks or gitfiles. Check duplicate registrations, tracked overlap,
+  prunable registrations with and without roots on disk, and a locked child whose
+  index cannot be read. Exercise unusual names and the 50 MiB limit and its next
+  byte.
 - Check that Git's ordinary untracked paths still stage while the switch is on.
   Replace a nested root or admin directory after discovery and check the refusal,
   including a change during the child's snapshot window.

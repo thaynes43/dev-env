@@ -51,6 +51,8 @@ type Settings struct {
 	SharedDir string
 	// WorkspaceID is operator-owned and empty for private session workspaces.
 	WorkspaceID string
+	// RescueNestedWorktrees opts into the DESIGN-079 proof and snapshot path.
+	RescueNestedWorktrees bool
 	// PodUID comes from the downward API, never a persisted PID or hostname.
 	PodUID string
 	// Controller admission metadata for the supported coordinator exec route.
@@ -187,6 +189,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		StartDeadline:           getenv(protocol.StartDeadlineEnv),
 	}
 	s.CoordinatorInstructions = getenv("AGENTD_ENABLE_COORDINATOR_INSTRUCTIONS") == "true"
+	s.RescueNestedWorktrees = getenv("AGENTD_ENABLE_RESCUE_NESTED_WORKTREES") == "true"
 	if dir := getenv("CLAUDE_CONFIG_DIR"); dir != "" {
 		s.ClaudeConfigDir = dir
 		s.ClaudeState = filepath.Join(dir, ".claude.json")

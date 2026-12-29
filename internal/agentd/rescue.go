@@ -36,9 +36,9 @@ const rescueLockFile = "rescue.lock"
 // switched the worktree onto the rescue branch; agentd commits through a
 // temporary index instead and leaves the worktree, its index and its branch as
 // they were, because a v2 session can be resumed after its rescue. It refuses a
-// worktree with a merge or rebase in progress, an unproved untracked nested
-// repo, a submodule holding work origin lacks, or more than 50 MiB untracked.
-// A proved same-clone nested worktree is rescued separately (DESIGN-079).
+// worktree with a merge or rebase in progress, an untracked nested repo, a
+// submodule holding work origin lacks, or more than 50 MiB untracked. With the
+// DESIGN-079 switch on, a proved same-clone nested worktree is rescued separately.
 // Rescue branches are never pushed (D-10).
 //
 // Then it writes D-10 step 2's bundle of the unpushed refs to the shared volume
@@ -272,7 +272,15 @@ func rescueRepo(ctx context.Context, r Runner, s Settings, repo, stamp string) p
 		rr.Error = "worktree list: " + cmdDetail(err)
 		return rr
 	}
-	rr.Worktrees = rescueCloneWorktrees(ctx, r, s, repo, stamp, wts)
+	if s.RescueNestedWorktrees {
+		rr.Worktrees = rescueCloneWorktrees(ctx, r, s, repo, stamp, wts)
+	} else {
+		for _, entry := range wts {
+			if !entry.prunable {
+				rr.Worktrees = append(rr.Worktrees, rescueWorktree(ctx, r, s, entry.path, stamp))
+			}
+		}
+	}
 	refs, err := unpushedRefs(ctx, r, s, repo)
 	if err != nil {
 		rr.Error = "unpushed refs: " + cmdDetail(err)
@@ -303,21 +311,27 @@ func listWorktrees(ctx context.Context, r Runner, s Settings, repo string) ([]st
 }
 
 func worktreeEntries(ctx context.Context, r Runner, s Settings, repo string) ([]worktreeEntry, error) {
-	out, err := s.git(ctx, r, repo, "worktree", "list", "--porcelain", "-z")
+	args := []string{"worktree", "list", "--porcelain"}
+	separator := "\n"
+	if s.RescueNestedWorktrees {
+		args = append(args, "-z")
+		separator = "\x00"
+	}
+	out, err := s.git(ctx, r, repo, args...)
 	if err != nil {
 		return nil, err
 	}
 	var entries []worktreeEntry
-	for block := range strings.SplitSeq(out, "\x00\x00") {
+	for block := range strings.SplitSeq(out, separator+separator) {
 		var entry worktreeEntry
 		bare := false
-		for line := range strings.SplitSeq(block, "\x00") {
+		for line := range strings.SplitSeq(block, separator) {
 			switch {
 			case strings.HasPrefix(line, "worktree "):
 				entry.path = strings.TrimPrefix(line, "worktree ")
 			case line == "bare":
 				bare = true
-			case line == "prunable", strings.HasPrefix(line, "prunable "):
+			case strings.HasPrefix(line, "prunable"):
 				entry.prunable = true
 			}
 		}
@@ -401,8 +415,8 @@ func rescueCloneWorktrees(ctx context.Context, r Runner, s Settings, repo, stamp
 			children: children[entry.path], nested: nested,
 		}))
 	}
-	// A parent may be visited after its child. Recheck the exemptions even
-	// when the child was clean and produced no rescue ref.
+	// A child can change between its pre-snapshot check and its checkout
+	// report, even when it was clean and produced no rescue ref.
 	for i, w := range reports {
 		if proof, nested := proofs[w.Path]; nested && w.Refused == "" {
 			reports[i].Refused = recheck(w.Path, proof)
@@ -523,18 +537,14 @@ func rescueCheckout(ctx context.Context, r Runner, s Settings, wt, stamp string,
 	}
 	var untracked []byte
 	statusMode := "--untracked-files=all"
-	if checkout != nil {
-		if why := nestedDirectoryProblem(ctx, r, s, wt, checkout.children); why != "" {
+	var children map[string]bool
+	if checkout != nil && len(checkout.children) > 0 {
+		children = checkout.children
+		if why := trackedOverlap(ctx, r, s, wt, children); why != "" {
 			w.Refused = why
 			return w
 		}
-		if len(checkout.children) > 0 {
-			if why := trackedOverlap(ctx, r, s, wt, checkout.children); why != "" {
-				w.Refused = why
-				return w
-			}
-			statusMode = "--untracked-files=no"
-		}
+		statusMode = "--untracked-files=no"
 	}
 	// --no-optional-locks: never take the index lock from a running agent.
 	st, err := s.git(ctx, r, wt, "--no-optional-locks", "status", "--porcelain=v1", statusMode)
@@ -545,10 +555,6 @@ func rescueCheckout(ctx context.Context, r Runner, s Settings, wt, stamp string,
 	w.Dirty = st != ""
 	separateStaging := statusMode == "--untracked-files=no"
 	if w.Dirty || separateStaging {
-		var children map[string]bool
-		if checkout != nil {
-			children = checkout.children
-		}
 		var why string
 		untracked, why = rescueUntracked(ctx, r, s, wt, children)
 		if why != "" {
@@ -666,64 +672,6 @@ func trackedOverlap(ctx context.Context, r Runner, s Settings, wt string, childr
 					return fmt.Sprintf("nested worktree %q overlaps tracked path %q", child, name)
 				}
 			}
-		}
-	}
-	return ""
-}
-
-// Git can flatten a stale gitfile into ordinary untracked files, or omit it
-// entirely when the checkout is empty. Look for markers in the untracked
-// directory roots Git reports, without entering ignored or proved worktrees.
-func nestedDirectoryProblem(ctx context.Context, r Runner, s Settings, wt string, children map[string]bool) string {
-	out, err := rescueGitOutput(ctx, r, s, wt, "ls-files", "--others", "--directory", "--exclude-standard", "-z")
-	if err != nil {
-		return "git ls-files failed: " + cmdDetail(err)
-	}
-	var dirs []string
-	for path := range strings.SplitSeq(string(out), "\x00") {
-		if name, isDir := strings.CutSuffix(path, "/"); isDir && !inRescueRoots(name, children) {
-			dirs = append(dirs, name)
-		}
-	}
-	if len(dirs) == 0 {
-		return ""
-	}
-	out, err = rescueGitOutput(ctx, r, s, wt, "ls-files", "--others", "--ignored", "--directory", "--exclude-standard", "-z")
-	if err != nil {
-		return "cannot check ignored directories: " + cmdDetail(err)
-	}
-	ignored := make(map[string]bool)
-	for path := range strings.SplitSeq(string(out), "\x00") {
-		if name, isDir := strings.CutSuffix(path, "/"); isDir {
-			ignored[filepath.Join(wt, name)] = true
-		}
-	}
-	for _, dir := range dirs {
-		err := filepath.WalkDir(filepath.Join(wt, dir), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !entry.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(wt, path)
-			if err != nil {
-				return err
-			}
-			if ignored[path] || children[rel] {
-				return fs.SkipDir
-			}
-			marker, err := repositoryAt(path)
-			if err != nil {
-				return err
-			}
-			if marker != "" {
-				return fmt.Errorf("an untracked nested git repo: %s/", rel)
-			}
-			return ctx.Err()
-		})
-		if err != nil {
-			return err.Error()
 		}
 	}
 	return ""

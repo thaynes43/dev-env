@@ -1600,8 +1600,8 @@ not enough.
    untracked files to `rescue/<id>-<stamp>` (`--no-verify`, gitignored files
    excluded, refused for an untracked nested repo reported by Git or more than
    50 MiB), and anchor a detached HEAD on a rescue branch. With the opt-in switch
-   enabled, a registered same-clone nested worktree is rescued separately when it meets
-   [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule.
+   enabled, a registered same-clone nested worktree is rescued separately when it
+   meets [DESIGN-079](079-rescue-same-clone-worktrees.md)'s proof rule.
 2. It writes a `git bundle` of every local ref that origin does not contain to the
    shared volume at `rescue/<id>/<stamp>.bundle`, with a small JSON manifest.
 3. Suspension keeps the whole volume, gitignored files included, for 7 days.
