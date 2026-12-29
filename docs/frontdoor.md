@@ -386,7 +386,7 @@ authorization code, PKCE and refresh handling.
 |---|---|
 | `backlog_find`, `backlog_show` | Search the project or read an item with a bounded view of its comments. |
 | `backlog_comment`, `backlog_create` | Comment on an item or create a story under an epic after searching for it. |
-| `backlog_groom`, `backlog_order`, `backlog_status` | Update an editable item's scope, priority or working status. |
+| `backlog_groom`, `backlog_order`, `backlog_status` | Update an editable item's scope, acceptance, constraints, priority or working status. |
 | `coordinator_start` | Claim an editable item and start a coordinator. |
 | `session_list`, `session_status`, `session_stop` | List, inspect or request suspend for sessions Duet started. |
 | `parent_send`, `parent_waiting`, `parent_read`, `parent_answer` | Exchange notes with sessions Duet started. Match replies by the original note name and UID. |
@@ -396,10 +396,19 @@ Duet serves tools only. It refuses all unlisted tool names before calling a
 backend. Tracker writes use the `claude-duet` origin and session label. Story
 source keys start with `claude-duet-`.
 
+`backlog_show` includes the item's lock and the full scope, acceptance and
+constraints. The comment view shows up to ten comments with bounded excerpts.
+If the output cap would cut a board field, the call fails and names the field.
+Use the observed lock as `lock` in `backlog_groom`. If the item changed, read
+it again before grooming. Groom replaces the whole field. It refuses text
+containing `[redacted]` or `[truncated]` to avoid saving display placeholders.
+Titles, fields, comments and notes can mention Meatball.
+
 Editable items are open, free of holds, and either unowned or owned by Duet or
 a session it started. `backlog_status` allows `Ungroomed`, `In progress` and
-`In review`, subject to the tracker's current status and workflow. The tracker
-edit uses the lock from the ownership and hold check. A race returns a conflict.
+`In review`, subject to the tracker's current status and workflow. Board edits
+carry the lock from the ownership and hold check. Groom also requires that
+lock to match the one supplied by the caller. A race returns a conflict.
 
 `coordinator_start` refuses an item with a live coordinator. It reads the
 item and claims it as Claude Duet with the observed lock. The confirmed
@@ -410,8 +419,10 @@ again for a live session and uses a fresh item lock.
 Duet can request `claude-opus-5-6`, `gpt-6.3-astra` or `gpt-6.2-sol`. The
 operator applies the start window and the weekly, daily, hour and worker
 limits. Its reason for a refusal is returned to Duet. The coordinator's
-brief carries the subject, description, acceptance, constraints and
-repositories as bounded JSON inside a marked data block. The parent
+brief carries the subject, full scope, acceptance, constraints and
+repositories as JSON inside a marked data block. If a field would exceed the
+operator's 64 KiB prompt limit, the call names it and refuses before claiming
+the item. The parent
 maintains the tracker. The coordinator reports through parent notes and
 delivers through `agent-run publish`, which is separate work.
 

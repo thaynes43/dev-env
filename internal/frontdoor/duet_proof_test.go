@@ -187,9 +187,6 @@ func (p *duetProof) wantTool(token, name string, args any, failure bool, want ..
 			p.t.Errorf("%s: tool result missing %q", name, marker)
 		}
 	}
-	if otherCallerPattern.MatchString(text) {
-		p.t.Errorf("%s: another caller's label leaked", name)
-	}
 	return text
 }
 
@@ -314,7 +311,7 @@ func TestDuetPrivateOAuthProof(t *testing.T) {
 	if err != nil || status != http.StatusOK || refreshed.RefreshToken == first.RefreshToken {
 		t.Fatalf("fixture refresh: HTTP %d, error %v", status, err)
 	}
-	redacted := p.wantTool(refreshed.AccessToken, "backlog_show", map[string]any{"id": 1}, false, proofResult, "[redacted]")
+	redacted := p.wantTool(refreshed.AccessToken, "backlog_show", map[string]any{"id": 1}, false, proofResult, "[redacted]", "Meatball")
 	for _, marker := range []string{"fixture-key-contents", "fixture-header-secret", "opapi-aaaa", "ghp_bbbb", "github_pat_cccc", "sk-ant-dddd", "sk-proj-eeee", "eyJ0eXAiOiJKV1QifQ"} {
 		if strings.Contains(redacted, marker) {
 			t.Errorf("credential shape %q survived redaction", marker)
@@ -814,11 +811,11 @@ func (p *duetProof) assertBoardWrites(token string) {
 	p.t.Helper()
 	p.wantTool(token, "backlog_comment", map[string]any{"id": 2, "text": proofNoteText}, false, "comment recorded")
 	p.wantTool(token, "backlog_create", map[string]any{"epic": 1, "title": "fixture story", "scope": "fixture scope"}, false, "story created")
-	p.wantTool(token, "backlog_groom", map[string]any{"id": 4, "fields": map[string]string{"description": "fixture scope"}}, false, "mutation applied")
+	p.wantTool(token, "backlog_groom", map[string]any{"id": 4, "lock": 9, "fields": map[string]string{"description": "fixture scope"}}, false, "mutation applied")
 	p.wantTool(token, "backlog_order", map[string]any{"id": 5, "priority": "High"}, false, "mutation applied")
 	p.wantTool(token, "backlog_status", map[string]any{"id": 4, "status": "In review"}, false, "mutation applied")
 
-	p.wantTool(token, "backlog_groom", map[string]any{"id": 2, "fields": map[string]string{"description": "fixture held"}}, true, "on hold")
+	p.wantTool(token, "backlog_groom", map[string]any{"id": 2, "lock": 9, "fields": map[string]string{"description": "fixture held"}}, true, "on hold")
 	p.wantTool(token, "backlog_order", map[string]any{"id": 3, "priority": "High"}, true, "another owner")
 	p.wantTool(token, "backlog_status", map[string]any{"id": 2, "status": "In progress"}, true, "on hold")
 	for _, state := range []string{"On hold", "Needs answer", "Accepted", "Closed"} {
@@ -826,7 +823,7 @@ func (p *duetProof) assertBoardWrites(token string) {
 	}
 	p.wantTool(token, "backlog_status", map[string]any{"id": 6, "status": "In progress"}, true, "closed")
 	p.wantTool(token, "backlog_order", map[string]any{"id": 7, "priority": "High"}, true, "conflict")
-	p.wantTool(token, "backlog_groom", map[string]any{"id": 8, "fields": map[string]string{"description": "fixture unreadable"}}, true, "could not verify")
+	p.wantTool(token, "backlog_groom", map[string]any{"id": 8, "lock": 9, "fields": map[string]string{"description": "fixture unreadable"}}, true, "could not verify")
 
 	calls := p.workCalls()
 	for _, want := range []string{
@@ -883,7 +880,7 @@ func (p *duetProof) assertSessions(token string) {
 	p.operator.now = inside
 	p.operator.mu.Unlock()
 	start(15, "gpt-6.2-sol", 3, false, "duet-started-15")
-	if !strings.Contains(p.workCalls(), "show 15 --edit-state --start-context\nclaim 15 --expect-lock=10") {
+	if !strings.Contains(p.workCalls(), "show 15 --edit-state --start-context --output-limit=65536\nclaim 15 --expect-lock=10") {
 		p.t.Fatal("the retry did not use the new lock while keeping Duet's claim")
 	}
 

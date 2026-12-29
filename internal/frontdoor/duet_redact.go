@@ -15,7 +15,6 @@ var duetCredentialPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})`),
 	regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`),
-	otherCallerPattern,
 }
 
 func scrubDuet(text, bearer string) string {
@@ -29,7 +28,7 @@ func scrubDuet(text, bearer string) string {
 func safeDuetID(raw json.RawMessage, bearer string) bool {
 	var id string
 	if json.Unmarshal(raw, &id) == nil {
-		return scrubDuet(id, bearer) == id
+		return !otherCallerPattern.MatchString(id) && scrubDuet(id, bearer) == id
 	}
 	return json.Unmarshal(raw, new(int64)) == nil
 }

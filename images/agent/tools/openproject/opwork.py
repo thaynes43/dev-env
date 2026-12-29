@@ -256,6 +256,8 @@ def wp_url(wp_id):
 def line(wp):
     parent = href_id(wp["_links"].get("parent"))
     owner = text_of(wp.get(OWNER))
+    if duet_write(os.environ.get("OPWORK_SESSION")):
+        owner = duet_identity(owner)
     return "#%s %s [%s]%s lock=%s%s %s - %s" % (wp["id"], wp["_links"]["type"]["title"], wp["_links"]["status"]["title"],
                                                 " parent=#%s" % parent if parent else "", wp["lockVersion"],
                                                 " owner=<%s>" % owner if owner else "", wp_url(wp["id"]), wp["subject"])
@@ -732,9 +734,9 @@ def cmd_show(t, a, session):
         return show_handoff(t, a)
     w = t.resolve_item(a.id)
     if a.edit_state:
-        return duet_edit_state(t, w, a.start_context)
+        return duet_edit_state(t, w, a.start_context, a.output_limit)
     if a.comments:
-        return duet_show_comments(t, w)
+        return duet_show_comments(t, w, a.output_limit or 24000)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
            "  acceptance: %s" % text_of(w.get(ACCEPT)).replace("\n", "\n    "), "  constraints: %s" % text_of(w.get(CONSTRAINTS)).replace("\n", "\n    "),
            "  description: %s" % text_of(w.get("description")).replace("\n", "\n    ")]
@@ -749,7 +751,11 @@ def cmd_show(t, a, session):
     return "\n".join(out)
 
 
-def duet_edit_state(t, w, start_context):
+DUET_CONTEXT_FIELDS = (("subject", "subject"), ("description", DESCRIPTION), ("acceptance", ACCEPT),
+                       ("constraints", CONSTRAINTS), ("repositories", REPOS))
+
+
+def duet_edit_state(t, w, start_context, output_limit):
     link = w["_links"]["status"]
     status_id = href_id(link)
     if not positive_id(status_id):
@@ -761,18 +767,22 @@ def duet_edit_state(t, w, start_context):
              "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
              "priority": w["_links"].get("priority", {}).get("title", "")}
     if start_context:
-        fields = (("subject", "subject", 255), ("description", DESCRIPTION, 1600), ("acceptance", ACCEPT, 850),
-                  ("constraints", CONSTRAINTS, 850), ("repositories", REPOS, 300))
-        state["context"] = {name: clipped_context(text_of(w.get(field)), limit) for name, field, limit in fields}
+        context = {}
+        for name, field in DUET_CONTEXT_FIELDS:
+            context[name] = text_of(w.get(field))
+            if len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > (output_limit or 65536):
+                state["contextTooLarge"] = name
+                break
+        else:
+            state["context"] = context
     return json.dumps(state, ensure_ascii=False)
 
 
-def clipped_context(value, limit):
-    suffix = " [truncated]"
-    return value if len(value) <= limit else value[:limit - len(suffix)] + suffix
+def duet_identity(value):
+    return re.sub("meatball", "[redacted]", value, flags=re.IGNORECASE)
 
 
-def duet_show_comments(t, w):
+def duet_show_comments(t, w, output_limit):
     def excerpt(value, limit):
         if len(value) <= limit:
             return value
@@ -780,20 +790,34 @@ def duet_show_comments(t, w):
             limit -= 1
         return value[:limit] + " [truncated]"
 
-    out = [excerpt(line(w), 600)]
-    for label, field, limit in (("source-key", SOURCE_KEY, 150), ("repos", REPOS, 180),
-                                ("acceptance", ACCEPT, 600), ("constraints", CONSTRAINTS, 600),
-                                ("description", DESCRIPTION, 1000)):
-        out.append("  %s: %s" % (label, excerpt(text_of(w.get(field)), limit)))
+    out = [line(w), "  source-key: " + duet_identity(text_of(w.get(SOURCE_KEY))),
+           "  repos: " + text_of(w.get(REPOS))]
+    more = "  [more activities or comments may exist]"
+    size = sum(len(row.encode("utf-8")) + 1 for row in (*out, "  comments:", more))
+    if size > output_limit:
+        raise Fail("REFUSED: item metadata exceeds the output cap.", 3)
+    for name, field in DUET_CONTEXT_FIELDS[1:4]:
+        row = "  %s: %s" % (name, text_of(w.get(field)))
+        size += len(row.encode("utf-8")) + 1
+        if size > output_limit:
+            label = "scope (description)" if name == "description" else name
+            raise Fail("REFUSED: %s would be cut by the output cap. No partial field was returned." % label, 3)
+        out.append(row)
+    out.append("  comments:")
     activities, complete = activity_page(t, w["id"])
     comments = [a for a in activities if text_of(a.get("comment"))]
     comments.sort(key=lambda a: (str(a.get("createdAt", "")), positive_id(a.get("id")) or 0), reverse=True)
     for act in comments[:10]:
-        who = act.get("_links", {}).get("user", {}).get("title") or "unknown"
-        out.append("  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), excerpt(who, 80),
-                                        excerpt(text_of(act["comment"]).replace("\n", " "), 280)))
+        who = duet_identity(act.get("_links", {}).get("user", {}).get("title") or "unknown")
+        row = "  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), excerpt(who, 80),
+                                   excerpt(text_of(act["comment"]).replace("\n", " "), 280))
+        size += len(row.encode("utf-8")) + 1
+        if size > output_limit:
+            complete = False
+            break
+        out.append(row)
     if not complete or len(comments) > 10:
-        out.append("  [more activities or comments may exist]")
+        out.append(more)
     return "\n".join(out)
 
 
@@ -808,13 +832,13 @@ def duet_locked_item(a):
     return {"id": a.id, "lockVersion": a.expect_lock}
 
 
-def read_field(spec, label):
+def read_field(spec, label, newline=None):
     """One groom field: a file path, or '-' for stdin. The text is never echoed in an error."""
     try:
         if spec == "-":
             data = sys.stdin.read(MAX_FIELD + 1)
         else:
-            with open(spec, "r", encoding="utf-8") as handle:
+            with open(spec, "r", encoding="utf-8", newline=newline) as handle:
                 data = handle.read(MAX_FIELD + 1)
     except (OSError, UnicodeError):
         raise Fail("REFUSED: could not read %s. Nothing was sent." % label, 3) from None
@@ -836,15 +860,16 @@ def cmd_groom(t, a, session):
         raise Fail("REFUSED: groom needs at least one of --description, --acceptance or --constraints. Nothing was sent.", 3)
     if sum(1 for _, _, spec in chosen if spec == "-") > 1:
         raise Fail("REFUSED: only one field can be read from stdin. Nothing was sent.", 3)
-    fields = {field: read_field(spec, label) for label, field, spec in chosen}
+    duet = duet_write(session)
+    fields = {field: read_field(spec, label, newline="" if duet else None) for label, field, spec in chosen}
     note = "Groomed %s." % ", ".join(label for label, _, _ in chosen)
     # Text, not the temp path the front door removes after this process exits.
     a.retained = {"fields": {label: fields[field] for label, field, _ in chosen}, "note": note}
-    w = duet_locked_item(a) if duet_write(session) else t.resolve_item(a.id)
+    w = duet_locked_item(a) if duet else t.resolve_item(a.id)
     t.patch(w, fields, lock=a.expect_lock)
     t.comment(a.id, note, session)
     now = t.wp(a.id)
-    return "groomed (read back): " + line(now) + "\n" + field_block(now)
+    return "groomed (read back): " + line(now) + ("" if duet else "\n" + field_block(now))
 
 
 def cmd_order(t, a, session):
@@ -1357,6 +1382,7 @@ def build_parser():
         (("--comments",), {"action": "store_true", "help": "include a bounded comment view"}),
         (("--edit-state",), {"action": "store_true", "help": "machine-readable scoped item state and lock"}),
         (("--start-context",), {"action": "store_true", "help": "include bounded context with --edit-state"}),
+        (("--output-limit",), {"type": int, "help": "byte budget for the comment view or start context"}),
         (("--handoff-json",), {"action": "store_true", "help": "bounded versioned handoff projection"}), help="read one item (read-only)")
     add("groom", cmd_groom, wp, (("--description",), {"help": "scope file path, or - for stdin"}), (("--acceptance",), {"help": "acceptance file path, or - for stdin"}),
         (("--constraints",), {"help": "constraints file path, or - for stdin"}), lock, help="edit scope, acceptance and constraints, then read the item back")

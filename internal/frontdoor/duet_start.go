@@ -36,6 +36,16 @@ func (h *handler) duetCoordinatorStart(ctx context.Context, in agentrun.Coordina
 	if err != nil {
 		return "", err
 	}
+	if field := snapshot.ContextTooLarge; field != "" {
+		switch field {
+		case "subject", "acceptance", "constraints", "repositories":
+		case "description":
+			field = "scope"
+		default:
+			return "", errors.New("refused: could not verify the work item context")
+		}
+		return "", fmt.Errorf("refused: %s does not fit in the coordinator prompt. No item was claimed", field)
+	}
 	if snapshot.Context == nil {
 		return "", errors.New("refused: could not verify the work item context")
 	}
@@ -97,6 +107,9 @@ func duetSessionLive(s apiv1.Session) bool {
 }
 
 func (h *handler) duetSessionStatus(ctx context.Context, in agentrun.CoordinatorStatusInput) (string, error) {
+	if in.Name != "" && !duetSessionNameOK(in.Name) {
+		return "", errors.New("refused: no session owned by this caller matched")
+	}
 	var selectedUID string
 	if in.Name == "" && in.Item > 0 {
 		list, err := h.op.ListMine(ctx)
