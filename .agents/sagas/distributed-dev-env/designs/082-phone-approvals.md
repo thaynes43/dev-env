@@ -72,7 +72,7 @@ These rules hold in every stage:
 - No agent, session or relay can answer. The record keeps the person's issuer and subject.
 - An unclear result is shown as unclear, and only the identical answer can be sent again.
 
-With Face ID (stage 3), the server makes a random challenge, keeps it with the Ask ID, the digest, the decision and the session, accepts it once and drops it after two minutes. The passkey must report that it verified the person. This makes a longer sign-in safe: a stolen session could read requests but not approve one.
+With Face ID (stage 3), the server makes a random challenge, keeps it with the Ask ID, the digest, the decision and the session, accepts it once and drops it after two minutes. The passkey must report that it verified the person. This makes a longer sign-in safe: a stolen session could read requests and deny them, but not approve one. A false deny stops an agent and shows in the record, and the agent can ask again.
 
 ## 6. Stages
 
@@ -101,6 +101,7 @@ That was about OpenProject, which has had a public address behind Authentik sinc
 | Not served | Sessions, conversations, usage, sending messages, launching, claims |
 | Process | A separate deployment of the portal image that mounts only what these routes need. A fault in the portal's larger surface is then not on the internet |
 | Sign-in | Its own Authentik application, limited to the group that may use the portal today |
+| Record | Each Authentik application has its own issuer, so an answer given here carries a different issuer from one given on the home-network portal. The server accepts exactly these two issuers, checks the person's group with the application that signed them in, and stores the issuer and subject it saw. The record shows which address was used. It does not merge the two into one identity. An unclear answer is retried only from the address that sent it |
 | Limits | The existing limit on sign-in starts, plus a limit on answers |
 | Network | The tunnel and the external Traefik reach only this service. It reaches only Authentik, its database and the operator |
 | Source change | The portal fixes its host, origin, callback, Authentik issuer and client ID in code (`web/portal/session/production.go`). The new host and its own Authentik application each need a reviewed code change there |
