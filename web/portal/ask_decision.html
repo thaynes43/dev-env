@@ -14,7 +14,6 @@
 <h1 id="request-title">{{.Title}}</h1>
 {{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}
 {{if .Confirm}}
-<p class="question">{{.Ask.Question}}</p>
 <dl class="facts">{{template "decision-scope" .}}</dl>
 {{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
 {{if .AnswerText}}<p class="answer-text">{{.AnswerText}}</p>{{end}}

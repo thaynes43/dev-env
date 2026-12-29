@@ -48,7 +48,7 @@ h1, h2, p { margin: 0; }
 h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.125rem; line-height: 1.3; }
 .content > * + *, .outcome > * + *, .safety > * + * { margin-block-start: 1rem; }
-.preview, dt, .choice-description, small, .question { color: var(--muted); }
+.preview, dt, .choice-description, small { color: var(--muted); }
 .preview { font-size: .875rem; }
 .notice, .outcome, .safety {
   padding: .875rem 1rem;
@@ -104,7 +104,12 @@ legend { padding-inline: .375rem; font-weight: 600; }
   background: var(--surface);
   padding-block: .625rem calc(.625rem + env(safe-area-inset-bottom));
 }
-.actions { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: .625rem; }
+.actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  grid-auto-rows: 1fr;
+  gap: .625rem;
+}
 .button {
   display: inline-flex;
   align-items: center;
@@ -120,6 +125,7 @@ legend { padding-inline: .375rem; font-weight: 600; }
   font-weight: 650;
   text-align: center;
   text-decoration: none;
+  overflow-wrap: normal;
   cursor: pointer;
 }
 .button:is(:hover, :active) { background: var(--tint); }
