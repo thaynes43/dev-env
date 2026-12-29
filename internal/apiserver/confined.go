@@ -13,7 +13,10 @@ import (
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
-const duetProfile = "duet"
+const (
+	duetProfile                = "duet"
+	duetWorkerMinimumRemaining = 10 * time.Minute
+)
 
 func confinedDenied() error {
 	return forbidden("confined session access is limited to its own session and direct children")
@@ -52,12 +55,11 @@ func confinedCallerAllowed(c *caller, r *http.Request) error {
 }
 
 func isConfinedCoordinator(sess *v1alpha1.AgentSession) bool {
-	return sess.Spec.Confined && sess.Spec.Parent == duetAccount
+	return sess.IsConfinedCoordinator()
 }
 
 func confinedChild(parent, child *v1alpha1.AgentSession) bool {
-	return isConfinedCoordinator(parent) && child.Spec.Confined && child.UID != "" && parent.UID != "" &&
-		child.Spec.Parent == parent.Name && child.Annotations[callerParentUID] == string(parent.UID)
+	return parent.OwnsConfinedWorker(child)
 }
 
 func confinedOwn(c *caller, sess *v1alpha1.AgentSession) bool {
@@ -76,13 +78,17 @@ func (s *Server) confinedSession(ctx context.Context, key types.NamespacedName, 
 	return &sess, nil
 }
 
-func (s *Server) confinedPolicy(ctx context.Context, parent *v1alpha1.AgentSession) (*v1alpha1.CallerPolicy, error) {
-	var current v1alpha1.AgentSession
-	if s.Live == nil || s.Live.Get(ctx, types.NamespacedName{Namespace: parent.Namespace, Name: parent.Name}, &current) != nil ||
-		current.UID != parent.UID || !current.DeletionTimestamp.IsZero() || !isConfinedCoordinator(&current) ||
-		current.Spec.Profile != duetProfile || current.Spec.OperatingMode == v1alpha1.OperatingModeSuspended {
+func (s *Server) readConfinedCoordinator(ctx context.Context, key types.NamespacedName, uid types.UID) (*v1alpha1.AgentSession, error) {
+	var root v1alpha1.AgentSession
+	if s.Live == nil || s.Live.Get(ctx, key, &root) != nil || uid == "" || root.UID != uid ||
+		!root.IsConfinedCoordinator() || root.Spec.Profile != duetProfile || !root.DeletionTimestamp.IsZero() ||
+		root.Spec.OperatingMode == v1alpha1.OperatingModeSuspended || root.Status.ArchivedAt != nil {
 		return nil, confinedDenied()
 	}
+	return &root, nil
+}
+
+func (s *Server) requireDuetPolicy(ctx context.Context) (*v1alpha1.CallerPolicy, error) {
 	p, err := s.readCallerPolicy(ctx, duetAccount)
 	if err != nil {
 		return nil, err
@@ -91,6 +97,56 @@ func (s *Server) confinedPolicy(ctx context.Context, parent *v1alpha1.AgentSessi
 		return nil, forbidden("Claude Duet CallerPolicy is unavailable")
 	}
 	return p, nil
+}
+
+func (s *Server) confinedWorkerAdmission(ctx context.Context, parent *v1alpha1.AgentSession) (*v1alpha1.AgentSession, *v1alpha1.CallerPolicy, error) {
+	root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: parent.Namespace, Name: parent.Name}, parent.UID)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := s.requireDuetPolicy(ctx)
+	return root, p, err
+}
+
+// AuthorizeConfinedPublish is the gate for code publishing. Check it at the
+// write boundary using the caller resolved by the operator's authentication.
+func (s *Server) AuthorizeConfinedPublish(ctx context.Context, c *caller) error {
+	if c == nil || c.kind != kindConfined || c.session == nil {
+		return confinedDenied()
+	}
+	own, err := s.confinedSession(ctx, types.NamespacedName{Namespace: c.session.Namespace, Name: c.session.Name}, c, true)
+	if err != nil || !confinedOwn(c, own) || own.Spec.OperatingMode == v1alpha1.OperatingModeSuspended ||
+		!own.DeletionTimestamp.IsZero() || own.Status.ArchivedAt != nil || !s.now().Before(own.ConfinedDeadline()) {
+		return confinedDenied()
+	}
+	root := own
+	if !own.IsConfinedCoordinator() {
+		root, err = s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: own.Namespace, Name: own.Spec.Parent}, types.UID(own.Annotations[callerParentUID]))
+		if err != nil || !root.OwnsConfinedWorker(own) || root.Annotations[v1alpha1.AnnotationDuetRun] != own.Annotations[v1alpha1.AnnotationDuetRun] ||
+			!s.now().Before(root.ConfinedDeadline()) {
+			return confinedDenied()
+		}
+	}
+	_, err = s.requireDuetPolicy(ctx)
+	return err
+}
+
+func (s *Server) checkConfinedResume(ctx context.Context, sess *v1alpha1.AgentSession) error {
+	if !s.now().Before(sess.ConfinedDeadline()) {
+		return forbidden("the Claude Duet session has reached its deadline")
+	}
+	if sess.IsConfinedCoordinator() {
+		if sess.Spec.Limits.MaxWorkers == nil {
+			return confinedDenied()
+		}
+	} else {
+		root, err := s.readConfinedCoordinator(ctx, types.NamespacedName{Namespace: sess.Namespace, Name: sess.Spec.Parent}, types.UID(sess.Annotations[callerParentUID]))
+		if err != nil || !root.OwnsConfinedWorker(sess) || !s.now().Before(root.ConfinedDeadline()) {
+			return confinedDenied()
+		}
+	}
+	_, err := s.requireDuetPolicy(ctx)
+	return err
 }
 
 func (s *Server) checkConfinedProfile(ctx context.Context) error {
@@ -109,7 +165,7 @@ func (s *Server) prepareConfinedChild(ctx context.Context, c *caller, req *apiv1
 		req.CoordinatorInstructionPublisher || req.CanaryID != "" {
 		return confinedDenied()
 	}
-	p, err := s.confinedPolicy(ctx, c.session)
+	_, p, err := s.confinedWorkerAdmission(ctx, c.session)
 	if err != nil {
 		return err
 	}

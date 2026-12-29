@@ -50,6 +50,12 @@ type duetCharge struct {
 	State   string    `json:"state"`
 }
 
+// A worker charge survives the worker hold and any result of the create.
+type duetWorkerCharge struct {
+	Attempt string    `json:"attempt"`
+	At      time.Time `json:"at"`
+}
+
 // A resume takes capacity but does not charge the daily budget. The exact
 // resourceVersion fences its patch, including after an uncertain response.
 type duetResume struct {
@@ -60,11 +66,12 @@ type duetResume struct {
 }
 
 type duetLedger struct {
-	Schema  string           `json:"schema"`
-	Clock   time.Time        `json:"clock"`
-	Charges []duetCharge     `json:"charges"`
-	Resumes []duetResume     `json:"resumes"`
-	Workers []duetWorkerHold `json:"workers,omitempty"`
+	Schema        string             `json:"schema"`
+	Clock         time.Time          `json:"clock"`
+	Charges       []duetCharge       `json:"charges"`
+	Resumes       []duetResume       `json:"resumes"`
+	WorkerCharges []duetWorkerCharge `json:"workerCharges,omitempty"`
+	Workers       []duetWorkerHold   `json:"workers,omitempty"`
 }
 
 var duetRequestHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -108,7 +115,18 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 			entry.Resumes[i].At = entry.Clock
 		}
 	}
+	workerCharges := make(map[string]time.Time, len(entry.WorkerCharges))
+	for _, ch := range entry.WorkerCharges {
+		if !summonledger.DispatchIDPattern.MatchString(ch.Attempt) || ids[ch.Attempt] ||
+			!workerCharges[ch.Attempt].IsZero() || ch.At.IsZero() || ch.At.After(entry.Clock) {
+			return entry, malformed
+		}
+		workerCharges[ch.Attempt] = ch.At
+	}
 	for _, hold := range entry.Workers {
+		if at := workerCharges[hold.Attempt]; !at.IsZero() && (hold.ResumeUID != "" || !at.Equal(hold.At)) {
+			return entry, malformed
+		}
 		if !hold.valid(entry.Clock) || ids[hold.Attempt] || pendingNames[hold.Name] {
 			return entry, malformed
 		}
@@ -171,8 +189,10 @@ func (s *Server) writeDuetLedger(ctx context.Context, cm *corev1.ConfigMap, entr
 		return err
 	case apierrors.IsNotFound(err):
 		return duetLedgerUnavailable("is missing")
-	default:
+	case definiteSessionWriteRefusal(err):
 		return duetLedgerUnavailable("could not be written")
+	default:
+		return withStartReason(duetLedgerUnavailable("write is unconfirmed"), apiv1.ReasonStartUnknown)
 	}
 }
 
@@ -301,6 +321,9 @@ func (e *duetLedger) observe(sessions duetSessions, now time.Time) {
 			e.Clock.Sub(hold.At) >= duetSlotTimeout
 	})
 	e.Workers = slices.DeleteFunc(e.Workers, func(hold duetWorkerHold) bool { return hold.observed(sessions, e.Clock) })
+	e.WorkerCharges = slices.DeleteFunc(e.WorkerCharges, func(ch duetWorkerCharge) bool {
+		return e.Clock.Sub(ch.At) > duetLedgerWindow
+	})
 	e.Charges = slices.DeleteFunc(e.Charges, func(ch duetCharge) bool {
 		return !ch.holdsSlot() && e.Clock.Sub(ch.At) > duetLedgerWindow
 	})

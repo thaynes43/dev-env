@@ -52,8 +52,8 @@ spec:
                 minimum: 1
                 type: integer
               maxStartsPerDay:
-                description: MaxStartsPerDay bounds Claude Duet's new sessions over
-                  the last 24 hours.
+                description: MaxStartsPerDay bounds Claude Duet's new coordinators
+                  over the last 24 hours.
                 format: int32
                 maximum: 24
                 minimum: 1
@@ -64,6 +64,14 @@ spec:
                 x-kubernetes-validations:
                 - message: maxTimeout must be a positive Go duration at most 4h
                   rule: duration(self) > duration('0s') && duration(self) <= duration('4h')
+              maxWorkerStartsPerDay:
+                description: MaxWorkerStartsPerDay bounds new workers across all Duet
+                  coordinators.
+                format: int32
+                type: integer
+                x-kubernetes-validations:
+                - message: maxWorkerStartsPerDay must be between 1 and 12
+                  rule: self >= 1 && self <= 12
               maxWorkers:
                 format: int32
                 maximum: 4
@@ -461,6 +469,10 @@ spec:
                 == ''dev-env-system/dev-env-meatball'' && self.profile == ''dev'')
                 || (self.serviceAccount == ''dev-env-system/dev-env-claude-duet''
                 && self.profile == ''duet'')'
+            - message: maxWorkerStartsPerDay is required for Claude Duet and refused
+                for other callers
+              rule: has(self.maxWorkerStartsPerDay) == (has(self.serviceAccount) &&
+                self.serviceAccount == 'dev-env-system/dev-env-claude-duet')
             - message: maxStartsPerDay is required for Claude Duet and refused for
                 other callers
               rule: has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount

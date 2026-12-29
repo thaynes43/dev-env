@@ -25,7 +25,7 @@ const (
 	duetAccount           = apiv1.DuetServiceAccount
 	callerPolicyNamespace = "dev-env-system"
 	callerPolicyName      = "meatball"
-	callerParentUID       = "dev-env.haynesops.com/caller-capacity-parent-uid"
+	callerParentUID       = v1alpha1.AnnotationCapacityParentUID
 )
 
 var frontDoorCallers = map[string]struct {

@@ -56,6 +56,7 @@ const (
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.serviceAccount) && has(self.mode) && has(self.profile) && has(self.models) && has(self.maxConcurrent) && has(self.maxTimeout) && has(self.maxWorkers) && !has(self.summon)) || (!has(self.serviceAccount) && !has(self.mode) && !has(self.profile) && !has(self.models) && !has(self.maxConcurrent) && !has(self.maxTimeout) && !has(self.maxWorkers) && has(self.summon))",message="exactly one of the front-door shape (serviceAccount, mode, profile, models, maxConcurrent, maxTimeout, maxWorkers) and summon"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.profile) || (self.serviceAccount == 'dev-env-system/dev-env-meatball' && self.profile == 'dev') || (self.serviceAccount == 'dev-env-system/dev-env-claude-duet' && self.profile == 'duet')",message="profile must match the front-door service account"
+// +kubebuilder:validation:XValidation:rule="has(self.maxWorkerStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="maxWorkerStartsPerDay is required for Claude Duet and refused for other callers"
 // +kubebuilder:validation:XValidation:rule="has(self.maxStartsPerDay) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="maxStartsPerDay is required for Claude Duet and refused for other callers"
 // +kubebuilder:validation:XValidation:rule="has(self.startWindow) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="startWindow is required for Claude Duet and refused for other callers"
 // +kubebuilder:validation:XValidation:rule="has(self.weeklyAllowanceCutoffPercent) == (has(self.serviceAccount) && self.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="weeklyAllowanceCutoffPercent is required for Claude Duet and refused for other callers"
@@ -100,11 +101,16 @@ type CallerPolicySpec struct {
 	// +optional
 	MaxWorkers int32 `json:"maxWorkers,omitempty"`
 
-	// MaxStartsPerDay bounds Claude Duet's new sessions over the last 24 hours.
+	// MaxStartsPerDay bounds Claude Duet's new coordinators over the last 24 hours.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=24
 	// +optional
 	MaxStartsPerDay *int32 `json:"maxStartsPerDay,omitempty"`
+
+	// MaxWorkerStartsPerDay bounds new workers across all Duet coordinators.
+	// +kubebuilder:validation:XValidation:rule="self >= 1 && self <= 12",message="maxWorkerStartsPerDay must be between 1 and 12"
+	// +optional
+	MaxWorkerStartsPerDay *int32 `json:"maxWorkerStartsPerDay,omitempty"`
 
 	// StartWindow is the local time window for Claude Duet's new sessions.
 	// +optional

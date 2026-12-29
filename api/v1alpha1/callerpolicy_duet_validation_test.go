@@ -14,22 +14,22 @@ func validDuetCallerPolicy() *v1alpha1.CallerPolicy {
 	p.Spec.ServiceAccount, p.Spec.Profile = "dev-env-system/dev-env-claude-duet", "duet"
 	p.Spec.Models = []string{"claude-opus-5-6", "gpt-6.3-astra", "gpt-6.2-sol"}
 	p.Spec.MaxTimeout, p.Spec.MaxWorkers = "3h", 2
-	starts, weekly := int32(24), int32(95)
-	p.Spec.MaxStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &starts, &weekly
+	starts, workers, weekly := int32(24), int32(12), int32(95)
+	p.Spec.MaxStartsPerDay, p.Spec.MaxWorkerStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &starts, &workers, &weekly
 	p.Spec.StartWindow = &v1alpha1.CallerPolicyStartWindow{Timezone: "America/New_York", From: "07:00", To: "23:00"}
 	return p
 }
 
 func TestCallerPolicyDuetValidation(t *testing.T) {
 	for _, bounds := range []struct {
-		starts, weekly int32
-		from, to       string
+		starts, workers, weekly int32
+		from, to                string
 	}{
-		{24, 95, "07:00", "23:00"},
-		{1, 1, "23:00", "00:00"},
+		{24, 12, 95, "07:00", "23:00"},
+		{1, 1, 1, "23:00", "00:00"},
 	} {
 		p := validDuetCallerPolicy()
-		p.Spec.MaxStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &bounds.starts, &bounds.weekly
+		p.Spec.MaxStartsPerDay, p.Spec.MaxWorkerStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &bounds.starts, &bounds.workers, &bounds.weekly
 		p.Spec.StartWindow.From, p.Spec.StartWindow.To = bounds.from, bounds.to
 		if err := k8s.Create(ctx(t), p, client.DryRunAll); err != nil {
 			t.Fatalf("accept Duet bounds %+v: %v", bounds, err)
@@ -49,6 +49,9 @@ func TestCallerPolicyDuetValidation(t *testing.T) {
 		{"missing starts", "maxStartsPerDay is required", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxStartsPerDay = nil }},
 		{"zero starts", "maxStartsPerDay", func(p *v1alpha1.CallerPolicy) { *p.Spec.MaxStartsPerDay = 0 }},
 		{"too many starts", "maxStartsPerDay", func(p *v1alpha1.CallerPolicy) { *p.Spec.MaxStartsPerDay = 25 }},
+		{"missing worker starts", "maxWorkerStartsPerDay is required", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxWorkerStartsPerDay = nil }},
+		{"zero worker starts", "maxWorkerStartsPerDay", func(p *v1alpha1.CallerPolicy) { *p.Spec.MaxWorkerStartsPerDay = 0 }},
+		{"too many worker starts", "maxWorkerStartsPerDay", func(p *v1alpha1.CallerPolicy) { *p.Spec.MaxWorkerStartsPerDay = 13 }},
 		{"missing window", "startWindow is required", func(p *v1alpha1.CallerPolicy) { p.Spec.StartWindow = nil }},
 		{"wrong timezone", "startWindow.timezone", func(p *v1alpha1.CallerPolicy) { p.Spec.StartWindow.Timezone = "Etc/UTC" }},
 		{"missing timezone", "startWindow.timezone", func(p *v1alpha1.CallerPolicy) { p.Spec.StartWindow.Timezone = "" }},
@@ -79,6 +82,7 @@ func TestCallerPolicyDuetFieldsStayOutOfOtherShapes(t *testing.T) {
 		change func(*v1alpha1.CallerPolicySpec)
 	}{
 		{"maxStartsPerDay", func(p *v1alpha1.CallerPolicySpec) { p.MaxStartsPerDay = duet.MaxStartsPerDay }},
+		{"maxWorkerStartsPerDay", func(p *v1alpha1.CallerPolicySpec) { p.MaxWorkerStartsPerDay = duet.MaxWorkerStartsPerDay }},
 		{"startWindow", func(p *v1alpha1.CallerPolicySpec) { p.StartWindow = duet.StartWindow }},
 		{"weeklyAllowanceCutoffPercent", func(p *v1alpha1.CallerPolicySpec) { p.WeeklyAllowanceCutoffPercent = duet.WeeklyAllowanceCutoffPercent }},
 	}

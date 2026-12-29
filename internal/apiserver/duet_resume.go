@@ -53,7 +53,12 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 			return err
 		}
 
-		err = s.Client.Patch(writeCtx, next, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		if err = s.checkConfinedResume(writeCtx, orig); err == nil {
+			_, err = s.currentCallerPolicy(writeCtx, c)
+		}
+		if err == nil {
+			err = s.Client.Patch(writeCtx, next, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		}
 		cancel()
 		if err == nil || apierrors.IsConflict(err) || definiteSessionWriteRefusal(err) {
 			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -60,7 +61,10 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		if err := s.admitCreateResources(ctx, sess); err != nil {
 			return 0, nil, err
 		}
-		if err := s.admitDuetStart(ctx, policy.Spec, string(sess.Spec.Agent), now); err != nil {
+		if err := checkDuetStartHours(policy.Spec, now); err != nil {
+			return 0, nil, err
+		}
+		if err := s.checkDuetAllowance(ctx, policy.Spec, string(sess.Spec.Agent), now); err != nil {
 			return 0, nil, err
 		}
 
@@ -113,7 +117,7 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 
 func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash string) (*v1alpha1.AgentSession, error) {
 	conflict := func() error {
-		return newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is bound to a different Claude Duet start")
+		return conflictReason(apiv1.ReasonStartUnknown, "idempotency key is bound to a different Claude Duet start")
 	}
 	var found *v1alpha1.AgentSession
 	for _, sess := range sessions.sessions {
@@ -145,11 +149,11 @@ func duetCreateRetry(entry duetLedger, sessions duetSessions, label, key, hash s
 func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSession, c *caller, ch duetCharge) error {
 	if err := s.reserveConfinedRescueDirectory(ctx, sess.Name); err != nil {
 		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
-		return err
+		return withStartReason(err, apiv1.ReasonStartCharged)
 	}
 	if _, err := s.currentCallerPolicy(ctx, c); err != nil {
 		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
-		return err
+		return withStartReason(err, apiv1.ReasonStartCharged)
 	}
 	err := s.createWithCallerCap(ctx, sess, c)
 	switch {
@@ -159,9 +163,9 @@ func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSessi
 	case definiteSessionWriteRefusal(err):
 		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
 		if apierrors.IsAlreadyExists(err) {
-			return newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session name %s became occupied; retry with the same idempotency key", ch.Name)
+			return withStartReason(newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session name %s became occupied; retry with the same idempotency key", ch.Name), apiv1.ReasonStartCharged)
 		}
-		return fromKubeError(err, "create Claude Duet session")
+		return withStartReason(fromKubeError(err, "create Claude Duet session"), apiv1.ReasonStartCharged)
 	default:
 		s.settleDuetCharge(ctx, ch.Attempt, duetUnknown)
 		s.Log.Error(err, "Claude Duet session create unconfirmed", "session", ch.Name)
@@ -170,7 +174,17 @@ func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSessi
 }
 
 func duetCreateUnconfirmed(name string) *apiError {
-	return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet start for %s is unconfirmed; its charge and capacity reservation are retained", name)
+	return withStartReason(newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet start for %s is unconfirmed; its charge and capacity reservation are retained", name), apiv1.ReasonStartUnknown)
+}
+
+func withStartReason(err error, reason string) *apiError {
+	var response *apiError
+	if !errors.As(err, &response) {
+		response = internal("the operator failed this request; its log has the cause")
+	}
+	result := *response
+	result.body.Reason = reason
+	return &result
 }
 
 // Settling records the write outcome without changing the daily charge.

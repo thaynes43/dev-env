@@ -730,6 +730,11 @@ func (in *CallerPolicySpec) DeepCopyInto(out *CallerPolicySpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MaxWorkerStartsPerDay != nil {
+		in, out := &in.MaxWorkerStartsPerDay, &out.MaxWorkerStartsPerDay
+		*out = new(int32)
+		**out = **in
+	}
 	if in.StartWindow != nil {
 		in, out := &in.StartWindow, &out.StartWindow
 		*out = new(CallerPolicyStartWindow)

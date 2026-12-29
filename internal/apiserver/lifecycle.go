@@ -8,6 +8,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
@@ -76,6 +77,11 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 				return 0, nil, policyCallerDenied(c)
 			}
 			policyTarget = sess.UID
+		}
+		if mode == v1alpha1.OperatingModeRunning && sess.Spec.Confined {
+			if err := s.checkConfinedResume(ctx, &sess); err != nil {
+				return 0, nil, err
+			}
 		}
 		if mode == v1alpha1.OperatingModeRunning {
 			if err := s.admitCodexHost(ctx, &sess, nil, false); err != nil {
@@ -179,6 +185,9 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 				sess.Annotations = map[string]string{}
 			}
 			sess.Annotations[v1alpha1.AnnotationResumedAt] = s.now().UTC().Format(time.RFC3339)
+			if sess.IsConfinedCoordinator() {
+				sess.Annotations[v1alpha1.AnnotationDuetRun] = string(uuid.NewUUID())
+			}
 		}
 		var err error
 		if viaDuetLedger {

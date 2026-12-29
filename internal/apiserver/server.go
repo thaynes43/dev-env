@@ -532,6 +532,7 @@ func (s *Server) serve(rt route) protectedRoute {
 		r = r.WithContext(withCodexHostAdmission(r.Context()))
 		start := s.now()
 		var c *caller
+		var duetStart bool
 		status, err := func() (int, error) {
 			h, ok := rt.methods[r.Method]
 			if !ok {
@@ -546,12 +547,18 @@ func (s *Server) serve(rt route) protectedRoute {
 			if err != nil {
 				return 0, err
 			}
+			create := r.Method == http.MethodPost && r.Pattern == apiv1.SessionsPath
+			duetStart = create && id.serviceAccountRef() == duetAccount
 			if rt.identityGuard != nil {
 				if err := rt.identityGuard(id, r); err != nil {
 					return 0, err
 				}
 			}
-			if c, err = s.resolveCaller(r.Context(), id); err != nil {
+			// The reserved account keeps only its own stop route when its
+			// policy is removed. Stopping must never depend on admission.
+			if id.serviceAccountRef() == duetAccount && r.Method == http.MethodPost && r.Pattern == apiv1.SessionsPath+"/{name}/suspend" {
+				c = &caller{kind: kindPolicy, identity: id, parent: duetAccount}
+			} else if c, err = s.resolveCaller(r.Context(), id); err != nil {
 				if rt.directory {
 					return 0, directoryHidden()
 				}
@@ -564,6 +571,7 @@ func (s *Server) serve(rt route) protectedRoute {
 				}
 				return 0, err
 			}
+			duetStart = duetStart || create && c.kind == kindConfined
 			if err := confinedCallerAllowed(c, r); err != nil {
 				return 0, err
 			}
@@ -621,6 +629,13 @@ func (s *Server) serve(rt route) protectedRoute {
 			if !errors.As(err, &ae) {
 				s.Log.Error(err, "request failed", "method", r.Method, "path", coordinatorLogPath(r, c))
 				ae = internal("the operator failed this request; its log has the cause")
+			}
+			if duetStart {
+				switch ae.body.Reason {
+				case apiv1.ReasonStartNotCharged, apiv1.ReasonStartCharged, apiv1.ReasonStartUnknown:
+				default:
+					ae = withStartReason(ae, apiv1.ReasonStartNotCharged)
+				}
 			}
 			status = ae.status
 			writeError(w, ae)

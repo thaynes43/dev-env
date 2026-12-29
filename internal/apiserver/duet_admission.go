@@ -33,12 +33,13 @@ func parseStartWindow(w *v1alpha1.CallerPolicyStartWindow) (startWindow, bool) {
 }
 
 func validStartLimits(p v1alpha1.CallerPolicySpec) bool {
-	daily, weekly := p.MaxStartsPerDay, p.WeeklyAllowanceCutoffPercent
+	daily, workers, weekly := p.MaxStartsPerDay, p.MaxWorkerStartsPerDay, p.WeeklyAllowanceCutoffPercent
 	if p.ServiceAccount != duetAccount {
-		return daily == nil && weekly == nil && p.StartWindow == nil
+		return daily == nil && workers == nil && weekly == nil && p.StartWindow == nil
 	}
 	_, windowOK := parseStartWindow(p.StartWindow)
-	return windowOK && daily != nil && *daily >= 1 && *daily <= 24 && weekly != nil && *weekly >= 1 && *weekly <= 95
+	return windowOK && daily != nil && *daily >= 1 && *daily <= 24 &&
+		workers != nil && *workers >= 1 && *workers <= 12 && weekly != nil && *weekly >= 1 && *weekly <= 95
 }
 
 func (w startWindow) contains(local time.Time) bool {
@@ -69,9 +70,8 @@ func (w startWindow) nextOpening(local time.Time) time.Time {
 	return local
 }
 
-// admitDuetStart uses the policy snapshot and clock from the locked create
-// admission. Resuming an existing session never calls it.
-func (s *Server) admitDuetStart(ctx context.Context, p v1alpha1.CallerPolicySpec, agent string, now time.Time) error {
+// Only a new coordinator is subject to local start hours.
+func checkDuetStartHours(p v1alpha1.CallerPolicySpec, now time.Time) error {
 	window, ok := parseStartWindow(p.StartWindow)
 	if !ok || duetLocationErr != nil {
 		return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet start window cannot be verified")
@@ -80,6 +80,10 @@ func (s *Server) admitDuetStart(ctx context.Context, p v1alpha1.CallerPolicySpec
 	if !window.contains(local) {
 		return tooManyRequests("Claude Duet starts are outside the start window; next opening is %s (%s)", window.nextOpening(local).Format(time.RFC3339), duetTimezone)
 	}
+	return nil
+}
+
+func (s *Server) checkDuetAllowance(ctx context.Context, p v1alpha1.CallerPolicySpec, agent string, now time.Time) error {
 	var cm corev1.ConfigMap
 	err := s.Live.Get(ctx, client.ObjectKey{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}, &cm)
 	if err != nil && !apierrors.IsNotFound(err) {

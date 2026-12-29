@@ -23,8 +23,8 @@ func duetPolicy() *v1alpha1.CallerPolicy {
 	p.Spec.ServiceAccount, p.Spec.Profile = duetAccount, "duet"
 	p.Spec.Models = []string{"claude-opus-5-6", "gpt-6.3-astra", "gpt-6.2-sol"}
 	p.Spec.MaxTimeout, p.Spec.MaxWorkers = "3h", 2
-	starts, weekly := int32(6), int32(70)
-	p.Spec.MaxStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &starts, &weekly
+	starts, workers, weekly := int32(6), int32(12), int32(70)
+	p.Spec.MaxStartsPerDay, p.Spec.MaxWorkerStartsPerDay, p.Spec.WeeklyAllowanceCutoffPercent = &starts, &workers, &weekly
 	p.Spec.StartWindow = &v1alpha1.CallerPolicyStartWindow{Timezone: duetTimezone, From: "07:00", To: "23:00"}
 	return p
 }
@@ -70,6 +70,7 @@ func TestDuetFixedCallerPolicy(t *testing.T) {
 		{"too many workers", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxWorkers = 3 }},
 		{"too long a task", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxTimeout = "4h" }},
 		{"daily absent", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxStartsPerDay = nil }},
+		{"worker daily absent", func(p *v1alpha1.CallerPolicy) { p.Spec.MaxWorkerStartsPerDay = nil }},
 		{"window absent", func(p *v1alpha1.CallerPolicy) { p.Spec.StartWindow = nil }},
 		{"weekly absent", func(p *v1alpha1.CallerPolicy) { p.Spec.WeeklyAllowanceCutoffPercent = nil }},
 	} {
