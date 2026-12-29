@@ -450,10 +450,24 @@ func TestModelGateEnvtestStopSwitchAndWorkspace(t *testing.T) {
 		t.Fatal("gate returned a completed response for a stopped stream")
 	}
 
+	switchCtx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	stream, err := modelProofRequest(switchCtx, p.gate, http.MethodPost, modelgate.MessagesPath, p.tokens[1],
+		strings.Replace(goodModelBody, "fixture", "hold-fixture", 1), nil)
+	if err != nil || stream.StatusCode != 200 {
+		t.Fatal("could not open the stream used to prove the switch")
+	}
+	defer func() { _ = stream.Body.Close() }()
 	switchFile := f.srv.ModelGate.EnabledFile
 	if err := os.Rename(switchFile, switchFile+".saved"); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-p.ended:
+	case <-switchCtx.Done():
+		t.Fatal("live stream did not end within 15 seconds of removing the switch")
+	}
+	_, _ = io.Copy(io.Discard, stream.Body)
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], goodModelBody, nil, 503)
 	if err := os.Mkdir(switchFile, 0o700); err != nil {
 		t.Fatal(err)

@@ -18,7 +18,12 @@ import (
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
 
-const upstreamURL = "https://api.anthropic.com"
+const (
+	upstreamURL = "https://api.anthropic.com"
+	// Begin the lease at the operator request, not after its answer. This
+	// leaves room for a bounded downstream write inside the 15-second limit.
+	authLeaseDuration = 11 * time.Second
+)
 
 type Config struct {
 	EnabledFile, APIKeyFile, WorkspaceID           string
@@ -194,6 +199,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hold := check
 	hold.Operation, hold.Count, hold.MaxOutput = OpReserve, opts.count, opts.maxOutput
+	reserveStarted := time.Now()
 	held, status := g.operator.call(ctx, hold)
 	if status != http.StatusOK || !sameAuthorization(auth, held, opts.model) || !validCredential(held.Reservation, 64) {
 		if status == http.StatusOK {
@@ -229,7 +235,9 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, "model authorization ended")
 		return
 	}
-	go g.watch(ctx, stop, held, check)
+	lease := time.AfterFunc(time.Until(reserveStarted.Add(authLeaseDuration)), stop)
+	defer lease.Stop()
+	go g.watch(ctx, stop, lease, held, check)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL+path, bytes.NewReader(raw))
 	if err != nil {
@@ -320,7 +328,7 @@ func sameAuthorization(first, next Authorization, model string) bool {
 	return first.SessionUID == next.SessionUID && first.Session == next.Session && slices.Contains(next.Models, model)
 }
 
-func (g *gate) watch(ctx context.Context, stop context.CancelFunc, held Authorization, req OperatorRequest) {
+func (g *gate) watch(ctx context.Context, stop context.CancelFunc, lease *time.Timer, held Authorization, req OperatorRequest) {
 	ticker := time.NewTicker(g.poll)
 	defer ticker.Stop()
 	for {
@@ -332,8 +340,10 @@ func (g *gate) watch(ctx context.Context, stop context.CancelFunc, held Authoriz
 				stop()
 				return
 			}
+			started := time.Now()
 			next, status := g.operator.call(ctx, req)
-			if status != http.StatusOK || !sameAuthorization(held, next, req.Model) {
+			if status != http.StatusOK || !sameAuthorization(held, next, req.Model) ||
+				!lease.Reset(time.Until(started.Add(authLeaseDuration))) {
 				stop()
 				return
 			}

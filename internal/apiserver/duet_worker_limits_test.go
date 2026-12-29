@@ -263,12 +263,14 @@ func TestDuetWorkerUsesOwnProviderAndIgnoresStartHours(t *testing.T) {
 	}
 }
 
-func TestConfinedForgedAllowanceOpensNeitherStart(t *testing.T) {
+func TestConfinedForgedAllowanceCannotOpenSpentModelBudget(t *testing.T) {
 	f, root, token := confinedFixture(t)
 	enableSessionAllowances(f)
 	f.runPod(root.Name)
 	at := f.now.Add(-time.Hour)
 	setDuetAllowance(t, f, "claude", "75", at, f.now.Add(time.Hour))
+	spendDuetBudget(t, f, f.srv.ModelGate.Daily, f.srv.ModelGate.Daily)
+	spendBefore, _ := currentDuetLedger(t, f)
 	var before corev1.ConfigMap
 	key := client.ObjectKey{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}
 	if err := f.c.Get(t.Context(), key, &before); err != nil {
@@ -280,9 +282,13 @@ func TestConfinedForgedAllowanceOpensNeitherStart(t *testing.T) {
 		request apiv1.CreateSessionRequest
 	}{{tokDuet, duetRequest()}, {token, duetWorkerRequest()}} {
 		e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, caller.token, caller.request), 429, apiv1.CodeLimitExceeded)
-		if e.Reason != apiv1.ReasonStartNotCharged || !strings.Contains(e.Message, "reached the 70 percent cutoff") {
+		if e.Reason != apiv1.ReasonStartNotCharged || !strings.Contains(e.Message, "daily model budget") {
 			t.Fatalf("forged report affected admission: %+v", e)
 		}
+	}
+	spendAfter, _ := currentDuetLedger(t, f)
+	if spendBefore.ResourceVersion != spendAfter.ResourceVersion {
+		t.Fatal("a heartbeat or a refused start changed the model budget")
 	}
 	var after corev1.ConfigMap
 	if err := f.c.Get(t.Context(), key, &after); err != nil || before.ResourceVersion != after.ResourceVersion {

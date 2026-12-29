@@ -289,8 +289,9 @@ it has to review it.
   board text is already meant to be free of secrets.
 - **One off switch.** ConfigMap `dev-env-duet-switch`, key `enabled`. Read on every request.
   Anything but `true`, or no file, answers 503 before any token is looked at. A change in
-  git takes effect within about two minutes of the reconcile. Coordinators already running
-  continue until they are suspended or reach their hours; section 9 has the full stop.
+  git takes effect within about two minutes of the reconcile. The model gate uses the same
+  switch and closes active streams when it reads the change. Coordinators remain present
+  until they are suspended or reach their hours. Section 9 has the full stop.
   Disconnecting the connector in Claude also ends its use.
 - **Logging out is not an off switch.** After Tom logs out of Authentik, or an administrator
   deletes that login session, Claude's connection keeps refreshing (measured in CI, PR 1386).
