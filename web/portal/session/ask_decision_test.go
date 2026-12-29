@@ -319,7 +319,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 					// fresh Ask read just before the reservation refuses the replay.
 					o.onRead = func() { f.now = f.session.Expires.Add(time.Second) }
 					login := "/auth/login?" + url.Values{"return": {path}}.Encode()
-					want = []string{"Your sign-in ended.", `href="` + login + `">Sign in again`}
+					want = []string{"Your sign-in ended.", "Your first answer may have been saved.", `href="` + login + `">Sign in again`}
 				}
 			}
 			if name == "bad origin" || name == "bad form token" {
@@ -341,6 +341,54 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 			}
 			if name == "removed group" && strings.Contains(body, "<a ") || replay && strings.Contains(body, "Nothing was sent.") {
 				t.Fatal("refusal offered a sign-in loop or claimed the outcome was certain")
+			}
+		})
+	}
+}
+
+func TestAskDecisionReceiptRefusedAfterOperatorSave(t *testing.T) {
+	for _, name := range []string{"ended session", "removed group"} {
+		t.Run(name, func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			o.items[0] = decisionApproval(f.now)
+			path := AsksPath + "/" + o.items[0].ID
+			allowed := true
+			c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
+				userInfo := currentAllow
+				if !allowed {
+					userInfo = strings.Replace(userInfo, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)
+				}
+				return userInfoResponse(userInfo), nil
+			})
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				response, err := o.trip(r)
+				if r.Method == http.MethodPost && err == nil {
+					if name == "ended session" {
+						f.now = f.session.Expires.Add(time.Second)
+					} else {
+						allowed = false
+					}
+				}
+				return response, err
+			})}
+			h := NewAssembly(c)
+			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+			form.Set("decision", "deny")
+			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			assertDecisionCopy(t, w, http.StatusForbidden, "Your answer may have been saved.")
+			body := w.Body.String()
+			if name == "ended session" {
+				login := "/auth/login?" + url.Values{"return": {path}}.Encode()
+				assertDecisionCopy(t, w, http.StatusForbidden, "Your sign-in ended.", `href="`+login+`">Sign in again`)
+			} else {
+				assertDecisionCopy(t, w, http.StatusForbidden, "You’re no longer allowed to answer this request.")
+				if strings.Contains(body, "<a ") {
+					t.Fatal("removed group was sent into a sign-in loop")
+				}
+			}
+			if len(o.answers) != 1 || o.items[0].State != apiv1.AskStateAnswered || strings.Contains(body, o.items[0].Question) ||
+				strings.Contains(body, "Nothing was sent.") || strings.Contains(body, "<form") {
+				t.Fatal("receipt refusal leaked request details or misrepresented the outcome")
 			}
 		})
 	}

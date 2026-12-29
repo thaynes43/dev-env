@@ -378,7 +378,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	r, key, record, username, err := authorizedAskAction(c, r)
 	if err != nil {
 		if decisionRoute && r.Method == http.MethodPost {
-			askDecisionAuthFailure(w, r, c, AsksPath+"/"+decisionID, err, true)
+			askDecisionAuthFailure(w, r, c, AsksPath+"/"+decisionID, err, "Nothing was sent.")
 			return
 		}
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && errors.Is(err, portal.ErrDenied) {

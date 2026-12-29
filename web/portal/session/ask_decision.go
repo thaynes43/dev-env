@@ -141,12 +141,8 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 		writeAskDecisionFailure(w, r, http.StatusConflict, "Your first answer may have been saved.", "", "", "")
 		return
 	}
-	if errors.Is(err, errAskReservation) {
-		askDecisionAuthFailure(w, r, c, href, err, false)
-		return
-	}
-	if errors.Is(err, errAskAuthorization) || (result.dispatched && errors.Is(err, portal.ErrDenied)) {
-		askDecisionAuthFailure(w, r, c, href, err, !result.dispatched && binding.retryOf == "")
+	if errors.Is(err, errAskReservation) || errors.Is(err, errAskAuthorization) || (result.dispatched && errors.Is(err, portal.ErrDenied)) {
+		askDecisionAuthFailure(w, r, c, href, err, "")
 		return
 	}
 	status, notice := askAnswerNotice(err)
@@ -204,22 +200,22 @@ func readReservedAskAnswer(r *http.Request, c AssemblyConfig, id, digest string,
 	return askAnswerResult{}, errAskNotRecorded
 }
 
-func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyConfig, href string, err error, nothingSent bool) {
+func askDecisionAuthFailure(w http.ResponseWriter, r *http.Request, c AssemblyConfig, href string, err error, notice string) {
 	status, title := http.StatusServiceUnavailable, "Your access could not be verified."
-	var link, label, notice string
+	var link, label string
 	if errors.Is(err, portal.ErrDenied) {
 		status, title = http.StatusForbidden, "You’re no longer allowed to answer this request."
 		if errors.Is(err, errAskReservation) {
 			title = "Your first answer may have been saved."
 		}
 		if _, sessionErr := c.Session.Authenticate(r); errors.Is(sessionErr, portal.ErrDenied) {
+			if errors.Is(err, errAskReservation) {
+				notice = title
+			}
 			title = "Your sign-in ended."
 			link = "/auth/login?" + url.Values{loginReturnParam: {href}}.Encode()
 			label = "Sign in again"
 		}
-	}
-	if nothingSent {
-		notice = "Nothing was sent."
 	}
 	writeAskDecisionFailure(w, r, status, title, notice, link, label)
 }
@@ -263,7 +259,11 @@ func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 	_, username, err := freshAskAuthorization(c, r, key, record)
 	if err != nil {
 		if r.Method == http.MethodPost {
-			askDecisionAuthFailure(w, r, c, page.DetailHref, err, false)
+			var notice string
+			if page.Saved || page.Retry {
+				notice = "Your answer may have been saved."
+			}
+			askDecisionAuthFailure(w, r, c, page.DetailHref, err, notice)
 		} else {
 			authFailure(w, err)
 		}
