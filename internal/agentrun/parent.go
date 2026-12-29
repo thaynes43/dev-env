@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -142,7 +141,7 @@ func validParentParty(p apiv1.TaskClaimOwner) bool {
 }
 
 func validParentCaller(c *apiv1.InboxCaller) bool {
-	return c != nil && coord.IsParentCallerAccount(c.ServiceAccount) && inboxUIDPattern.MatchString(c.PolicyUID)
+	return c != nil && apiv1.IsParentCallerAccount(c.ServiceAccount) && inboxUIDPattern.MatchString(c.PolicyUID)
 }
 
 // validParentEnd accepts exactly one party form. A session parent keeps two

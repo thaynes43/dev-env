@@ -7,6 +7,16 @@ import (
 
 const ParentNotesPath = "/v1/parent-notes"
 
+const (
+	MeatballServiceAccount = "dev-env-system/dev-env-meatball"
+	DuetServiceAccount     = "dev-env-system/dev-env-claude-duet"
+)
+
+// IsParentCallerAccount reports whether the account can be a parent-note party.
+func IsParentCallerAccount(account string) bool {
+	return account == MeatballServiceAccount || account == DuetServiceAccount
+}
+
 // ParentNotesWaitAnyPath is the session's own held read for new notes.
 // It is not the per-note wait at /v1/parent-notes/{message}/wait.
 const ParentNotesWaitAnyPath = ParentNotesPath + "/wait"

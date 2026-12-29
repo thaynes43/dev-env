@@ -11,6 +11,7 @@ import (
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	devv1 "github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/inbox"
 )
 
@@ -234,7 +235,7 @@ func inboxShapeDecided(s Summary) bool {
 // archive event accepts. The account is not a session. The namespace and
 // name are the service account; the UID is the CallerPolicy UID.
 func callerPartyObservation(role, account, policyUID string) (protocol.CoordArchiveObservation, bool) {
-	if !coord.IsParentCallerAccount(account) || !protocol.ValidKubeUID(policyUID) {
+	if !apiv1.IsParentCallerAccount(account) || !protocol.ValidKubeUID(policyUID) {
 		return protocol.CoordArchiveObservation{}, false
 	}
 	namespace, name, _ := strings.Cut(account, "/")

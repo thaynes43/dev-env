@@ -93,9 +93,11 @@ func TestDuetModelsAndOrdinaryProfile(t *testing.T) {
 		t.Run(tc.model, func(t *testing.T) {
 			f := meatballFixture(t, duetPolicy())
 			bindDuetFixture(t, f)
+			bindCatalogFixture(t, f)
 			setDuetAllowance(t, f, tc.agent, "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 			req := duetRequest()
 			req.Model, req.Agent = tc.model, tc.agent
+			req.Project, req.Repo = "sample", "alias"
 			other := req
 			other.Profile = "dev"
 			wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, other), http.StatusUnprocessableEntity, apiv1.CodeInvalid)
@@ -254,8 +256,8 @@ func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 	if r.Code != http.StatusAccepted {
 		t.Fatalf("suspend: %d %s", r.Code, r.Body.String())
 	}
-	// The human can resume the same record even though the start window is
-	// now closed, its reading is stale and it has already used the daily slot.
+	// The human can resume the same record after the start window closes and
+	// while it still uses the only daily slot.
 	f.now = time.Date(2026, 10, 7, 7, 0, 0, 0, time.UTC)
 	if r := f.do(http.MethodPost, apiv1.SessionResumePath(first.Name), tokHuman, nil); r.Code != http.StatusAccepted {
 		t.Fatalf("human resume: %d %s", r.Code, r.Body.String())

@@ -345,7 +345,8 @@ for that account. Its task sessions use profile `duet` and the ordinary
 session ServiceAccount. The policy can allow `claude-opus-5-6` with
 `xhigh` effort, and `gpt-6.3-astra` and `gpt-6.2-sol` with `max` effort.
 It permits up to 3 hours, 2 direct workers per coordinator and 2 unfinished
-sessions.
+sessions. Codex task starts require managed Codex tasks to be enabled and an
+accepted project snapshot.
 
 The policy requires `startWindow` with `timezone: America/New_York` and
 `from` and `to` in `HH:MM` format. Starts include the opening minute and

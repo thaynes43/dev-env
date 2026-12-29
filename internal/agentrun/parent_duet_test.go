@@ -5,16 +5,15 @@ import (
 	"strings"
 	"testing"
 
-	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 // Kept for the existing Meatball metadata fixture.
-const parentCallerAccount = coord.MeatballServiceAccount
+const parentCallerAccount = apiv1.MeatballServiceAccount
 
 func TestParentClientAcceptsDuetMessageAndCorrelatedAnswer(t *testing.T) {
 	h := newHarness(t)
-	duet := &apiv1.InboxCaller{ServiceAccount: coord.DuetServiceAccount, PolicyUID: "duet-policy-uid"}
+	duet := &apiv1.InboxCaller{ServiceAccount: apiv1.DuetServiceAccount, PolicyUID: "duet-policy-uid"}
 	message := parentTestMetadata()
 	message.Kind = apiv1.InboxKindPlain
 	message.Recipient = message.Sender

@@ -14,15 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 const (
-	meatballAccount       = coord.MeatballServiceAccount
-	duetAccount           = coord.DuetServiceAccount
+	meatballAccount       = apiv1.MeatballServiceAccount
+	duetAccount           = apiv1.DuetServiceAccount
 	callerPolicyNamespace = "dev-env-system"
 	callerPolicyName      = "meatball"
 	callerParentUID       = "dev-env.haynesops.com/caller-capacity-parent-uid"
