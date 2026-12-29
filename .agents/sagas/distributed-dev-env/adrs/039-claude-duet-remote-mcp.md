@@ -23,8 +23,11 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
 5. Stopping a session suspends it. This caller has no route that deletes.
 6. The operator holds the limits that matter (models, concurrency, hours, workers, starts a
    day). The front door's own limits are additional.
-7. Coordinators this caller starts run on a narrower profile with a brief that forbids
-   merging and deploying. That brief is not an enforcement boundary, and Tom is told so.
+7. Coordinators this caller starts, and their workers, are `confined`: a server-set mark that
+   the operator enforces with a positive route list. They hold no Kubernetes token, no
+   GitHub write token and no OpenProject token.
+8. A confined session delivers code only through the operator, which can add commits to that
+   session's own branch and open its pull request, and has no code that merges.
 
 ## Alternatives
 
@@ -35,10 +38,15 @@ admits one account. Tom ruled out a static bearer, an open endpoint and a shared
   as far as we know. Rejected.
 - **Expose OpenProject's own MCP server.** It has the whole board API and no session tools.
   Rejected.
+- **A brief that forbids merging.** An instruction, not a lock. Rejected by Meatball's
+  direction of 2026-12-29 (OP1582 #15263).
+- **A second GitHub App plus an update rule on every `main`.** It works too, and needs a new
+  identity and a rule with a bypass list for every bot that merges today. Rejected while the
+  publish route does it without either.
 - **Let Duet use Meatball's door.** Breaks separate identity and audit. Rejected.
 
 ## Consequences
 
 One more public host and one more pod to maintain. Rotating Authentik's signing key needs a
-pull request, or Duet's calls stop. A hard no-merge rule for Duet's coordinators is a later
-access decision.
+pull request, or Duet's calls stop. Duet's coordinators work only in repositories whose
+pull-request workflows have been checked. The operator holds one more credential.
