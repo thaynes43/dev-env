@@ -323,6 +323,9 @@ func TestDuetIdempotencyAndFailedCreates(t *testing.T) {
 			if len(after.Charges) != 1 || after.Charges[0].ID != charged.Charges[0].ID || !after.Charges[0].At.Equal(charged.Charges[0].At) {
 				t.Fatalf("same key changed the charge: %+v", after)
 			}
+			if mode != "unknown absent" && after.Charges[0].State != duetCreated {
+				t.Fatal("confirmed replay left a pending reservation that would survive a reap")
+			}
 		})
 	}
 }

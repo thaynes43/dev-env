@@ -49,12 +49,24 @@ func (s *Server) createDuetSession(ctx context.Context, w http.ResponseWriter, c
 		if now.After(ledgerNow) {
 			ledgerNow = now
 		}
+		// A replay may be the first time we see a create whose response
+		// was lost. Record that resolution before returning the Session.
+		var pendingAttempt string
+		for _, ch := range entry.Charges {
+			if ch.ID == id && ch.State == duetPending {
+				pendingAttempt = ch.Attempt
+				break
+			}
+		}
 		entry.observe(sessions)
 		entry.prune(ledgerNow)
 
 		idx := slices.IndexFunc(entry.Charges, func(ch duetCharge) bool { return ch.ID == id })
 		if req.IdempotencyKey != "" {
 			if replay, err := duetCreateRetry(entry, idx, sessions, req.IdempotencyKey, hash); replay != nil || err != nil {
+				if replay != nil && pendingAttempt != "" && replay.Annotations[duetCreateAttempt] == pendingAttempt {
+					s.settleDuetCharge(ctx, pendingAttempt, duetCreated)
+				}
 				return createRetryResponse(w, replay, err)
 			}
 		}
@@ -178,10 +190,10 @@ func (s *Server) writeDuetSession(ctx context.Context, sess *v1alpha1.AgentSessi
 	cancel()
 	switch {
 	case err == nil:
-		s.settleDuetCharge(ctx, ch, duetCreated)
+		s.settleDuetCharge(ctx, ch.Attempt, duetCreated)
 		return nil
 	case definiteSessionWriteRefusal(err):
-		s.settleDuetCharge(ctx, ch, duetFailed)
+		s.settleDuetCharge(ctx, ch.Attempt, duetFailed)
 		if apierrors.IsAlreadyExists(err) {
 			return newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session name %s became occupied; retry with the same idempotency key", ch.Name)
 		}
@@ -198,12 +210,12 @@ func duetCreateUnconfirmed(name string) *apiError {
 
 // Settling only changes whether an attempt occupies a concurrency slot. It
 // cannot erase or refresh the daily charge, even if the create was rejected.
-func (s *Server) settleDuetCharge(ctx context.Context, ch duetCharge, state string) {
+func (s *Server) settleDuetCharge(ctx context.Context, attempt, state string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)
 	defer cancel()
 	s.finishDuetAdmission(ctx, func(entry *duetLedger) bool {
 		idx := slices.IndexFunc(entry.Charges, func(current duetCharge) bool {
-			return current.Attempt == ch.Attempt && current.State == duetPending
+			return current.Attempt == attempt && current.State == duetPending
 		})
 		if idx == -1 {
 			return false

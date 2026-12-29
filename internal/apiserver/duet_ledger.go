@@ -233,10 +233,12 @@ func duetUnfinished(sess *v1alpha1.AgentSession) bool {
 	if ready == nil || ready.ObservedGeneration != sess.Generation {
 		return true
 	}
-	if sess.Status.Phase == v1alpha1.PhasePending {
+	// A terminal heartbeat may belong to the old pod. A suspended phase
+	// can also describe a hold pod that the pending resume will replace.
+	switch sess.Status.Phase {
+	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhaseDraining, v1alpha1.PhaseSuspended:
 		return true
+	default:
+		return false
 	}
-	resumed, _ := time.Parse(time.RFC3339, sess.Annotations[v1alpha1.AnnotationResumedAt])
-	return sess.Status.Phase == v1alpha1.PhaseRunning && sess.Status.Agent != nil &&
-		(sess.Status.Agent.LastHeartbeat == nil || !sess.Status.Agent.LastHeartbeat.After(resumed))
 }
