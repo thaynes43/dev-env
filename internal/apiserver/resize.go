@@ -64,7 +64,7 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 		return 0, nil, err
 	}
 	if refusal := s.namedCoordinatorResizeRefusal(&sess); refusal != "" {
-		return 0, nil, forbidden(refusal)
+		return 0, nil, forbidden("%s", refusal)
 	}
 	if _, err := s.callerForBoundedResume(ctx, &sess); err != nil {
 		return 0, nil, err
