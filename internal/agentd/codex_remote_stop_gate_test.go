@@ -67,6 +67,12 @@ func TestCodexRemoteStopUnnamedMatchesMain(t *testing.T) {
 				writeFile(t, filepath.Join(r.s.ReposDir(), "demo", ".git", "config"), "fake")
 				wantRunner := &fakeRunner{}
 				want, wantErr := mainRescueBeforeRemoteStop(context.Background(), wantRunner, r.s, sess.Name, rescueNow, RescueOptions{StopAgent: true})
+				// The image Git path is the only deliberate change to the recorded calls.
+				for i := range wantRunner.calls {
+					if wantRunner.calls[i].Name == "git" {
+						wantRunner.calls[i].Name = "/usr/bin/git"
+					}
+				}
 				wantReads := append([]string(nil), reads...)
 				wantMarker, err := os.ReadFile(r.s.statePath(startStoppedFile))
 				if err != nil {
