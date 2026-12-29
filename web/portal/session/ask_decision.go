@@ -1,0 +1,204 @@
+package session
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/web/portal"
+)
+
+// The same exact, unencoded detail path is allowed by the sign-in return.
+func askDecisionID(u *url.URL, answer bool) string {
+	if u.RawPath != "" || u.RawQuery != "" || u.ForceQuery {
+		return ""
+	}
+	id, ok := strings.CutPrefix(u.Path, AsksPath+"/")
+	if !ok {
+		return ""
+	}
+	if answer {
+		id, ok = strings.CutSuffix(id, apiv1.AskAnswerSuffix)
+		if !ok {
+			return ""
+		}
+	}
+	if !apiv1.ValidAskID(id) {
+		return ""
+	}
+	return id
+}
+
+// The operator retains immutable Ask specs. Bind the form to the displayed
+// spec, independent of lifecycle, so identical retries can find a saved answer.
+func askViewDigest(ask apiv1.Ask) (string, error) {
+	data, err := json.Marshal(struct {
+		ID            string
+		Type          apiv1.AskType
+		Question      string
+		Options       []apiv1.AskOption
+		Recommended   string
+		AllowFreeText bool
+		Context       apiv1.AskContext
+		ExpiresAt     time.Time
+		Scope         *apiv1.AskScope
+		Grant         *apiv1.AskGrant
+	}{
+		ask.ID, ask.Type, ask.Question, ask.Options, ask.Recommended, ask.AllowFreeText,
+		ask.Context, ask.ExpiresAt, ask.Scope, ask.Grant,
+	})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
+}
+
+func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, username, id string) {
+	href := AsksPath + "/" + id
+	page := portal.AskDecisionPage{OpenHref: AsksPath, DetailHref: href, AnswerHref: href + apiv1.AskAnswerSuffix}
+	post := r.Method == http.MethodPost
+	if post {
+		if err := parseAskForm(w, r, c.Session, record, true); err != nil || r.PostForm.Get("askID") != id {
+			authFailure(w, portal.ErrDenied)
+			return
+		}
+	}
+
+	ask, err := c.Asks.readAsk(r.Context(), id)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if sessionFailure(err).HTTPStatus == http.StatusNotFound {
+			page.Unknown, status = true, http.StatusNotFound
+		}
+		renderAskDecision(w, r, c, key, record, page, status)
+		return
+	}
+	page.Ask = &ask
+
+	if !post {
+		if ask.Answer != nil && ask.Answer.AnsweredBy.Issuer == record.Principal.Issuer && ask.Answer.AnsweredBy.Subject == record.Principal.Subject {
+			page.Saved = true
+			page.NextHref, page.NoMore = nextOpenAsk(r, c, id)
+		}
+		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
+		return
+	}
+
+	digest, err := askViewDigest(ask)
+	if err != nil {
+		authFailure(w, portal.ErrUnavailable)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(digest), []byte(r.PostForm.Get("digest"))) != 1 {
+		page.Notice = "This request changed. Look at it again."
+		renderAskDecision(w, r, c, key, record, page, http.StatusConflict)
+		return
+	}
+	r.PostForm.Del("digest")
+	page.AnswerText, page.AnswerOption = apiv1.NormalizeAskText(r.PostForm.Get("text")), r.PostForm.Get("optionId")
+
+	switch r.PostForm.Get("decision") {
+	case "review":
+		if ask.Type == apiv1.AskTypeInfo || len(r.PostForm) != 6 || page.AnswerOption != "" {
+			authFailure(w, portal.ErrDenied)
+			return
+		}
+		page.Confirm, page.RequestID = true, r.PostForm.Get("requestID")
+		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
+		return
+	case "deny":
+		// The Deny button is itself an explicit decision. Keep the board's
+		// checkbox contract in the common answer handler.
+		if !r.PostForm.Has("confirm") {
+			r.PostForm.Set("confirm", "yes")
+		}
+	}
+
+	err = postAskAnswer(r, c, key, record, username, ask, digest)
+	if err == nil {
+		w.Header().Set("Location", href)
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
+	status, notice := askAnswerNotice(err)
+	if status == 0 {
+		authFailure(w, err)
+		return
+	}
+	page.Notice = notice
+	switch {
+	case errors.Is(err, errAskUnconfirmed), errors.Is(err, errAskNotRecorded):
+		page.Notice = "We couldn’t confirm that your answer was saved."
+		page.Retry, page.RequestID = true, r.PostForm.Get("requestID")
+		page.RetryDecision = r.PostForm.Get("decision")
+	case errors.Is(err, apiv1.ErrAskNotOpen), errors.Is(err, apiv1.ErrAskExpired):
+		// Another answer or lifecycle update may have won after the form's
+		// read. Show the current record with no stale decision controls.
+		page.ReadOnly = true
+		fresh, err := c.Asks.readAsk(r.Context(), id)
+		if err == nil && fresh.EffectiveState(c.Now()) != apiv1.AskStateOpen {
+			page.Ask, page.Notice = &fresh, ""
+		}
+	}
+	renderAskDecision(w, r, c, key, record, page, status)
+}
+
+func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noMore bool) {
+	token, err := c.Asks.credential()
+	if err != nil {
+		return "", false
+	}
+	asks, complete, err := c.Asks.readOpen(r.Context(), token)
+	if err != nil {
+		return "", false
+	}
+	now := c.Now()
+	for _, ask := range asks {
+		if ask.ID != id && ask.EffectiveState(now) == apiv1.AskStateOpen {
+			return AsksPath + "/" + ask.ID, false
+		}
+	}
+	return "", complete
+}
+
+func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AskDecisionPage, status int) {
+	username, err := freshAskAuthorization(c, r, key, record)
+	if err != nil {
+		authFailure(w, err)
+		return
+	}
+	page.Now = c.Now()
+	if page.Ask != nil && page.Ask.EffectiveState(page.Now) == apiv1.AskStateOpen && !page.ReadOnly {
+		_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
+		if page.Ask.Type == apiv1.AskTypeGrant {
+			page.CanAnswer = page.CanAnswer && canAnswerGrant(username)
+		}
+		if page.CanAnswer {
+			page.CSRF = record.CSRF
+			page.Digest, err = askViewDigest(*page.Ask)
+			if err != nil {
+				authFailure(w, portal.ErrUnavailable)
+				return
+			}
+		}
+	}
+	body, policy, err := portal.RenderAskDecision(page, maximumResponse*7/8)
+	if err != nil {
+		authFailure(w, err)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", policy)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}

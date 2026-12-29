@@ -366,13 +366,17 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	selectedID, cursor, queryOK := asksQuery(r.URL, r.Method)
-	if r.URL.RawPath != "" || !queryOK || c.Now == nil || (r.Method != http.MethodGet && r.Method != http.MethodPost) || (r.Method == http.MethodGet && r.URL.Path != AsksPath) || (r.Method == http.MethodPost && r.URL.Path != AsksPath+"/answer") {
+	decisionID := askDecisionID(r.URL, r.Method == http.MethodPost)
+	boardRoute := r.URL.RawPath == "" && queryOK &&
+		(r.Method == http.MethodGet && r.URL.Path == AsksPath || r.Method == http.MethodPost && r.URL.Path == AsksPath+"/answer")
+	decisionRoute := decisionID != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost)
+	if c.Now == nil || !(boardRoute || decisionRoute) {
 		authFailure(w, portal.ErrDenied)
 		return
 	}
 	r, key, record, username, err := authorizedAskAction(c, r)
 	if err != nil {
-		if r.Method == http.MethodGet && errors.Is(err, portal.ErrDenied) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && errors.Is(err, portal.ErrDenied) {
 			if _, authErr := c.Session.Authenticate(r); errors.Is(authErr, portal.ErrDenied) {
 				q := url.Values{loginReturnParam: {r.URL.RequestURI()}}
 				w.Header().Set("Location", "/auth/login?"+q.Encode())
@@ -383,6 +387,10 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 		authFailure(w, err)
 		return
 	}
+	if decisionRoute {
+		serveAskDecision(w, r, c, key, record, username, decisionID)
+		return
+	}
 	page := portal.AsksPage{Notice: "Asks are not connected", SelectedID: selectedID}
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
@@ -390,7 +398,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			authFailure(w, portal.ErrUnavailable)
 			return
 		}
-		if err := parseAskForm(w, r, c.Session, record); err != nil {
+		if err := parseAskForm(w, r, c.Session, record, false); err != nil {
 			authFailure(w, err)
 			return
 		}
@@ -410,7 +418,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			authFailure(w, err)
 			return
 		}
-		err = postAskAnswer(r, c, key, record, username, ask)
+		err = postAskAnswer(r, c, key, record, username, ask, "")
 		if err == nil {
 			w.Header().Set("Location", AsksPath+"?ask="+id)
 			w.WriteHeader(http.StatusSeeOther)
@@ -508,9 +516,9 @@ func askReadNotice(err error, observed time.Time) string {
 }
 
 func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AsksPage, status int) {
-	_, freshKey, fresh, username, err := authorizedAskAction(c, r)
-	if err != nil || !sameAskSession(key, record, freshKey, fresh) {
-		authFailure(w, portal.ErrDenied)
+	username, err := freshAskAuthorization(c, r, key, record)
+	if err != nil {
+		authFailure(w, err)
 		return
 	}
 	page.Now, page.CSRF = c.Now(), record.CSRF
@@ -521,7 +529,7 @@ func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Ha
 	}
 	page.PortalHost = origin.Hostname()
 	_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
-	page.CanAnswerGrant = apiv1.ValidAskUsername(username)
+	page.CanAnswerGrant = canAnswerGrant(username)
 	page.ClaimsNav = c.Claims != nil
 	body, policy, err := portal.RenderAsks(page, maximumResponse*7/8)
 	if err != nil {
@@ -572,19 +580,28 @@ func sameAskSession(key Handle, record Record, freshKey Handle, fresh Record) bo
 	return freshKey == key && fresh.Principal == record.Principal && sha256.Sum256([]byte(fresh.accessToken)) == sha256.Sum256([]byte(record.accessToken)) && subtle.ConstantTimeCompare([]byte(fresh.CSRF), []byte(record.CSRF)) == 1
 }
 
-func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record, username string, ask apiv1.Ask) error {
+func freshAskAuthorization(c AssemblyConfig, r *http.Request, key Handle, record Record) (string, error) {
+	_, freshKey, fresh, username, err := authorizedAskAction(c, r)
+	if err != nil || !sameAskSession(key, record, freshKey, fresh) {
+		return "", portal.ErrDenied
+	}
+	return username, nil
+}
+
+func canAnswerGrant(username string) bool {
+	return apiv1.ValidAskUsername(username)
+}
+
+func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record, username string, ask apiv1.Ask, viewDigest string) error {
 	store, ok := c.Session.config.Store.(commandReceipts)
 	if !ok {
 		return portal.ErrDenied
 	}
 	requestID := r.PostForm.Get("requestID")
-	if !launchRequestID.MatchString(requestID) {
-		return portal.ErrDenied
-	}
 	wantKeys := 5
 	request := apiv1.AskAnswerRequest{OptionID: r.PostForm.Get("optionId"), Text: apiv1.NormalizeAskText(r.PostForm.Get("text")), Actor: apiv1.AskActor{Issuer: record.Principal.Issuer, Subject: record.Principal.Subject}}
 	if ask.Type == apiv1.AskTypeGrant {
-		if !apiv1.ValidAskUsername(username) {
+		if !canAnswerGrant(username) {
 			return portal.ErrDenied
 		}
 		request.Actor.Username = username
@@ -618,11 +635,12 @@ func postAskAnswer(r *http.Request, c AssemblyConfig, key Handle, record Record,
 	// Bind replay protection to immutable scope, answer, issuer and subject.
 	// Display names are presentation and never decide attribution or retries.
 	encoded, err := json.Marshal(struct {
-		ID     string
-		Scope  *apiv1.AskScope
-		Grant  *apiv1.AskGrant `json:"Grant,omitempty"`
-		Answer apiv1.AskAnswerRequest
-	}{ask.ID, ask.Scope, ask.Grant, request})
+		ID         string
+		Scope      *apiv1.AskScope
+		Grant      *apiv1.AskGrant `json:"Grant,omitempty"`
+		Answer     apiv1.AskAnswerRequest
+		ViewDigest string `json:"ViewDigest,omitempty"`
+	}{ask.ID, ask.Scope, ask.Grant, request, viewDigest})
 	if err != nil {
 		return portal.ErrDenied
 	}
@@ -662,7 +680,7 @@ func sameAskAnswer(answer *apiv1.AskAnswer, request apiv1.AskAnswerRequest) bool
 		answer.AnsweredBy.Subject == request.Actor.Subject && answer.AnsweredBy.Username == request.Actor.Username
 }
 
-func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record) error {
+func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record, decisionPage bool) error {
 	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != engine.config.Origin {
 		return portal.ErrDenied
 	}
@@ -686,11 +704,16 @@ func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record
 		}
 		switch name {
 		case "csrf", "requestID", "askID", "optionId", "text", "decision", "confirm":
+		case "digest":
+			if !decisionPage {
+				return portal.ErrDenied
+			}
 		default:
 			return portal.ErrDenied
 		}
 	}
-	if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(record.CSRF)) != 1 {
+	if !launchRequestID.MatchString(r.PostForm.Get("requestID")) ||
+		subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(record.CSRF)) != 1 {
 		return portal.ErrDenied
 	}
 	return nil
