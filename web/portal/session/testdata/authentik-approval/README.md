@@ -31,7 +31,9 @@ The upstream proof found that the one-second threshold keeps the original
 expiry during ordinary refreshes and can move the expiry later in the final
 second. Revocation returned the same HTTP 200 response for a valid token and
 an unknown token. UserInfo still accepted the two access tokens issued before
-revocation. [Case report](report-slice3.md) · [DESIGN-082](../../../../../.agents/sagas/distributed-dev-env/designs/082-phone-approvals.md)
+revocation. The passkey-only Authentik flow signed in with user verification
+and created a shared Authentik session that also opened `other`.
+[Case report](report-slice3.md) · [DESIGN-082](../../../../../.agents/sagas/distributed-dev-env/designs/082-phone-approvals.md)
 
 The deployed image is a patched build of 2026.8.5 and needs its own evidence.
 iPhone behavior and the approval app's passkeys, phone records, cookies,
