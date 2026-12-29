@@ -205,6 +205,11 @@ API, so it never runs git on what an agent sends. The worktree submits its compl
 against a base on the default branch that carries the current workflow tree. See the
 [operator configuration and workflow audit](../../../../docs/session-publish.md).
 
+The session's base commit must be the default branch's tip or an ancestor of it, with the
+same `.github` tree as the tip, so an old workflow file cannot come back on a branch. Each
+publish sends the whole change against that base, and the branch gets exactly the base plus
+those files.
+
 It refuses, at any depth and in any spelling a file system would fold to it: `.github/`,
 `.claude/`, `.codex/`, `.agents/skills/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
 `AGENTS.override.md`, `.mcp.json` and `.gitmodules`. Those files steer CI or another agent.
