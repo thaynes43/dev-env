@@ -1,0 +1,34 @@
+name: Portal approval sign-in proof
+
+on:
+  pull_request:
+    paths:
+      - 'web/portal/session/testdata/authentik-approval/**'
+      - '.github/workflows/portal-approval-authentik.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approval-authentik-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  approval-authentik:
+    name: Approval sign-in with Authentik 2026.8.5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web/portal/session/testdata/authentik-approval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the locked browser driver
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the disposable approval sign-in proof
+        run: bash run.sh
+      - name: Remove the disposable stack and private files
+        if: always()
+        run: bash run.sh cleanup
