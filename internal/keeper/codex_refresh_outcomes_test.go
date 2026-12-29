@@ -39,7 +39,7 @@ func TestCodexHTTPRefreshIOReasons(t *testing.T) {
 				calls++
 				return nil, tc.err
 			})
-			_, _, _, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+			_, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
 			if codexRefreshReason(err) != tc.reason || !errors.Is(err, errCodexRefresh) || calls != tc.calls {
 				t.Fatalf("outcome = %q, calls = %d", codexRefreshReason(err), calls)
 			}
@@ -63,7 +63,7 @@ func TestCodexHTTPRefreshClientTimeout(t *testing.T) {
 	transport := newCodexHTTPRefresh()
 	transport.endpoint = server.URL
 	transport.Client.Timeout = 80 * time.Millisecond
-	_, _, _, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+	_, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
 	if codexRefreshReason(err) != codexRefreshTimeout || !errors.Is(err, errCodexRefresh) || calls.Load() != 1 {
 		t.Fatalf("outcome = %q, calls = %d", codexRefreshReason(err), calls.Load())
 	}
@@ -84,7 +84,7 @@ func TestCodexHTTPRefreshBodyIOReasons(t *testing.T) {
 				body := readerFunc(func([]byte) (int, error) { return 0, tc.err })
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 			})
-			_, _, _, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
+			_, err := transport.refresh(context.Background(), newSecretValue("synthetic-input-canary"))
 			if codexRefreshReason(err) != tc.reason || !errors.Is(err, errCodexRefresh) {
 				t.Fatalf("outcome = %q, want %q", codexRefreshReason(err), tc.reason)
 			}
@@ -366,9 +366,18 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 		status   int
 		reason   codexRefreshOutcome
 		explicit bool
+		// reply, when set, is a 200 reply built from the stored record.
+		reply func(codexRecord) string
 	}{
-		{"scheduled-bad-request", http.StatusBadRequest, codexRefreshHTTP400, false},
-		{"explicit-unauthorized", http.StatusUnauthorized, codexRefreshHTTP401, true},
+		{"scheduled-bad-request", http.StatusBadRequest, codexRefreshHTTP400, false, nil},
+		{"explicit-unauthorized", http.StatusUnauthorized, codexRefreshHTTP401, true, nil},
+		// A kept refresh token and the stored access token add no lifetime.
+		{"scheduled-no-new-lifetime", http.StatusOK, codexRefreshLifetime, false, func(r codexRecord) string {
+			return `{"access_token":"` + r.Access.AccessToken + `"}`
+		}},
+		{"explicit-no-new-lifetime", http.StatusOK, codexRefreshLifetime, true, func(r codexRecord) string {
+			return `{"access_token":"` + r.Access.AccessToken + `","refresh_token":"` + r.Refresh.Reveal() + `"}`
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _, publisher := codexFixture(t)
@@ -386,6 +395,10 @@ func TestCodexRefreshRefusalStillPages(t *testing.T) {
 				calls.Add(1)
 				out.Header().Set("X-Internal", "synthetic-header-canary")
 				out.WriteHeader(tc.status)
+				if tc.reply != nil {
+					_, _ = io.WriteString(out, tc.reply(record))
+					return
+				}
 				_, _ = io.WriteString(out, "synthetic-body-canary")
 			}))
 			defer server.Close()

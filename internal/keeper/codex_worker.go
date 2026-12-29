@@ -259,7 +259,7 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 		w.ready.Store(false)
 		return codexRecord{}, errors.New("codex refresh deferred for leadership budget")
 	}
-	id, access, refresh, err := w.Transport.refresh(ctx, r.Refresh)
+	got, err := w.Transport.refresh(ctx, r.Refresh)
 	if err != nil {
 		reason := codexRefreshReason(err)
 		if reason == "" {
@@ -270,6 +270,10 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if err := ctx.Err(); err != nil {
 		return w.failRefresh(ctx, codexRefreshIOReason(err, codexRefreshCanceled))
 	}
+	// A field the reply left out keeps its stored value. A supplied ID token
+	// still faces the claims and account checks below.
+	id, refresh, allowances := codexMergeRefresh(r, got)
+	access := got.Access
 	account, exp, err := codexauth.Claims(access.Reveal())
 	if err != nil {
 		return w.failRefresh(ctx, codexRefreshClaims)
@@ -297,6 +301,14 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if !exp.After(w.Clock.Now().Add(codexauth.MinLifetime)) {
 		return w.failRefresh(ctx, codexRefreshLifetime)
 	}
+	// A reply that keeps the refresh token and does not move the access expiry
+	// later adds no lifetime. Accepting it would bump the generation and cut the
+	// next refresh lead (a third of the remaining life) each time, until a login
+	// lapse gave about 17 minutes of warning instead of about a day. A newly
+	// issued refresh token is exempt: refusing it would discard a new credential.
+	if refresh.Reveal() == r.Refresh.Reveal() && !exp.After(r.Access.ExpiresAt) {
+		return w.failRefresh(ctx, codexRefreshLifetime)
+	}
 	if w.Fence(ctx, codexSaveTimeout+codexSafetyMargin) != nil {
 		return w.failRefresh(ctx, codexRefreshFence)
 	}
@@ -320,6 +332,9 @@ func (w *codexWorker) refresh(ctx context.Context, d *codexLoaded) (codexRecord,
 	if w.Journal.save(ctx, d.Secret, next) != nil {
 		return w.failRefresh(ctx, codexRefreshSave)
 	}
+	// Evidence for OP1154: which reply allowances this refresh used. Fixed words
+	// only; nothing from the reply is logged.
+	w.Log.Info("Codex refresh accepted", "allowances", codexAllowanceWords(allowances))
 	return next, nil
 }
 

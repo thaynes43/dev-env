@@ -19,8 +19,9 @@ import (
 // 2.1.299 binary's OAuth refresh path, inspected offline on 2026-10-19 (plan
 // CLAUDE-110-T09-PLAN.md section 2, endpoint and client id unchanged from
 // R-02). A refresh is one JSON POST. The response's refresh_token is OPTIONAL:
-// the CLI keeps the old one when it is absent, so unlike the Codex transport an
-// unchanged or absent refresh token is not an error. Nothing here is proven
+// the CLI keeps the old one when it is absent, so an unchanged or absent refresh
+// token is not an error here. The Codex transport now keeps its stored token in
+// the same cases (OP1154, DESIGN-073). Nothing here is proven
 // against the live provider; that is increment 6's bounded checkpoint.
 const (
 	claudeTokenURL      = "https://platform.claude.com/v1/oauth/token"

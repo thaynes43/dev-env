@@ -27,7 +27,64 @@ const (
 var errCodexRefresh = errors.New("codex refresh requires a fresh login")
 
 type codexRefreshTransport interface {
-	refresh(context.Context, secretValue) (secretValue, secretValue, secretValue, error)
+	refresh(context.Context, secretValue) (codexRefreshTokens, error)
+}
+
+// codexRefreshTokens is what a 200 reply supplied. ID and Refresh are empty when
+// the reply left them out (absent, null or ""): the worker keeps the stored
+// value. The pinned client does that for absent and null only; for "" it aborts
+// on an empty id_token and stores an empty refresh_token, so the keeper is
+// deliberately more lenient there. Access is never empty. The flags are evidence
+// only: the reply held a member this keeper does not read, or a token_type or
+// scope that was neither a string nor null. They never carry a name or a value.
+type codexRefreshTokens struct {
+	ID, Access, Refresh secretValue
+	UnknownField        bool
+	TokenTypeNotText    bool
+	ScopeNotText        bool
+}
+
+// decodeCodexReply reads a 200 body by exact member name, as the pinned client
+// does. Decoding into a struct would not: encoding/json also matches a name that
+// differs in case or by a Unicode fold (REFRESH_TOKEN, refre\u017fh_token), the
+// last match wins, and the duplicate check compares exact names. An empty alias
+// could then hide a new refresh token or an ID token for another account. Here
+// an alias is one more unknown member. DecodeTolerant still bounds size and
+// nesting and refuses a duplicate member or a trailing document.
+func decodeCodexReply(data []byte) (codexRefreshTokens, error) {
+	var members map[string]json.RawMessage
+	if codexauth.DecodeTolerant(data, &members) != nil {
+		return codexRefreshTokens{}, errCodexRefresh
+	}
+	var got codexRefreshTokens
+	for name := range members {
+		switch name {
+		case "id_token", "access_token", "refresh_token", "token_type", "expires_in", "scope":
+		default:
+			got.UnknownField = true
+		}
+	}
+	for name, token := range map[string]*secretValue{"id_token": &got.ID, "access_token": &got.Access, "refresh_token": &got.Refresh} {
+		text, ok := codexReplyText(members[name])
+		if !ok {
+			return codexRefreshTokens{}, errCodexRefresh
+		}
+		*token = newSecretValue(text)
+	}
+	_, typeOK := codexReplyText(members["token_type"])
+	_, scopeOK := codexReplyText(members["scope"])
+	got.TokenTypeNotText, got.ScopeNotText = !typeOK, !scopeOK
+	return got, nil
+}
+
+// codexReplyText reads a member as text. Absent and null read as empty; any
+// other type is not ok. No encoding/json error leaves here, as it can quote input.
+func codexReplyText(raw json.RawMessage) (text string, ok bool) {
+	if len(raw) == 0 {
+		return "", true
+	}
+	ok = json.Unmarshal(raw, &text) == nil
+	return text, ok
 }
 
 type codexHTTPRefresh struct {
@@ -43,7 +100,7 @@ func newCodexHTTPRefresh() *codexHTTPRefresh {
 	}}
 }
 
-func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secretValue, secretValue, secretValue, error) {
+func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (codexRefreshTokens, error) {
 	var body struct {
 		Grant   string `json:"grant_type"`
 		Client  string `json:"client_id"`
@@ -75,29 +132,20 @@ func (t *codexHTTPRefresh) refresh(ctx context.Context, token secretValue) (secr
 	if len(data) > codexauth.MaxBytes {
 		return codexHTTPFailure(codexRefreshBody)
 	}
-	var tokens struct {
-		ID      string          `json:"id_token"`
-		Access  string          `json:"access_token"`
-		Refresh string          `json:"refresh_token"`
-		Type    string          `json:"token_type,omitempty"`
-		Expires json.RawMessage `json:"expires_in,omitempty"`
-		Scope   string          `json:"scope,omitempty"`
-	}
+	tokens, err := decodeCodexReply(data)
 	switch {
-	case codexauth.DecodeStrict(data, &tokens) != nil:
+	case err != nil:
 		return codexHTTPFailure(codexRefreshDecode)
-	case tokens.ID == "" || tokens.Access == "" || tokens.Refresh == "":
+	case tokens.Access.Empty():
 		return codexHTTPFailure(codexRefreshMissing)
-	case len(tokens.Refresh) > codexauth.MaxTokenBytes:
+	case len(tokens.Refresh.Reveal()) > codexauth.MaxTokenBytes:
 		return codexHTTPFailure(codexRefreshTokenSize)
-	case tokens.Refresh == token.Reveal():
-		return codexHTTPFailure(codexRefreshSameToken)
 	}
-	return newSecretValue(tokens.ID), newSecretValue(tokens.Access), newSecretValue(tokens.Refresh), nil
+	return tokens, nil
 }
 
-func codexHTTPFailure(reason codexRefreshOutcome) (secretValue, secretValue, secretValue, error) {
-	return secretValue{}, secretValue{}, secretValue{}, codexRefreshAttemptError{reason, errCodexRefresh}
+func codexHTTPFailure(reason codexRefreshOutcome) (codexRefreshTokens, error) {
+	return codexRefreshTokens{}, codexRefreshAttemptError{reason, errCodexRefresh}
 }
 
 func codexRefreshIOReason(err error, fallback codexRefreshOutcome) codexRefreshOutcome {

@@ -1,7 +1,13 @@
 # Keeper-owned Codex authentication
 
-**Status: keeper-only authentication deployed; first sign-in and real-client
-acceptance pending.** This is the authentication path for the first
+**Status: deployed and in use; automatic refresh is unproven.** Sign-in works:
+on 2026-12-28 Tom's sign-in published generation 9 and a new Codex task session
+started and ran on it. All six automatic refreshes up to 2026-12-27 failed, and
+their cause is unknown. A natural due refresh must succeed before automatic
+renewal counts as accepted. This page does not record the two-host acceptance
+below as passed.
+
+This is the authentication path for the first
 v2 owner test with two distinct Codex computer links and shared project files.
 It preserves each host's private enrollment and makes the keeper the sole owner
 of the rotating refresh token.
@@ -82,13 +88,37 @@ that named record; session/host pods receive no permission or mount for it.
 
 Refresh sends the pinned login helper's native JSON OAuth grant to the default
 provider endpoint. The keeper applies its own bounded deadline and requires an
-HTTP 200 with all three tokens and a different refresh token. Before dispatch,
+HTTP 200 with a non-empty `access_token`; the pinned client decodes any 2xx, so
+the two are not equal. The keeper ignores members it does not read,
+as the pinned client does, with these limits: nesting deeper than 16 levels and
+a duplicate member (even inside an ignored one) are still refused. Names must
+match exactly: one that differs in case or by a Unicode fold is an ignored
+member and can neither supply nor clear a token. `token_type`, `scope` and
+`expires_in` supply nothing and may have any type. It keeps the stored ID
+token when the reply has none (absent, null or empty), and the stored refresh
+token when the reply has none or repeats the one sent. The client keeps the
+stored value for absent and null only; the keeper is more lenient for an empty
+string. A supplied ID token must still pass the claims and account checks. A
+duplicate member, a trailing document, a wrong type or an oversize body is
+refused. When the refresh token is kept and the new access expiry is not later
+than the stored one, the keeper refuses the reply as `lifetime`, because it adds
+no lifetime and would shrink the refresh lead each time. A newly issued refresh
+token is exempt. Before dispatch,
 persist a `RefreshIntent` and check uncached own-Lease identity with enough
 remaining lifetime for the complete HTTP deadline, durable save and safety
 margin. Cancel on leadership loss. There are no redirected requests or automatic
 retries after possible dispatch. A successful response must preserve account
 identity and supply valid replacement material; CAS-persist the replacement
 before publishing access tokens. If publication fails, retry publication only.
+An unchanged refresh token takes the same steps. After each accepted refresh the
+keeper logs one INFO line, `Codex refresh accepted`, with an `allowances` field
+that holds fixed words only: `none`, or a list of `unknown_field`,
+`token_type_not_text`, `scope_not_text`, `kept_id_token` and
+`kept_refresh_token`. `kept_refresh_token` does not say whether the token was
+absent, null, empty or repeated. The line carries no value, length or unknown
+name. It shows which allowances that one reply needed. `none` means the older
+checks on the reply's members would have passed too; it does not explain an
+earlier failure.
 
 Replacement material is durably confirmed before a separate save makes it
 `Ready`. An unfinished intent cannot dispatch again. Only the same attempt that
@@ -113,7 +143,8 @@ Reasons `fence`, `save`, and `journal` identify failures after it. HTTP 400,
 before writing intent, or one that allows a confirmed pre-POST rollback, defers
 refresh without incrementing the counter. See
 [DESIGN-073](../.agents/sagas/distributed-dev-env/designs/073-codex-refresh-outcomes.md)
-for the labels and the comparison with both pinned CLI versions.
+for the labels and the comparison with both pinned CLI versions. The production
+cause of the earlier refresh failures is not proven.
 
 The access-only `dev-env-codex-live` projection contains `id_token`,
 `access_token`, `account_id`, `exp`, generation and refresh metadata. It contains
