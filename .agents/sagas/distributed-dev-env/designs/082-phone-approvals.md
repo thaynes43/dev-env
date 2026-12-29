@@ -72,7 +72,7 @@ These rules hold in every stage:
 - No agent, session or relay can answer. The record keeps the person's issuer and subject.
 - An unclear result is shown as unclear, and only the identical answer can be sent again.
 
-With Face ID (stage 3), the server makes a random challenge, keeps it with the Ask ID, the digest, the decision and the session, accepts it once and drops it after two minutes. The passkey must report that it verified the person. This makes a longer sign-in safe: a stolen session could read requests and deny them, but not approve one. A false deny stops an agent and shows in the record, and the agent can ask again.
+With Face ID (stage 3), the server makes a random challenge, keeps it with the Ask ID, the digest, the decision and the session, accepts it once and drops it after two minutes. The passkey must report that it verified the person. A stolen session cookie lasts minutes. In that time it could read requests and deny them, but not approve one. A false deny stops an agent and shows in the record, and the agent can ask again.
 
 ## 6. Stages
 
@@ -80,7 +80,7 @@ With Face ID (stage 3), the server makes a random challenge, keeps it with the A
 | --- | --- | --- |
 | 1. Honest link | The push says it opens on the home network. A failed sign-in leads back to the same request | No |
 | 2. Decision page | The page in section 4 without Face ID, on the current host and sign-in. The push link opens it | No new authority or route. Normal review and release |
-| 3. Fluid away from home, without a VPN | The page opens anywhere, with no login screen in normal use, and Face ID on Approve | Yes, section 7 A, B and C |
+| 3. Fluid away from home, without a VPN | The page opens anywhere, with Face ID instead of a login screen, and Face ID on Approve | Yes, section 7 A, B and C |
 | 4. Own push | The web app on the Home Screen sends its own push. Pushover stays as the fallback until the phone test passes | Yes, section 7 D |
 | 5. Native app | Approve on the notification | Yes. Only if stage 4 is not enough |
 
@@ -109,16 +109,27 @@ That was about OpenProject, which has had a public address behind Authentik sinc
 
 What it costs: anyone on the internet can reach the sign-in page of a service that approves access. Section 5 and C are what stand behind it.
 
-**B. Staying signed in.** One Authentik change: a sign-in flow for this one application that remembers the phone, for example for 30 days. The shared flow stays as it is.
+**B. Opening with Face ID instead of a login screen.** Revised 2026-12-29: the first version kept Tom signed in to Authentik itself, which would also have kept other household apps open. This version touches only this app. Authentik's shared sign-in, its flows and its session length do not change.
 
-- The page's own session still ends with the 5-minute access token (`web/portal/session/engine.go`). It renews the way it does today, by a redirect through Authentik. While Authentik remembers the phone, that should return at once with no screen. This must be shown with a real Authentik before it is relied on.
-- There is no refresh token, so there is no new token to own.
-- An answer sent after the session ended is refused and not kept. The page returns to the same request, and Tom decides again.
-- Side effect: Authentik's sign-in is shared. In the browser or web app where it is remembered, other household apps that use Authentik would also open without a new sign-in.
+- **Setup, once:** Tom signs in through Authentik as today, then adds a passkey for this app on the phone.
+- **After that:** a link opens the page, the page asks for Face ID, and the exact request appears. No password, code or Authentik screen.
+- **On the phone:** only the passkey, in the phone's keychain, and a session cookie that ends within minutes. Nothing long-lived sits in the browser, and nothing secret is in a link.
+- **On the server:** this app's own Authentik application also grants `offline_access`, so the server holds one refresh token for each phone set up. The token is stored encrypted, never leaves the server, and gives the server a fresh way to check the group at every read and answer.
+- **Limits:** 30 days from setup, with no silent extension, then one normal sign-in. At most three phones or computers.
+- **Ending it:** Tom can remove a phone on the page. That deletes its record and revokes its token at Authentik. Removing the person from the group, or turning off the account, stops it at the next read.
 
-Group membership is still checked live at every read and answer, so removing a person works at once. B goes live only together with C.
+What the Authentik source says for the version installed here (2026.8.5), read and not yet tested:
 
-**C. Face ID on Approve.** A passkey for this app only. It adds a check to every approval. It costs one setup on the phone and one stored public key. Setup must happen after a full sign-in, and adding or replacing a passkey must notify Tom, because whoever adds a passkey can approve.
+- A refresh token belongs to one application and stays valid when the browser's Authentik session ends (`providers/oauth2/models.py`).
+- By default each use replaces the token. With a very small `refresh_token_threshold` it is used until its fixed end, which gives the 30-day limit and avoids losing it when a reply is lost (`providers/oauth2/views/token.py`).
+- The refresh code read does not check the group again, so this app must, and it does.
+- Turning off an account deletes its refresh tokens (`providers/oauth2/signals.py`).
+
+What it costs: a new long-lived secret on the server. This service is its only owner, and its two copies take a database lock before using it, so the rule of one owner for each refresh token holds. If the token is lost or refused, Tom signs in once more.
+
+**The simpler fallback:** sign in to Authentik itself with a passkey, through a sign-in flow used only by this app. It takes the same number of Face ID checks, needs no token on the server and has no 30-day limit. But each visit goes through Authentik's pages, where the OP945 stall happened, and each visit starts an ordinary Authentik session in that browser, as signing in does today. It also needs a passkey on Tom's Authentik account. The test with a real Authentik should try both before either is built for real.
+
+**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and adding or replacing a passkey must notify Tom, because whoever adds a passkey can approve. B and C go live together.
 
 **D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
 
@@ -128,7 +139,7 @@ Each stage records source, tested, installed and accepted separately.
 
 - **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
 - **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
-- **Sign-in with a real Authentik:** a throwaway Authentik in CI, cold and with the phone remembered. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
 - **Installed:** the running image digest and a read of the live page.
 - **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
 
