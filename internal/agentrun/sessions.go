@@ -473,7 +473,7 @@ func (a *app) printSession(s apiv1.Session) {
 	}
 	_ = tw.Flush()
 	a.printResourceSizing(s.ResourceSizing)
-	a.printResourceResizeAdvice(s.Name, s.ResourceSizing)
+	a.printResourceResizeAdvice(s.Name, s.Mode, s.ResourceSizing)
 	if s.Prompt != "" {
 		a.outf("prompt:\n")
 		for _, line := range strings.Split(strings.TrimRight(s.Prompt, "\n"), "\n") {
@@ -841,6 +841,14 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		a.outf("\nNo session holds or waits for a pod.\n")
 		return nil
 	}
+	if showSizing {
+		for _, session := range f.Sessions {
+			if sizing := session.ResourceSizing; sizing != nil && !sizing.Unavailable {
+				return a.printSizedFleet(f.Sessions, resources)
+			}
+		}
+		a.outf("Resource sizing: Unknown\n")
+	}
 	a.outf("\n")
 	now := a.env.Now()
 	tw := a.table()
@@ -854,22 +862,7 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		if s.LastHeartbeat != nil {
 			beat = age(now, *s.LastHeartbeat) + " ago"
 		}
-		var parts []string
-		if s.Reaping {
-			parts = append(parts, "reaping")
-		}
-		if s.Outdated {
-			parts = append(parts, "outdated")
-		}
-		if s.TaskResult != nil {
-			parts = append(parts, "task "+s.TaskResult.State)
-		}
-		if s.Phase == "Pending" && s.Pending != "" {
-			parts = append(parts, s.Pending)
-		}
-		if n := raiseNote(s.Raise); n != "" {
-			parts = append(parts, n)
-		}
+		parts := fleetSessionNotes(s)
 		if resources {
 			podUID, specNode, observed := formatFleetResources(s.Resources)
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Phase, dash(s.AgentState), dash(s.Node),
@@ -879,16 +872,7 @@ func (a *app) fleet(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.Phase, dash(s.AgentState), dash(s.Node),
 			beat, age(now, s.CreatedAt), strings.Join(parts, "; "))
 	}
-	if err := tw.Flush(); err != nil {
-		return err
-	}
-	if showSizing {
-		for _, s := range f.Sessions {
-			a.outf("\n%s\n", s.Name)
-			a.printResourceSizing(s.ResourceSizing)
-		}
-	}
-	return nil
+	return tw.Flush()
 }
 
 func (a *app) printResourceSizing(sizing *apiv1.ResourceSizing) {

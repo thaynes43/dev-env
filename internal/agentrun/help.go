@@ -1594,7 +1594,8 @@ phase, how many session pods each node runs, the sessions on an older revision,
 and every session that holds or waits for a pod, with the scheduler's reason for
 each that waits. It reports; it gates nothing.
 
-Text shows requested, configured and actual session resources. Use
+Text summarizes resource sizing in one row per bound pod. Use show for
+the requested, configured and actual values per resource. Use
 --resource-sizing -o json to include the same view in JSON. Missing or stale
 measurements show as Unknown.
 

@@ -317,7 +317,7 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 }
 
 func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session) {
-	readCtx, cancel := context.WithTimeout(ctx, sessionResourceReadTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, fleetPodListTimeout)
 	defer cancel()
 	claim, beforeProvisioning, missing := s.sessionHomeClaim(readCtx, sess)
 	pods := s.readResourcePod(readCtx, sess)

@@ -119,7 +119,7 @@ func actualResources(now time.Time, status *v1alpha1.AgentStatus, pod *corev1.Po
 			WorkingSetBytes: m.CurrentBytes, LimitBytes: m.LimitBytes, ObservedAt: m.ObservedAt.Time,
 			NearLimit: m.CurrentBytes*100 >= m.LimitBytes*85,
 		}
-		if requested != nil && differentResource(requested.MemoryLimit, resource.NewQuantity(m.LimitBytes, resource.BinarySI).String()) {
+		if requested != nil && requested.MemoryLimit != "" && !out.Memory.LimitMatches(requested.MemoryLimit) {
 			out.Differences = append(out.Differences, "cgroup memory limit")
 		}
 	}

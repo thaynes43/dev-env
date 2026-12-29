@@ -32,13 +32,13 @@ func writeResourceSizingProof(t *testing.T, dir string, l *live, token, name str
 	fmt.Fprintf(&proof, "agentd memory observed at %s. HOME observed at %s.\n",
 		beat.SessionMemory.ObservedAt.Format(time.RFC3339Nano), beat.HomeHeadroom.ObservedAt.Format(time.RFC3339Nano))
 	show := run("show", name)
-	if !strings.Contains(show, fmt.Sprintf("%d of %d bytes", beat.SessionMemory.CurrentBytes, beat.SessionMemory.LimitBytes)) {
+	if !strings.Contains(show, view.Actual.Memory.InUseText(true)) {
 		t.Fatal("show text omitted the observed working set and limit")
 	}
 	fmt.Fprintf(&proof, "\nSHOW\n%s", show)
 	recordResourceProof(t, &proof, home, beat)
 	fleet := run("fleet")
-	if !strings.Contains(fleet, fmt.Sprintf("%d of %d bytes", beat.SessionMemory.CurrentBytes, beat.SessionMemory.LimitBytes)) {
+	if !strings.Contains(fleet, view.Actual.Memory.InUseText(false)) || !strings.Contains(fleet, view.Actual.Home.Bytes.FreeBytesText(false)) {
 		t.Fatal("fleet text omitted the observed working set and limit")
 	}
 	fmt.Fprintf(&proof, "\nFLEET\n%s", fleet)
@@ -82,6 +82,7 @@ func recordResourceProof(t *testing.T, out *bytes.Buffer, home string, beat *pro
 	if !found || limit != beat.SessionMemory.LimitBytes {
 		t.Fatal("live cgroup limit differs from sampler")
 	}
+	fmt.Fprintf(out, "Agentd readings behind this view: working set=%d bytes, cgroup limit=%d bytes\n", beat.SessionMemory.CurrentBytes, beat.SessionMemory.LimitBytes)
 	fmt.Fprintf(out, "cgroup at %s: memory.max=%d, memory.current=%d, inactive_file=%d, working set=%d bytes\n",
 		at.Format(time.RFC3339Nano), limit, current, inactive, max(0, current-inactive))
 	for _, df := range []struct {
@@ -107,6 +108,7 @@ func recordResourceProof(t *testing.T, out *bytes.Buffer, home string, beat *pro
 		if len(nums) != 3 || nums[0] != strconv.FormatUint(df.sample.Total, 10) {
 			t.Fatalf("HOME %s total differs from df", df.label)
 		}
+		fmt.Fprintf(out, "Agentd HOME %s behind this view: total=%d, available=%d\n", df.label, df.sample.Total, df.sample.Available)
 		fmt.Fprintf(out, "df %s at %s: total=%s, used=%s, available=%s\n", df.label, dfAt.Format(time.RFC3339Nano), nums[0], nums[1], nums[2])
 	}
 }

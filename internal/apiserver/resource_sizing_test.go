@@ -322,3 +322,68 @@ func TestShowResourceResizeAdviceUsesEnabledCeilings(t *testing.T) {
 		t.Fatalf("at memory ceiling / capped HOME = %+v", advice)
 	}
 }
+
+func TestShowResourceSizingIgnoresCgroupPageRounding(t *testing.T) {
+	now := newFixture(t).now
+	for _, tc := range []struct {
+		limit int64
+		drift bool
+	}{
+		{9999998976, false},
+		{9999994880, true},
+	} {
+		s, pod, claim := sizingObjects(now)
+		s.Spec.Resources = &v1alpha1.SessionResources{Memory: "10G"}
+		s.Status.Agent.SessionMemory.LimitBytes = tc.limit
+		show := readSizing(t, newFixture(t, s, pod, claim))
+		if show.Actual == nil || show.Actual.Memory == nil ||
+			slices.Contains(show.Actual.Differences, "cgroup memory limit") != tc.drift {
+			t.Fatalf("cgroup limit %d, drift %t: %+v", tc.limit, tc.drift, show.Actual)
+		}
+	}
+}
+
+func TestShowResourceSizingKeepsResizeViewReadBudget(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	s.Spec.Resources = &v1alpha1.SessionResources{Memory: "10Gi"}
+	f := newFixture(t, s, pod, claim)
+	var budget time.Duration
+	f.srv.Templates = func(ctx context.Context) (*templates.Templates, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = time.Until(deadline)
+		}
+		return f.tmpl, nil
+	}
+	v := decode[apiv1.Session](t, f.do(http.MethodGet, apiv1.SessionPath(s.Name)+"?resize=v1", tokHuman, nil))
+	if budget <= sessionResourceReadTimeout || budget > fleetPodListTimeout || v.RequestedResources == nil {
+		t.Fatalf("old resize fields lost their read budget: %s, requested %+v", budget, v.RequestedResources)
+	}
+}
+
+func TestShowResourceResizeAdviceRespectsFixedContract(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	s.Spec.Caller = "fixture-caller"
+	f := newFixture(t, s, pod, claim)
+	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "20Gi", Home: "40Gi"}
+	advice := readSizing(t, f).ResizeAdvice
+	refusal := controller.SessionResizeContractRefusal(s)
+	if advice == nil || advice.Memory == nil || advice.HomeBytes == nil || refusal == "" ||
+		advice.Memory.Target != "" || advice.HomeBytes.Target != "" || advice.Memory.Reason != refusal || advice.HomeBytes.Reason != refusal {
+		t.Fatalf("fixed contract has resize advice: %s", mustJSON(t, advice))
+	}
+}
+
+func TestShowResourceResizeAdviceCapsNewTask(t *testing.T) {
+	now := newFixture(t).now
+	s, pod, claim := sizingObjects(now)
+	s.Spec.Mode = v1alpha1.ModeTask
+	f := newFixture(t, s, pod, claim)
+	f.tmpl.ResourceCeilings = &v1alpha1.SessionResources{Memory: "20Gi", Home: "40Gi"}
+	advice := readSizing(t, f).ResizeAdvice
+	if advice == nil || advice.Memory == nil || advice.Memory.Target != "20Gi" ||
+		advice.HomeBytes == nil || advice.HomeBytes.Target != "" {
+		t.Fatalf("current task has resize advice: %s", mustJSON(t, advice))
+	}
+}

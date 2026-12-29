@@ -120,8 +120,8 @@ func TestEnvtestResourceSizingHeartbeatAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	html, err := portalsession.RenderSessionsFixture(bytes.NewReader(preview))
-	if err != nil || !bytes.Contains(html, []byte("Configured differs from request")) ||
-		!bytes.Contains(html, []byte("Actual memory working set / cgroup limit")) {
+	if err != nil || !bytes.Contains(html, []byte("Differs from request")) ||
+		!bytes.Contains(html, []byte(want.Actual.Memory.InUseText(true))) {
 		t.Fatalf("portal sizing failed to render: %v", err)
 	}
 	if proofDir != "" {

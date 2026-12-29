@@ -67,6 +67,8 @@ Reuse `fleet_resources.go`'s bounded live reads and Session/Pod UID ownership ch
 
 Extend the `?resize=v1` view to include resource sizing and use the same opt-in query on fleet. Text `show` and `fleet`, explicit JSON `show --resources` and `fleet --resource-sizing`, and authorized portal reads use it. Absent sizing details mean Unknown in text and unavailable for explicit JSON. Keep ordinary JSON, `show --json --once`, usage export and the existing fleet `--resources` payload unchanged. Reject `show --resources --once` before connecting. Only preset promotions change the existing `size` field.
 
+Fleet text summarizes each bound pod on one line and counts sessions without a bound pod. Text `show` and the portal put current use first, then compare the three sources per resource. Use binary units in the display and exact byte counts in JSON.
+
 ## 5. Capacity and warnings
 
 Under D-21, preflight reports the resolved requests and limits. Create reports any scheduler reason already available, and `agent-run show NAME -o text` shows later observations. Keep the existing non-preempting priority of −10 and check worker ephemeral-disk headroom before enabling larger `/tmp`. [D-21](001-dev-env-v2.md#73-capacity-the-scheduler-not-a-fleet-cap)
@@ -94,6 +96,8 @@ agent-run resume example-session
 ```
 
 Show only the relevant resize line, tell the operator to wait for confirmed suspension before resize, and wait for any pending PVC write before resume. When growth is unavailable, print the reason and a command for inspection. Use `agent-run show NAME --resources` for memory and `df -h "$HOME"` or `df -i "$HOME"` from inside the session for HOME bytes or inodes. Inode shortage calls for identifying and reducing file count. Confirm filesystem behavior before recommending growth for inode pressure.
+
+A task's memory limit is fixed for its current run. For a task that can use a higher limit, show a capped `--memory` value for a new task. For a fixed launch or preservation contract, use the same refusal as the resize operation and give the inspection command.
 
 ## 6. Install and rollback
 

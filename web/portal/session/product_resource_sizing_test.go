@@ -78,7 +78,7 @@ func TestSelectedSessionResourceSizing(t *testing.T) {
 				wantQueries = "v1,"
 			}
 			if scenario == "new" {
-				wants = []string{"8Gi limit", "24Gi limit", "differs from request", "23 of 24 bytes (near limit)", "1 of 100 inodes available (critical)", "shares node disk"}
+				wants = []string{"requested 8Gi, configured 24Gi, actual 24Gi", "Differs from request", "23.0 B of 24.0 B (95%) (near limit)", "1 of 100 (1%) (critical)", "shares node disk"}
 			}
 			if strings.Join(queries, ",") != wantQueries {
 				t.Fatalf("sizing requests: %+v", queries)

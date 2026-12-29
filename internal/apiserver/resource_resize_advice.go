@@ -8,6 +8,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
 )
 
 func (s *Server) resourceResizeAdvice(ctx context.Context, sess *v1alpha1.AgentSession, sizing *apiv1.ResourceSizing, claim *corev1.PersistentVolumeClaim) *apiv1.ResourceResizeAdvice {
@@ -17,10 +18,21 @@ func (s *Server) resourceResizeAdvice(ctx context.Context, sess *v1alpha1.AgentS
 	}
 	memory := a.Memory != nil && a.Memory.NearLimit
 	home := a.Home != nil && a.Home.Bytes != nil && a.Home.Bytes.Pressure != ""
+	inodes := a.Home != nil && a.Home.Inodes != nil && a.Home.Inodes.Pressure != ""
+	advice := &apiv1.ResourceResizeAdvice{}
+	if refusal := controller.SessionResizeContractRefusal(sess); refusal != "" && (memory || home || inodes) {
+		if memory {
+			advice.Memory = &apiv1.ResourceGrowthAdvice{Reason: refusal}
+		}
+		if home || inodes {
+			advice.HomeBytes = &apiv1.ResourceGrowthAdvice{Reason: refusal}
+		}
+		return advice
+	}
 	if !memory && !home {
 		return nil
 	}
-	advice := &apiv1.ResourceResizeAdvice{}
+	task := sess.Spec.Mode == v1alpha1.ModeTask
 	tmpl, err := s.readResizeTemplates(ctx)
 	var ceilings v1alpha1.ResourceQuantities
 	if err == nil {
@@ -30,13 +42,15 @@ func (s *Server) resourceResizeAdvice(ctx context.Context, sess *v1alpha1.AgentS
 	switch {
 	case err != nil:
 		blocked = "The enabled resource ceilings are Unknown."
-	case sess.HomeResizePending():
+	case !task && sess.HomeResizePending():
 		blocked = "Wait for the current HOME resize request to finish."
 	}
 	if memory {
-		advice.Memory = memoryResizeAdvice(sizing, claim != nil, ceilings.Memory, blocked)
+		advice.Memory = memoryResizeAdvice(sizing, task || claim != nil, ceilings.Memory, blocked)
 	}
-	if home {
+	if home && task {
+		advice.HomeBytes = &apiv1.ResourceGrowthAdvice{Reason: "The HOME size is fixed for this task run."}
+	} else if home {
 		advice.HomeBytes = homeResizeAdvice(claim, ceilings.Home, blocked)
 	}
 	return advice

@@ -2,8 +2,11 @@ package apiv1
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // ResourceSizing is the opt-in projection used by show, fleet and the portal.
@@ -82,35 +85,11 @@ type ResourceSizingRow struct {
 	Value string
 }
 
-// Rows formats the same evidence and marks for both text readers. It can also
-// show legacy request and claim fields supplied by an older operator.
+// Rows groups requested, configured and actual values by resource.
 func (s *ResourceSizing) Rows() []ResourceSizingRow {
 	if s == nil {
 		s = &ResourceSizing{}
 	}
-	known := func(v string) string {
-		if v == "" {
-			return "Unknown"
-		}
-		return v
-	}
-	compute := func(request, limit string) string {
-		return fmt.Sprintf("%s request, %s limit", known(request), known(limit))
-	}
-	figure := func(f *HomeFigure, unit string) string {
-		if f == nil {
-			return "Unknown"
-		}
-		value := fmt.Sprintf("%d of %d %s available", f.Available, f.Total, unit)
-		switch f.Pressure {
-		case HomePressureLow:
-			value += " (low)"
-		case HomePressureCritical:
-			value += " (critical)"
-		}
-		return value
-	}
-
 	request := RequestedResources{}
 	if s.Requested != nil {
 		request = *s.Requested
@@ -131,50 +110,119 @@ func (s *ResourceSizing) Rows() []ResourceSizingRow {
 	if actual.Compute != nil {
 		enacted = *actual.Compute
 	}
-	var home HomeReading
+	var bytes, inodes *HomeFigure
+	mountSize := ""
 	if actual.Home != nil {
-		home = *actual.Home
-	}
-	memory := "Unknown"
-	if m := actual.Memory; m != nil {
-		memory = fmt.Sprintf("%d of %d bytes", m.WorkingSetBytes, m.LimitBytes)
-		if m.NearLimit {
-			memory += " (near limit)"
+		bytes, inodes = actual.Home.Bytes, actual.Home.Inodes
+		if bytes != nil && bytes.Total > 0 {
+			mountSize = binarySize(bytes.Total)
 		}
 	}
-
+	memory := actual.Memory.InUseText(true)
+	if actual.Memory != nil && actual.Memory.NearLimit && memory != "Unknown" {
+		memory += " (near limit)"
+	}
+	pair := func(requested, configured, actual string) string {
+		return fmt.Sprintf("requested %s, configured %s, actual %s", sizingValue(requested), sizingValue(configured), sizingValue(actual))
+	}
 	rows := []ResourceSizingRow{
-		{"Requested preset", known(request.Preset)},
-		{"Requested CPU", compute(request.CPURequest, request.CPULimit)},
-		{"Requested memory", compute(request.MemoryRequest, request.MemoryLimit)},
-		{"Requested /tmp", known(request.TmpLimit)},
-		{"Requested HOME", known(request.HomeRequest)},
+		{"Memory in use", memory},
+		{"HOME free", bytes.FreeBytesText(true) + homeMark(bytes)},
+		{"HOME inodes free", inodes.freeInodesText() + homeMark(inodes)},
+		{"Requested preset", sizingValue(request.Preset)},
+		{"Memory limit", pair(request.MemoryLimit, configured.Compute.MemoryLimit, enacted.MemoryLimit)},
+		{"Memory request", pair(request.MemoryRequest, configured.Compute.MemoryRequest, enacted.MemoryRequest)},
+		{"CPU limit", pair(request.CPULimit, configured.Compute.CPULimit, enacted.CPULimit)},
+		{"CPU request", pair(request.CPURequest, configured.Compute.CPURequest, enacted.CPURequest)},
+		{"/tmp cap", fmt.Sprintf("requested %s, configured %s", sizingValue(request.TmpLimit), sizingValue(configured.TmpLimit))},
+		{"HOME claim", pair(request.HomeRequest, claim.Request, mountSize) + ", claim capacity " + sizingValue(claim.Capacity)},
+	}
+	var differences []string
+	if len(configured.Differences) != 0 {
+		differences = append(differences, "configured "+strings.Join(configured.Differences, ", "))
+	}
+	if len(actual.Differences) != 0 {
+		differences = append(differences, "actual "+strings.Join(actual.Differences, ", "))
+	}
+	if len(differences) != 0 {
+		rows = append(rows, ResourceSizingRow{"Differs from request", strings.Join(differences, " · ")})
+	}
+	if configured.Pending != "" {
+		rows = append(rows, ResourceSizingRow{"Scheduling", configured.Pending})
 	}
 	if s.PendingHome != "" {
 		rows = append(rows, ResourceSizingRow{"Pending HOME target", s.PendingHome})
 	}
-	rows = append(rows,
-		ResourceSizingRow{"Configured CPU", compute(configured.Compute.CPURequest, configured.Compute.CPULimit)},
-		ResourceSizingRow{"Configured memory", compute(configured.Compute.MemoryRequest, configured.Compute.MemoryLimit)},
-		ResourceSizingRow{"Configured /tmp cap", known(configured.TmpLimit)},
-		ResourceSizingRow{"Configured HOME request", known(claim.Request)},
-		ResourceSizingRow{"HOME claim capacity", known(claim.Capacity)},
-	)
-	if configured.Pending != "" {
-		rows = append(rows, ResourceSizingRow{"Scheduling", configured.Pending})
-	}
-	if len(configured.Differences) != 0 {
-		rows = append(rows, ResourceSizingRow{"Configured differs from request", strings.Join(configured.Differences, ", ")})
-	}
-	rows = append(rows,
-		ResourceSizingRow{"Actual CPU", compute(enacted.CPURequest, enacted.CPULimit)},
-		ResourceSizingRow{"Actual memory", compute(enacted.MemoryRequest, enacted.MemoryLimit)},
-		ResourceSizingRow{"Actual memory working set / cgroup limit", memory},
-		ResourceSizingRow{"Actual HOME bytes", figure(home.Bytes, "bytes")},
-		ResourceSizingRow{"Actual HOME inodes", figure(home.Inodes, "inodes")},
-	)
-	if len(actual.Differences) != 0 {
-		rows = append(rows, ResourceSizingRow{"Actual differs from request", strings.Join(actual.Differences, ", ")})
-	}
 	return rows
+}
+
+func sizingValue(value string) string {
+	if value == "" {
+		return "Unknown"
+	}
+	return value
+}
+
+// InUseText formats a working set and its share of the cgroup limit.
+func (m *MemoryReading) InUseText(withLimit bool) string {
+	if m == nil {
+		return "Unknown"
+	}
+	return usageText(m.WorkingSetBytes, m.LimitBytes, withLimit, binarySize)
+}
+
+// LimitMatches allows for memory.max rounding by less than one 4096-byte page.
+func (m *MemoryReading) LimitMatches(quantity string) bool {
+	q, err := resource.ParseQuantity(quantity)
+	if m == nil || m.LimitBytes <= 0 || err != nil || q.Sign() <= 0 {
+		return false
+	}
+	const pageBytes = 4096
+	difference := q.Value() - m.LimitBytes
+	return difference > -pageBytes && difference < pageBytes
+}
+
+// FreeBytesText formats available HOME bytes and their share of the filesystem.
+func (f *HomeFigure) FreeBytesText(withTotal bool) string {
+	if f == nil || f.Available > f.Total {
+		return "Unknown"
+	}
+	return usageText(f.Available, f.Total, withTotal, binarySize)
+}
+
+func (f *HomeFigure) freeInodesText() string {
+	if f == nil || f.Available > f.Total {
+		return "Unknown"
+	}
+	return usageText(f.Available, f.Total, true, func(n int64) string { return fmt.Sprint(n) })
+}
+
+func homeMark(f *HomeFigure) string {
+	if f != nil && (f.Pressure == HomePressureLow || f.Pressure == HomePressureCritical) {
+		return " (" + f.Pressure + ")"
+	}
+	return ""
+}
+
+func usageText(amount, total int64, withTotal bool, format func(int64) string) string {
+	if amount < 0 || amount > math.MaxInt64/100 || total <= 0 {
+		return "Unknown"
+	}
+	value := format(amount)
+	if withTotal {
+		value += " of " + format(total)
+	}
+	return fmt.Sprintf("%s (%d%%)", value, amount*100/total)
+}
+
+func binarySize(n int64) string {
+	for _, unit := range []struct {
+		bytes int64
+		name  string
+	}{{1 << 50, "PiB"}, {1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
+		if n >= unit.bytes {
+			return fmt.Sprintf("%.1f %s", float64(n)/float64(unit.bytes), unit.name)
+		}
+	}
+	return fmt.Sprintf("%.1f B", float64(n))
 }
