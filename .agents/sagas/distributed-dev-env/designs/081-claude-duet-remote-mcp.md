@@ -170,7 +170,9 @@ is refused to its coordinators and to their workers by the platform, not by inst
 *The fence.* The operator marks a session `confined` when Duet, or a confined session,
 creates it. The mark is set by the server, is never taken from a request, and cannot be
 removed. It carries down to every worker. Suspending a coordinator suspends its workers too,
-so stopping one leaves nothing running.
+so stopping one leaves nothing running. The operator does not trust what a confined pod says
+about itself: a slot is free only when the operator sees the pod gone or ended, and the
+operator suspends a session that passes its hours, whatever its heartbeat reports.
 
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
