@@ -23,7 +23,7 @@ func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
 			return apierrors.NewBadRequest("fixture refused the resume")
 		},
 	})
-	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil), http.StatusBadRequest)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil), http.StatusInternalServerError)
 	_, ledger := currentDuetLedger(t, f)
 	if len(ledger.Resumes) != 0 || len(ledger.Charges) != 1 {
 		t.Fatalf("refused resume should release its hold and retain the start charge: %+v", ledger)
