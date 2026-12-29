@@ -117,7 +117,8 @@ class MCPFixture(Fixture):
             assert raw.startswith("**[claude-duet]** ") and "\nOrigin: claude-duet\n" in raw
             self.board["comments"].append(raw)
             return 201, {"id": len(self.board["comments"])}
-        if path.startswith("/api/v3/work_packages/41/activities?"):
+        if path in ("/api/v3/work_packages/41/activities",
+                    "/api/v3/work_packages/41/activities?pageSize=100&offset=1"):
             rows = [{"id": n, "createdAt": "2025-01-01T00:00:00Z", "comment": {"raw": raw}}
                     for n, raw in enumerate(self.board["comments"], 1)]
             return 200, {"total": len(rows), "_embedded": {"elements": rows}}
