@@ -4,6 +4,13 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/inbox"
@@ -159,5 +166,107 @@ func TestDuetAnswerCorrelatesToTheCurrentNoteUID(t *testing.T) {
 	newReply := answerParentTest(t, f, tokDuet, note.Name, "second-answer", "new answer", http.StatusCreated)
 	if newReply.InReplyTo == nil || newReply.InReplyTo.UID != string(stored.UID) {
 		t.Fatal("new reply lacks replacement UID")
+	}
+}
+
+func TestDuetStartedSessionExchangesParentNotes(t *testing.T) {
+	f, otherSession := meatballChildFixture(t)
+	f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if sess, ok := obj.(*v1alpha1.AgentSession); ok {
+				sess.UID = uuid.NewUUID()
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	policy := duetPolicy()
+	if err := f.c.Create(context.Background(), policy); err != nil {
+		t.Fatal(err)
+	}
+	bindDuetFixture(t, f)
+	installDuetLedger(t, f)
+	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
+	req := duetRequest()
+	req.Project = "dev-env"
+	started := createDuet(t, f, req)
+	child := bindDuetSessionPod(t, f, started.Name)
+
+	read := func(token, name, wantText string) apiv1.InboxMessage {
+		t.Helper()
+		w := f.do(http.MethodGet, apiv1.ParentNotesPath+"/"+name, token, nil)
+		wantStatus(t, w, http.StatusOK)
+		msg := decode[apiv1.InboxMessage](t, w)
+		if msg.Name != name || msg.Text != wantText {
+			t.Fatalf("wrong note: %+v", msg)
+		}
+		return msg
+	}
+	refuse := func(token, name string) {
+		t.Helper()
+		path := apiv1.ParentNotesPath + "/" + name
+		wantError(t, f.do(http.MethodGet, path, token, nil), http.StatusNotFound, apiv1.CodeNotFound)
+		wantError(t, f.do(http.MethodPost, path+"/answer", token, apiv1.AnswerParentRequest{Key: "other-answer", Text: "wrong sender"}), http.StatusNotFound, apiv1.CodeNotFound)
+	}
+	expectReply := func(reply apiv1.InboxMetadata, original apiv1.InboxMetadata) {
+		t.Helper()
+		if reply.InReplyTo == nil || reply.InReplyTo.Name != original.Name || reply.InReplyTo.UID != original.UID {
+			t.Fatalf("reply %+v did not bind to %s with UID %s", reply.InReplyTo, original.Name, original.UID)
+		}
+	}
+
+	plain := tellParentNote(t, f, tokDuet, apiv1.TellParentRequest{
+		Session: started.Name, Key: "send-once", Text: "What is the result?",
+	}, http.StatusCreated)
+	read(child, plain.Name, "What is the result?")
+	refuse(otherSession, plain.Name)
+	refuse(tokMeatball, plain.Name)
+	answer := answerParentTest(t, f, child, plain.Name, "answer-once", "Fixture ready.", http.StatusCreated)
+	expectReply(read(tokDuet, answer.Name, "Fixture ready.").InboxMetadata, plain)
+	refuse(tokMeatball, answer.Name)
+	replay := answerParentTest(t, f, child, plain.Name, "answer-once", "Fixture ready.", http.StatusOK)
+	if replay.Name != answer.Name || replay.UID != answer.UID {
+		t.Fatal("repeat returned a different answer")
+	}
+	answerParentTest(t, f, child, plain.Name, "second-answer", "A different answer.", http.StatusConflict)
+
+	notes := make(map[string]apiv1.InboxMetadata)
+	for _, kind := range []string{inbox.KindResult, inbox.KindBlocker} {
+		text := "Fixture " + kind + "."
+		note := tellParentNote(t, f, child, apiv1.TellParentRequest{Key: "report-" + kind, Kind: kind, Text: text}, http.StatusCreated)
+		if note.CallerRecipient == nil || note.CallerRecipient.ServiceAccount != duetAccount || note.CallerRecipient.PolicyUID != string(policy.UID) {
+			t.Fatalf("note lost its policy parent: %+v", note)
+		}
+		notes[note.Name] = note
+		refuse(otherSession, note.Name)
+		refuse(tokMeatball, note.Name)
+		read(tokDuet, note.Name, text)
+	}
+	waiting := parentNoteList(t, f, tokDuet, "?waiting=true")
+	if len(waiting.Items) != len(notes) {
+		t.Fatalf("Duet waiting list: %+v", waiting.Items)
+	}
+	for _, item := range waiting.Items {
+		note, ok := notes[item.Name]
+		if !ok || item.UID != note.UID || item.Kind != note.Kind {
+			t.Fatalf("unexpected pending note: %+v", item)
+		}
+		reply := answerParentTest(t, f, tokDuet, note.Name, "received-"+note.Kind, "Received.", http.StatusCreated)
+		expectReply(read(child, reply.Name, "Received.").InboxMetadata, note)
+		answerParentTest(t, f, tokDuet, note.Name, "again-"+note.Kind, "A different answer.", http.StatusConflict)
+	}
+	list := parentNoteList(t, f, tokDuet, "?box=inbox")
+	if len(list.Items) != 3 {
+		t.Fatalf("Duet inbox: %+v", list.Items)
+	}
+	var replies int
+	for _, item := range list.Items {
+		if item.InReplyTo != nil {
+			expectReply(item, plain)
+			replies++
+		}
+	}
+	if replies != 1 || len(parentNoteList(t, f, tokDuet, "?waiting=true").Items) != 0 ||
+		len(parentNoteList(t, f, tokMeatball, "?box=inbox").Items) != 0 {
+		t.Fatal("unexpected reply, waiting note, or visible note for Meatball")
 	}
 }

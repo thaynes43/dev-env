@@ -367,13 +367,44 @@ stopping its pod and keeps the volume. Missing and foreign sessions get
 the same refusal. A worker started by a Duet coordinator belongs to that
 coordinator. Delete, resume and raise are outside Duet's route list.
 
-`maxStartsPerDay` is required, from 1 to 24. The limit counts Duet's session
-records created in the last 24 hours in any state. An idempotent repeat and
-a resume do not use a start. A reap
-by an authorized caller can remove a record early. Automatic task cleanup
-can also remove records inside the window if configured with a short grace
-period. The create lock serializes the live policy, start window, allowance,
-daily limit and capacity checks on one API replica.
+`maxStartsPerDay` is required, from 1 to 24. The operator counts starts
+charged in the last 24 hours. It checks the policy, start window, allowance
+and unfinished session limit before recording a charge. The charge survives
+suspension, reap, record cleanup and failed creates. The ledger retains its
+highest recorded clock value, so a clock rollback cannot free a start.
+
+A repeat with the same key and request uses the same charge. It returns the
+original session if the record still exists. After a confirmed create failure,
+the repeat can use that charge to retry. A repeat of an unconfirmed create
+returns its session when the operator can find it. While the outcome remains
+unknown, the operator keeps the concurrency slot reserved. Resumes take a
+concurrency slot without a daily charge. The ledger's resource version
+serializes these reservations across API replicas.
+
+GitOps creates this ConfigMap once in `dev-env-system` and preserves its
+data through subsequent reconciles. Keep the object writable and preserve it
+through operator upgrades. A missing, unreadable, malformed or full ledger
+refuses a start.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-env-duet-starts
+  namespace: dev-env-system
+data:
+  claude-duet: '{"schema":"dev-env.duet-starts.v1","clock":"1970-01-01T00:00:00Z","charges":[],"resumes":[]}'
+```
+
+Bind this namespaced Role rule in `dev-env-system` to the operator's service
+account.
+
+```yaml
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["dev-env-duet-starts"]
+  verbs: ["get", "update"]
+```
 
 Duet's parent-note inbox is scoped to its account and current policy UID.
 It can send to sessions it started. A coordinator can answer a Duet

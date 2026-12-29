@@ -3,11 +3,9 @@ package apiserver
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -94,6 +92,7 @@ func TestDuetModelsAndOrdinaryProfile(t *testing.T) {
 			f := meatballFixture(t, duetPolicy())
 			bindDuetFixture(t, f)
 			bindCatalogFixture(t, f)
+			installDuetLedger(t, f)
 			setDuetAllowance(t, f, tc.agent, "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 			req := duetRequest()
 			req.Model, req.Agent = tc.model, tc.agent
@@ -198,58 +197,12 @@ func TestDuetSuspendFencesThePatch(t *testing.T) {
 	}
 }
 
-func TestDuetDailyCountAndIdempotentRepeat(t *testing.T) {
-	p := duetPolicy()
-	*p.Spec.MaxStartsPerDay = 2
-	f := meatballFixture(t, p)
-	bindDuetFixture(t, f)
-	now := f.now
-	ctx := context.Background()
-	for _, sample := range []struct {
-		name, parent string
-		age          time.Duration
-		phase        v1alpha1.SessionPhase
-	}{
-		{"archived", duetAccount, time.Hour, v1alpha1.PhaseArchived},
-		{"expired", duetAccount, 24 * time.Hour, v1alpha1.PhaseSuspended},
-		{"other-account", meatballAccount, time.Hour, v1alpha1.PhaseFailed},
-	} {
-		f.now = now.Add(-sample.age)
-		f.sessionPod(sample.name, "dev", 0)
-		s := f.session(sample.name)
-		s.Spec.Parent = sample.parent
-		if err := f.c.Update(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-		s.Status.Phase = sample.phase
-		if err := f.c.Status().Update(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.now = now
-	setDuetAllowance(t, f, "claude", "30", now.Add(-time.Hour), now.Add(time.Hour))
-	req := duetRequest()
-	req.IdempotencyKey = "story-one"
-	first := createDuet(t, f, req)
-	e := wantError(t, f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, duetRequest()), http.StatusTooManyRequests, apiv1.CodeLimitExceeded)
-	if !strings.Contains(e.Message, "2 starts in 24 hours") {
-		t.Fatal(e.Message)
-	}
-	// A replay skips all start-only gates, including the allowance read.
-	if err := f.c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}}); err != nil {
-		t.Fatal(err)
-	}
-	replay := f.do(http.MethodPost, apiv1.SessionsPath, tokDuet, req)
-	if replay.Code != http.StatusOK || decode[apiv1.Session](t, replay).Name != first.Name {
-		t.Fatalf("replay at daily limit: %d %s", replay.Code, replay.Body.String())
-	}
-}
-
 func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 	p := duetPolicy()
 	*p.Spec.MaxStartsPerDay = 1
 	f := meatballFixture(t, meatballPolicy(), p)
 	bindDuetFixture(t, f)
+	installDuetLedger(t, f)
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 	first := createDuet(t, f, duetRequest())
 	r := f.do(http.MethodPost, apiv1.SessionSuspendPath(first.Name), tokDuet, nil)
@@ -274,6 +227,7 @@ func TestDuetBoundedResumeUsesItsOwnPolicy(t *testing.T) {
 func TestDuetCreateReadsEachGateOnceUnderTheLock(t *testing.T) {
 	f := meatballFixture(t, duetPolicy())
 	bindDuetFixture(t, f)
+	installDuetLedger(t, f)
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 	requireLock := func() {
 		t.Helper()

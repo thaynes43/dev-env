@@ -144,6 +144,10 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
 
+	if c.isDuetPolicy() {
+		return s.createDuetSession(ctx, w, c, sess, req)
+	}
+
 	// A repeat of a key comes first: a retry of a create that succeeded must get
 	// its session back, even when that session is the one that reached a limit.
 	if replay, err := s.createRetry(ctx, req.IdempotencyKey, sess); replay != nil || err != nil {
@@ -741,8 +745,10 @@ func (s *Server) admitCreatePath(ctx context.Context, c *caller, sess *v1alpha1.
 	if err := s.refuseSummonedParent(ctx, c, sess); err != nil {
 		return err
 	}
-	if err := s.admitCallerCapacity(ctx, c, sess.Spec.Agent); err != nil {
-		return err
+	if !c.isDuetPolicy() {
+		if err := s.admitCallerCapacity(ctx, c); err != nil {
+			return err
+		}
 	}
 	// Image rollback blocks only new enrollment. An accepted create whose
 	// response was lost must still be recoverable through its same stable key.

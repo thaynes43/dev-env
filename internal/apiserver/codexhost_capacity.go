@@ -149,7 +149,7 @@ func (s *Server) reserveCodexCapacity(ctx context.Context, want codexCapacityPen
 			if apierrors.IsNotFound(err) {
 				return capacityLedgerUnavailable(types.NamespacedName{Namespace: cm.Namespace, Name: cm.Name}, "missing")
 			}
-			if !definiteCodexWriteRefusal(err) {
+			if !definiteSessionWriteRefusal(err) {
 				s.Log.Error(err, "Codex host reservation outcome unknown", "attempt", want.Attempt, "session", want.Name, "requester", requester)
 			}
 			return err
@@ -301,7 +301,7 @@ func (s *Server) createOrdinaryCodexHost(ctx context.Context, sess *v1alpha1.Age
 	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexHostWriteTimeout)
 	defer cancel()
 	err = s.createWithCallerCap(createCtx, sess, c)
-	if err == nil || definiteCodexWriteRefusal(err) {
+	if err == nil || definiteSessionWriteRefusal(err) {
 		s.finishCodexCapacity(ctx, pending.Attempt)
 		return err
 	}
@@ -348,7 +348,7 @@ func unconfirmedCodexHosts(hosts []codexhostpool.Host, profile string) error {
 	return unconfirmedCodexCreates(pending)
 }
 
-func definiteCodexWriteRefusal(err error) bool {
+func definiteSessionWriteRefusal(err error) bool {
 	var refused *apiError
 	if errors.As(err, &refused) || apierrors.IsAlreadyExists(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) {
 		return true

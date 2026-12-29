@@ -1,0 +1,70 @@
+package apiserver
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+)
+
+func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1alpha1.AgentSession) error {
+	hold := duetResume{Name: orig.Name, UID: orig.UID, RV: orig.ResourceVersion}
+	for range duetLedgerRetries {
+		cm, entry, err := s.readDuetLedger(ctx)
+		if err != nil {
+			return err
+		}
+		policy, err := s.currentCallerPolicy(ctx, c)
+		if err != nil {
+			return err
+		}
+		sessions, err := s.listDuetAdmissionSessions(ctx)
+		if err != nil {
+			return err
+		}
+		current := sessions[hold.Name]
+		if current == nil || current.UID != hold.UID || current.ResourceVersion != hold.RV {
+			return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("agentsessions").GroupResource(), hold.Name,
+				newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session changed during resume admission"))
+		}
+
+		entry.observe(sessions)
+		if slices.Contains(entry.Resumes, hold) {
+			return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet resume for %s is unconfirmed; its capacity reservation is retained", hold.Name)
+		}
+		if err := entry.checkCapacity(sessions, hold.UID, policy.Spec.MaxConcurrent); err != nil {
+			return err
+		}
+		entry.Resumes = append(entry.Resumes, hold)
+		if err := s.writeDuetLedger(ctx, cm, entry); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			return err
+		}
+
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetWriteTimeout)
+		err = s.Client.Patch(writeCtx, next, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		cancel()
+		if err == nil || apierrors.IsConflict(err) || definiteSessionWriteRefusal(err) {
+			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), duetSettleTimeout)
+			defer cancel()
+			s.finishDuetAdmission(settleCtx, func(entry *duetLedger) bool {
+				idx := slices.Index(entry.Resumes, hold)
+				if idx == -1 {
+					return false
+				}
+				entry.Resumes = slices.Delete(entry.Resumes, idx, idx+1)
+				return true
+			})
+		}
+		return err
+	}
+	return duetLedgerUnavailable("is busy")
+}

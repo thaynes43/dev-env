@@ -274,37 +274,38 @@ func callerWorkerCap(c *caller) *int32 {
 	return nil
 }
 
-// admitCallerCapacity runs under createMu, just before the create; a bounded
-// resume runs admitCallerCapacityExcept there too, excluding the session
-// itself, before its patch. Live reads count other replicas' writes once they
-// commit. Two replicas admitting in the same instant can exceed a cap by one;
-// DESIGN-060 7.1 accepts that, as the per-agent child rule already does.
-func (s *Server) admitCallerCapacity(ctx context.Context, c *caller, agent v1alpha1.AgentKind) error {
-	return s.admitCallerCapacityExcept(ctx, c, agent, "")
+// currentCallerPolicy verifies the policy used to prepare the request. A
+// replacement or edit must be applied by a fresh request.
+func (s *Server) currentCallerPolicy(ctx context.Context, c *caller) (*v1alpha1.CallerPolicy, error) {
+	p, err := s.readCallerPolicy(ctx, c.parent)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || c.policy == nil || p.UID != c.policy.UID || p.ResourceVersion != c.policy.ResourceVersion {
+		return nil, forbidden("CallerPolicy changed during admission; retry with its current bounds")
+	}
+	return p, nil
 }
 
-func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, agent v1alpha1.AgentKind, except types.UID) error {
+func (c *caller) isDuetPolicy() bool {
+	return c.kind == kindPolicy && c.parent == duetAccount
+}
+
+// The ordinary caps run under createMu. Duet also reserves a slot in its
+// ledger at the create or resume write boundary, across replicas.
+func (s *Server) admitCallerCapacity(ctx context.Context, c *caller) error {
+	return s.admitCallerCapacityExcept(ctx, c, "")
+}
+
+func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, except types.UID) error {
 	var cap int32
-	var daily *int32
-	var cutoff time.Time
 	switch {
 	case c.kind == kindPolicy:
-		p, err := s.readCallerPolicy(ctx, c.parent)
+		p, err := s.currentCallerPolicy(ctx, c)
 		if err != nil {
 			return err
 		}
-		if p == nil || c.policy == nil || p.UID != c.policy.UID || p.ResourceVersion != c.policy.ResourceVersion {
-			return forbidden("CallerPolicy changed during admission; retry with its current bounds")
-		}
 		cap = p.Spec.MaxConcurrent
-		if c.parent == duetAccount && except == "" {
-			now := s.now()
-			if err := s.admitDuetStart(ctx, p.Spec, string(agent), now); err != nil {
-				return err
-			}
-			daily = p.Spec.MaxStartsPerDay
-			cutoff = now.Add(-24 * time.Hour)
-		}
 	case callerWorkerCap(c) != nil:
 		var parent v1alpha1.AgentSession
 		if s.Live == nil || s.Live.Get(ctx, client.ObjectKeyFromObject(c.session), &parent) != nil ||
@@ -323,21 +324,15 @@ func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, agent
 	if err := s.Live.List(ctx, &list, client.InNamespace(s.Policy.SessionNamespace)); err != nil {
 		return fromKubeError(err, "count CallerPolicy sessions")
 	}
-	n, starts := 0, 0
+	n := 0
 	for i := range list.Items {
 		it := &list.Items[i]
 		if it.Spec.Parent != c.parent {
 			continue
 		}
-		if daily != nil && it.CreationTimestamp.After(cutoff) {
-			starts++
-		}
 		if (except == "" || it.UID != except) && unfinished(it) {
 			n++
 		}
-	}
-	if daily != nil && starts >= int(*daily) {
-		return tooManyRequests("CallerPolicy permits at most %d starts in 24 hours", *daily)
 	}
 	if n >= int(cap) {
 		if c.kind == kindPolicy {

@@ -143,8 +143,9 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 				return 0, nil, err
 			}
 		}
-		if bounded != nil {
-			if err := s.admitCallerCapacityExcept(ctx, bounded, sess.Spec.Agent, sess.UID); err != nil {
+		duetResume := bounded != nil && bounded.isDuetPolicy()
+		if bounded != nil && !duetResume {
+			if err := s.admitCallerCapacityExcept(ctx, bounded, sess.UID); err != nil {
 				s.createMu.Unlock()
 				return 0, nil, err
 			}
@@ -169,7 +170,12 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 			}
 			sess.Annotations[v1alpha1.AnnotationResumedAt] = s.now().UTC().Format(time.RFC3339)
 		}
-		err := s.Client.Patch(ctx, &sess, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		var err error
+		if duetResume {
+			err = s.patchDuetResume(ctx, bounded, orig, &sess)
+		} else {
+			err = s.Client.Patch(ctx, &sess, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		}
 		if locked {
 			s.createMu.Unlock()
 		}

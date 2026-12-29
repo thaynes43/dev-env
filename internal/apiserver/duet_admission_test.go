@@ -64,6 +64,7 @@ func TestDuetWeeklyAllowance(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := meatballFixture(t, duetPolicy())
 			bindDuetFixture(t, f)
+			installDuetLedger(t, f)
 			setDuetAllowance(t, f, "codex", "100", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 			if tc.used != "" {
 				setDuetAllowance(t, f, "claude", tc.used, f.now.Add(-tc.age), f.now.Add(tc.reset))
@@ -98,6 +99,7 @@ func TestDuetWindowUsesEasternTimeAndReportsNextOpening(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := meatballFixture(t, duetPolicy())
 			bindDuetFixture(t, f)
+			installDuetLedger(t, f)
 			f.now = parse(tc.now).Truncate(time.Second)
 			setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 			if tc.opening == "" {
