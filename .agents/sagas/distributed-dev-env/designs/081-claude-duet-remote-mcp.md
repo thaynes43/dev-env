@@ -125,8 +125,12 @@ The item check and a board write use one reading. The write carries that reading
 
 `coordinator_start` claims the item for `claude-duet` first, with that `lockVersion`, and
 starts only when the claim succeeded. An item that is held, or that someone else took in
-between, is a refusal and starts nothing. If the start then fails, the item stays claimed by
-Duet, the answer says so, and a retry works.
+between, is a refusal and starts nothing. If the operator then refuses the start for certain,
+the front door puts the item's owner and status back, with the lock from its own claim. If
+the outcome is unknown, the item stays claimed and the answer says to look at
+`session_list` first. A retry is a new start: once the operator has charged one, it counts,
+even when it failed. Setting an item to `Ungroomed` with `backlog_status` also gives up
+Duet's own claim, and is refused while one of its coordinators is live on that item.
 
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
@@ -153,7 +157,7 @@ other's account. Proposed values:
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
 | Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A missing reading, or one older than a day, also refuses | operator |
+| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A report from a confined session is ignored, because its agent could forge it. A missing reading, or one older than a day, also refuses | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
@@ -216,7 +220,10 @@ the existing App. Creating them is an access change and waits for the gate.
 code. It may then start only read-only or design work until a reviewed alternative exists.
 
 **What remains.** A confined session holds its model login, as every session does, and has
-the open web. It can waste its budget, write poor code or tell Duet untrue things. Merging
+the open web. It can waste its budget, write poor code or tell Duet untrue things. It can also fill
+its rescue directory, which shares the capacity of the shared volume. Only the cluster's
+general warning for a filling volume and the prune of old rescues limit that. A failed
+rescue raises the same critical alert as for any session. Merging
 stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
 it has to review it.
 
@@ -234,6 +241,10 @@ it has to review it.
   git takes effect within about two minutes of the reconcile. Coordinators already running
   continue until they are suspended or reach their hours; section 9 has the full stop.
   Disconnecting the connector in Claude also ends its use.
+- **Logging out is not an off switch.** After Tom logs out of Authentik, or an administrator
+  deletes that login session, Claude's connection keeps refreshing (measured in CI, PR 1386).
+  What ends it: the switch, disconnecting in Claude, or disabling the account. Section 9 tells
+  Tom this.
 
 ## 8. Network and pod
 
