@@ -153,11 +153,12 @@ other's account. Proposed values:
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
 | Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Weekly allowance | no start once that provider's weekly use reaches 70 %. A missing or day-old reading also refuses | operator |
+| Weekly allowance | no start, of a coordinator or a worker, once that provider's weekly use reaches 70 %. The reading is the one the operator already keeps in ConfigMap `dev-env-session-allowances`, written from what running sessions report. A missing reading, or one older than a day, also refuses | operator |
 | Coordinators at once | 2 | operator |
-| Hours each | 3 | operator |
+| Hours each | 3. A worker ends no later than its coordinator's limit | operator |
 | Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
-| Starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
+| Worker starts a day | 12 in any 24 hours, for all of Duet's coordinators together, from the same ledger and by the same rules | operator |
+| Coordinator starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
 | Board writes and messages | 60 an hour | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
 
@@ -168,7 +169,8 @@ is refused to its coordinators and to their workers by the platform, not by inst
 
 *The fence.* The operator marks a session `confined` when Duet, or a confined session,
 creates it. The mark is set by the server, is never taken from a request, and cannot be
-removed. It carries down to every worker.
+removed. It carries down to every worker. Suspending a coordinator suspends its workers too,
+so stopping one leaves nothing running.
 
 | Power | A confined session | Enforced by |
 | --- | --- | --- |
@@ -176,7 +178,7 @@ removed. It carries down to every worker.
 | Delete a session | refused, its own children included. It can suspend them | operator |
 | Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
-| `kubectl`, `flux`, exec, Secrets | the pod gets no Kubernetes API token | pod template |
+| `kubectl`, `flux`, exec, Secrets | the pod's one projected token has the `dev-env-operator` audience, which the Kubernetes API refuses. It serves parent notes, workers and publishing. There is no API-server token | pod template |
 | The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | only its own rescue directory is mounted. The operator never runs shelf work in a confined pod | pod template and operator |
 | Any other volume, mount or token | refused unless it is on the confined pod's positive list | operator |
 | Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
@@ -228,7 +230,8 @@ it has to review it.
 - **One off switch.** ConfigMap `dev-env-duet-switch`, key `enabled`. Read on every request.
   Anything but `true`, or no file, answers 503 before any token is looked at. A change in
   git takes effect within about two minutes of the reconcile. Coordinators already running
-  continue; stop them by name. Disconnecting the connector in Claude also ends its use.
+  continue until they are suspended or reach their hours; section 9 has the full stop.
+  Disconnecting the connector in Claude also ends its use.
 
 ## 8. Network and pod
 
@@ -271,9 +274,18 @@ After approval: provisioning by reviewed pull requests, then real denials from o
 (no token, wrong account), then Tom signs in, then one controlled run of read, comment,
 start, message, reply and stop.
 
-**Rollback.** Set the switch to off. Then remove the `duet` Kustomization from git, which
-prunes the route, pod, policy and network rules, and remove the Authentik blueprint entries
-with `state: absent`. The CRD change is additive and stays.
+**Full stop and rollback**, in this order:
+
+1. Set the switch to off. No call gets in.
+2. Turn the publish route off. Nothing more reaches a `duet/` branch.
+3. Suspend Duet's running coordinators, which suspends their workers. Their volumes stay.
+4. Remove the `duet` Kustomization from git, which prunes the route, pod, policy and network
+   rules. Without the policy the operator refuses every start and resume in Duet's tree.
+5. Remove the operator's write token for `duet/` branches, and the Authentik blueprint
+   entries with `state: absent`.
+
+The CRD change is additive and stays. The start ledger stays, so a later return cannot begin
+with a fresh count.
 
 ## 10. Delivery
 
@@ -282,7 +294,8 @@ with `state: absent`. The CRD change is additive and stays.
 | A. Operator and CRD: second caller, own-session suspend, limits, notes per account | dev-env | review, CI. Inert until a policy object exists |
 | B. Front door: OAuth mode, Duet tool list, brief, audit, switch, and the private proof with a throwaway issuer | dev-env | review, CI. Inert until deployed |
 | C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
-| D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C. Review, CI. Off by default. That workflow change is on `main` before the route is switched on |
+| C2. Worker totals, worker deadline, and suspend of the whole tree | dev-env | after C. Review, CI |
+| D. `agent-run publish`, the read-only GitHub token, and the change to `claude-code-review.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. That workflow change is on `main` before the route is switched on |
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
 | F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
 | F2. Manifests: pod, policy, start ledger, network, route, blueprint, profile | haynes-ops | held draft |
