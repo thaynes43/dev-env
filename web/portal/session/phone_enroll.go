@@ -1,0 +1,263 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/thaynes43/dev-env/web/portal"
+)
+
+func (h *phoneHTTP) saveCeremony(w http.ResponseWriter, r *http.Request, kind string, binding phoneBinding, options any, state *webauthn.SessionData) error {
+	_, id, err := randomHandle()
+	if err != nil {
+		return err
+	}
+	state.Expires = h.now().Add(phoneChallengeTTL)
+	if err := h.gate.store.putChallenge(r.Context(), kind, id, binding.Phone, phoneCeremony{binding, *state}, state.Expires); err != nil {
+		return err
+	}
+	phoneJSON(w, http.StatusOK, struct {
+		Challenge string `json:"challenge"`
+		Options   any    `json:"options"`
+	}{phoneHandleText(id), options})
+	return nil
+}
+
+func (h *phoneHTTP) takeCeremony(r *http.Request, kind string, raw json.RawMessage, phone Handle) (phoneCeremony, error) {
+	id, ok := phoneHandle(raw)
+	if !ok {
+		return phoneCeremony{}, portal.ErrDenied
+	}
+	var saved phoneCeremony
+	err := h.gate.store.takeChallenge(r.Context(), kind, id, phone, &saved)
+	return saved, err
+}
+
+func (h *phoneHTTP) beginSetup(w http.ResponseWriter, r *http.Request) error {
+	key, _, err := h.setupSession(r, true)
+	if err != nil {
+		return err
+	}
+	_, phone, err := randomHandle()
+	if err != nil {
+		return err
+	}
+	options, state, err := h.passkeys.webauthn.BeginRegistration(phoneUser{id: phone},
+		webauthn.WithRegistrationOrigin(h.origin), webauthn.WithRegistrationRelyingPartyID(h.passkeys.webauthn.Config.RPID))
+	if err != nil {
+		return portal.ErrUnavailable
+	}
+	// The browser receives the phone ID as publicKey.user.id. It is needed to
+	// open the sealed challenge at finish and is also the discoverable handle.
+	return h.saveCeremony(w, r, "register", phoneBinding{Session: key, Phone: phone}, options, state)
+}
+
+func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
+	key, setup, err := h.setupSession(r, true)
+	if err != nil {
+		return err
+	}
+	fields, err := phoneInput(w, r, []string{"challenge", "phone", "credential"})
+	if err != nil {
+		return err
+	}
+	id, ok := phoneHandle(fields["phone"])
+	if !ok {
+		return portal.ErrDenied
+	}
+	ceremony, err := h.takeCeremony(r, "register", fields["challenge"], id)
+	if err != nil || ceremony.Binding != (phoneBinding{Session: key, Phone: id}) {
+		return portal.ErrDenied
+	}
+	credential, err := h.passkeys.register(id, ceremony.Session, fields["credential"])
+	if err != nil {
+		return err
+	}
+	// Serialize setup against replays and changes to the enrollment cap.
+	// A current group/account check is needed even after the full sign-in.
+	text, sessionKey, auth, err := h.preparePhoneSession(id)
+	if err != nil {
+		return err
+	}
+	err = h.gate.store.db.run(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
+		session, err := h.gate.store.session(ctx, tx, key, true, true)
+		if err != nil || session != setup {
+			return portal.ErrDenied
+		}
+		tokens, err := h.gate.identity.refresh(ctx, session.Refresh)
+		if err != nil || !tokens.expires.After(h.now()) {
+			return portal.ErrDenied
+		}
+		if _, err := h.gate.identity.userInfo(ctx, tokens.access); err != nil {
+			return err
+		}
+		if !session.valid(h.now(), phoneSetupTTL) || !h.now().Before(ceremony.Session.Expires) {
+			return portal.ErrDenied
+		}
+		if tokens.refresh != "" {
+			session.Refresh = tokens.refresh
+		}
+		record := phoneRecord{Credential: credential, Refresh: session.Refresh, SetupAt: h.now()}
+		if err := h.gate.store.addPhone(ctx, tx, id, record); err != nil {
+			return err
+		}
+		auth.Created = record.SetupAt
+		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
+	})
+	if err != nil {
+		return err
+	}
+	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
+	h.sendPhoneSession(w, text, auth)
+	return nil
+}
+
+func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
+	browser, err := phoneBootstrapKey(r)
+	if err != nil {
+		return err
+	}
+	if !h.login.Allow() {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return nil
+	}
+	options, state, err := h.passkeys.webauthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired),
+		webauthn.WithLoginOrigin(h.origin), webauthn.WithLoginRelyingPartyID(h.passkeys.webauthn.Config.RPID))
+	if err != nil {
+		return portal.ErrUnavailable
+	}
+	return h.saveCeremony(w, r, "open", phoneBinding{Session: browser}, options, state)
+}
+
+func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
+	browser, err := phoneBootstrapKey(r)
+	if err != nil {
+		return err
+	}
+	fields, err := phoneInput(w, r, []string{"challenge", "credential"})
+	if err != nil {
+		return err
+	}
+	ceremony, err := h.takeCeremony(r, "open", fields["challenge"], Handle{})
+	if err != nil || ceremony.Binding != (phoneBinding{Session: browser}) {
+		return portal.ErrDenied
+	}
+	parsed, err := h.passkeys.assertion(fields["credential"])
+	if err != nil || len(parsed.Response.UserHandle) != len(Handle{}) {
+		return portal.ErrDenied
+	}
+	id := Handle(parsed.Response.UserHandle)
+	var saved phoneRecord
+	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		saved, err = h.gate.store.getPhone(ctx, tx, id, false)
+		if err != nil || !saved.active(h.now()) {
+			return portal.ErrDenied
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	user, err := storedPhoneUser(id, saved.Credential)
+	if err != nil {
+		return err
+	}
+	credential, err := h.passkeys.verify(user, ceremony.Session, parsed, true)
+	if err != nil {
+		return err
+	}
+	checked, _, err := h.gate.liveGrant(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(saved.Credential, checked.Credential) {
+		return portal.ErrDenied
+	}
+	text, key, auth, err := h.preparePhoneSession(id)
+	if err != nil {
+		return err
+	}
+	err = h.gate.withActivePhone(r.Context(), id, checked, func(ctx context.Context, tx pgx.Tx, record phoneRecord) error {
+		if !h.now().Before(ceremony.Session.Expires) {
+			return portal.ErrDenied
+		}
+		record.Credential = credential
+		if err := h.gate.store.updatePhone(ctx, tx, id, record); err != nil {
+			return err
+		}
+		auth.Created = h.now()
+		return h.gate.store.putSession(ctx, tx, key, auth, false)
+	})
+	if err != nil {
+		return err
+	}
+	h.sendPhoneSession(w, text, auth)
+	return nil
+}
+
+func (h *phoneHTTP) preparePhoneSession(id Handle) (string, Handle, phoneSession, error) {
+	text, key, err := randomHandle()
+	if err != nil {
+		return "", Handle{}, phoneSession{}, err
+	}
+	csrf, _, err := randomHandle()
+	return text, key, phoneSession{Phone: id, CSRF: csrf}, err
+}
+
+func (h *phoneHTTP) sendPhoneSession(w http.ResponseWriter, text string, auth phoneSession) {
+	cookie(w, phoneAuthCookie, text, auth.Created.Add(phoneSessionTTL), int(phoneSessionTTL/time.Second))
+	phoneJSON(w, http.StatusOK, map[string]string{"csrf": auth.CSRF, "phone": phoneHandleText(auth.Phone)})
+}
+
+func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
+	// A current approval session may remove its own phone even during a
+	// provider outage. A freshly signed-in owner can remove another phone.
+	fields, err := phoneInput(w, r, nil, "phone")
+	if err != nil {
+		return err
+	}
+	var id Handle
+	if raw := fields["phone"]; raw != nil {
+		var ok bool
+		id, ok = phoneHandle(raw)
+		if !ok {
+			return portal.ErrDenied
+		}
+		if _, _, err := h.setupSession(r, true); err != nil {
+			return err
+		}
+	} else {
+		key, err := requestHandle(r, phoneAuthCookie)
+		if err != nil {
+			return err
+		}
+		if err := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			session, err := h.gate.store.session(ctx, tx, key, false, false)
+			if err != nil || *phoneCSRF(r) != session.CSRF {
+				return portal.ErrDenied
+			}
+			id = session.Phone
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	marked, err := h.gate.remove(r.Context(), id)
+	if !marked {
+		return err
+	}
+	if err != nil {
+		phoneJSON(w, http.StatusServiceUnavailable, map[string]string{"state": "removal-pending"})
+	} else {
+		phoneJSON(w, http.StatusOK, map[string]string{"state": "removed"})
+	}
+	return nil
+}
