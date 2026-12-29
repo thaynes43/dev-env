@@ -45,7 +45,9 @@ Read at dev-env d10baac9, haynes-ops 5116febe and Authentik 2026.8.5, the deploy
 | The front door accepts one static bearer | Duet gets a separate OAuth mode. A process runs one mode, never both |
 | Authentik 2026.8.5 ignores the `resource` parameter and sets `aud` to the client ID | The exact resource audience comes from a scope mapping (section 4) |
 | Authentik accepts a sign-in with no PKCE challenge, and accepts `plain` | An authorize-time policy requires S256 (section 4) |
-| Authentik does not re-run application policies on a refresh | Removing Tom's access in Authentik does not end a live refresh chain. The off switch is ours (section 7) |
+| Authentik does not re-run application policies on a refresh, and does not check that the account is still active. It does evaluate the scope mappings for every token it issues | The mapping re-checks the account each time and withholds the audience (section 4) |
+| Through the operator API, any ordinary session can message, suspend, reap or read any other session | A coordinator of Duet's would hold every power Duet lacks. Its sessions become a fenced class (section 6) |
+| A session's GitHub token has `contents: write`, which is also the right to merge | Duet's sessions get a read-only token and publish through the operator (section 6) |
 
 ## 3. Connector requirements
 
@@ -78,7 +80,7 @@ registration. One pre-registered confidential client exists for this server alon
 | Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An error in it denies |
 | Consent | explicit, so a silent redirect cannot approve anything |
 | Subject | `user_uuid` |
-| Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]` |
+| Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh, so a disabled account is out within 5 minutes |
 | Lifetimes | code 1 minute, access token 5 minutes, refresh 30 days, rotated on every use |
 | Signing | the existing RS256 key |
 
@@ -118,8 +120,11 @@ Not present, on purpose: closing or deleting an item, reaping, resuming, logs, S
 `kubectl` or a shell, grants, pull requests, any other caller's session, and
 `standing_authority`.
 
-The item check and the write use one reading. The write carries that reading's
-`lockVersion`, so a change in between is a conflict and nothing is written.
+The item check and a board write use one reading. The write carries that reading's
+`lockVersion`, so a change in between is a conflict and nothing is written. A coordinator
+start cannot be atomic with the board: the front door reads the item just before the start,
+and the coordinator's first act is `opwork claim`, which refuses an item someone else took.
+The worst case is one idle start, never two owners.
 
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
 it in `inReplyTo`, so a reply is matched by name and UID, never by order.
@@ -144,7 +149,9 @@ other's account. Proposed values:
 
 | Limit | Value | Enforced by |
 | --- | --- | --- |
-| Models | `claude-opus-5-5`, `gpt-6-astra`. No Fable: its quota is shared with Tom | operator |
+| Models | `claude-opus-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol`. No Fable: its quota is shared with Tom | operator |
+| Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
+| Weekly allowance | no start once that provider's weekly use reaches 70 %. A missing or day-old reading also refuses | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3 | operator |
 | Workers each | 2 | operator |
@@ -152,27 +159,49 @@ other's account. Proposed values:
 | Board writes and messages | 60 an hour | front door, in memory |
 | Calls at once | 4, 90 seconds each | front door |
 
-**What a coordinator can do that Duet cannot.** A coordinator is an agent with a shell. Duet
-picks its item, can edit that item and can message it. So power that Duet's own tools lack
-could be reached through one. On profile `dev` that power is large: the GitHub token, the
-household MCP tokens, and a Kubernetes account that can exec into ordinary pods and delete
-pods. Profile `duet` removes what can be removed, and its workers inherit it:
+**A coordinator must not hold what Duet may not.** A coordinator is an agent with a shell.
+Duet picks its item, can edit that item and can message it. So every power refused to Duet
+is refused to its coordinators and to their workers by the platform, not by instructions
+(Meatball, 2026-12-29, OP1582 #15263: Tom did not authorize an advisory ban on merging).
 
-| Power | On `duet` | Kind of limit |
+*The fence.* The operator marks a session `confined` when Duet, or a confined session,
+creates it. The mark is set by the server, is never taken from a request, and cannot be
+removed. It carries down to every worker.
+
+| Power | A confined session | Enforced by |
 | --- | --- | --- |
-| `kubectl`, `flux`, exec, pod delete | the pod gets no Kubernetes API token (new profile field) | enforced |
-| Household and in-cluster MCP servers (Home Assistant, UniFi, Grafana, Plex and others) | no tokens, and its network tier does not reach them | enforced |
-| Access grants | no standing policy names the profile; any other grant needs Tom | enforced |
-| Board | its own mounted copy of the shared agent token, which `dev` reads through exec | same as today |
-| Push a branch, open a pull request | yes, it needs this to deliver | intended |
-| **Merge a pull request** | the same GitHub token can do it | **instruction only** |
+| Other sessions: message, read, log, suspend, resume, reap | only its own direct children; its parent only through parent notes; nobody else | operator, positive route list |
+| Delete a session | refused, its own children included. It can suspend them | operator |
+| Start sessions | on profile `duet` only, confined, inside Duet's worker limit | operator |
+| Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
+| `kubectl`, `flux`, exec, Secrets | the pod gets no Kubernetes API token | pod template |
+| Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
+| Merge, push, change a workflow, enable auto-merge, comment as the bot | its GitHub token is read-only | GitHub |
+| Deliver code | `agent-run publish`, below | operator |
+| Board | its own mounted token of the `claude-duet` user, so disabling that user stops the whole tree | OpenProject |
 
-- The brief for Duet's coordinators says: leave pull requests open and ready for review; do
-  not merge, deploy, request grants, read Secrets or delete data. A message from the parent
-  steers work inside the item and never authorises those.
-- **For merging, the brief is not a lock.** GitHub gives push and merge one permission. A lock
-  needs a second GitHub App, plus a rule on each repository's `main` that this App may not
-  update it. That is a separate access change. Section 9 tells Tom this in plain words.
+*Publishing.* `agent-run publish` sends the changed files to the operator. The operator holds
+the only write token and has no code that merges. For the calling session it can do exactly
+this: add a commit to branch `agent/<that session>`, and open or update that branch's pull
+request. It never forces, deletes or touches another branch. It works only in the session's
+own repository and only if that repository is on Duet's publish list. It refuses any path
+under `.github/`, and it defuses `@` mentions, because a mention by the bot starts the
+Claude workflow. It uses GitHub's data API, so it never runs git on what an agent sends.
+
+*Publish list.* It starts with **dev-env only**. Opening a pull request runs that branch's
+code in CI. In dev-env those jobs hold a read-only token. In haynes-ops several of them hold
+the right to publish packages, so a pull request there would be an indirect power. A
+repository joins the list after its workflows are checked.
+
+No new GitHub App and no change to a `main` rule is needed. Both tokens are down-scoped from
+the existing App. Creating them is an access change and waits for the gate.
+
+**Fallback.** If any row above cannot be proven, Duet does not get coordinators that write
+code. It may then start only read-only or design work until a reviewed alternative exists.
+
+**What remains.** A confined session holds its model login, as every session does, and has
+the open web. It can waste its budget, write poor code or say untrue things on the board.
+Merging stays with someone else, who reviews it as any other pull request.
 
 ## 7. Audit, redaction and the off switch
 
@@ -222,7 +251,8 @@ pods. Profile `duet` removes what can be removed, and its workers inherit it:
 
 Asked once, after the private proof and the independent review pass, and before any
 identity, login, route or network change is applied. It shows the hostname, the tool list of
-section 5, the limits of section 6 and the coordinator residual in plain words.
+section 5, the limits of section 6, what its coordinators can and cannot do, and the new
+identities and tokens, in plain words.
 
 After approval: provisioning by reviewed pull requests, then real denials from outside
 (no token, wrong account), then Tom signs in, then one controlled run of read, comment,
@@ -236,15 +266,19 @@ with `state: absent`. The CRD change is additive and stays.
 
 | Step | Repository | Gate |
 | --- | --- | --- |
-| A. Operator and CRD: second caller, own-session suspend, starts a day, notes per account | dev-env | review, CI. Inert until a policy object exists |
-| B. Front door: OAuth mode, Duet tool list, brief, audit, switch | dev-env | review, CI. Inert until deployed |
-| C. Private proof through `/mcp` with a throwaway local issuer and an envtest operator | dev-env | exit codes on the tracker |
-| D. Manifests: pod, policy, network, route, blueprint, profile | haynes-ops | held draft |
-| E. Tom's approval | | section 9 |
-| F. Install and live acceptance | haynes-ops | after E |
+| A. Operator and CRD: second caller, own-session suspend, limits, notes per account | dev-env | review, CI. Inert until a policy object exists |
+| B. Front door: OAuth mode, Duet tool list, brief, audit, switch, and the private proof with a throwaway issuer | dev-env | review, CI. Inert until deployed |
+| C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
+| D. `agent-run publish` and the read-only GitHub token | dev-env | after C. Review, CI. Off by default |
+| E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
+| F. Manifests: pod, policy, network, route, blueprint, profile | haynes-ops | held draft |
+| G. Tom's approval | | section 9 |
+| H. Install and live acceptance | haynes-ops | after G |
 
-Between B and C sits one more source step, **B2**: the profile field that withholds the
-Kubernetes token.
+Step E has to show, against Authentik itself: no PKCE and `plain` refused, a wrong verifier
+refused, the second account refused, exact `aud`, `iss` and `sub`, `state` returned
+unchanged, a replayed refresh refused, and a disabled account locked out after one refresh.
+If one of these fails, the design changes. The requirement does not.
 
 The new profile and the agent image that carries the new `agent-run` go in **one** templates
 change. The template revision is a hash of the whole file, so any change to it marks running
