@@ -33,10 +33,12 @@ type phoneProviderFixture struct {
 	proofNoop   bool
 	idToken     string
 	onRefresh   func(context.Context, string)
+	onRotated   func(context.Context)
 	replacement map[string]string
 	revoked     map[string]bool
 	refreshes   []string
 	calls       []string
+	revokes     []string
 }
 
 func newPhoneProviderFixture(t *testing.T, now func() time.Time) (*phoneProviderFixture, *phoneAuthentik) {
@@ -52,7 +54,7 @@ func newPhoneProviderFixture(t *testing.T, now func() time.Time) (*phoneProvider
 func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
-	mode, infoMode, block, idToken := f.mode, f.infoMode, f.onRefresh, f.idToken
+	mode, infoMode, block, rotated, idToken := f.mode, f.infoMode, f.onRefresh, f.onRotated, f.idToken
 	f.mu.Unlock()
 	if r.URL.Host != "identity.approval.test:9444" || r.URL.Scheme != "https" || r.URL.RawQuery != "" {
 		return nil, errors.New("unexpected identity destination")
@@ -73,6 +75,8 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"somebody-else","portal_is_active":true,"portal_is_admin":true}`), nil
 		case "duplicate":
 			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"somebody-else","sub":"synthetic-approval-owner","portal_is_active":true,"portal_is_admin":true}`), nil
+		case "userinfo-redirect":
+			return phoneProviderRedirect(), nil
 		case "userinfo-down":
 			return phoneProviderResponse(http.StatusServiceUnavailable, "application/json", "{}"), nil
 		}
@@ -92,12 +96,11 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 	case "wrong-type":
 		return phoneProviderResponse(http.StatusOK, "text/plain", "{}"), nil
 	case "redirect":
-		res := phoneProviderResponse(http.StatusTemporaryRedirect, "application/json", "{}")
-		res.Header.Set("Location", "https://escape.invalid/collect")
-		return res, nil
+		return phoneProviderRedirect(), nil
 	}
 	if r.URL.Path == "/application/o/revoke/" && r.Method == http.MethodPost {
 		f.mu.Lock()
+		f.revokes = append(f.revokes, r.PostForm.Get("token"))
 		if !f.proofNoop && r.PostForm.Get("token_type_hint") == "refresh_token" {
 			f.revoked[r.PostForm.Get("token")] = true
 		}
@@ -124,20 +127,45 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 		block(r.Context(), refresh)
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.revoked[refresh] || mode == "invalid-grant" {
+	revoked, replacement := f.revoked[refresh], f.replacement[refresh]
+	if !revoked && replacement != "" {
+		f.revoked[refresh] = true
+	}
+	f.mu.Unlock()
+	if revoked || mode == "invalid-grant" {
 		return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
 	}
 	if mode == "wrong-token-type" {
 		return phoneProviderResponse(http.StatusOK, "application/json", `{"token_type":"Other","expires_in":300,"access_token":"synthetic"}`), nil
 	}
-	if replacement := f.replacement[refresh]; replacement != "" {
-		f.revoked[refresh] = true
+	if replacement != "" {
+		if rotated != nil {
+			rotated(r.Context())
+		}
 		return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
 			`{"token_type":"Bearer","expires_in":300,"access_token":%q,"refresh_token":%q}`, testPhoneAccess, replacement)), nil
 	}
 	return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
 		`{"token_type":"Bearer","expires_in":300,"access_token":%q}`, testPhoneAccess)), nil
+}
+
+func (f *phoneProviderFixture) sentRevoke(grant string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, token := range f.revokes {
+		if token == grant {
+			return true
+		}
+	}
+	return false
+}
+
+func phoneProviderRedirect() *http.Response {
+	// A 303 permits Go's default client to follow a POST even when the
+	// source request body cannot be replayed. The fixture records the hop.
+	res := phoneProviderResponse(http.StatusSeeOther, "application/json", "{}")
+	res.Header.Set("Location", "https://escape.invalid/collect")
+	return res
 }
 
 func phoneProviderResponse(status int, media, body string) *http.Response {

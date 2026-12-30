@@ -145,6 +145,9 @@ func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return nil
 	}
+	if err := h.gate.store.admitOpening(r.Context()); err != nil {
+		return err
+	}
 	options, state, err := h.passkeys.webauthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired),
 		webauthn.WithLoginOrigin(h.origin), webauthn.WithLoginRelyingPartyID(h.passkeys.webauthn.Config.RPID))
 	if err != nil {

@@ -229,10 +229,13 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 	g.removals.fence.pin(wait, g.store.removalPool, id)
 	_ = g.store.runRemoval(wait, func(ctx context.Context, tx pgx.Tx) error {
 		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
-		if err != nil || record.Removed {
+		if err != nil {
 			return err
 		}
 		g.removals.remember(id, record.Refresh)
+		if record.Removed {
+			return nil
+		}
 		record.Removed = true
 		return g.store.updatePhone(ctx, tx, id, record)
 	})
@@ -246,6 +249,9 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		g.provePhoneGrants(proofCtx, id, "")
 	}
 	if err != nil {
+		recoverFence, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+		defer cancel()
+		g.removals.fence.pin(recoverFence, g.store.removalPool, id)
 		return err
 	}
 	g.removals.finish(id)
@@ -270,6 +276,11 @@ func (g phoneGate) proveLocked(wait, proofCtx context.Context, id Handle) (bool,
 	if err := lockPhoneToken(wait, tx, id); err != nil {
 		return false, err
 	}
+	seen, err := g.store.getPhone(wait, tx, id, false)
+	if err != nil {
+		return false, err
+	}
+	g.removals.remember(id, seen.Refresh)
 	record, err := g.store.getPhone(wait, tx, id, true)
 	if err != nil {
 		return false, err

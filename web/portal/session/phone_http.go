@@ -60,7 +60,7 @@ type phoneHTTP struct {
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
 	u, err := configuredURL(origin)
-	if err != nil || u.Path != "" || provider == nil || verifier == nil || asks == nil ||
+	if err != nil || u.Path != "" || store.removalPool == nil || provider == nil || verifier == nil || asks == nil ||
 		provider.subject != store.person.Subject || verifier.issuer != store.person.Issuer ||
 		verifier.clientID != provider.oauth.ClientID || provider.oauth.RedirectURL != origin+phoneLoginCallback {
 		return nil, portal.ErrUnavailable
@@ -70,7 +70,7 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 		return nil, err
 	}
 	return &phoneHTTP{
-		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals(), reads: &phoneReadAdmission{sessions: make(map[Handle]phoneReadBucket)}}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
+		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals()}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
 		login: rate.NewLimiter(rate.Every(time.Second), 4), openings: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
 	}, nil
 }

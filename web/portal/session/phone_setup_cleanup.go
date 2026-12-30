@@ -103,6 +103,7 @@ func (g phoneGate) cleanupSetups(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		g.expireSetups(ctx)
+		g.store.prunePhoneReadDebt(ctx)
 		select {
 		case <-ctx.Done():
 			return

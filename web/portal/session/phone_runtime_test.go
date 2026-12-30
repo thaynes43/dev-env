@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -108,19 +109,37 @@ func TestPhoneRoutesAbsentFromInstalledMode(t *testing.T) {
 		t.Fatal("installed runtime fixture failed")
 	}
 	defer rt.Close()
-	for _, route := range []struct{ method, path string }{
-		{"GET", "/auth/bootstrap"}, {"GET", "/phone/setup"}, {"POST", "/phone/setup/begin"},
-		{"POST", "/phone/setup/finish"}, {"POST", "/phone/open/begin"}, {"POST", "/phone/open/finish"},
-		{"POST", "/phone/remove"}, {"POST", AsksPath + "/ask-1111111111111111/challenge"},
+	ask := AsksPath + "/ask-1111111111111111"
+	for _, route := range []struct{ method, path, unregistered string }{
+		{"GET", "/auth/bootstrap", "/auth/unregistered"},
+		{"GET", "/phone/setup", "/phone/unregistered"},
+		{"POST", "/phone/setup/begin", "/phone/setup/unregistered"},
+		{"POST", "/phone/setup/finish", "/phone/setup/unregistered"},
+		{"POST", "/phone/open/begin", "/phone/open/unregistered"},
+		{"POST", "/phone/open/finish", "/phone/open/unregistered"},
+		{"POST", "/phone/remove", "/phone/unregistered"},
+		{"POST", ask + "/challenge", ask + "/unregistered"},
 	} {
-		w := httptest.NewRecorder()
-		r := portalRequest(route.method, route.path, "")
-		rt.Handler.ServeHTTP(w, r)
-		if w.Code != http.StatusForbidden && w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("installed portal exposed %s %s, status=%d", route.method, route.path, w.Code)
-		}
-		if len(w.Result().Cookies()) != 0 {
-			t.Fatal("unknown route set a cookie in installed mode")
+		// Compare with each installed router's actual missing-path response.
+		// An unsupported method also detects a registered private route
+		// without relying on whether access to its intended method succeeds.
+		for _, method := range []string{route.method, http.MethodPatch} {
+			request := func(path string) *httptest.ResponseRecorder {
+				r := portalRequest(method, path, "")
+				r.Header.Set("Origin", productionOrigin)
+				r.Header.Set(phoneCSRFHeader, strings.Repeat("c", 43))
+				w := httptest.NewRecorder()
+				rt.Handler.ServeHTTP(w, r)
+				return w
+			}
+			missing, got := request(route.unregistered), request(route.path)
+			if got.Code != missing.Code || got.Body.String() != missing.Body.String() ||
+				!reflect.DeepEqual(got.Header(), missing.Header()) {
+				t.Fatalf("%s %s differs from an unregistered route, status=%d want=%d", method, route.path, got.Code, missing.Code)
+			}
+			if len(got.Result().Cookies()) != 0 {
+				t.Fatal("unknown route set a cookie in installed mode")
+			}
 		}
 	}
 }

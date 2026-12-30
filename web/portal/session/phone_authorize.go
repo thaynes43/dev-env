@@ -24,7 +24,6 @@ type phoneGate struct {
 	store    phoneStore
 	identity phoneIdentity
 	removals *phoneRemovals
-	reads    *phoneReadAdmission
 }
 
 type phoneDecision struct {
@@ -40,18 +39,26 @@ type phoneDecision struct {
 // holds it has passed the dispatch boundary and may be in flight.
 func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRead bool, action func(context.Context, pgx.Tx, phoneDecision) error) error {
 	var session phoneSession
+	var limited bool
 	if err := g.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		session, err = g.store.session(ctx, tx, key, false, false)
+		if err != nil {
+			return err
+		}
+		if csrf != nil && subtle.ConstantTimeCompare([]byte(*csrf), []byte(session.CSRF)) != 1 {
+			return portal.ErrDenied
+		}
+		if limitRead {
+			var allowed bool
+			allowed, err = g.store.admitPhoneRead(ctx, tx, key)
+			limited = !allowed
+		}
 		return err
 	}); err != nil {
 		return err
 	}
-	if csrf != nil && subtle.ConstantTimeCompare([]byte(*csrf), []byte(session.CSRF)) != 1 {
-		return portal.ErrDenied
-	}
-
-	if limitRead && !g.reads.allow(key, g.store.db.now(), session.Created.Add(phoneSessionTTL)) {
+	if limited {
 		return errPhoneReadLimited
 	}
 
@@ -151,7 +158,12 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		// A rotation can succeed at Authentik even if its database write
 		// stalls, loses its commit, or finds a deleted/replaced row. Keep
 		// that grant for revocation so it cannot outlive the record.
-		g.removals.remember(id, replacement)
+		if replacement != "" {
+			g.removals.remember(id, replacement)
+			wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
+			defer cancel()
+			g.removals.fence.pin(wait, g.store.removalPool, id)
+		}
 		return phoneRecord{}, "", err
 	}
 	if ctx.Err() != nil {

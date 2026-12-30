@@ -54,18 +54,27 @@ func (s phoneStore) takeChallenge(ctx context.Context, kind string, id, phone Ha
 		return err
 	}
 	prefix := phoneChallengePrefix(kind)
-	if body, tagged := bytes.CutPrefix(data, prefix); tagged {
+	var session Handle
+	body, tagged := bytes.CutPrefix(data, prefix)
+	if tagged {
 		data = body
 		if kind == "approve" {
 			scopeSize := len(Handle{}) + 8
 			if len(data) < scopeSize {
 				return portal.ErrDenied
 			}
+			copy(session[:], data)
 			data = data[scopeSize:]
 		}
 	}
 	if !s.db.now().Before(expiry) || s.db.decrypt(s.row("approval_challenges/"+kind, id, phone, expiry, false), data, out) != nil {
 		return portal.ErrDenied
+	}
+	if tagged && kind == "approve" {
+		ceremony, ok := out.(*phoneCeremony)
+		if !ok || ceremony.Binding.Session != session {
+			return portal.ErrDenied
+		}
 	}
 	return nil
 }

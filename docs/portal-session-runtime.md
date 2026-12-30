@@ -681,17 +681,41 @@ phone, a fresh access token from a serialized refresh, and matching UserInfo
 with both `portal_is_active` and `portal_is_admin` true. The fixture must map
 the latter claim to the portal group. Replacement refresh tokens keep the
 original cutoff, 30 days from setup. A missing replacement keeps the prior
-token. A removal commits the local mark first. The response reports
-`removal-pending` until Authentik refuses a fresh attempt to use the grant.
-Already-issued access tokens may stay usable at Authentik until they expire.
-Each private server retries unfinished revocations with delays that double
-from five seconds to five minutes. The remover keeps pending tokens in
-memory and holds a PostgreSQL session advisory lock that other replicas
-check before refresh and dispatch. Restoring or deleting the record during
-an unfinished removal leaves that lock and its retry in place. A lost lock
-connection or server restart during a database rollback can create a window
-before a retry re-establishes the lock or Authentik refuses the grant.
-After confirmed revocation, restoring a record still needs the refused grant.
+token. Read admission shares a burst of four and refills at two reads per
+second per session across replicas. This covers the Ask list and detail.
+Removal uses its own connection pool.
+
+Removal first opens the sealed grant without taking a row lock and holds it
+in memory. The marker, fence and token lock have one 250 ms budget before
+revocation. If PostgreSQL cannot provide a lock or store the mark, the
+server still calls Authentik and checks for `invalid_grant` on a fresh use
+of that grant. Previously issued access tokens can remain usable at
+Authentik until they expire. The app needs a fresh refresh token check
+before it reads or dispatches.
+
+Other replicas refuse a phone when any granted or waiting advisory lock
+exists on its fence key. A removal uses a nonblocking shared fence on a
+separate connection for that phone. The refresh path retains an in-flight
+replacement for revocation if removal wins or if its write cannot be
+confirmed. Unfinished removals are retried with delays that double from
+five seconds to five minutes. A pending grant or its completed proof
+stays in memory until the server confirms a sealed tombstone under the
+token and row locks.
+
+A database user can deny service with locks or edits and can delay the
+stored mark. With no readable record or remembered grant, the server
+cannot revoke a token it never opened. Losing a pending fence connection
+while the row is restored can leave a window before the server
+re-establishes the fence or Authentik refuses the grant. An app restart
+can lose pending work whose tombstone was deleted. Once Authentik has
+refused a grant, restoring its sealed record cannot make that grant work.
+
+Full sign-in, discoverable opening, registration, and approval each have a
+capacity of 256 stored challenges. Opening and full sign-in also have
+separate start rate limits. Approval keeps the two latest live challenges
+per session across replicas. The server best-effort revokes an unused
+setup grant after callback or enrollment failure and when its setup
+session expires.
 
 The server exposes these routes for the disposable client.
 
@@ -705,6 +729,13 @@ The server exposes these routes for the disposable client.
 | POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. A lost reply returns `unconfirmed` and only the identical decision can retry |
 | POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
 | GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
+
+A removal responds with `200 {"state":"removed"}` once Authentik has
+refused the refresh grant and the server has stored the proof under lock.
+`503 {"state":"removal-pending"}` means the server is still working on
+the proof or mark. `503 {"state":"removal-unproven"}` means the signed-in
+request could not open a grant to revoke. In that case, end the grant in
+Authentik.
 
 POSTs require the exact `Origin` and the appropriate `X-CSRF-Token`. Body
 parameters use JSON. Each passkey start returns `challenge` and

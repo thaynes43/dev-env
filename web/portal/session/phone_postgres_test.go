@@ -490,7 +490,7 @@ func testPhoneGateRefusals(t *testing.T, db *phoneDBFixture) {
 		"unknown-session", "expired-session", "copied-phone", "copied-person", "copied-generation", "changed-record",
 		"added-record", "day-30", "group-removed", "account-off", "wrong-subject", "duplicate-subject",
 		"invalid-refresh", "provider-down", "provider-slow", "provider-oversized", "provider-wrong-type",
-		"provider-redirect", "userinfo-down", "wrong-token-type",
+		"provider-redirect", "userinfo-redirect", "userinfo-down", "wrong-token-type",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
@@ -543,7 +543,7 @@ func testPhoneGateRefusals(t *testing.T, db *phoneDBFixture) {
 				f.provider.infoMode = "wrong-subject"
 			case "duplicate-subject":
 				f.provider.infoMode = "duplicate"
-			case "userinfo-down":
+			case "userinfo-down", "userinfo-redirect":
 				f.provider.infoMode = name
 			case "invalid-refresh":
 				f.provider.mode = "invalid-grant"
@@ -562,6 +562,12 @@ func testPhoneGateRefusals(t *testing.T, db *phoneDBFixture) {
 			answer := f.deny(1, auth)
 			f.assertRefused(t, page)
 			f.assertRefused(t, answer)
+			for _, call := range f.provider.calls {
+				if strings.HasSuffix(call, "/collect") {
+					t.Fatalf("%s followed a provider redirect", name)
+				}
+			}
+
 			if f.operator.reads != 0 {
 				t.Fatalf("%s read the operator before authorization: %d", name, f.operator.reads)
 			}
@@ -914,7 +920,7 @@ func testPhoneAnswerIntent(t *testing.T, db *phoneDBFixture) {
 }
 
 func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
-	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce", "setup-expired", "fourth-phone"} {
+	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce", "setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			p := newSyntheticPasskey(t)
@@ -960,12 +966,16 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			f.provider.idToken = signedFixture(t, p.key, jose.ES256, claims)
 			callback := phoneLoginCallback + "?" + url.Values{"code": {"synthetic-code"}, "state": {params.Get("state")}}.Encode()
 			finish := phoneTestRequest(f.replica[1], "GET", callback, phoneLoginCookie, phoneTestSession{text: login.Value}, testPhoneOrigin, nil)
-			if name != "full-flow" && name != "setup-expired" && name != "fourth-phone" {
+			switch name {
+			case "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce":
 				f.assertRefused(t, finish)
 				for _, cookie := range finish.Result().Cookies() {
 					if cookie.Name == phoneSetupCookie {
 						t.Fatal("failed or stale sign-in minted an enrollment session")
 					}
+				}
+				if !f.provider.revoked[testPhoneRefresh] {
+					t.Fatal("a failed callback left the exchanged setup grant live")
 				}
 				return
 			}
@@ -983,6 +993,17 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			setupAuth := phoneTestSession{text: setup.Value, csrf: status["csrf"]}
 			f.assertRefused(t, f.deny(0, setupAuth))
 
+			if name == "setup-abandoned" {
+				db.clock.Add(phoneSetupTTL.Microseconds())
+				f.replica[0].gate.expireSetups(context.Background())
+				f.replica[1].gate.expireSetups(context.Background())
+				if !f.provider.revoked[testPhoneRefresh] || len(f.provider.revokes) != 1 {
+					t.Fatal("the two replicas did not reclaim the abandoned setup exactly once")
+				}
+				f.assertRefused(t, phoneTestRequest(f.replica[0], "GET", "/phone/setup", phoneSetupCookie, setupAuth, testPhoneOrigin, nil))
+				return
+			}
+
 			if name == "fourth-phone" {
 				for i := range 3 {
 					f.addPhone(t, p, db.now(), "synthetic-prior-phone-"+strconv.Itoa(i))
@@ -995,12 +1016,30 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			phoneID := reg.Options.PublicKey.User.ID
 			registration := p.registration(t, reg.Options.PublicKey.Challenge, testPhoneOrigin)
 			regBody := map[string]any{"challenge": reg.ID, "phone": phoneID, "credential": registration}
+			if name == "invalid-registration" {
+				regBody["credential"] = json.RawMessage("{}")
+			}
+			if name == "fourth-phone" {
+				f.provider.replacement[testPhoneRefresh] = "synthetic-setup-rotation"
+			}
 			if name == "setup-expired" {
 				db.clock.Add(time.Minute.Microseconds())
 			}
 			registered := phoneTestRequest(f.replica[1], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, regBody)
-			if name == "setup-expired" || name == "fourth-phone" {
+			switch name {
+			case "setup-expired":
 				f.assertRefused(t, registered)
+				f.replica[0].gate.expireSetups(context.Background())
+				if !f.provider.revoked[testPhoneRefresh] {
+					t.Fatal("the expired setup grant survived cleanup")
+				}
+				return
+			case "invalid-registration", "fourth-phone":
+				f.assertRefused(t, registered)
+				if !f.provider.revoked[testPhoneRefresh] ||
+					(name == "fourth-phone" && !f.provider.revoked["synthetic-setup-rotation"]) {
+					t.Fatal("a failed enrollment left a setup grant live")
+				}
 				return
 			}
 			if registered.Code != http.StatusOK || json.Unmarshal(registered.Body.Bytes(), &status) != nil || status["return"] != f.path {
@@ -1033,6 +1072,11 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatal("discoverable login reused the prior session")
 			}
 			f.assertRefused(t, phoneTestRequest(f.replica[0], "POST", "/phone/open/finish", phoneBrowserCookie, bootAuth, testPhoneOrigin, openBody))
+			db.clock.Add(phoneSetupTTL.Microseconds())
+			f.replica[0].gate.expireSetups(context.Background())
+			if f.provider.revoked[testPhoneRefresh] {
+				t.Fatal("setup cleanup revoked a successfully enrolled phone")
+			}
 			if w := phoneTestRequest(f.replica[0], "GET", f.path, phoneAuthCookie, phoneTestSession{text: second.Value}, testPhoneOrigin, nil); w.Code != http.StatusOK || f.operator.writes != 0 {
 				t.Fatal("fresh phone session could not read the selected ask")
 			}
