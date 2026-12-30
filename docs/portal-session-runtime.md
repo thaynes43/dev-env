@@ -728,7 +728,7 @@ have no shared start limit. Opening returns a sealed value in
 requires the browser cookie. The values authenticate their purpose,
 browser, expiry, person and generation. An opening records one use after
 verifying the enrolled passkey signature. PostgreSQL admits the first use
-across replicas. A replica also remembers the verified proof ID through its
+across replicas. A replica also remembers known uses through the proof's
 two-minute expiry, including when a use row has been deleted. That memory
 holds up to 256 IDs per phone and 768 per replica. A replica that has never
 seen the proof relies on the shared use row.

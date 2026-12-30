@@ -21,7 +21,7 @@ import (
 
 func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 	db := newPhoneDBFixture(t)
-	for _, name := range []string{"changed", "expired", "expires-during-refresh", "other-browser", "other-kind", "bad-signature", "two-replicas"} {
+	for _, name := range []string{"changed", "expired", "expires-during-refresh", "other-browser", "other-kind", "bad-signature", "use-write-failed", "two-replicas"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			passkey := newSyntheticPasskey(t)
@@ -38,6 +38,7 @@ func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 				assertPhoneProofRows(t, f, 1)
 				return
 			}
+			restoreWrites := func() {}
 			switch name {
 			case "changed":
 				body["challenge"] = changePhoneProof(t, options.ID)
@@ -52,6 +53,18 @@ func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 				body["challenge"] = findCookie(t, start, phoneLoginCookie).Value
 			case "bad-signature":
 				body["credential"] = newSyntheticPasskey(t).assertion(t, auth.phone, options.Options.PublicKey.Challenge, testPhoneOrigin, testPhoneRP, phoneUV)
+			case "use-write-failed":
+				ctx := context.Background()
+				if _, err := db.admin.Exec(ctx, "ALTER TABLE portal.approval_challenges ADD CONSTRAINT disposable_open_use_refused CHECK (false) NOT VALID"); err != nil {
+					t.Fatal("refuse disposable use writes")
+				}
+				restoreWrites = func() {
+					t.Helper()
+					if _, err := db.admin.Exec(ctx, "ALTER TABLE portal.approval_challenges DROP CONSTRAINT IF EXISTS disposable_open_use_refused"); err != nil {
+						t.Fatal("restore disposable use writes")
+					}
+				}
+				t.Cleanup(restoreWrites)
 			}
 			f.assertRefused(t, finish(1, browser))
 			if name == "expires-during-refresh" {
@@ -66,6 +79,12 @@ func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 				body["credential"] = assertion
 				if w := finish(0, browser); w.Code != http.StatusOK {
 					t.Fatalf("a bad signature spent the valid proof, status=%d", w.Code)
+				}
+			}
+			if name == "use-write-failed" {
+				restoreWrites()
+				if w := finish(1, browser); w.Code != http.StatusOK {
+					t.Fatalf("an unavailable use write spent the valid proof on this replica, status=%d", w.Code)
 				}
 			}
 		})
@@ -156,8 +175,8 @@ func TestPhoneSignInRequiresASealedOneUseProof(t *testing.T) {
 				assertSinglePhoneProof(t, http.StatusSeeOther, finish)
 				// One winning use and one setup session.
 				assertPhoneProofRows(t, f, 2)
-				if f.provider.revoked[testPhoneRefresh] {
-					t.Fatal("the duplicate callback revoked the winning grant")
+				if len(f.provider.revokes) != 1 {
+					t.Fatal("two completed exchanges must leave exactly one grant to revoke")
 				}
 				return
 			}
@@ -362,6 +381,35 @@ func TestPhoneProvenUseCapacity(t *testing.T) {
 	db.clock.Add(phoneChallengeTTL.Microseconds())
 	if err := use(1, "open-use", first.phone); err != nil {
 		t.Fatalf("expired uses did not release capacity: %v", err)
+	}
+}
+
+func TestPhoneOpeningProofMemoryCapacityAndExpiry(t *testing.T) {
+	var cache phoneOpeningUses
+	now := time.Now()
+	expiry := now.Add(phoneChallengeTTL)
+	proof := func(phone, challenge int, expires time.Time) phoneClientChallenge {
+		return phoneClientChallenge{id: Handle{byte(phone), byte(challenge >> 8), byte(challenge)}, expiry: expires}
+	}
+	for phone := range phoneEnrollmentCap {
+		for challenge := range phoneChallengeCap {
+			if err := cache.remember(now, proof(phone, challenge, expiry), Handle{byte(phone)}); err != nil {
+				t.Fatalf("phone %d proof %d refused: %v", phone, challenge, err)
+			}
+		}
+		if err := cache.remember(now, proof(phone, phoneChallengeCap, expiry), Handle{byte(phone)}); !errors.Is(err, portal.ErrUnavailable) {
+			t.Fatalf("an over-capacity proof for phone %d returned %v", phone, err)
+		}
+	}
+	newPhone := Handle{phoneEnrollmentCap}
+	if err := cache.remember(now, proof(phoneEnrollmentCap, 0, expiry), newPhone); !errors.Is(err, portal.ErrUnavailable) {
+		t.Fatalf("an over-capacity replica returned %v", err)
+	}
+	if err := cache.remember(now, proof(0, 0, expiry), Handle{}); !errors.Is(err, portal.ErrDenied) {
+		t.Fatalf("memory pressure evicted a live proof: %v", err)
+	}
+	if err := cache.remember(expiry, proof(phoneEnrollmentCap, 0, expiry.Add(phoneChallengeTTL)), newPhone); err != nil {
+		t.Fatalf("expired proofs did not free capacity: %v", err)
 	}
 }
 

@@ -33,8 +33,8 @@ type phoneOpeningUses struct {
 	proofs map[Handle]phoneOpeningUse
 }
 
-// Retain verified openings through expiry even if storage fails or loses a
-// use row. A signed assertion for one phone cannot fill another phone's share.
+// Reserve verified openings before recording use in PostgreSQL. Keep known
+// uses through expiry even if PostgreSQL loses the use row.
 func (u *phoneOpeningUses) remember(now time.Time, proof phoneClientChallenge, phone Handle) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -66,7 +66,15 @@ func (h *phoneHTTP) recordOpeningUse(ctx context.Context, proof phoneClientChall
 	if err := h.openingUses.remember(h.now(), proof, phone); err != nil {
 		return err
 	}
-	return h.gate.store.recordClientUse(ctx, "open-use", proof, phone)
+	err := h.gate.store.recordClientUse(ctx, "open-use", proof, phone)
+	if err != nil && !errors.Is(err, errPhoneClientProofRepeated) {
+		// No session can result from the failed write. Preserve the old
+		// retry behavior when storage has not reported a prior use.
+		h.openingUses.mu.Lock()
+		delete(h.openingUses.proofs, proof.id)
+		h.openingUses.mu.Unlock()
+	}
+	return err
 }
 
 func (s phoneStore) sealClientChallenge(kind string, browser Handle, expiry time.Time, payload any) (string, error) {
