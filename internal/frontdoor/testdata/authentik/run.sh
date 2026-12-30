@@ -23,11 +23,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-blueprint_sha=bd1454bdafb6926421b18b856da7c7ddf7671c485ac5fc95fbc3b10fc11f3f78
+blueprint_sha=282d6ccd17562d70003285fb9d6bbfdfd804c26da055c48da093827e07e18905
 cd "$fixture"
 printf '%s  %s\n' "$blueprint_sha" 100-dev-env-duet-oidc.yaml | sha256sum --check
-printf '%s  %s\n' 96a64a3ddb563794531fb622591d75348293313fb9b00cc21451534790b1580a 100-dev-env-duet-oidc-remove.yaml | sha256sum --check
-echo 'Blueprint source commit cd8de80c9bbcfa0ac72b48c08dd1353c814f7662, with zeros for the owner hash'
+printf '%s  %s\n' a3c9822be89bad13163cf89fda42e480d4fe852136e03e580182526a9f8c1610 100-dev-env-duet-oidc-remove.yaml | sha256sum --check
+echo 'Blueprint source commit b818d9d350b50d6cfaaa66f1623efb753540d9b4, with zeros for the owner hash'
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Duet fixture' \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/tls.key" \
@@ -36,7 +36,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Duet fixture' \
 # Duet's signing key, laid out as Kubernetes mounts a Secret. The worker runs as another
 # user, so the disposable key is readable.
 mkdir -p "$PROOF_SIGNING_DIR/..data-1"
-openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj '/CN=dev-env-duet-signing' \
+openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj '/CN=dev-env-duet-signing-1' \
   -keyout "$PROOF_SIGNING_DIR/..data-1/tls.key" -out "$PROOF_SIGNING_DIR/..data-1/tls.crt" >/dev/null 2>&1
 ln -s ..data-1 "$PROOF_SIGNING_DIR/..data"
 ln -s ..data/tls.key "$PROOF_SIGNING_DIR/tls.key"

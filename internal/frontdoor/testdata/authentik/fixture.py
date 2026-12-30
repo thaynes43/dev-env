@@ -19,7 +19,7 @@ from authentik.stages.consent.models import UserConsent
 from authentik.tenants.models import Tenant
 
 
-SIGNING_KEY = "dev-env-duet-signing"
+SIGNING_KEY = "dev-env-duet-signing-1"
 
 
 def emit(**data):
@@ -88,7 +88,8 @@ def run():
             owner.is_active = mode == "enable"
             owner.save(update_fields=["is_active"])
             owner.refresh_from_db()
-            return {"active": owner.is_active}
+            grants = sum(model.objects.filter(user=owner).count() for model in (AuthorizationCode, RefreshToken))
+            return {"active": owner.is_active, "grants": grants}
         if mode == "impersonator":
             user = User(username="duet-proof-impersonator", name="Proof impersonator", is_active=True)
             user.set_password("synthetic-browser-password")

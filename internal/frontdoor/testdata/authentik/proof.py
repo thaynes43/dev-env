@@ -385,6 +385,7 @@ class SignIn:
             BROWSER_PASSWORD: "browser password",
         }
         self.dead = {}
+        self.of_others = set()
 
     def authorization(self, browser, method="S256", redirect=CALLBACK):
         state = "state +%/" + token_urlsafe(16)
@@ -422,15 +423,14 @@ class SignIn:
             require(status == 400 and b"Redirect URI Error" in body and "Location" not in headers,
                     f"expected Authentik's redirect-URI error, got HTTP {status}")
 
-    def token(self, params, secret=None, error=None, *, observe_invalid_grant=False):
-        form = {
-            "client_id": CLIENT,
-            "client_secret": self.client_secret if secret is None else secret,
-            **params,
-        }
-        status, _, raw = self.client.request(self.token_url, urlencode(form).encode(), {
-            "Content-Type": "application/x-www-form-urlencoded",
-        })
+    def token(self, params, secret=None, error=None, *, observe_invalid_grant=False, basic=False):
+        secret = self.client_secret if secret is None else secret
+        form, headers = dict(params), {"Content-Type": "application/x-www-form-urlencoded"}
+        if basic:
+            headers["Authorization"] = "Basic " + b64encode(f"{CLIENT}:{secret}".encode()).decode()
+        else:
+            form |= {"client_id": CLIENT, "client_secret": secret}
+        status, _, raw = self.client.request(self.token_url, urlencode(form).encode(), headers)
         if observe_invalid_grant and status == 400:
             error = "invalid_grant"
         if status != (400 if error else 200):
@@ -454,16 +454,19 @@ class SignIn:
                         for key in ("access_token", "refresh_token", "id_token")),
                     "token response is missing an access, refresh, or ID token")
             self.issued |= {result[key]: key for key in ("access_token", "refresh_token", "id_token")}
+            if json_object(from_b64url(result["access_token"].split(".")[1]))["sub"] != self.subject:
+                self.of_others.add(result["refresh_token"])
             for key in ("code", "refresh_token"):
                 if key in params:
                     # Only from the answer on: Authentik ends it somewhere in the request.
                     self.dead.setdefault(params[key], time())
         return result
 
-    def owner_disabled(self):
-        # Authentik deletes the account's sessions, codes and refresh tokens. The cases show it.
+    def owner_disabled(self, result):
+        # Authentik deletes the account's sessions, codes and refresh tokens, and no one else's.
+        require(result == {"active": False, "grants": 0}, "the disabled owner is active or kept a grant")
         for value, kind in self.issued.items():
-            if kind in ("code", "refresh_token"):
+            if kind in ("code", "refresh_token") and value not in self.of_others:
                 self.dead.setdefault(value, time())
 
     def exchange(self, code, *, verifier=None, redirect=CALLBACK, secret=None, error=None):
@@ -472,9 +475,9 @@ class SignIn:
             "code_verifier": self.verifier if verifier is None else verifier,
         }, secret, error)
 
-    def refresh(self, token, *, secret=None, error=None, observe_invalid_grant=False):
+    def refresh(self, token, *, secret=None, error=None, observe_invalid_grant=False, basic=False):
         return self.token({"grant_type": "refresh_token", "refresh_token": token}, secret, error,
-                          observe_invalid_grant=observe_invalid_grant)
+                          observe_invalid_grant=observe_invalid_grant, basic=basic)
 
 
 def mcp_call(mcp, token=None, tool="backlog_find"):
@@ -591,8 +594,8 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         require("azp" not in claims and "scope" not in claims, "ID token has access-token claims")
         rejected_by_frontdoor(mcp, token)
 
-    def refreshed(token):
-        grant = signin.refresh(token)
+    def refreshed(token, basic=False):
+        grant = signin.refresh(token, basic=basic)
         require(grant["refresh_token"] != token, "refresh token was not rotated")
         access_claims(grant["access_token"], [CLIENT, RESOURCE])
         verify_tool(mcp, grant["access_token"], "session_list", "sessions: none")
@@ -602,8 +605,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         token = grant["refresh_token"]
         access = grant["access_token"]
         claims = access_claims(access, [CLIENT, RESOURCE])
-        require(worker(compose, "disable")["active"] is False, "fixture user is still active")
-        signin.owner_disabled()
+        signin.owner_disabled(worker(compose, "disable"))
         try:
             signin.refresh(token, error="invalid_grant")
             require(time() < claims["exp"], "pre-disable access token already expired during the test")
@@ -658,8 +660,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
     def code_after_disable():
         signin.owner.login("duet-proof-owner")
         code, _ = signin.code()
-        require(worker(compose, "disable")["active"] is False, "fixture user is still active")
-        signin.owner_disabled()
+        signin.owner_disabled(worker(compose, "disable"))
         try:
             signin.exchange(code, error="invalid_grant")
         finally:
@@ -786,12 +787,16 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
              lambda: signin.exchange(signin.code()[0], secret="wrong-fixture-secret", error="invalid_client"))
         case("wrong client secret refused for refresh",
              lambda: signin.refresh(original_refresh, secret="wrong-fixture-secret", error="invalid_client"))
+        case("wrong client secret refused with Basic authentication",
+             lambda: signin.token({"grant_type": "refresh_token", "refresh_token": original_refresh},
+                                  "wrong-fixture-secret", "invalid_client", basic=True))
         current = case("refresh rotates and the new access token calls the stub operator",
                        lambda: refreshed(original_refresh))
         if current:
             case("replayed refresh returns invalid_grant",
                  lambda: signin.refresh(original_refresh, error="invalid_grant"))
-            current = case("newest refresh remains usable after replay", lambda: refreshed(current))
+            current = case("newest refresh remains usable after replay, with Basic authentication",
+                           lambda: refreshed(current, basic=True))
         case("identity changed at the consent prompt gives nothing the front door accepts",
              identity_changed_at_consent)
         before_disable = case("fresh owner grant before disable", fresh_grant)
@@ -810,7 +815,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
                            lambda: different_owner(control))
             if current:
                 case("mapping error yields no resource audience and front door refuses it", lambda: raised(current))
-        case("no log holds a credential of these sign-ins while it works", no_working_credential_in_logs)
+        case("the captured logs hold no known credential while it works", no_working_credential_in_logs)
         if expiry_check and not failures:
             case("pre-disable access token gets 401 after expiry and clock leeway", lambda: expired(*expiry_check))
         case("the removal blueprint removes the app, its policy, scope and grants", removed)
