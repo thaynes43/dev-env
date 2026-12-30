@@ -38,7 +38,7 @@ func (s *Server) portalTaskClaimsEnabled() bool {
 	return s != nil && s.PortalTaskClaims.Enabled && len(s.PortalTaskClaims.Projects) > 0 && s.Policy.PortalReaderEnabled
 }
 
-func (s *Server) registerPortalTaskClaims(mux *http.ServeMux) {
+func (s *Server) registerPortalTaskClaims(mux routeRegistrar) {
 	if !s.portalTaskClaimsEnabled() {
 		return
 	}

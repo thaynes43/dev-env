@@ -18,7 +18,7 @@ import (
 )
 
 // One default-false gate; this route uses the existing authenticated listener.
-func (s *Server) registerCodexRC(mux *http.ServeMux) {
+func (s *Server) registerCodexRC(mux routeRegistrar) {
 	if s.CodexRCEnabled {
 		mux.Handle(apiv1.SessionsPath+"/{name}/codex-thread", s.serve(route{methods: map[string]handler{http.MethodPost: s.codexRCThread}}))
 	}

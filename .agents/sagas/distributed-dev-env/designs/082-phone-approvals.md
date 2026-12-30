@@ -183,3 +183,19 @@ What remains: to use a removed phone, someone would need that phone and its unlo
 **Script.** A passkey needs a small script from the app itself. Without script, the request can be read in a live session and Deny works, but Approve cannot.
 
 **Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense; a removal that starts while Authentik is down. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.
+
+## 10. The operator account the approval app uses
+
+**Status** Proposed.
+
+The approval app and its pods use `dev-env-approvals/dev-env-v2-approvals`. The operator reads the pod directly from the Kubernetes API. The token must name a live pod with the same UID and ServiceAccount. The operator refuses an unreadable pod or a pod being deleted.
+
+The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
+
+Each answer from the approval app must carry its configured HTTPS issuer, exactly as set. The home portal cannot send an answer with that issuer. These rules keep the two services from answering in each other's name.
+
+The operator enables this account only with `--enable-portal-approvals` and `--portal-approvals-issuer` together. It also requires `--enable-asks` and `--session-namespace=dev-agents`. Asks and the home portal stay in `dev-agents`. The default leaves the approval account disabled.
+
+With the pair set, the operator refuses to start if its own namespace, the session namespace or any other caller or delegate uses `dev-env-approvals`. At startup it checks CallerPolicies in `dev-env-system`. A CallerPolicy cannot grant access from `dev-env-approvals` while the pair is set. The approval account can never be a CallerPolicy caller.
+
+Installation needs the `dev-env-approvals` namespace and permission for the operator to get pods there. The operator also needs to list CallerPolicies in `dev-env-system` for its startup check. Workbench stays a trusted admin session. The install needs a guard that denies every ServiceAccount in `dev-agents`, including workbench, all writes, exec, attach, port-forward and proxy in `dev-env-approvals`. The guard must also deny those accounts changes to the Flux objects that deploy the approval app. This PR supplies source and tests. The namespace, permissions, guard and Flux deployment are separate install work.

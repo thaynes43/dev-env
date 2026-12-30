@@ -20,7 +20,7 @@ import (
 // The routes are always registered. With the flag off an authenticated caller
 // gets 503 and nothing is stored (DESIGN-062 section 7.3), as the durable
 // inbox answers when it is off; an older operator answers 404.
-func (s *Server) registerParentNotes(mux *http.ServeMux) {
+func (s *Server) registerParentNotes(mux routeRegistrar) {
 	mux.Handle(apiv1.ParentNotesPath, s.serve(route{inbox: true, coordinator: true, methods: map[string]handler{
 		http.MethodPost: s.tellParent, http.MethodGet: s.listParentNotes,
 	}}))

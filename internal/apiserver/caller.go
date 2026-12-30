@@ -40,6 +40,8 @@ const (
 	// kindPortalReader is the default-off portal ServiceAccount. It is not a
 	// human, client, session, or coordinator.
 	kindPortalReader callerKind = "portal-reader"
+	// kindPortalApprovals is the approval app's dedicated, default-off caller.
+	kindPortalApprovals callerKind = "portal-approvals"
 	// kindPortalLaunch is never authenticated. portalLaunch derives it, after the
 	// portal reader passes that route's checks, to run the one create path with
 	// the parent "portal/<actorRef>", depth 1 and no profile. It is not a
@@ -92,6 +94,9 @@ type Policy struct {
 	// PortalReaderEnabled accepts only the portal ServiceAccount, and only for
 	// its session-summary read. Default off.
 	PortalReaderEnabled bool
+	// PortalApprovalsIssuer enables the dedicated approval app caller and
+	// reserves this exact issuer for its answers. Empty disables the caller.
+	PortalApprovalsIssuer string
 }
 
 // caller is an authenticated, classified caller.
@@ -137,6 +142,21 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 			return nil, forbidden("the portal reader is disabled")
 		}
 		return s.resolvePortalReader(ctx, id)
+	}
+	if ref == PortalApprovalsServiceAccount {
+		if err := ValidatePortalApprovalsCaller(s.Policy); err != nil {
+			return nil, forbidden("the approval app ServiceAccount overlaps another caller class")
+		}
+		if s.Policy.PortalApprovalsIssuer == "" {
+			return nil, unknownCaller(ref)
+		}
+		return s.resolvePortalApprovals(ctx, id)
+	}
+	// The reserved name has no other caller class. While approvals are on,
+	// another account in the approval namespace cannot gain one through a
+	// CallerPolicy added after startup.
+	if id.ServiceAccount == portalApprovalsAccount || (s.Policy.PortalApprovalsIssuer != "" && id.Namespace == PortalApprovalsNamespace) {
+		return nil, unknownCaller(ref)
 	}
 	// Reserve Duet's account before checking the configurable caller classes.
 	if ref == duetAccount {
@@ -189,24 +209,36 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 	if p != nil {
 		return &caller{kind: kindSummon, identity: id, parent: ref, policy: p}, nil
 	}
-	return nil, forbidden("%s may not call this API: it is not Tom's, a client's or a session's ServiceAccount, nor a summoning caller with a CallerPolicy", ref)
+	return nil, unknownCaller(ref)
+}
+
+func unknownCaller(ref string) *apiError {
+	return forbidden("%s may not call this API: it is not Tom's, a client's or a session's ServiceAccount, nor a summoning caller with a CallerPolicy", ref)
 }
 
 // ValidatePortalCaller rejects a policy that also names the portal ServiceAccount
 // as a human, client, session, workbench, or coordinator.
 func ValidatePortalCaller(p Policy) error {
-	if p.Human == portalReaderRef || slices.Contains(p.Clients, portalReaderRef) {
+	if callerClassOverlaps(p, portalReaderNamespace, portalReaderAccount) {
 		return fmt.Errorf("portal service account overlaps another caller")
-	}
-	if p.SessionNamespace == portalReaderNamespace && (p.SessionServiceAccount == portalReaderAccount || p.WorkbenchServiceAccount == portalReaderAccount) {
-		return fmt.Errorf("portal service account overlaps another caller")
-	}
-	for _, host := range p.Coordinators {
-		if host.ServiceAccount == portalReaderRef {
-			return fmt.Errorf("portal service account overlaps another caller")
-		}
 	}
 	return nil
+}
+
+func callerClassOverlaps(p Policy, namespace, account string) bool {
+	ref := namespace + "/" + account
+	if p.Human == ref || slices.Contains(p.Clients, ref) {
+		return true
+	}
+	if p.SessionNamespace == namespace && (p.SessionServiceAccount == account || p.WorkbenchServiceAccount == account) {
+		return true
+	}
+	for _, host := range p.Coordinators {
+		if host.ServiceAccount == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionPodAccount reports whether a session pod may run as the named
