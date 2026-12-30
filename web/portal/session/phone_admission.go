@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,12 +16,51 @@ import (
 const (
 	phoneReadBurst    = 4
 	phoneReadInterval = 500 * time.Millisecond
+
+	phoneAnswerBurst    = 8
+	phoneAnswerInterval = time.Second
+	phoneAnswerSessions = 1024
 )
 
 var (
 	errPhoneReadLimited = errors.New("phone session read limit")
 	phoneReadDebtPrefix = []byte("approval/v1/read-admission/")
 )
+
+// Track only the time it would take each validated session's bucket to refill.
+// A fully refilled bucket can be forgotten without changing its behaviour.
+type phoneAnswerAdmission struct {
+	mu     sync.Mutex
+	fullAt map[Handle]time.Time
+}
+
+func (a *phoneAnswerAdmission) allow(session Handle, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fullAt, exists := a.fullAt[session]
+	if !exists && len(a.fullAt) == phoneAnswerSessions {
+		for key, deadline := range a.fullAt {
+			if !deadline.After(now) {
+				delete(a.fullAt, key)
+			}
+		}
+		if len(a.fullAt) == phoneAnswerSessions {
+			return false
+		}
+	}
+	if fullAt.Before(now) {
+		fullAt = now
+	}
+	next := fullAt.Add(phoneAnswerInterval)
+	if next.After(now.Add(phoneAnswerBurst * phoneAnswerInterval)) {
+		return false
+	}
+	if a.fullAt == nil {
+		a.fullAt = make(map[Handle]time.Time)
+	}
+	a.fullAt[session] = next
+	return true
+}
 
 // Admission follows validation of the sealed session. List and detail
 // requests use the same bucket, including across replicas.

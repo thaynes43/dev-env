@@ -97,6 +97,10 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		rt.handler.ServeHTTP(w, r)
+		if w.Header().Get("Strict-Transport-Security") != "max-age=31536000" ||
+			w.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" {
+			t.Errorf("%s %s (HTTP %d) lacks the private response headers", method, path, w.Code)
+		}
 		return w
 	}
 	if w := request("GET", "/auth/bootstrap", testPhoneOrigin, "", false); w.Code != http.StatusOK ||
@@ -104,6 +108,11 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		w.Header().Get("Referrer-Policy") != "same-origin" || w.Header().Get("X-Frame-Options") != "DENY" ||
 		w.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatal("private mode did not apply the existing authentication headers")
+	}
+	if request("GET", "/readyz", testPhoneOrigin, "", false).Code != http.StatusOK ||
+		request("GET", "/phone/app.js", testPhoneOrigin, "", false).Code != http.StatusOK ||
+		request("PATCH", "/auth/bootstrap", testPhoneOrigin, "", false).Code != http.StatusMethodNotAllowed {
+		t.Fatal("expected private readiness, asset and method responses")
 	}
 	for _, path := range []string{
 		SessionsPath, AsksPath + "/ask-1111111111111111/answer/", AsksPath + "/%61sk-1111111111111111",
@@ -165,6 +174,9 @@ func TestPhoneRoutesAbsentFromInstalledMode(t *testing.T) {
 				r.Header.Set(phoneCSRFHeader, strings.Repeat("c", 43))
 				w := httptest.NewRecorder()
 				rt.Handler.ServeHTTP(w, r)
+				if w.Header().Get("Strict-Transport-Security") != "" || w.Header().Get("Cross-Origin-Opener-Policy") != "" {
+					t.Fatal("private response headers appeared on the installed portal")
+				}
 				return w
 			}
 			missing, got := request(route.unregistered), request(route.path)

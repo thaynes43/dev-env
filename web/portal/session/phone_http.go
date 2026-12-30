@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/time/rate"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/web/portal"
@@ -62,7 +61,7 @@ type phoneHTTP struct {
 	origin         string
 	loginExchanges chan struct{}
 	openingUses    phoneOpeningUses
-	answers        *rate.Limiter
+	answers        phoneAnswerAdmission
 	setupNotice    func(context.Context, phoneSetupNotice)
 }
 
@@ -80,7 +79,7 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 	return &phoneHTTP{
 		gate:     phoneGate{store: store, identity: provider, removals: newPhoneRemovals(), work: make(chan struct{}, phoneWorkConnections)},
 		passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
-		loginExchanges: make(chan struct{}, phoneLoginExchangeLimit), answers: rate.NewLimiter(rate.Every(time.Second), 8),
+		loginExchanges: make(chan struct{}, phoneLoginExchangeLimit),
 	}, nil
 }
 

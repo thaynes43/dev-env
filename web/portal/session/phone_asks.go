@@ -143,16 +143,18 @@ type phoneApprovalProof struct {
 	expires    time.Time
 }
 
-func (h *phoneHTTP) approvalProof(r *http.Request, key Handle, id, digest string, fields map[string]json.RawMessage) (phoneApprovalProof, error) {
-	// Look up the sealed public key locally to verify the assertion. No Ask
-	// data or provider access is needed until the assertion succeeds.
-	var proof phoneApprovalProof
-	err := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+func (h *phoneHTTP) answerSession(r *http.Request, key Handle, approved bool, proof *phoneApprovalProof) error {
+	return h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		proof.session, err = h.gate.store.session(ctx, tx, key, false, false)
 		if err != nil || !phoneCSRFMatches(r, proof.session.CSRF) {
 			return portal.ErrDenied
 		}
+		if !approved {
+			return nil
+		}
+		// Look up the sealed public key locally. The assertion must succeed
+		// before we need Ask data or provider access.
 		record, err := h.gate.store.getPhone(ctx, tx, proof.session.Phone, false)
 		if err != nil || !record.active(h.now()) {
 			return portal.ErrDenied
@@ -160,25 +162,25 @@ func (h *phoneHTTP) approvalProof(r *http.Request, key Handle, id, digest string
 		proof.previous = record.Credential
 		return nil
 	})
-	if err != nil {
-		return proof, err
-	}
+}
+
+func (h *phoneHTTP) verifyApproval(r *http.Request, key Handle, id, digest string, fields map[string]json.RawMessage, proof *phoneApprovalProof) error {
 	ceremony, err := h.takeCeremony(r, "approve", fields["challenge"], proof.session.Phone)
 	want := phoneBinding{key, proof.session.Phone, id, digest, "approve"}
 	if err != nil || ceremony.Binding != want {
-		return proof, portal.ErrDenied
+		return portal.ErrDenied
 	}
 	user, err := storedPhoneUser(proof.session.Phone, proof.previous)
 	if err != nil {
-		return proof, err
+		return err
 	}
 	assertion, err := h.passkeys.assertion(fields["credential"])
 	if err != nil {
-		return proof, err
+		return err
 	}
 	proof.credential, err = h.passkeys.verify(user, ceremony.Session, assertion, false)
 	proof.expires = ceremony.Session.Expires
-	return proof, err
+	return err
 }
 
 func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string) error {
@@ -197,18 +199,20 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 	case !approved && decision != "deny":
 		return portal.ErrDenied
 	}
-	if !h.answers.Allow() {
-		w.WriteHeader(http.StatusTooManyRequests)
-		return nil
-	}
 	key, err := requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
 	}
 	var proof phoneApprovalProof
+	if err := h.answerSession(r, key, approved, &proof); err != nil {
+		return err
+	}
+	if !h.answers.allow(key, h.now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return nil
+	}
 	if approved {
-		proof, err = h.approvalProof(r, key, id, digest, fields)
-		if err != nil {
+		if err := h.verifyApproval(r, key, id, digest, fields, &proof); err != nil {
 			return err
 		}
 	}

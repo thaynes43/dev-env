@@ -192,9 +192,18 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		return phoneRuntime{}, errPhoneRuntime
 	}
 	return phoneRuntime{
-		handler: productionGate(handler, origin.Host), phone: handler, port: origin.Port(), store: db,
+		handler: phonePrivateGate(handler, origin.Host), phone: handler, port: origin.Port(), store: db,
 		tls: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
 	}, nil
+}
+
+func phonePrivateGate(next http.Handler, host string) http.Handler {
+	gate := productionGate(next, host)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		gate.ServeHTTP(w, r)
+	})
 }
 
 func phoneLoopbackDial(port string) func(context.Context, string, string) (net.Conn, error) {

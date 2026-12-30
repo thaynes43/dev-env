@@ -35,19 +35,17 @@ export function describe(response) {
 
 export function issued(response, { refresh = false } = {}) {
   requireProof(response.status === 200 && response.json?.token_type === 'Bearer' &&
-    typeof response.json.access_token === 'string' && response.json.expires_in === 300 &&
-    (!refresh || typeof response.json.refresh_token === 'string'), 'expected a five-minute bearer grant');
+    !response.json.error && typeof response.json.access_token === 'string' && response.json.access_token.length > 0 &&
+    response.json.expires_in === 300 &&
+    (!refresh || (typeof response.json.refresh_token === 'string' && response.json.refresh_token.length > 0)),
+    'expected a five-minute bearer grant');
   return response.json;
 }
 
-export function observedGrant(response) {
-  if (response.status === 200) {
-    issued(response);
-  } else {
-    requireProof(response.status >= 400 && response.status < 500 && !response.json?.access_token,
-      'token endpoint returned an unexpected response');
-  }
-  return describe(response);
+export function refusedGrant(response, error) {
+  requireProof(response.status === 400 && (!error || response.json?.error === error) &&
+    !['access_token', 'refresh_token', 'id_token'].some(key => key in (response.json ?? {})),
+    `expected HTTP 400${error ? ' ' + error : ''} without a grant (got ${describe(response)})`);
 }
 
 async function waitFor(run, description, budget, interval) {
@@ -227,15 +225,16 @@ export function attempt(origin, client) {
 
 const identify = page => page.locator('ak-stage-identification');
 const usernameField = page => identify(page).locator('input[name="uidField"]');
+const passwordField = page => page.locator('ak-stage-password input[type="password"]');
 const callbackURL = redirect => url => url.origin + url.pathname === redirect;
 
 export async function enterPassword(page, user, password) {
   const passwordStage = page.locator('ak-stage-password');
-  const passwordField = passwordStage.locator('input[type="password"]');
+  const passwordInput = passwordField(page);
   const first = await browserStep('wait for the default Authentik sign-in', async () => {
     const screen = await Promise.race([
       usernameField(page).waitFor({ state: 'visible' }).then(() => 'identify'),
-      passwordField.waitFor({ state: 'visible' }).then(() => 'password'),
+      passwordInput.waitFor({ state: 'visible' }).then(() => 'password'),
     ]);
     requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
       'sign-in prompt was outside the default authentication flow');
@@ -248,22 +247,26 @@ export async function enterPassword(page, user, password) {
     });
   }
   await browserStep('submit password', async () => {
-    await passwordField.fill(password);
+    await passwordInput.fill(password);
     await passwordStage.locator('button[type="submit"]').click();
   });
 }
 
-export async function authorize(page, flow, { user, password, observePrompt = false, opened = false } = {}) {
+export async function authorize(page, flow, {
+  user, password, observePrompt = false, opened = false, label = 'observe the Authentik authorization flow',
+} = {}) {
   if (!opened) await browserStep('open Authentik authorization', () => page.goto(flow.url));
   if (user) await enterPassword(page, user, password);
 
-  const next = await browserStep('observe the Authentik authorization flow', async () => {
+  const next = await browserStep(label, async () => {
     const consent = page.locator('ak-stage-consent button[type="submit"]');
     const screens = [
       consent.waitFor({ state: 'visible' }).then(() => 'consent'),
       page.waitForURL(callbackURL(flow.redirect)).then(() => 'callback'),
     ];
-    if (observePrompt) screens.push(usernameField(page).waitFor({ state: 'visible' }).then(() => 'login'));
+    if (observePrompt) {
+      screens.push(usernameField(page).or(passwordField(page)).first().waitFor({ state: 'visible' }).then(() => 'login'));
+    }
     const screen = await Promise.race(screens);
     if (screen === 'consent') {
       await consent.click();
@@ -273,7 +276,7 @@ export async function authorize(page, flow, { user, password, observePrompt = fa
   });
   if (next === 'login') {
     requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
-      'identification prompt was outside the default authentication flow');
+      'sign-in prompt was outside the default authentication flow');
     return null;
   }
   const params = new URL(page.url()).searchParams;

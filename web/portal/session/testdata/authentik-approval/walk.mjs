@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import {
-  attempt, authorize, browserStep, enterPassword, issued, ProofFailure, requireProof as check, withFixture,
+  attempt, authorize, browserStep, enterPassword, issued, ProofFailure, requireProof as check, signedIn, withFixture,
 } from './harness.mjs';
 
 const exec = promisify(execFile);
@@ -258,7 +258,7 @@ async function withWalk(browser, stack, router, wire) {
     await heading(p.page, asks[label].question);
     check(p.page.url() === absolute(path(label)), 'the browser did not return to the original exact link');
   }
-  async function login(p, { start = setupButton, expected = 1, label = 'signed-out setup' } = {}) {
+  async function login(p, { start = setupButton, expected = 1, label = 'signed-out setup', allowRefusal = false } = {}) {
     const previous = p.hits.starts;
     await button(p.page, start).click();
     const consent = p.page.locator('ak-stage-consent button[type="submit"]');
@@ -276,7 +276,11 @@ async function withWalk(browser, stack, router, wire) {
         recovery.waitFor().then(() => 'recovery'),
       ]));
       if (next === 'setup') break;
-      check(next !== 'recovery', `${label}: callback refused after ${passwords} password submissions`);
+      if (next === 'recovery') {
+        check(allowRefusal, `${label}: callback refused after ${passwords} password submissions`);
+        check(p.hits.starts === previous + 1, `${label}: refusal did not follow exactly one approval authorization`);
+        return { passwords, refused: true };
+      }
       if (next === 'consent') {
         check(!consented, `${label}: consent repeated after ${passwords} password submissions`);
         await consent.click();
@@ -291,8 +295,21 @@ async function withWalk(browser, stack, router, wire) {
     }
     await heading(p.page, 'Set up this phone');
     check(p.hits.starts === previous + 1, `${label}: setup did not start exactly one approval authorization flow`);
+    if (allowRefusal) return { passwords, refused: false };
     check(passwords === expected, `${label}: got ${passwords} password submissions, expected ${expected}`);
     pass('password', `${label}: ${passwords} password submission(s), one authorization flow, setup reached.`);
+  }
+  async function setupTime(p) {
+    const setup = (await p.context.cookies(appOrigin)).find(item => item.name === setupCookie);
+    check(setup?.expires > 0, 'setup did not issue an expiring cookie');
+    // The server sets the setup deadline to the verified auth_time plus five minutes.
+    return setup.expires - 300;
+  }
+  async function setupAuthTime(p) {
+    const { unix } = await control('auth-time');
+    check(unix > 0 && Math.abs(await setupTime(p) - unix) < 2,
+      'the setup deadline did not match the reported authentication timestamp');
+    return unix;
   }
   async function enroll(p, label) {
     await button(p.page, 'Use Face ID on this phone').click();
@@ -550,7 +567,10 @@ async function withWalk(browser, stack, router, wire) {
     // 6. Use a fresh enrolled phone and directly check its original grant.
     let previousGrants = await grants();
     const up = await phone();
-    await signUp(up, 'remove');
+    await visit(up, 'remove', 0);
+    await login(up);
+    const upAuthTime = await setupAuthTime(up);
+    await enroll(up, 'remove');
     const upGrant = await newGrant(previousGrants);
     await refresh(upGrant, 'working');
     check(await database('backup', 'up') === 'saved', 'could not copy the original phone row');
@@ -653,6 +673,11 @@ async function withWalk(browser, stack, router, wire) {
     pass(10, 'Authentik showed Directory → Users → the account → Credentials / Tokens → OAuth Refresh Tokens. Deleting the Approvals row there refused its refresh and cut off both copies. The removal page names the same menus.');
 
     step = 'password cases';
+    await up.page.goto(identityOrigin + '/proof/session-check');
+    check(await signedIn(up.page, user),
+      'browser A no longer held its original Authentik sign-in');
+    check(Date.now() / 1000 - upAuthTime > 120, 'browser A sign-in had not yet aged past 120 seconds');
+    const browserAIdentity = (await up.context.cookies(identityOrigin)).find(item => item.name === identityCookie);
     const delayed = await phone();
     let callbacks = 0;
     await delayed.page.route(url => isPath(url.href, appOrigin, '/auth/callback'), async route => {
@@ -665,6 +690,7 @@ async function withWalk(browser, stack, router, wire) {
     await login(delayed, { label: 'signed out with a 10-second callback delay' });
     check(callbacks === 1, 'the callback was not delayed');
     const firstSetup = (await delayed.context.cookies(appOrigin)).find(item => item.name === setupCookie);
+    const browserBAuthTime = await setupAuthTime(delayed);
     // A regenerated authentication timestamp would move the setup deadline.
     await sleep(5000);
     check(Date.now() - began < 120_000, 'the Authentik session already aged out before the warm case');
@@ -677,6 +703,32 @@ async function withWalk(browser, stack, router, wire) {
     check(firstSetup?.expires > 0 && reusedSetup?.expires > 0 &&
       Math.abs(firstSetup.expires - reusedSetup.expires) < 2,
       'reusing an Authentik session moved the setup deadline');
+
+    step = 'two-browser auth_time';
+    const browserBIdentity = (await delayed.context.cookies(identityOrigin)).find(item => item.name === identityCookie);
+    check(browserAIdentity && browserBIdentity && browserAIdentity.value !== browserBIdentity.value,
+      'the two browsers did not have distinct Authentik sessions');
+    check(browserBAuthTime - upAuthTime > 120 && Date.now() / 1000 - browserBAuthTime < 120,
+      'browser B did not establish a fresh sign-in while A was stale');
+    await up.context.clearCookies({ domain: 'app.approval.test' });
+    await visit(up, 'first', 0);
+    const before = await control('auth-time');
+    const retryAt = Math.floor(Date.now() / 1000);
+    const result = await login(up, { label: 'stale browser A after fresh browser B', allowRefusal: true });
+    const after = await control('auth-time');
+    const retryAuthTime = after.sample === before.sample ? 'no ID token issued'
+      : after.unix > 0 ? after.unix : 'missing from ID token';
+    console.log(`auth_time: A original=${Math.floor(upAuthTime)}, B fresh=${Math.floor(browserBAuthTime)}, A retry=${retryAuthTime} (Unix seconds). A ${result.refused ? 'was refused' : 'reached setup'} after ${result.passwords} password submission(s).`);
+    check(result.refused || result.passwords === 1,
+      'SECURITY STOP: browser A reached setup without a password after browser B signed in');
+    if (!result.refused) {
+      check(after.sample === before.sample + 1 && after.unix >= retryAt && after.unix > browserBAuthTime &&
+        Math.abs(await setupTime(up) - after.unix) < 2, 'A setup did not use the authentication timestamp from its own new sign-in');
+    } else {
+      check(!(await up.context.cookies(appOrigin)).some(item => item.name === setupCookie),
+        'browser A received a set-up cookie despite the refusal');
+    }
+    pass('two-browser auth_time', 'Browser A needed its own fresh password sign-in or the portal refused setup.');
   } catch (error) {
     const reason = error instanceof ProofFailure ? error.message :
       error.name === 'TimeoutError' ? 'browser wait timed out' : 'unexpected operation error';

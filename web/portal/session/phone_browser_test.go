@@ -223,7 +223,9 @@ type phoneBrowserCase struct {
 
 func TestPhoneBrowser(t *testing.T) {
 	shots := os.Getenv("PHONE_BROWSER_SHOTS")
-	if shots == "" {
+	if os.Getenv("PHONE_BROWSER_ENGINE") == "both" {
+		requireHostedProof(t, shots == "", "set PHONE_BROWSER_SHOTS to run the disposable Playwright walk")
+	} else if shots == "" {
 		t.Skip("set PHONE_BROWSER_SHOTS to run the disposable Playwright walk")
 	}
 	if !filepath.IsAbs(shots) {
