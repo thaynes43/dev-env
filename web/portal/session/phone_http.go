@@ -67,7 +67,7 @@ type phoneHTTP struct {
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
 	u, err := configuredURL(origin)
-	if err != nil || u.Path != "" || store.removalPool == nil || provider == nil || verifier == nil || asks == nil ||
+	if err != nil || u.Path != "" || store.removalPool == nil || store.allow == nil || provider == nil || verifier == nil || asks == nil ||
 		provider.subject != store.person.Subject || verifier.issuer != store.person.Issuer ||
 		verifier.clientID != provider.oauth.ClientID || provider.oauth.RedirectURL != origin+phoneLoginCallback {
 		return nil, portal.ErrUnavailable

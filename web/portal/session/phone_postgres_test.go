@@ -116,6 +116,7 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 	}
 	f := &phoneDBFixture{admin: phoneAdmin}
 	f.clock.Store(time.Now().UTC().UnixMicro())
+	allowDir := t.TempDir()
 	for i := range f.store {
 		store := fixtureStore(t)
 		store.now, store.timeout = f.now, 9*time.Second
@@ -138,7 +139,7 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 		}
 		t.Cleanup(removalPool.Close)
 		f.store[i] = phoneStore{db: store, person: testPhonePerson, removalPool: removalPool,
-			fenceSecret: newPhoneFenceSecret(base64.StdEncoding.EncodeToString(make([]byte, 32)))}
+			allow: newPhoneAllowFiles(allowDir, base64.StdEncoding.EncodeToString(make([]byte, 32)), store.generation)}
 	}
 	return f
 }
@@ -230,7 +231,6 @@ func (db *phoneDBFixture) fixture(t *testing.T) phoneHTTPFixture {
 		if err != nil {
 			t.Fatal("construct phone server replica")
 		}
-		t.Cleanup(f.replica[i].gate.removals.fence.close)
 	}
 	return f
 }
@@ -288,7 +288,7 @@ func (f phoneHTTPFixture) addPhone(t *testing.T, passkey syntheticPasskey, creat
 	}
 	store := f.db.store[0]
 	record := phoneRecord{Credential: passkey.stored(t), Refresh: refresh, SetupAt: created}
-	if err := store.db.run(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.enroll(context.Background(), phone, func(ctx context.Context, tx pgx.Tx) error {
 		return store.addPhone(ctx, tx, phone, record)
 	}); err != nil {
 		t.Fatal("add disposable phone")
@@ -1296,7 +1296,7 @@ func testPhoneRemovalRetry(t *testing.T, db *phoneDBFixture) {
 				// Authentik has seen the retry.
 				f.assertRefused(t, f.deny(0, auth))
 				// The other replica neither marked nor remembers this phone.
-				// A live shared fence must refuse it before a refresh can
+				// The absent allow file must refuse it before a refresh can
 				// rotate the restored grant to a token the remover never saw.
 				f.provider.replacement[testPhoneRefresh] = "synthetic-rollback-rotation"
 				before := len(f.provider.refreshes)

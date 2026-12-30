@@ -152,6 +152,7 @@ func (g phoneGate) cleanupSetups(ctx context.Context) {
 	for ctx.Err() == nil {
 		g.expireSetups(ctx)
 		g.store.prunePhoneReadDebt(ctx)
+		g.store.allow.prune(ctx, g.store.db.now())
 		select {
 		case <-ctx.Done():
 			return

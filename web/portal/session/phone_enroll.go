@@ -136,7 +136,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var refusal phoneRefusalState
-	err = h.gate.store.db.run(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
+	err = h.gate.store.enroll(context.WithoutCancel(r.Context()), id, func(ctx context.Context, tx pgx.Tx) error {
 		// Consumption and enrollment commit together. The registration
 		// challenge was already consumed independently.
 		session, err := h.gate.store.session(ctx, tx, key, true, true)

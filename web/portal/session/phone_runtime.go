@@ -21,7 +21,10 @@ import (
 	"github.com/thaynes43/dev-env/web/portal"
 )
 
-const PhoneApprovalRoot = "/etc/dev-env-approval-private"
+const (
+	PhoneApprovalRoot = "/etc/dev-env-approval-private"
+	phoneAllowMount   = "dev-env-approval-phones"
+)
 
 var errPhoneRuntime = errors.New("private phone approval configuration unavailable")
 
@@ -185,7 +188,8 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		db.Close()
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool, fenceSecret: newPhoneFenceSecret(key)}, provider, verifier, asks, c.Origin)
+	allow := newPhoneAllowFiles(filepath.Join(filepath.Dir(root), phoneAllowMount), key, generation)
+	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool, allow: allow}, provider, verifier, asks, c.Origin)
 	if err != nil {
 		removalPool.Close()
 		db.Close()
@@ -223,7 +227,6 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 	}
 	defer runtime.store.Close()
 	defer runtime.phone.gate.store.removalPool.Close()
-	defer runtime.phone.gate.removals.fence.close()
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", runtime.port))
 	if err != nil {
 		return errPhoneRuntime

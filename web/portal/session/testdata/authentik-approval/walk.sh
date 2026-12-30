@@ -34,7 +34,7 @@ APPROVAL_AUTHENTIK_KEY=$(openssl rand -hex 32)
 APPROVAL_DATABASE_PASSWORD=$(openssl rand -hex 32)
 WALK_DB_ADMIN=$(openssl rand -hex 32)
 WALK_DB_PASSWORD=$(openssl rand -hex 32)
-mkdir -p "$WALK_SCRATCH"/{bin,docker,wire,runtime,db}
+mkdir -p "$WALK_SCRATCH"/{bin,docker,wire,runtime,db,phones}
 mkdir -p "$WALK_SHOTS"
 trap 'status=$?; cleanup || status=1; exit "$status"' EXIT
 trap 'exit 130' INT

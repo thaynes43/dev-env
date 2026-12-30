@@ -658,7 +658,8 @@ A task detail always shows Execution owner and Accountable owner, each as record
 
 The `approval-private` command starts the phone approval server for disposable
 tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
-and binds TLS on IPv4 loopback. The issuer, operator and browser origins use
+and a separate writable mount at `/etc/dev-env-approval-phones` shared by both
+replicas. The server binds TLS on IPv4 loopback. The issuer, operator and browser origins use
 separate reserved `.test` names with explicit ports. The issuer, operator and
 PostgreSQL clients dial loopback and verify the configured TLS peers. Normal
 portal startup continues to use the installed portal assembly.
@@ -698,43 +699,45 @@ Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
 
-Removal verifies the session and CSRF on the main pool. Each replica
-retains and fences up to four IDs whose records it has yet to open.
-Those entries expire 30 days after the first request. An approval
-session removing its own phone can reclaim a place held for an unverified
-ID from a setup session. If the four places are taken, a new removal still
-tries to open the record and uses the remaining fence capacity once it
-opens the grant. The fence, record
-read, mark and token lock each have their own 250 ms database wait.
-Once the grant opens, the server retains it in memory. If
-PostgreSQL cannot provide a lock or store the mark, the server still calls
-Authentik and checks for `invalid_grant` on a fresh use of the grant.
-Authentik's OAuth error can include a `request_id` for its own diagnostics.
-Previously issued access tokens can remain usable at Authentik until
-they expire. The app needs a fresh refresh token check before it reads
-or dispatches.
+Setup creates an empty allow file before its database transaction commits.
+The filename is a hex HMAC-SHA256 over the generation and phone ID, keyed
+with a key derived from the sealing key. The server creates the file
+exclusively and syncs it and its directory. It attempts to unlink the file
+if the transaction fails. Rows missing an allow file do not take an
+enrollment slot. A cleanup pass removes files older than 31 days. Keep this
+directory out of backups. If the directory is lost, set up the phones again.
 
-Other replicas refuse a phone when any granted or waiting advisory lock
-exists on either fence key. A removal tries shared locks on the phone's
-public key and a second key derived from the app's sealing key. It keeps
-its locks on a separate connection for that phone. The second key
-protects the in-flight refresh when a conflicting public lock is released.
-The refresh path retains an in-flight
-replacement for revocation if removal wins or if its write cannot be
-confirmed. Unfinished removals retry with delays that double from five
-seconds to five minutes. The next retry tick attempts proof immediately
-if the fence connection was lost or replaced. Retries without a fence
-wait at most one minute. Once the record opens, the phone ID, opened
-grants and completed proof stay in memory until the server confirms a
-sealed tombstone under the token and row locks.
+Removal verifies the session and CSRF, then unlinks the phone's allow file
+and syncs the directory before marking the row or calling Authentik. This
+also applies when the row cannot be read or another removal is in progress.
+A setup session can address the current owner's files for this generation.
+The server keeps local refusal and retries when unlink or sync fails.
+Each replica retains up to four IDs whose records it has yet to open.
+Those entries expire after 30 days. A self-removal can reclaim a place held
+for an unverified ID from a setup session.
 
-A database user can deny service with locks or edits and can delay the
-stored mark. With no readable record or remembered grant, the server
-cannot revoke a token it never opened. Losing a pending fence connection
-while the row is restored can leave a window before the server
-re-establishes the fence or Authentik refuses the grant. An app restart
-can lose pending work whose tombstone was deleted. Once Authentik has
-refused a grant, restoring its sealed record cannot make that grant work.
+An open, read or answer checks the file before token refresh and again under
+the phone row lock. The server also checks around the row lock when saving a
+rotated token. A check waits up to 250 ms and requires a readable regular
+file. Each replica allows four outstanding filesystem operations, including
+ones stuck in the kernel. The server refuses access if the mount, file or
+an operation slot is unavailable. It checks again just before dispatching
+an answer. An answer past that check may already be on its way.
+
+The record read, database mark and token lock each have a separate 250 ms
+wait. After the file is gone, the removal can call Authentik with a remembered
+grant even if PostgreSQL cannot provide a lock or store the mark. In-flight
+replacements and replacements whose database write cannot be confirmed are
+retained for revocation. Unfinished removals retry with delays that double
+from five seconds to five minutes. The server keeps opened grants and proof
+until it confirms a sealed tombstone under the token and row locks. It can
+resume revocation after restart using readable sealed tombstones.
+
+A missing or restored database row cannot restore access after the file has
+been removed. A restart can still lose revocation work when the tombstone
+is absent. The server cannot revoke a token it never opened. Previously
+issued access tokens may work at Authentik until they expire. The app needs
+a fresh refresh-token check before reading or dispatching.
 
 Discoverable opening and full sign-in starts make no database writes and
 have no shared start limit. Opening returns a sealed value in

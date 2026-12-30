@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
+func TestPhoneUnopenedRemovalCapacityPreservesSelfAndKnownPhones(t *testing.T) {
 	db := newPhoneDBFixture(t)
 	f := db.fixture(t)
 	ctx := context.Background()
@@ -32,11 +32,6 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 			map[string]string{"phone": phoneHandleText(id)})
 		assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
 	}
-	countFences := func() int {
-		gate.removals.fence.mu.Lock()
-		defer gate.removals.fence.mu.Unlock()
-		return len(gate.removals.fence.owned)
-	}
 	for range 20 {
 		_, id, err := randomHandle()
 		if err != nil {
@@ -44,8 +39,8 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 		}
 		remove(id)
 	}
-	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 4 || fenced != 4 {
-		t.Errorf("absent phones held %d pending entries and %d fences, want four each", pending, fenced)
+	if pending := len(gate.removals.ids()); pending != 4 {
+		t.Errorf("absent phones held %d pending entries, want four", pending)
 	}
 
 	self := f.addPhone(t, newSyntheticPasskey(t), db.now(), "synthetic-self-removal-grant")
@@ -72,8 +67,8 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 		gate.removals.end(id)
 	}
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
-	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 4 || fenced != 4 || !gate.removals.contains(self.phone) {
-		t.Errorf("self-removal held %d pending entries and %d fences, want four each including the authenticated phone", pending, fenced)
+	if pending := len(gate.removals.ids()); pending != 4 || !gate.removals.contains(self.phone) {
+		t.Errorf("self-removal held %d pending entries, want four including the authenticated phone", pending)
 	}
 	if _, err := db.admin.Exec(ctx, "INSERT INTO portal.approval_phones (phone_id,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
 		self.phone[:], gate.store.db.generation, expiry, snapshot); err != nil {
@@ -87,11 +82,8 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 	w = phoneTestRequest(f.replica[0], "POST", "/phone/remove", phoneSetupCookie, auth, testPhoneOrigin,
 		map[string]string{"phone": phoneHandleText(known.phone)})
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
-	gate.removals.fence.mu.Lock()
-	held := gate.removals.fence.owned[known.phone] != nil
-	gate.removals.fence.mu.Unlock()
-	if !held {
-		t.Error("absent phones prevented fencing an opened record")
+	if gate.store.allow.check(ctx, known.phone) == nil {
+		t.Error("absent phones prevented removal of a known phone's file")
 	}
 
 	attempts := make(map[Handle]phoneRemovalAttempt)
@@ -102,8 +94,8 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 	}
 	db.clock.Add(1)
 	gate.retryPhoneRemovals(ctx, Handle{}, attempts)
-	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 1 || fenced != 1 || !gate.removals.contains(known.phone) {
-		t.Errorf("at expiry, retained %d pending entries and %d fences, want only the opened record", pending, fenced)
+	if pending := len(gate.removals.ids()); pending != 1 || !gate.removals.contains(known.phone) {
+		t.Errorf("at expiry, retained %d pending entries, want only the opened record", pending)
 	}
 }
 
@@ -175,62 +167,6 @@ func TestPhoneRemovalJunkCookieLeavesRemovalPoolFree(t *testing.T) {
 	}
 	if len(f.provider.calls) != 0 {
 		t.Fatal("a junk cookie reached Authentik")
-	}
-}
-
-func TestPhoneRemovalRetriesOnFenceLossBeforeBackoff(t *testing.T) {
-	db := newPhoneDBFixture(t)
-	for _, name := range []string{"provider-restored", "fence-still-unavailable"} {
-		t.Run(name, func(t *testing.T) {
-			f := db.fixture(t)
-			ctx := context.Background()
-			auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
-			old := f.snapshotPhone(t, auth.phone)
-			f.provider.mode = "down"
-			w := f.removePhone(auth)
-			assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
-			gate := f.replica[0].gate
-			attempts := make(map[Handle]phoneRemovalAttempt)
-			for range 8 {
-				gate.retryPhoneRemovals(ctx, Handle{}, attempts)
-				if attempts[auth.phone].delay == phoneRemovalMaxBackoff {
-					break
-				}
-				db.clock.Store(attempts[auth.phone].due.UnixMicro())
-			}
-			if attempts[auth.phone].delay != phoneRemovalMaxBackoff {
-				t.Fatal("the held fence did not reach the long retry backoff")
-			}
-			entry := gate.removals.fence.owned[auth.phone]
-			if entry == nil || entry.conn == nil {
-				t.Fatal("removal did not hold a fence")
-			}
-			var killed bool
-			if db.admin.QueryRow(ctx, "SELECT pg_terminate_backend($1, 2000)", entry.conn.PgConn().PID()).Scan(&killed) != nil || !killed {
-				t.Fatal("disconnect the disposable fence backend")
-			}
-			f.restorePhone(t, auth.phone, old)
-			if name == "provider-restored" {
-				f.provider.mode = ""
-			} else {
-				release := db.holdPhoneLock(t, "both-fences", auth.phone)
-				defer release()
-			}
-			before := len(f.provider.calls)
-			gate.retryPhoneRemovals(ctx, Handle{}, attempts)
-			if len(f.provider.calls) == before {
-				t.Fatal("the next tick waited for the old backoff after fence loss")
-			}
-			if name == "provider-restored" {
-				if !f.provider.revoked[testPhoneRefresh] {
-					t.Fatal("the next tick did not revoke the restored grant")
-				}
-				f.restorePhone(t, auth.phone, old)
-			} else if delay, ok := attempts[auth.phone]; !ok || delay.due.Sub(db.now()) > time.Minute {
-				t.Fatal("the retry backoff exceeded one minute with no fence")
-			}
-			assertPhoneRefusedByBoth(t, f, auth)
-		})
 	}
 }
 

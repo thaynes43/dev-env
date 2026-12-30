@@ -7,6 +7,7 @@ x-replica: &replica
   volumes:
     - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
     - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval-private:ro
+    - ${WALK_SCRATCH:?}/phones:/etc/dev-env-approval-phones
 
 services:
   approval-db:

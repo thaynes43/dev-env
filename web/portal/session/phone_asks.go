@@ -312,6 +312,9 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 			(approved && !h.now().Before(proof.expires)) || ctx.Err() != nil {
 			return portal.ErrDenied
 		}
+		if err := h.gate.checkPhoneAllowed(ctx, current.session.Phone); err != nil {
+			return err
+		}
 		sent = true
 		saved, outcome = h.asks.answer(ctx, id, request)
 		if outcome == nil || errors.Is(outcome, apiv1.ErrAskNotOpen) || errors.Is(outcome, apiv1.ErrAskExpired) {
