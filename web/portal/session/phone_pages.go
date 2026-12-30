@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -55,7 +56,6 @@ func writePhonePage(w http.ResponseWriter, status int, page portal.PhoneApproval
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", policy)
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 	return nil
@@ -81,7 +81,7 @@ func (h *phoneHTTP) readPhonePage(w http.ResponseWriter, r *http.Request, id str
 		return h.readAsk(w, r, id)
 	}
 	path := AsksPath + "/" + id
-	_, _, view, err := h.getAsk(r, id, nil)
+	_, decision, view, err := h.getAsk(r, id, nil)
 	switch {
 	case errors.Is(err, portal.ErrDenied):
 		return h.unlockPage(w, path, "")
@@ -94,17 +94,75 @@ func (h *phoneHTTP) readPhonePage(w http.ResponseWriter, r *http.Request, id str
 		return h.problemPage(w, http.StatusServiceUnavailable, path, "Can’t open this request",
 			"Check your connection and try again. Sign-in may be temporarily unavailable.")
 	default:
-		return h.writeRequestPage(w, http.StatusOK, path, view, false, "")
+		retry, err := h.pendingPageAnswer(r.Context(), decision, view)
+		switch {
+		case errors.Is(err, errPhonePageAnswerChanged):
+			return h.problemPage(w, http.StatusConflict, path, "Request changed",
+				"An earlier answer couldn’t be confirmed for these details. Open the request again to check its state. If it stays open, ask the agent for a new request.")
+		case err != nil:
+			return h.problemPage(w, http.StatusServiceUnavailable, path, "Can’t check the answer",
+				"Check your connection and open the request again.")
+		default:
+			return h.writeRequestPage(w, http.StatusOK, path, view, false, retry)
+		}
 	}
 }
 
-func (h *phoneHTTP) writeRequestPage(w http.ResponseWriter, status int, path string, view phoneAskView, saved bool, retry string) error {
+type phonePageAnswer struct {
+	decision string
+	wait     time.Duration
+}
+
+var errPhonePageAnswerChanged = errors.New("phone page answer no longer matches")
+
+// The durable answer intent survives reloads. Show only the decision that
+// matches it for this exact display and account. The answer route still
+// enforces the intent and verifies a fresh passkey assertion for Approve.
+func (h *phoneHTTP) pendingPageAnswer(ctx context.Context, checked phoneDecision, view phoneAskView) (phonePageAnswer, error) {
+	if view.State != apiv1.AskStateOpen {
+		return phonePageAnswer{}, nil
+	}
+	var intent phoneAnswerIntent
+	var found bool
+	if err := h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		intent, found, err = h.gate.store.answerIntent(ctx, tx, phoneAnswerKey(view.Ask.ID))
+		return err
+	}); err != nil || !found {
+		return phonePageAnswer{}, err
+	}
+	actor := apiv1.AskActor{Issuer: h.gate.store.person.Issuer, Subject: h.gate.store.person.Subject}
+	if view.Ask.Type == apiv1.AskTypeGrant {
+		actor.Username = checked.username
+	}
+	for _, approve := range []bool{true, false} {
+		// Match the binding written by phoneStore.reserveAnswer.
+		data, err := json.Marshal(struct {
+			Digest  string
+			Request apiv1.AskAnswerRequest
+		}{view.Digest, apiv1.AskAnswerRequest{Approved: &approve, Actor: actor}})
+		if err != nil {
+			return phonePageAnswer{}, err
+		}
+		if intent.Digest == sha256.Sum256(data) {
+			if intent.Settled {
+				return phonePageAnswer{}, errPhonePageAnswerChanged
+			}
+			decision := "deny"
+			if approve {
+				decision = "approve"
+			}
+			return phonePageAnswer{decision, max(0, intent.Attempt.Add(phoneAnswerRetryDelay).Sub(h.now()))}, nil
+		}
+	}
+	return phonePageAnswer{}, errPhonePageAnswerChanged
+}
+
+func (h *phoneHTTP) writeRequestPage(w http.ResponseWriter, status int, path string, view phoneAskView, saved bool, retry phonePageAnswer) error {
 	page := h.page(path)
 	page.Screen, page.Ask, page.Digest, page.CSRF = "request", &view.Ask, view.Digest, view.CSRF
-	page.Saved, page.CanAnswer, page.RetryDecision = saved, view.State == apiv1.AskStateOpen, retry
-	if retry != "" {
-		page.Message = "The operator hasn’t confirmed your answer. Wait a moment, then send Deny again. Only that answer can be sent from this page."
-	}
+	page.Saved, page.CanAnswer, page.RetryDecision = saved, view.State == apiv1.AskStateOpen, retry.decision
+	page.RetryWaitMillis = (retry.wait + time.Millisecond - 1).Milliseconds()
 	return writePhonePage(w, status, page)
 }
 
@@ -123,13 +181,42 @@ func (h *phoneHTTP) setupPhonePage(w http.ResponseWriter, r *http.Request) error
 	return writePhonePage(w, http.StatusOK, page)
 }
 
+// An OAuth refusal can recover its exact return only after the ordinary
+// callback verifies the stored state. Provider errors are never displayed.
+func validPhoneCallback(query url.Values) bool {
+	if len(query["state"]) != 1 || len(query.Get("state")) != 43 {
+		return false
+	}
+	if len(query["code"]) == 1 && query.Get("code") != "" {
+		return len(query) == 2
+	}
+	if len(query["error"]) != 1 || query.Get("error") == "" {
+		return false
+	}
+	for key, values := range query {
+		if len(values) != 1 {
+			return false
+		}
+		switch key {
+		case "state", "error", "error_description", "error_uri":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (h *phoneHTTP) finishPhoneLoginPage(w http.ResponseWriter, r *http.Request) error {
-	err := h.finishLogin(w, r)
+	var recovery string
+	err := h.finishLogin(w, r, &recovery)
 	if err == nil || !phoneWantsPage(r) {
 		return err
 	}
-	return h.problemPage(w, authStatus(err), "", "Couldn’t finish sign-in",
-		"Check your connection. Open the original request link and try signing in again.")
+	message := "Check your connection. Open the original request link and try signing in again."
+	if recovery != "" {
+		message = "Check your connection. Then try again to return to the request link."
+	}
+	return h.problemPage(w, authStatus(err), recovery, "Couldn’t finish sign-in", message)
 }
 
 // The notice is emitted after registration and session creation commit. The
@@ -263,7 +350,7 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 	var saved apiv1.Ask
 	if err == nil && reply.status == http.StatusOK && json.Unmarshal(reply.body.Bytes(), &saved) == nil &&
 		saved.ID == id && saved.Answer != nil && saved.Answer.Approved != nil && !*saved.Answer.Approved {
-		return h.writeRequestPage(w, http.StatusOK, path, phoneAskView{Ask: saved}, true, "")
+		return h.writeRequestPage(w, http.StatusOK, path, phoneAskView{Ask: saved}, true, phonePageAnswer{})
 	}
 	var result struct{ State string }
 	_ = json.Unmarshal(reply.body.Bytes(), &result)
@@ -272,10 +359,10 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 		return h.problemPage(w, http.StatusConflict, path, "Request changed", "Open the request again and check the new details before answering.")
 	}
 	if readErr == nil && current.State != apiv1.AskStateOpen {
-		return h.writeRequestPage(w, http.StatusOK, path, current, false, "")
+		return h.writeRequestPage(w, http.StatusOK, path, current, false, phonePageAnswer{})
 	}
 	if result.State == "unconfirmed" && readErr == nil {
-		return h.writeRequestPage(w, http.StatusServiceUnavailable, path, current, false, "deny")
+		return h.writeRequestPage(w, http.StatusServiceUnavailable, path, current, false, phonePageAnswer{"deny", phoneAnswerRetryDelay})
 	}
 	if result.State == "unconfirmed" || errors.Is(err, portal.ErrUnavailable) || reply.status == http.StatusOK {
 		return h.problemPage(w, http.StatusServiceUnavailable, path, "Answer not confirmed",

@@ -11,7 +11,7 @@
 <style>/*PORTAL_STYLE*/</style>
 <script src="/phone/app.js" defer></script>
 </head>
-<body data-screen="{{.Screen}}" data-return="{{.ReturnTo}}" data-retry-seconds="{{.RetrySeconds}}">
+<body data-screen="{{.Screen}}" data-return="{{.ReturnTo}}" data-retry-seconds="{{.RetrySeconds}}" data-retry-decision="{{.RetryDecision}}" data-retry-wait-millis="{{.RetryWaitMillis}}">
 <div class="viewport">
 <div class="layout{{if and .CanAnswer (not .RetryDecision)}} layout-actions{{end}}">
 <main tabindex="0" aria-labelledby="phone-title">
@@ -22,7 +22,7 @@
 {{if .Ask}}<p class="attribution">Agent’s words</p>{{end}}
 </header>
 {{if .Message}}<p class="notice">{{.Message}}</p>{{end}}
-<section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title">
+<section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title" aria-describedby="feedback-text">
 <h2 id="feedback-title"></h2>
 <p id="feedback-text"></p>
 <button type="button" class="button" id="cancel" hidden>Cancel</button>
@@ -33,7 +33,7 @@
 </section>
 <p id="activity" class="assistive" role="status"></p>
 {{if eq .Screen "unlock"}}
-<p>Use Face ID to open {{if eq .ReturnTo .OpenHref}}your requests{{else}}this request{{end}}.</p>
+<p>{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}An agent needs your answer. Use Face ID to see the request.{{end}}</p>
 <button class="button flow-submit" type="button" id="unlock" hidden>Open with Face ID</button>
 <button class="link text-button" type="button" id="sign-in" hidden>Sign in to set up this phone</button>
 <noscript><p>Turn on JavaScript to open this request with Face ID. Then open this link again.</p></noscript>
@@ -76,7 +76,7 @@
 {{else if eq .State "open"}}
 <dl class="facts">
 <div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
-<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}OP{{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}Work item {{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
 {{template "decision-scope" .}}
 {{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
 {{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
@@ -86,20 +86,33 @@
 {{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
 <ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
 {{if .CanAnswer}}
+{{if .RetryDecision}}
+<section class="outcome" aria-labelledby="retry-title">
+<h2 id="retry-title">Answer not confirmed</h2>
+<p>The operator hasn’t confirmed your answer. Wait a moment, then send the same answer again.</p>
+</section>
+{{end}}
 <form id="answer" method="post" action="{{.ReturnTo}}/answer">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="digest" value="{{.Digest}}">
-{{if .RetryDecision}}
+{{if eq .RetryDecision "deny"}}
 <input type="hidden" name="retry" value="yes">
-<button class="button flow-submit" type="submit" name="decision" value="deny">Send Deny again</button>
+<button class="button flow-submit" type="submit" name="decision" value="deny" id="deny">Send Deny again</button>
+{{else if eq .RetryDecision "approve"}}
+<button class="button flow-submit" type="button" id="approve" hidden>Send Approve again</button>
 {{end}}
 </form>
+{{if eq .RetryDecision "approve"}}
+<noscript><p>Turn on JavaScript to send Approve again with Face ID.</p></noscript>
+{{else if not .RetryDecision}}
 <noscript><p>Turn on JavaScript to approve with Face ID. You can deny here.</p></noscript>
 {{end}}
 {{end}}
 {{end}}
+{{end}}
 {{if eq .Screen "problem"}}
-{{if .ReturnTo}}<p><a class="link" href="{{.ReturnTo}}">Try again</a></p>{{end}}
+{{if .ReturnTo}}<p><a class="link" href="{{.ReturnTo}}">Try again</a></p>
+{{else}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
 {{end}}
 {{if ne .Screen "unlock"}}
 {{if or (and (eq .Screen "request") (not .CanAnswer)) (eq .Screen "phone") (eq .Screen "missing")}}

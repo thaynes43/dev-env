@@ -92,6 +92,7 @@ func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/auth/login":
 		post = h.startLogin
 	case phoneLoginCallback:
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		get = h.finishPhoneLoginPage
 	case "/auth/logout":
 		post = h.logout
@@ -267,13 +268,13 @@ func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
+func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery *string) error {
 	id, err := requestHandle(r, phoneLoginCookie)
 	if err != nil {
 		return err
 	}
 	q, queryErr := url.ParseQuery(r.URL.RawQuery)
-	if queryErr != nil || len(r.URL.RawQuery) > 8192 || len(q) != 2 || len(q["code"]) != 1 || len(q["state"]) != 1 || len(q.Get("state")) != 43 {
+	if queryErr != nil || len(r.URL.RawQuery) > 8192 || !validPhoneCallback(q) {
 		return portal.ErrDenied
 	}
 	var login Login
@@ -282,6 +283,10 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	}
 	cookie(w, phoneLoginCookie, "", time.Unix(1, 0), -1)
 	if q.Get("state") != login.State {
+		return portal.ErrDenied
+	}
+	*recovery = phoneReturnPath(login.ReturnTarget)
+	if q.Get("error") != "" {
 		return portal.ErrDenied
 	}
 	tokens, err := h.provider.exchange(r.Context(), q.Get("code"), login.Verifier)

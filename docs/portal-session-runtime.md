@@ -719,17 +719,21 @@ digest, decision, session and phone.
 The exact list, request and setup paths serve HTML to browser navigations
 that accept `text/html`. The JSON contract is available at the same paths.
 Without a live approval session, a request page contains only the unlock
-screen. The same link is reopened after passkey verification. The full sign-in
+screen. The page tries to open automatically when a platform authenticator is
+available and the browser permits a prompt. The button remains available.
+The same link is reopened after passkey verification. The full sign-in
 stores the exact list or request path on the server and returns there after
 passkey setup. An installed web app starts at the open request list.
 
 Browser pages have a same-origin script and connection policy and a hash for
-their stylesheet. They send no referrer and use `Cache-Control: no-store`.
-The app writes no browser storage and registers no service worker. With
+their stylesheet. They use `Cache-Control: no-store` and only send a referrer
+on same-origin requests. Callbacks send no referrer. The app writes no browser
+storage and registers no service worker. With
 JavaScript disabled, a live session can read a request and submit a Deny form
 through the same origin, CSRF, digest and answer checks as the JSON endpoint.
-An unconfirmed answer offers only the original decision for retry. A
-confirmed receipt says the operator recorded it.
+An unconfirmed answer offers only the original decision for retry, including
+after the request page reloads. A confirmed receipt says the operator
+recorded it.
 
 The setup screen says that anyone who adds a passkey can approve. The
 registration route has a notice hook after successful commit. The private
@@ -741,5 +745,22 @@ Refresh Tokens. This ends access for every approval phone whose token is
 deleted. [Authentik user administration](https://docs.goauthentik.io/users-sources/user/user_basic_operations/)
 
 The existing portal PostgreSQL CI job runs the Go integration fixtures. The
-private browser fixture uses synthetic requests and disposable loopback
-services. The walk with patched Authentik is slice 4c.
+opt-in browser fixture starts the private runtime, a disposable HTTP operator
+and an OIDC stand-in on loopback. It reuses the verified TLS database set up
+for the portal Go tests. Run it with the same `PORTAL_TEST_DATABASE_URL` and
+set `PHONE_BROWSER_SHOTS` to an absolute output directory.
+
+```sh
+nice -n 19 go test -p 1 -count=1 -run '^TestPhoneBrowser$' -v ./web/portal/session
+```
+
+The fixture uses the same `PORTAL_PLAYWRIGHT_MODULE` and `CHROME_PATH`
+settings as the portal attention browser check. Set `PHONE_BROWSER_ENGINE`
+to `chromium` or `webkit` to run one engine. The default runs both.
+`PHONE_BROWSER_WIDTH` and `PHONE_BROWSER_THEME` select one viewport or theme
+when iterating locally. Chromium
+uses a virtual passkey. WebKit checks layout with a seeded session. For slice
+4c, keep the private server and browser scenarios and point the fixture’s
+issuer configuration at patched Authentik with its matching trust root.
+The source-only mode still restricts the issuer and operator to loopback
+test hosts.

@@ -73,6 +73,7 @@ type PhoneApprovalPage struct {
 	Items                                                 []PhoneApprovalItem
 	Now, SetupAt, EndsAt                                  time.Time
 	RetrySeconds                                          int
+	RetryWaitMillis                                       int64
 	CanAnswer, Saved, CanRemove                           bool
 }
 

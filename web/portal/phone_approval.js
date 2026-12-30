@@ -1,7 +1,7 @@
 "use strict";
 
 const byID = (id) => document.getElementById(id);
-const { screen, return: target, retrySeconds } = document.body.dataset;
+const { screen, return: target, retrySeconds, retryWaitMillis } = document.body.dataset;
 const feedback = byID("feedback");
 const cancel = byID("cancel");
 const retry = byID("retry");
@@ -13,6 +13,8 @@ let busy = false;
 let prompt = null;
 let retryTimer;
 let bootstrapPromise;
+let openingOptions;
+let openingOptionsPromise;
 
 function show(title, message, options = {}) {
   byID("feedback-title").textContent = title;
@@ -124,6 +126,29 @@ function navigateBackToRequest(value = target) {
   location.replace(target);
 }
 
+function prepareOpening() {
+  if (!openingOptionsPromise) {
+    openingOptionsPromise = bootstrap().then(async (csrf) => {
+      const begin = await api("/phone/open/begin", csrf, {});
+      if (!begin.ok) {
+        if (begin.status === 403) bootstrapPromise = undefined;
+        throw new Error("open challenge");
+      }
+      const publicKey = begin.data.options.publicKey;
+      openingOptions = {
+        csrf, challenge: begin.data.challenge, publicKey,
+        expiresAt: performance.now() + Math.max(0, publicKey.timeout - 1000),
+      };
+      return openingOptions;
+    }).finally(() => { openingOptionsPromise = undefined; });
+  }
+  return openingOptionsPromise;
+}
+
+function requireActivePrompt(operation) {
+  if (operation.signal.aborted) throw new DOMException("Canceled", "AbortError");
+}
+
 async function openPhone(automatic = false) {
   if (busy || (automatic && prompt)) return;
   if (!supportsPasskeys()) {
@@ -139,26 +164,24 @@ async function openPhone(automatic = false) {
     show("Opening with Face ID", "Use this phone’s passkey to continue.", { cancel: true });
   }
   try {
-    const csrf = await bootstrap();
-    if (operation.signal.aborted) return;
-    const begin = await api("/phone/open/begin", csrf, {});
-    if (operation.signal.aborted) return;
-    if (!begin.ok) {
-      if (!automatic) temporarilyUnavailable("Check your connection. Then choose Open with Face ID again.");
-      return;
-    }
-    const options = { publicKey: credentialOptions(begin.data.options.publicKey, false), signal: operation.signal };
-    if (automatic) options.mediation = "conditional";
-    const credential = await navigator.credentials.get(options);
-    if (!credential || operation.signal.aborted || prompt !== operation) return;
+    const options = openingOptions?.expiresAt > performance.now() ? openingOptions : await prepareOpening();
+    requireActivePrompt(operation);
+    const credential = await navigator.credentials.get({
+      publicKey: credentialOptions(options.publicKey, false), signal: operation.signal,
+    });
+    requireActivePrompt(operation);
+    if (!credential) throw new DOMException("Canceled", "AbortError");
+    if (prompt !== operation) return;
     busy = true;
+    openingOptions = undefined;
     if (!automatic) show("Opening your request", "Wait while this phone is checked.");
-    const finish = await api("/phone/open/finish", csrf, {
-      challenge: begin.data.challenge, credential: credentialJSON(credential, false),
+    const finish = await api("/phone/open/finish", options.csrf, {
+      challenge: options.challenge, credential: credentialJSON(credential, false),
     });
     if (finish.ok) {
       navigateBackToRequest();
     } else if (finish.status === 403) {
+      bootstrapPromise = undefined;
       signIn.hidden = false;
       show("This phone can’t open requests", "Its setup may have ended or been removed. Sign in to use this phone again.");
     } else if (!automatic) {
@@ -216,7 +239,8 @@ async function setupPhone() {
     const credential = await navigator.credentials.create({
       publicKey: credentialOptions(options, true), signal: operation.signal,
     });
-    if (!credential || operation.signal.aborted) return;
+    requireActivePrompt(operation);
+    if (!credential) throw new DOMException("Canceled", "AbortError");
     show("Finishing setup", "Wait while this phone is checked.");
     const finish = await api("/phone/setup/finish", csrf, {
       phone: options.user.id, challenge: begin.data.challenge, credential: credentialJSON(credential, true),
@@ -241,7 +265,7 @@ async function setupPhone() {
 const answer = byID("answer");
 const approve = byID("approve");
 const deny = byID("deny");
-let retryDecision = "";
+let retryDecision = document.body.dataset.retryDecision;
 let terminal = false;
 
 function lockAnswerActions(locked) {
@@ -258,17 +282,25 @@ function hideAnswerActions() {
   if (footer) footer.hidden = true;
 }
 
-function answerUnconfirmed(decision) {
+function offerRetry(decision, delay) {
   retryDecision = decision;
   hideAnswerActions();
   retry.textContent = decision === "approve" ? "Send Approve again" : "Send Deny again";
-  retry.disabled = true;
+  retry.disabled = delay > 0;
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => {
-    retry.disabled = false;
-    byID("activity").textContent = "You can send the same answer again now.";
-  }, Number(retrySeconds) * 1000);
-  show("Answer not confirmed", "Wait a moment, then send the same answer again. This page only lets you retry that answer.", { retry: true });
+  if (delay > 0) {
+    retryTimer = setTimeout(() => {
+      retry.disabled = false;
+      byID("activity").textContent = "You can send the same answer again now.";
+    }, delay);
+  }
+}
+
+function answerUnconfirmed(decision) {
+  offerRetry(decision, Number(retrySeconds) * 1000);
+  show("Answer not confirmed", navigator.onLine
+    ? "Wait a moment, then send the same answer again."
+    : "Reconnect to the internet, then send the same answer again.", { retry: true });
 }
 
 function showRecorded(ask, ownAnswer) {
@@ -363,7 +395,12 @@ async function sendAnswer(decision) {
     if (submitted) {
       answerUnconfirmed(decision);
     } else if (interrupted(error)) {
-      show("Face ID didn’t finish", retryDecision ? "Only the original answer can be sent again." : "Choose Approve to try again, or choose Deny.", { retry: Boolean(retryDecision) });
+      if (retryDecision) {
+        offerRetry(decision, 0);
+        show("Face ID didn’t finish", "You can send the same answer again.", { retry: true });
+      } else {
+        show("Face ID didn’t finish", "Choose Approve to try again, or choose Deny.");
+      }
     } else if (retryDecision) {
       answerUnconfirmed(decision);
     } else {
@@ -415,9 +452,9 @@ if (screen === "unlock") {
   byID("unlock").hidden = false;
   byID("unlock").addEventListener("click", () => openPhone());
   signIn.addEventListener("click", startSignIn);
-  if (supportsPasskeys() && typeof PublicKeyCredential.isConditionalMediationAvailable === "function") {
-    PublicKeyCredential.isConditionalMediationAvailable().then((allowed) => {
-      if (allowed) openPhone(true);
+  if (supportsPasskeys() && typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function") {
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then((available) => {
+      if (available && document.visibilityState === "visible") openPhone(true);
     }).catch(() => {});
   }
 }
@@ -434,6 +471,13 @@ if (answer && deny) {
     event.preventDefault();
     if (event.submitter === deny) sendAnswer("deny");
   });
+}
+if (retryDecision && Number(retryWaitMillis) > 0) {
+  lockAnswerActions(true);
+  setTimeout(() => {
+    lockAnswerActions(false);
+    byID("activity").textContent = "You can send the same answer again now.";
+  }, Number(retryWaitMillis));
 }
 if (byID("remove")) {
   byID("remove").hidden = false;
