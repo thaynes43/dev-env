@@ -1000,7 +1000,9 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   line breaks and characters above U+FFFF are refused. A supplied title
                   that case-insensitively matches another thread is refused before launch.
                   Both launch paths set a title once after an exact full handoff preview
-                  binds the new ID. A partial or empty preview gives title_binding_unconfirmed.
+                  binds the new ID. If a title is due, a partial or empty preview gives
+                  title_binding_unconfirmed. An ordinary launch without --title gets no title
+                  on a host without default titles, so it never gives that code.
                   A lost ACK or a mismatched read-back gives title_unconfirmed. Inspect the
                   reported thread ID. Never start the thread again to repair its title.
 
