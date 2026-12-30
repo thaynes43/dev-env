@@ -980,7 +980,7 @@ func TestAsksOldLoginReturnStillOpensRequest(t *testing.T) {
 
 func TestAsksPushQueryOnPhoneApp(t *testing.T) {
 	id := "ask-0123456789abcdef"
-	phone := &phoneHTTP{now: time.Now}
+	phone := &phoneHTTP{gate: phoneGate{store: phoneStore{db: &PostgresStore{now: time.Now}}}}
 	for _, tc := range []struct {
 		method, path, accept string
 		status               int

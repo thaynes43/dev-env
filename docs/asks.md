@@ -344,8 +344,8 @@ home portal push, the body is `An agent needs your answer. The link opens on
 your home network.` The `Open Asks` link is the portal origin plus
 `/portal/projects/dev-env/environments/internal/asks?ask=<id>`. The portal
 forwards it to the page for that request. If sign-in is needed, the portal
-returns to that page after sign-in and checks the person's current access. If the callback
-fails, its retry link returns to the original Ask when the portal can recover
+returns to that page after sign-in and checks the person's current access. If
+the callback fails, its retry link returns to the original Ask when it can recover
 the validated link from the login cookie and state. Otherwise it opens the Asks
 page.
 

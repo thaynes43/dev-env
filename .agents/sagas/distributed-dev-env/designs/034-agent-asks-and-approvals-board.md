@@ -559,8 +559,9 @@ Lane B uses the fixed title “An agent needs your answer” and the fixed body
 has priority 0 and links to the configured HTTPS portal origin plus
 `/portal/projects/dev-env/environments/internal/asks?ask=<id>`. No question text, PR
 title, principal, token or signed approval in the push. The link opens a GET.
-If sign-in is needed, a successful callback returns to the same link and the
-GET checks current Ask access (OP945). That GET cannot answer or approve.
+The GET forwards to the one-request page. If sign-in is needed, a successful
+callback returns to that page, which checks current Ask access (OP945).
+Opening the link leaves any answer for a separate form submission.
 A denied callback shows a retry link to the validated target from the login
 record matched by the cookie and state, including an expired record if still
 available. If recovery fails, the link opens the Asks page (OP219).
