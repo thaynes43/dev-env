@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ const (
 	phoneMaxBody            = 64 << 10
 	phoneLoginExchangeLimit = 4
 	phoneLoginExchangeWait  = 200 * time.Millisecond
+	phoneLoginRetrySeconds  = 3
 )
 
 type phoneAskSource interface {
@@ -297,8 +299,12 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	case <-r.Context().Done():
 		return portal.ErrUnavailable
 	case <-wait.C:
+		w.Header().Set("Retry-After", strconv.Itoa(phoneLoginRetrySeconds))
 		if phoneWantsPage(r) {
-			return h.problemPage(w, http.StatusTooManyRequests, *recovery, "Wait a few seconds", "Then try signing in again.")
+			page := h.page(*recovery)
+			page.Screen, page.Title = "login-retry", "Wait a few seconds"
+			page.RetrySeconds = phoneLoginRetrySeconds
+			return writePhonePage(w, http.StatusTooManyRequests, page)
 		}
 		http.Error(w, "Wait a few seconds.", http.StatusTooManyRequests)
 		return nil

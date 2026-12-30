@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -77,7 +78,8 @@ func (h *phoneHTTP) beginSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	options, state, err := h.passkeys.webauthn.BeginRegistration(phoneUser{id: phone},
+	name := "Approvals, set up " + portal.PhoneApprovalSetupDate(h.now())
+	options, state, err := h.passkeys.webauthn.BeginRegistration(phoneUser{id: phone, setupName: name},
 		webauthn.WithExclusions(exclusions),
 		webauthn.WithRegistrationOrigin(h.origin), webauthn.WithRegistrationRelyingPartyID(h.passkeys.webauthn.Config.RPID))
 	if err != nil {
@@ -93,9 +95,18 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	fields, err := phoneInput(w, r, []string{"challenge", "phone", "credential"})
+	fields, err := phoneInput(w, r, []string{"challenge", "phone", "credential"}, "label")
 	if err != nil {
 		return err
+	}
+	var label string
+	if raw, supplied := fields["label"]; supplied {
+		var ok bool
+		label, ok = jsonString(raw)
+		if !ok {
+			return portal.ErrDenied
+		}
+		label = cleanPhoneLabel(label)
 	}
 	id, ok := phoneHandle(fields["phone"])
 	if !ok {
@@ -135,7 +146,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		if session != setup || !h.now().Before(ceremony.Session.Expires) {
 			return portal.ErrDenied
 		}
-		record := phoneRecord{Credential: credential, Refresh: setup.Refresh, SetupAt: h.now()}
+		record := phoneRecord{Credential: credential, Refresh: setup.Refresh, SetupAt: h.now(), Label: label}
 		if err := h.gate.store.addPhone(ctx, tx, id, record); err != nil {
 			if errors.Is(err, errPhoneSetupFull) {
 				refusal = phoneSetupFull
@@ -164,6 +175,23 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
 	h.sendPhoneSession(w, text, auth, setup.ReturnTarget)
 	return nil
+}
+
+func cleanPhoneLabel(label string) string {
+	const maxLength = 40
+	// Device and browser names are short plain labels. Strip controls,
+	// direction changes and punctuation outside the label format.
+	label = strings.Map(func(ch rune) rune {
+		switch {
+		case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9',
+			ch == ',', ch == '-', ch == ' ':
+			return ch
+		default:
+			return -1
+		}
+	}, label)
+	label = strings.Join(strings.Fields(label), " ")
+	return strings.Trim(label[:min(len(label), maxLength)], " ,-")
 }
 
 // Older setup sessions only carry a refresh token. Save any replacement

@@ -42,6 +42,7 @@ type phoneRecord struct {
 	Credential json.RawMessage
 	Refresh    string
 	SetupAt    time.Time
+	Label      string `json:",omitempty"`
 	Removed    bool
 	Revoked    bool
 }

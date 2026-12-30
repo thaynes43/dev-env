@@ -86,7 +86,7 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		t.Fatal("validated disposable private config was refused")
 	}
 	defer rt.store.Close()
-	defer rt.gate.store.removalPool.Close()
+	defer rt.phone.gate.store.removalPool.Close()
 	request := func(method, path, origin, host string, forwarded bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, origin+path, nil)
 		if host != "" {

@@ -27,7 +27,7 @@ var errPhoneRuntime = errors.New("private phone approval configuration unavailab
 
 type phoneRuntime struct {
 	handler http.Handler
-	gate    phoneGate
+	phone   *phoneHTTP
 	tls     *tls.Config
 	store   *PostgresStore
 	port    string
@@ -192,7 +192,7 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		return phoneRuntime{}, errPhoneRuntime
 	}
 	return phoneRuntime{
-		handler: productionGate(handler, origin.Host), gate: handler.gate, port: origin.Port(), store: db,
+		handler: productionGate(handler, origin.Host), phone: handler, port: origin.Port(), store: db,
 		tls: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
 	}, nil
 }
@@ -213,8 +213,8 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 		return err
 	}
 	defer runtime.store.Close()
-	defer runtime.gate.store.removalPool.Close()
-	defer runtime.gate.removals.fence.close()
+	defer runtime.phone.gate.store.removalPool.Close()
+	defer runtime.phone.gate.removals.fence.close()
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", runtime.port))
 	if err != nil {
 		return errPhoneRuntime
@@ -231,11 +231,11 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 	cleanupDone := make(chan struct{})
 	go func() {
 		defer close(cleanupDone)
-		runtime.gate.cleanupSetups(retryCtx)
+		runtime.phone.gate.cleanupSetups(retryCtx)
 	}()
 	go func() {
 		defer close(retriesDone)
-		runtime.gate.retryRemovals(retryCtx)
+		runtime.phone.gate.retryRemovals(retryCtx)
 	}()
 	defer func() {
 		stopRetries()

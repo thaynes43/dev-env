@@ -59,6 +59,7 @@ async function onRequest(page, name) {
 
 const button = (page, label) => page.getByRole("button", { name: label, exact: true });
 const link = (page, label) => page.getByRole("link", { name: label, exact: true });
+const removeCurrent = (page) => button(page, /^Remove this phone set up /);
 const approveReceipt = "Approved. Your answer is saved.";
 const denyReceipt = "Denied. Your answer is saved.";
 const setupChoice = "First time on this phone? Set it up";
@@ -80,12 +81,16 @@ async function capture(page, browser, viewport, theme, state) {
     const short = Array.from(document.querySelectorAll("button, main a, summary"))
       .filter((element) => element.getClientRects().length && !element.closest("[hidden]"))
       .some((element) => element.getBoundingClientRect().height < 44);
+    const tight = Array.from(document.querySelectorAll("#cancel, [data-remove], #retry, #pending-answer .button"))
+      .filter((element) => element.getClientRects().length && !element.closest("[hidden]"))
+      .some((element) => Number.parseFloat(getComputedStyle(element).paddingInlineStart) < 12);
     const scripts = Array.from(document.scripts, (script) => [script.getAttribute("src"), script.textContent.trim()]);
     const phoneDetection = document.querySelector('meta[name="format-detection"]')?.content;
-    return { wide, short, scripts, phoneDetection };
+    return { wide, short, tight, scripts, phoneDetection };
   });
   assert(!layout.wide, state + " has horizontal overflow");
   assert(!layout.short, state + " has a control under 44px");
+  assert(!layout.tight, state + " has a small button without side padding");
   assert.deepEqual(layout.scripts, [["/phone/app.js", ""]]);
   assert.equal(layout.phoneDetection, "telephone=no");
   await page.screenshot({ path: path.join(target, state + ".png"), animations: "disabled" });
@@ -104,7 +109,10 @@ function browserOptions(viewport, colorScheme) {
 }
 
 async function newPasskeyContext(browser, viewport, theme, manualOnly = true) {
-  const context = await browser.newContext(browserOptions(viewport, theme));
+  const context = await browser.newContext({
+    ...browserOptions(viewport, theme),
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1",
+  });
   assertPrivateContext(context);
   // Select the explicit unlock path deterministically. Automatic unlocking is
   // exercised separately with the virtual platform authenticator.
@@ -142,7 +150,11 @@ async function enroll(page, name, snap, options = {}) {
   assert(await page.getByText("Only set up a phone that is yours. Anyone who can unlock it can approve requests.").isVisible());
   assert(!await page.getByText(fixture.cases[name].Title, { exact: true }).isVisible());
   if (options.shot !== false) await snap(options.shot || "02-first-setup");
+  const begin = page.waitForResponse((response) => response.url().endsWith("/phone/setup/begin"));
   await button(page, "Use Face ID on this phone").click();
+  const { user } = (await (await begin).json()).options.publicKey;
+  assert.match(user.name, /^Approvals, set up \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+  assert.equal(user.displayName, user.name);
   await onRequest(page, name);
 }
 
@@ -169,10 +181,23 @@ async function walkChromium(browser, viewport, theme) {
   });
   try {
     const errors = [];
+    const signals = [];
+    await context.exposeFunction("recordSignal", (method, details) => signals.push({ method, details }));
+    await context.addInitScript(() => {
+      PublicKeyCredential.signalAllAcceptedCredentials = (details) => {
+        window.recordSignal("accepted", details);
+        return Promise.reject(new Error("synthetic unavailable signal"));
+      };
+      PublicKeyCredential.signalUnknownCredential = (details) => {
+        window.recordSignal("unknown", details);
+        throw new Error("synthetic unavailable signal");
+      };
+    });
     page.on("pageerror", (err) => errors.push(err.message));
     await visit(page, "open");
     await heading(page, "Open your request");
     assert.equal(await page.getByRole("button").count(), 2);
+    assert.deepEqual(signals, []);
     assert.equal((await counts("open", 0, 0)).reads, 0);
     assert(!await page.getByText(fixture.cases.open.Title, { exact: true }).isVisible());
 
@@ -188,6 +213,12 @@ async function walkChromium(browser, viewport, theme) {
     const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
     assert.equal(credentials.length, 1, "exactly one discoverable credential");
     assert(credentials[0].isResidentCredential);
+    const asURLBase64 = (value) => Buffer.from(value, "base64").toString("base64url");
+    const accepted = { method: "accepted", details: {
+      rpId: fixture.rpId, userId: asURLBase64(credentials[0].userHandle),
+      allAcceptedCredentialIds: [asURLBase64(credentials[0].credentialId)],
+    } };
+    assert.deepEqual(signals, [accepted]);
     const verified = await automaticOpen(browser, viewport, theme, credentials[0]);
     // Carry the virtual platform authenticator's incremented counter back
     // into the primary test context before that context uses the key again.
@@ -203,6 +234,7 @@ async function walkChromium(browser, viewport, theme) {
     await button(page, "Open with Face ID").click();
     await onRequest(page, "open");
     await snap("05-cold-return");
+    assert.deepEqual(signals, [accepted, accepted]);
     await counts("open", 0, 1);
 
     await visit(page, "approve");
@@ -367,9 +399,13 @@ async function walkChromium(browser, viewport, theme) {
     assertPrivateContext(noScript);
     try {
       const plain = await noScript.newPage();
+      await visit(plain, "long");
+      await onRequest(plain, "long");
+      assert(!await plain.getByText("Read the full question", { exact: true }).isVisible());
+      assert(await plain.locator("#phone-title").evaluate((title) => title.scrollHeight <= title.clientHeight + 1));
       await visit(plain, "no-script");
       await onRequest(plain, "no-script");
-      assert(await button(plain, "Getting ready").isDisabled());
+      assert(await button(plain, "Approve").isDisabled());
       const explanation = plain.locator("footer noscript p");
       assert(await explanation.isVisible());
       assert.equal(await explanation.textContent(), "Approve needs JavaScript to use Face ID. You can still choose Deny.");
@@ -406,7 +442,7 @@ async function walkChromium(browser, viewport, theme) {
     assert(await page.getByText("Ends", { exact: true }).isVisible());
     await snap("29-this-phone");
     await control("outage", { on: "1" });
-    await button(page, "Remove this phone").click();
+    await removeCurrent(page).click();
     await heading(page, "Removal isn’t finished yet");
     assert.match(await page.locator("#feedback-text").textContent(), /Removal will finish on its own\. You can close this page\./);
     assert(await link(page, "Open Authentik").isVisible());
@@ -414,11 +450,11 @@ async function walkChromium(browser, viewport, theme) {
     await page.route(fixture.origin + "/phone/remove", async (route) => {
       await route.fulfill({ status: 503, json: { state: "removal-unproven" } });
     }, { times: 1 });
-    await button(page, "Check removal again").click();
+    await button(page, /^Check removal again set up /).click();
     await heading(page, "End this phone’s access in Authentik");
     await snap("31-removal-unproven");
     await control("outage", { on: "0" });
-    await button(page, "Check removal again").click();
+    await button(page, /^Check removal again set up /).click();
     await heading(page, "Phone removed");
     await snap("32-removed");
     await context.clearCookies({ name: fixture.sessionCookie });
@@ -427,18 +463,38 @@ async function walkChromium(browser, viewport, theme) {
     await heading(page, "This phone can’t open requests");
     assert(await button(page, "Sign in again").isVisible());
     assert(!await button(page, "Open with Face ID").isVisible());
+    assert(!await page.getByText("Use Face ID to see the request.", { exact: true }).isVisible());
+    const removedCredential = (await session.send("WebAuthn.getCredentials", { authenticatorId })).credentials[0];
+    assert.deepEqual(signals.at(-1), { method: "unknown", details: {
+      rpId: fixture.rpId, credentialId: asURLBase64(removedCredential.credentialId),
+    } });
     await snap("33-removed-phone-refused");
     await counts("open", 0, 2);
 
     await control(theme === "light" ? "fail-exchange" : "refuse-authorization");
     await button(page, "Sign in again").click();
     await heading(page, "Couldn’t finish sign-in");
+    const notice = await page.locator(".notice").first().textContent();
+    if (theme === "light") {
+      assert.match(notice, /^Check your connection\./);
+    } else {
+      assert.equal(notice, "Sign-in didn't finish. Open the request link again and sign in.");
+    }
     assert.equal(await link(page, "Try again").getAttribute("href"), fixture.cases.open.Path);
     await snap("34-sign-in-unavailable");
     await link(page, "Try again").click();
     await heading(page, "Open your request");
     assert.equal(page.url(), fixture.origin + fixture.cases.open.Path);
     await counts("open", 0, 3);
+
+    await page.goto(fixture.origin + fixture.settings);
+    await heading(page, "Open your phone list");
+    const phoneInstruction = page.getByText("Use Face ID to see your phones.", { exact: true });
+    assert(await phoneInstruction.isVisible());
+    await button(page, "Open with Face ID").click();
+    await heading(page, "This phone can’t open requests");
+    assert(!await phoneInstruction.isVisible());
+    await snap("64-removed-phone-refused-in-settings");
 
     assert.equal((await counts("open", 0, 3)).totalWrites, 7);
     assert.deepEqual(errors, []);
@@ -494,7 +550,7 @@ async function heldScript(page, snap) {
   await counts("shift", 1);
 }
 
-async function signInWithSecondNotification(f, snap) {
+async function signInWithSecondNotification(f, altSnap) {
   const { context, page } = f;
   const other = await newPasskeyPage(context);
   const held = Promise.withResolvers();
@@ -520,9 +576,10 @@ async function signInWithSecondNotification(f, snap) {
     await heading(page, "Set up this phone");
     await button(page, "Use Face ID on this phone").click();
     await onRequest(page, "open");
-    await snap("51-first-tab-after-sign-in");
+    await altSnap(page, "59-first-tab-after-sign-in");
     await visit(other.page, "pending-link");
     await onRequest(other.page, "pending-link");
+    await altSnap(other.page, "60-second-tab-own-request");
     await counts("open", 0, 1);
     await counts("pending-link", 0, 1);
   } finally {
@@ -633,6 +690,12 @@ async function cancelOpeningFetch(f, snap) {
 
 async function longQuestion(f, snap) {
   const { page, presence } = f;
+  await visit(page, "open");
+  await onRequest(page, "open");
+  assert(!await page.getByText("Read the full question", { exact: true }).isVisible());
+  assert(await page.getByText("If you say no", { exact: true }).isVisible());
+  assert(await page.getByText("The request is recorded as denied.", { exact: true }).isVisible());
+  await snap("63-short-question-and-deny-consequence");
   await visit(page, "long");
   await onRequest(page, "long");
   assert.equal(fixture.cases.long.Title.length, 1000);
@@ -695,7 +758,7 @@ async function denyWhileApprovalPending(f, snap, altSnap) {
     await button(oldTab, "Deny").click();
     await heading(oldTab, "Couldn’t send Deny");
     assert.equal(await oldTab.locator("#feedback-text").textContent(),
-      "Your earlier Approve is still being confirmed. Deny can't be sent now.");
+      "Deny can't be sent now. Open the request again to see the result.");
     await altSnap(oldTab, "49-stale-tab-deny-refused");
     await link(oldTab, "Open the request again").click();
     await heading(oldTab, "Answer not confirmed");
@@ -752,6 +815,8 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
   await page.goto(fixture.origin + fixture.settings);
   await heading(page, "This phone");
   assert.equal(await page.locator(".device-list li").count(), 3);
+  assert.deepEqual((await page.locator(".device-label").allTextContents()).sort(), ["Phone", "Phone", "iPhone, Safari"]);
+  assert.equal(await removeCurrent(page).count(), 1);
   const dates = (page) => page.locator(".device-list time").evaluateAll((times) => times.map((time) => time.dateTime));
   const listedDates = await dates(page);
   await altSnap(page, "53-this-phone-three-devices");
@@ -762,11 +827,19 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
     await button(next, setupChoice).click();
     await heading(next, "Three phones are already set up");
     assert.equal(await next.getByText("Set up", { exact: true }).count(), 3);
-    assert.equal(await button(next, "Remove").count(), 3);
+    const remove = button(next, /^Remove set up \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+    assert.equal(await remove.count(), 3);
+    for (const card of await next.locator(".device-list li").all()) {
+      const date = (await card.locator("time").first().textContent()).split(",")[0];
+      assert.equal(await card.getByRole("button", { name: "Remove set up " + date, exact: true }).count(), 1);
+    }
+    assert.deepEqual((await next.locator(".device-label").allTextContents()).sort(), ["Phone", "Phone", "iPhone, Safari"]);
     assert.equal(await button(next, "Use Face ID on this phone").count(), 0);
     assert.deepEqual(await dates(next), listedDates);
     await altSnap(next, "54-fourth-phone-cap");
-    await button(next, "Remove").first().click();
+    const removal = next.waitForResponse((response) => response.url().endsWith("/phone/remove"));
+    await remove.first().click();
+    assert.deepEqual(await (await removal).json(), { state: "removed" });
     await heading(next, "Phone removed");
     await altSnap(next, "55-device-removed-in-setup");
     await button(next, "Continue setup").click();
@@ -791,8 +864,9 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
       }
       await route.fulfill({ response });
     }, { times: 1 });
-    await button(next, "Remove this phone").click();
+    await removeCurrent(next).click();
     await heading(next, "Face ID is needed again");
+    assert.equal(await next.locator("#feedback-text").textContent(), "Use Face ID again, then remove it.");
     await altSnap(next, "57-unlock-again-for-removal");
     const opened = next.waitForResponse((response) => response.url().endsWith("/phone/open/finish") && response.ok());
     const reloaded = next.waitForEvent("framenavigated", (frame) => frame === next.mainFrame());
@@ -800,9 +874,56 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
     await opened;
     await reloaded;
     await heading(next, "This phone");
-    assert(await button(next, "Remove this phone").isVisible());
+    assert(await removeCurrent(next).isVisible());
   } finally {
     await fourth.context.close();
+  }
+}
+
+async function busyLoginCallback(browser, viewport, theme, altSnap) {
+  const { context, page } = await newPasskeyContext(browser, viewport, theme);
+  let held = false;
+  try {
+    // Signal API support is optional, even when WebAuthn itself is available.
+    await context.addInitScript(() => {
+      PublicKeyCredential.signalAllAcceptedCredentials = undefined;
+      PublicKeyCredential.signalUnknownCredential = undefined;
+    });
+    await visit(page, "pending-link");
+    await heading(page, "Open your request");
+    const before = await counts("pending-link", 0);
+    await control("login-exchanges", { hold: "1" });
+    held = true;
+    const callback = (response) => new URL(response.url()).pathname === "/auth/callback";
+    const seen = [];
+    page.on("response", (response) => { if (callback(response)) seen.push(response.status()); });
+    const first = page.waitForResponse(callback);
+    await button(page, setupChoice).click();
+    const limited = await first;
+    assert.equal(limited.status(), 429);
+    assert.equal(limited.headers()["referrer-policy"], "no-referrer");
+    assert.equal(limited.headers()["retry-after"], "3");
+    await page.getByText("Trying again in three seconds.", { exact: true }).waitFor();
+    await altSnap(page, "61-callback-automatic-retry");
+    const second = await page.waitForResponse(callback);
+    assert.equal(second.status(), 429);
+    assert(second.url() === limited.url(), "automatic retry must reuse the exact callback");
+    assert(second.request().timing().startTime - limited.request().timing().startTime >= 3000);
+    await link(page, "Try again").waitFor();
+    await altSnap(page, "62-callback-tap-to-retry");
+    await page.waitForTimeout(3200);
+    assert.deepEqual(seen, [429, 429], "callback must stop retrying until tapped");
+    await control("login-exchanges");
+    held = false;
+    await link(page, "Try again").click();
+    await heading(page, "Set up this phone");
+    await button(page, "Use Face ID on this phone").click();
+    await onRequest(page, "pending-link");
+    assert.deepEqual(seen, [429, 429, 303]);
+    assert.equal((await counts("pending-link", 0, before.logins + 1)).totalWrites, before.totalWrites);
+  } finally {
+    if (held) await control("login-exchanges");
+    await context.close();
   }
 }
 
@@ -820,7 +941,7 @@ async function walkRegressions(browser, viewport, theme) {
     assert(await button(page, "Open with Face ID").isVisible());
     assert(await button(page, setupChoice).isVisible());
     await counts("open", 0, 0);
-    await signInWithSecondNotification(f, snap);
+    await signInWithSecondNotification(f, altSnap);
     await heldScript(page, snap);
     await openInTwoTabs(f, snap);
     await staleOpening(f, snap);
@@ -830,6 +951,8 @@ async function walkRegressions(browser, viewport, theme) {
     await readLimit(page, snap);
     await managePhones(browser, f, viewport, theme, altSnap);
     assert.equal((await counts("open", 0, 3)).totalWrites, 2);
+    await control("reset");
+    await busyLoginCallback(browser, viewport, theme, altSnap);
     assert.deepEqual(errors, []);
     console.log("Chromium page regressions", viewport, theme, "operator write counts verified");
   } finally {
@@ -873,6 +996,7 @@ async function layoutWebKit(browser, viewport, theme) {
     }]);
     await visit(page, "open");
     await onRequest(page, "open");
+    assert(!await page.getByText("Read the full question", { exact: true }).isVisible());
     await capture(page, "webkit", viewport, theme, "03-warm-request-layout");
     await page.goto(fixture.origin + fixture.list);
     await heading(page, "Open requests");
@@ -880,6 +1004,10 @@ async function layoutWebKit(browser, viewport, theme) {
     await link(page, "This phone").click();
     await heading(page, "This phone");
     await capture(page, "webkit", viewport, theme, "05-this-phone-layout");
+    await visit(page, "long");
+    await onRequest(page, "long");
+    assert(await page.getByText("Read the full question", { exact: true }).isVisible());
+    await capture(page, "webkit", viewport, theme, "06-full-question-available");
     assert.equal((await counts("open", 0, 0)).totalWrites, 0);
     console.log("WebKit layout only", viewport, theme);
   } finally {

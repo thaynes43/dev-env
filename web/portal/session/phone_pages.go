@@ -205,7 +205,7 @@ func phonePageDevices(phones []listedPhone, current Handle) []portal.PhoneApprov
 	var devices []portal.PhoneApprovalDevice
 	for _, phone := range phones {
 		devices = append(devices, portal.PhoneApprovalDevice{
-			ID: phoneHandleText(phone.id), Current: phone.id == current,
+			ID: phoneHandleText(phone.id), Label: phone.record.Label, Current: phone.id == current,
 			SetupAt: phone.record.SetupAt, EndsAt: phone.record.SetupAt.Add(phoneLifetime),
 		})
 	}
@@ -249,6 +249,10 @@ func (h *phoneHTTP) finishPhoneLoginPage(w http.ResponseWriter, r *http.Request)
 	err := h.finishLogin(w, r, &recovery)
 	if err == nil || !phoneWantsPage(r) {
 		return err
+	}
+	if errors.Is(err, portal.ErrDenied) {
+		return h.problemPage(w, http.StatusForbidden, recovery, "Couldn’t finish sign-in",
+			"Sign-in didn't finish. Open the request link again and sign in.")
 	}
 	message := "Check your connection. Open the original request link and try signing in again."
 	if recovery != "" {
@@ -358,17 +362,28 @@ func (h *phoneHTTP) thisPhonePage(w http.ResponseWriter, r *http.Request) error 
 	}
 	if err != nil {
 		// The local removal still works during a provider outage.
+		var session phoneSession
 		if localErr := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-			session, readErr := h.gate.store.session(ctx, tx, key, false, false)
-			if readErr == nil {
-				page.CSRF = session.CSRF
-			}
+			var readErr error
+			session, readErr = h.gate.store.session(ctx, tx, key, false, false)
 			return readErr
 		}); localErr != nil {
 			return h.unlockPage(w, phoneSettingsPath, "Use Face ID to see your phones.")
 		}
+		page.CSRF = session.CSRF
+		var own phoneRecord
+		ownErr := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			var readErr error
+			own, readErr = h.gate.store.getPhone(ctx, tx, session.Phone, false)
+			return readErr
+		})
 		page.Message = "Can’t check this phone’s setup. You can still try removing it here."
-		page.CanRemove = true
+		if ownErr == nil {
+			page.Phones = phonePageDevices([]listedPhone{{id: session.Phone, record: own}}, session.Phone)
+		} else {
+			// The removal route can queue a retry even if the record cannot be read.
+			page.CanRemove = true
+		}
 	}
 	return writePhonePage(w, http.StatusOK, page)
 }
