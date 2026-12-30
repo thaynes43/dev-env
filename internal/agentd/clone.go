@@ -656,6 +656,9 @@ func ensureWorktree(ctx context.Context, r Runner, s Settings, ws protocol.Works
 		}
 		top, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--show-toplevel")
 		if err != nil || !sameDirectory(top, ws.Worktree) {
+			if sess.Mode == protocol.ModeTask && preMadeTaskFolder(ctx, r, s, ws) {
+				return notes, fmt.Errorf("%s was made before this task's first start and is not a git worktree. Agentd left it as it is and started nothing. Copy files only after agent-run show lists its branch at a commit", ws.Worktree)
+			}
 			return notes, fmt.Errorf("%s exists and is not a git worktree; left as it is", ws.Worktree)
 		}
 		common, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -736,6 +739,18 @@ func ensureWorktree(ctx context.Context, r Runner, s Settings, ws protocol.Works
 		return notes, fmt.Errorf("worktree add from %s at %s: %s", base, head, cmdDetail(err))
 	}
 	return append(notes, "worktree "+ws.Worktree+" on "+ws.Branch+" from "+base+" at "+head), nil
+}
+
+// preMadeTaskFolder only selects a diagnostic. If Git metadata or first-start
+// evidence is present or cannot be checked, keep the generic refusal.
+func preMadeTaskFolder(ctx context.Context, r Runner, s Settings, ws protocol.Workspace) bool {
+	for _, path := range []string{filepath.Join(ws.Worktree, ".git"), s.statePath(launchFile)} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	_, err := s.git(ctx, r, ws.Clone, "show-ref", "--verify", "--quiet", "refs/heads/"+ws.Branch)
+	return ExitCodeOf(err) == 1
 }
 
 func sameDirectory(a, b string) bool {

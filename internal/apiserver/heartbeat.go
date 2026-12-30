@@ -345,7 +345,12 @@ func agentStatus(st protocol.Status, now metav1.Time) *v1alpha1.AgentStatus {
 		}
 		line := p.Name + ": " + p.State
 		if len(p.Notes) > 0 {
-			line += ": " + p.Notes[0]
+			note := p.Notes[0]
+			if p.State == "fail" {
+				// agentd's newStep appends the error after any progress notes.
+				note = p.Notes[len(p.Notes)-1]
+			}
+			line += ": " + note
 		}
 		a.Problems = append(a.Problems, clip(line, maxProblem))
 	}

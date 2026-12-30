@@ -91,8 +91,8 @@ func anchorRefusal(repository string, err error) error {
 	return &rootError{reason: protocol.ReasonAnchorUnproven, repository: repository, cause: reasonOf(err, "")}
 }
 
-// summaryLimit bounds the boot step's first note, so that the status line
-// "project-bootstrap: fail: <note>" fits the API's 256-byte problem line.
+// summaryLimit keeps the boot step's first note short enough for legacy
+// operators that display it in the API's 256-byte problem line.
 const summaryLimit = 224
 
 // summary is the project-bootstrap step's first note: the outcome, the

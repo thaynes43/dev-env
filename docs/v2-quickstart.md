@@ -403,6 +403,9 @@ agent-run --project dev-env --agent codex --model gpt-6-luna -p "Summarize the o
 ```
 
 - Follow it with `agent-run show <name>` and `agent-run log <name> --tail 40`.
+- Copy files into a task's `~/work/<session>` only after `agent-run show <session>`
+  lists its branch at a commit and shows the agent as `busy`. PodReady can come
+  before the task's worktree exists.
 - Cap it with `--timeout 40m` or `--max-turns 20`.
 - Its prompt never runs twice. A finished task suspends itself after an hour,
   but its pod keeps running; reap it when you have read the result (section 4).
