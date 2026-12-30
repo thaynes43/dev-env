@@ -50,7 +50,7 @@ one writable allow directory. The private job runs two `approval-private`
 processes with loopback relays. The public job runs two copies of the shipped
 portal image with `approval-public` and a Kubernetes-style projection.
 Docker aliases supply the public browser, Authentik, operator and PostgreSQL
-names. The public Chromium process runs in a container on that same internal
+names. Both jobs run the same Chromium build in a container on that internal
 network. Before the walk, the driver checks container network membership and
 proves that external DNS and TCP are unreachable. Each app response
 identifies the selected replica to the driver.

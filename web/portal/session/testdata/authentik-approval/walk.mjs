@@ -17,7 +17,6 @@ const publicMode = process.env.WALK_MODE === 'public';
 const appOrigin = publicMode ? 'https://approve.haynesnetwork.com' : 'https://app.approval.test:9443';
 const identityOrigin = publicMode ? 'https://authentik.haynesnetwork.com' : 'https://identity.approval.test:9444';
 const appHost = new URL(appOrigin).hostname;
-const identityHost = new URL(identityOrigin).hostname;
 const approvalSlug = publicMode ? 'dev-env-approvals' : 'approval';
 const walkFiles = ['--file', 'compose.walk.yaml', ...(publicMode ? ['--file', 'compose.public.yaml'] : [])];
 const approvalCookie = '__Host-approval-session';
@@ -388,7 +387,7 @@ async function withWalk(browser, stack, router, wire) {
     const [response] = await Promise.all([
       browserStep(`receive ${choice} on ${label}`, () =>
         p.page.waitForResponse(res => pathname(res.url()) === path(label) + '/answer')),
-      browserStep(`tap ${choice} on ${label}`, () => button(p.page, choice).click()),
+      browserStep(`tap ${choice} on ${label}`, () => button(p.page, choice).tap()),
     ]);
     check(payload?.csrf && payload.data.decision === choice.toLowerCase(), 'browser did not send the selected answer');
     if (!intercept) {
@@ -828,7 +827,7 @@ async function proveIsolation(services) {
       '--format', '{{range $key, $value := .NetworkSettings.Networks}}{{$key}} {{end}}', id);
     check(networks === network, service + ' is attached to a second network');
   }
-  for (const service of ['wire', ...(publicMode ? ['browser'] : [])]) {
+  for (const service of ['wire', 'browser']) {
     await compose('prove external DNS and TCP are unreachable from ' + service, 'exec', '-T', service, '/walk/bin/wire', 'isolated');
   }
   pass('isolation', 'Every fixture container has only the internal bridge. External DNS and TCP are unreachable.');
@@ -836,21 +835,16 @@ async function proveIsolation(services) {
 
 async function main() {
   writeOperatorToken();
-  await compose('start disposable gateways and browser', 'up', '--detach', 'wire', ...(publicMode ? ['browser'] : []));
+  await compose('start disposable gateways and browser', 'up', '--detach', 'wire', 'browser');
   const wire = await bridgeAddress('wire');
-  const services = ['database', 'server', 'worker', 'approval-db', 'wire', ...(publicMode ? ['browser'] : [])];
+  const services = ['database', 'server', 'worker', 'approval-db', 'wire', 'browser'];
   await proveIsolation(services);
   await withFixture(scratch, wire, project, async stack => {
     writeRuntime(stack.setup);
     await compose('start both approval programs', 'up', '--detach', ...replicas);
     await proveIsolation([...services, ...replicas]);
     await withReplicaRouter(wire, async router => {
-      const browser = publicMode
-        ? await chromium.connect(`ws://${await bridgeAddress('browser')}:3000/`, { timeout: 20_000 })
-        : await chromium.launch({ channel: 'chrome', args: [
-          `--host-resolver-rules=MAP ${appHost} ${wire},MAP ${identityHost} ${wire},MAP * ~NOTFOUND`,
-          '--disable-background-networking', '--no-proxy-server',
-        ] });
+      const browser = await chromium.connect(`ws://${await bridgeAddress('browser')}:3000/`, { timeout: 20_000 });
       try {
         await browserStep('run the mobile approval walk', () => withWalk(browser, stack, router, wire));
       } finally {

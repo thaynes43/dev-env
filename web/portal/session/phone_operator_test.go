@@ -82,6 +82,7 @@ func TestPhoneNoticeOperatorResultsPostgres(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := preparePhoneNoticeRegistration(t, h, "synthetic-notice-grant-"+tc.name)
 			var requests atomic.Int32
+			var breakAllowFile atomic.Bool
 			notices := make(chan apiv1.PhoneAddedRequest, 3)
 			const host = "operator.approval.test"
 			operator, ca := phoneBrowserTLS(t, host)
@@ -115,6 +116,9 @@ func TestPhoneNoticeOperatorResultsPostgres(t *testing.T) {
 					}
 				case "redirect":
 					http.Redirect(w, r, "/must-not-follow", http.StatusFound)
+				case "file-failed-after-ack":
+					breakAllowFile.Store(true)
+					w.WriteHeader(http.StatusOK)
 				default:
 					w.WriteHeader(http.StatusOK)
 				}
@@ -139,7 +143,12 @@ func TestPhoneNoticeOperatorResultsPostgres(t *testing.T) {
 			allow := db.store[0].allow
 			if tc.name == "file-failed-after-ack" {
 				open := allow.openDir
-				allow.openDir = func(string) (*os.File, error) { return nil, os.ErrPermission }
+				allow.openDir = func(path string) (*os.File, error) {
+					if breakAllowFile.Load() {
+						return nil, os.ErrPermission
+					}
+					return open(path)
+				}
 				t.Cleanup(func() { allow.openDir = open })
 			}
 			start := time.Now()
@@ -199,7 +208,7 @@ func TestPhoneNoticeOperatorResultsPostgres(t *testing.T) {
 			if tc.stored && db.store[1].allow.check(t.Context(), reg.id) != nil {
 				t.Fatal("the other replica could not see the authorized phone file")
 			}
-			if !tc.stored && tc.name != "file-failed-after-ack" && !errors.Is(db.store[1].allow.check(t.Context(), reg.id), portal.ErrDenied) {
+			if !tc.stored && !errors.Is(db.store[1].allow.check(t.Context(), reg.id), portal.ErrDenied) {
 				t.Fatal("the other replica did not refuse the missing allow file")
 			}
 		})

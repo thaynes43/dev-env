@@ -37,9 +37,24 @@ services:
       - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
       - ${WALK_SCRATCH:?}/wire:/walk/wire:ro
       - ${WALK_SCRATCH:?}/runtime:/walk/runtime:ro
+    networks:
+      default:
+        aliases: [app.approval.test, identity.approval.test]
 
   replica-a:
     <<: *replica
 
   replica-b:
     <<: *replica
+
+  browser:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    cpus: 2
+    shm_size: 512m
+    init: true
+    logging:
+      driver: "none"
+    command: [node, /proof/node_modules/playwright-core/cli.js, run-server, --host, "0.0.0.0", --port, "3000"]
+    volumes:
+      - ./node_modules:/proof/node_modules:ro
+      - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
