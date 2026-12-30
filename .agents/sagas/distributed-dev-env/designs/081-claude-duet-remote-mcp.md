@@ -96,9 +96,15 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
-Disabling the account deletes its sessions, open sign-in codes and refresh tokens. Authentik
-writes a refused code or refresh token to its log. By then it is used, expired or unknown.
-Authentik must log at `info`: at `debug` it also logs every fresh sign-in code.
+Disabling the account in Authentik's admin pages or API deletes its sessions, open sign-in
+codes and refresh tokens. A direct change in the database does not. The front door then still
+refuses new tokens, but a refresh token works again once the account is enabled again.
+Authentik checks its policy when a sign-in starts, not when it ends. If Tom starts one and
+then impersonates another user before he consents, Authentik issues tokens for that user. They
+have no resource audience and the wrong subject, so the server refuses them.
+Authentik must log at `info` (haynes-ops 5700): at `debug` it logs every fresh sign-in code.
+At `info` it still logs a refused code or refresh token, which can work at another app, and
+PostgreSQL can log a failed statement with a key in it. OP1613 closes these.
 The disposable proof showed that both Authentik browser logout and administrator deletion of
 the login session leave the refresh token usable. The rotated token's new access token still
 works at the front door.
@@ -216,7 +222,7 @@ the board. A stop is never refused by them.
 | Board text or an agent's reply tries to steer Duet, or someone gets into Tom's Claude account | the tool list and limits hold whatever Duet is told. **What remains:** a coordinator it starts can merge code and change home systems. Tom accepted this for the full match. The audit log, the off switch and stopping by name limit it |
 | Duet meddles with other lanes | own sessions only; a claim before each start; an edit names the item's owner |
 | Duet's caller reaches Meatball's sessions or notes | account and policy UID bound on every read |
-| Someone copies the signing key out of Authentik's database | they could sign tokens that pass every check here, from outside and after their own access ended, and the audit could not tell. OP1602 and OP1603 close the two known ways to that database. Duet is not public before both are live and the database password is changed, and its key is made after that. The switch stops such a token; a new key ends it |
+| Someone copies the signing key out of Authentik's database | they could sign tokens that pass every check here, from outside and after their own access ended, and the audit could not tell. OP1602 and OP1603 close the two known ways to that database, and OP1613 the way through logs. Duet is not public before all three are live and the database password is changed, and its key is made after that. The switch stops such a token; a new key ends it |
 | Runaway use | two coordinators, their hours and helpers, four slots, the fuses of section 6 |
 
 ## 9. Decision, install and rollback
@@ -238,17 +244,25 @@ branch stays for a later caller that must not merge.
    new `agent-run`. An older one in a coordinator cannot read Duet's notes.
 3. The front door with the switch off, its policy, network rules, account and board token.
    Nothing routes to it yet. It pins a placeholder key that nobody holds.
-4. OP1602 and OP1603 live, and the postgres16 superuser password changed (independent review,
-   2026-12-30). Then the Authentik application with its new key, the pin of that key's public
-   half, and the public route, a Kustomization of its own. Then prove from outside: no token, a wrong
-   token, a wrong account and the closed switch are all refused.
-5. The switch on. Tom adds the connector and signs in.
-6. One controlled run as `claude-duet`: read, comment, start, message, reply, stop. Then the
+4. OP1602, OP1603 and OP1613 live, the postgres16 superuser password changed, and the
+   database sessions opened with the old one ended (independent reviews, 2026-12-30).
+5. The Authentik application with its new key. Before the pin: the Certificate is Ready and
+   younger than step 4, Authentik imported it, and the `kid`, `n` and `e` at Duet's public key
+   address belong to it. Then this public key replaces the placeholder. A wrong account is
+   refused at Authentik.
+6. The public route, a Kustomization of its own, with the switch still off: every request to
+   the two paths gets 503 and other paths get nothing. The switch comes before every other
+   check, so this step cannot show more.
+7. The switch on. First checks: no token, a wrong token and an address outside the ranges are
+   refused. CI covers each reason on its own. Then Tom adds the connector and signs in.
+8. One controlled run as `claude-duet`: read, comment, start, message, reply, stop. Then the
    switch off with a token that is still valid, and on again. Meatball's front door is checked
    before and after.
 
 **Full stop:** switch off; stop Duet's sessions by name; remove the two `duet` Kustomizations,
-which prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
+which prunes the route, pod and policy; apply the removal blueprint
+(`blueprints/pending/100-dev-env-duet-oidc-remove.yaml` in haynes-ops), which CI proves; then
+remove the key's mount and Certificate, and the key pair in Authentik. The CRD
 change is additive and stays. An older operator refuses the caller, so a rollback of the image
 is safe at any time.
 
@@ -270,6 +284,7 @@ ends, and Duet cannot see or stop it. Stop or reap it by name.
 The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
 second account refused, an impersonating administrator refused, exact `aud`, `iss` and `sub`, `state` returned unchanged, a replayed
 refresh refused, a disabled account refused at its next refresh, a code redeemed after the
-disable refused, and no credential in Authentik's logs while it still works.
+disable refused, no credential of these sign-ins in a log while it still works, and a removal
+that leaves nothing.
 
 Meatball's behaviour is pinned by its existing tests, which must pass unmodified.

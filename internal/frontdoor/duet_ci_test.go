@@ -74,9 +74,8 @@ func TestAuthentikBlueprintSwitchCommentMatchesProofPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.SplitN(string(blueprint), "\n", 21)
-	if len(lines) < 21 || lines[19] != "# The off switch is dev-env-system/duet/switch/enabled.txt." {
-		t.Error("blueprint line 20 does not name the installed off switch")
+	if !strings.Contains(string(blueprint), "\n# The off switch is dev-env-system/duet/switch/enabled.txt.\n") {
+		t.Error("the blueprint does not name the installed off switch")
 	}
 	runner, err := os.ReadFile(dir + "run.sh")
 	if err != nil {

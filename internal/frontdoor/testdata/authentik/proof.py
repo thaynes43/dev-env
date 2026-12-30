@@ -1,6 +1,6 @@
 """Exercise the real Authentik flows and JWTs against the built front door."""
 
-from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
+from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
 from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from hashlib import sha256
@@ -80,7 +80,7 @@ class Browser:
         with response:
             return response.status, response.headers, response.read()
 
-    def follow_flow(self, response, username=None):
+    def follow_flow(self, response, username=None, before_consent=None):
         """Drive the documented flow executor, then capture the redirect without visiting it."""
         consents = 0
         executor = None
@@ -98,7 +98,10 @@ class Browser:
                     return response, consents
                 else:
                     answer = self.stage_answer(challenge, username)
-                    consents += component == "ak-stage-consent"
+                    if component == "ak-stage-consent":
+                        consents += 1
+                        if before_consent:
+                            before_consent()
                     csrf = next((cookie.value for cookie in self.cookies
                                  if cookie.name == "authentik_csrf"), "")
                     response = self.request(executor, json.dumps(answer).encode(), {
@@ -162,19 +165,19 @@ class Browser:
         require(status == 200, f"current user returned HTTP {status}")
         require(json_object(body)["user"]["username"] == username, "wrong signed-in fixture user")
 
-    def impersonate(self, owner_pk):
+    def impersonate(self, target_pk, target="duet-proof-owner", original="duet-proof-impersonator"):
         csrf = next((cookie.value for cookie in self.cookies if cookie.name == "authentik_csrf"), "")
         status, _, _ = self.request(
-            f"/api/v3/core/users/{owner_pk}/impersonate/", json.dumps({"reason": "proof"}).encode(),
+            f"/api/v3/core/users/{target_pk}/impersonate/", json.dumps({"reason": "proof"}).encode(),
             {"Content-Type": "application/json", "Origin": self.origin, "Referer": self.origin + "/",
              "X-Authentik-CSRF": csrf},
         )
         require(status == 204, f"impersonation returned HTTP {status}")
         status, _, body = self.request("/api/v3/core/users/me/")
         me = json_object(body)
-        require(status == 200 and me["user"]["username"] == "duet-proof-owner"
-                and me.get("original", {}).get("username") == "duet-proof-impersonator",
-                "the session does not impersonate the owner")
+        require(status == 200 and me["user"]["username"] == target
+                and me.get("original", {}).get("username") == original,
+                "the session does not impersonate the chosen user")
 
     def logout(self):
         slug = "default-invalidation-flow"
@@ -340,9 +343,9 @@ def frontdoor(binary, scratch, operator, issuer, subject):
         f"--operator-token-file={scratch / 'operator'}", f"--tracker-token-file={scratch / 'tracker'}",
         f"--api-url={operator}", f"--ca-file={scratch / 'tls.crt'}", f"--opwork={stub}",
     ]
-    with subprocess.Popen(
+    with open(scratch / "frontdoor.log", "ab") as door_log, subprocess.Popen(
         args, env={"PATH": os.defpath, "XDG_RUNTIME_DIR": str(scratch)},
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, stdout=door_log, stderr=door_log,
     ) as proc:
         mcp = Browser(f"http://127.0.0.1:{port}", None)
 
@@ -375,7 +378,12 @@ class SignIn:
         self.verifier = token_urlsafe(48)
         self.challenge = b64url(sha256(self.verifier.encode()).digest())
         # Every credential Authentik gave out, by kind, and when each stopped working.
-        self.issued = {self.client_secret: "client secret"}
+        self.issued = {
+            self.client_secret: "client secret",
+            b64encode(f"{CLIENT}:{self.client_secret}".encode()).decode(): "client secret as Basic",
+            self.verifier: "PKCE verifier",
+            BROWSER_PASSWORD: "browser password",
+        }
         self.dead = {}
 
     def authorization(self, browser, method="S256", redirect=CALLBACK):
@@ -387,7 +395,7 @@ class SignIn:
         }
         if method is not None:
             params["code_challenge_method"] = method
-            params["code_challenge"] = self.challenge if method == "S256" else self.verifier
+            params["code_challenge"] = self.challenge if method == "S256" else token_urlsafe(48)
         response = browser.request(self.authorize_url + "?" + urlencode(params))
         return response, state, nonce
 
@@ -420,7 +428,6 @@ class SignIn:
             "client_secret": self.client_secret if secret is None else secret,
             **params,
         }
-        sent = time()
         status, _, raw = self.client.request(self.token_url, urlencode(form).encode(), {
             "Content-Type": "application/x-www-form-urlencoded",
         })
@@ -449,7 +456,8 @@ class SignIn:
             self.issued |= {result[key]: key for key in ("access_token", "refresh_token", "id_token")}
             for key in ("code", "refresh_token"):
                 if key in params:
-                    self.dead.setdefault(params[key], sent)
+                    # Only from the answer on: Authentik ends it somewhere in the request.
+                    self.dead.setdefault(params[key], time())
         return result
 
     def owner_disabled(self):
@@ -612,6 +620,41 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         browser.impersonate(owner_pk)
         signin.denied(browser, "S256")
 
+    def identity_changed_at_consent():
+        # Authentik checks the policy when a sign-in starts, not when it ends. The owner starts
+        # one, and impersonates another user at the consent prompt. The result must be useless.
+        browser = Browser(signin.owner.origin, signin.owner.context)
+        browser.login("duet-proof-owner")
+        other = worker(compose, "owner-admin")
+        try:
+            response, _, _ = signin.authorization(browser)
+            result = browser.follow_flow(response, before_consent=lambda: browser.impersonate(
+                other["second"], "duet-proof-second", "duet-proof-owner"))
+            require(result[-1] == 1, "expected one consent prompt")
+            if len(result) != 3 or "code" not in result[1]:
+                print("OBSERVED identity change at consent: Authentik gave no code", flush=True)
+                return
+            code = result[1]["code"][0]
+            signin.issued[code] = "code"
+            grant = signin.exchange(code)
+            for _ in range(2):
+                claims = signed_claims(grant["access_token"], jwks, scratch)
+                require(claims.get("aud") == CLIENT, "another user's token has the resource audience")
+                require(claims.get("sub") == other["second_subject"], "expected the impersonated user's token")
+                rejected_by_frontdoor(mcp, grant["access_token"])
+                rejected_by_frontdoor(mcp, grant["id_token"])
+                grant = signin.refresh(grant["refresh_token"])
+            print("OBSERVED identity change at consent: tokens of the other user, without the resource audience",
+                  flush=True)
+        finally:
+            worker(compose, "owner-plain")
+
+    def removed():
+        left = worker(compose, "remove")["left"]
+        require(not left, f"the removal left {', '.join(left)}")
+        status, _, _ = signin.client.request(ISSUER_PATH + ".well-known/openid-configuration")
+        require(status == 404, f"the removed app still answers with HTTP {status}")
+
     def code_after_disable():
         signin.owner.login("duet-proof-owner")
         code, _ = signin.code()
@@ -626,9 +669,14 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
     def no_working_credential_in_logs():
         # Authentik logs a code or refresh token that it refuses. Only dead ones may appear,
         # and only after they died: one that is dead by now may have worked when it was logged.
-        logs = subprocess.run([*compose, "logs", "--no-color", "--no-log-prefix", "--timestamps", "server", "worker"],
-                              check=False, capture_output=True, text=True, timeout=45)
-        require(logs.returncode == 0 and '"level"' in logs.stdout, "could not read the Authentik logs")
+        logs = subprocess.run([*compose, "logs", "--no-color", "--no-log-prefix", "--timestamps", "server", "worker",
+                               "postgresql"], check=False, capture_output=True, text=True, timeout=45)
+        require(logs.returncode == 0 and '"level"' in logs.stdout and "PostgreSQL" in logs.stdout,
+                "could not read the logs")
+        door = (scratch / "frontdoor.log").read_text()
+        require("allowed" in door or "outcome" in door, "could not read the front door's log")
+        for value, kind in signin.issued.items():
+            require(value not in door, f"the front door logged a {kind}")
         dead, working = 0, {}
         for raw in logs.stdout.splitlines():
             stamp, _, line = raw.partition(" ")
@@ -651,8 +699,8 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         for item, count in sorted(working.items()):
             print(f"LEAK {count} x {item}", flush=True)
         require(dead > 0, "the check found no refused credential, so it proves nothing")
-        require(not working, "a credential was in the Authentik logs while it still worked")
-        print(f"OBSERVED Authentik logs: {dead} line(s) with a dead credential, none with one that worked", flush=True)
+        require(not working, "a credential was in a log while it still worked")
+        print(f"OBSERVED Authentik and PostgreSQL logs: {dead} line(s) with a dead credential, none with one that worked", flush=True)
 
     def fresh_grant():
         signin.owner.login("duet-proof-owner")
@@ -680,6 +728,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
     def after_admin_delete():
         grant = fresh_grant()
         admin = worker(compose, "admin-session")
+        signin.issued[admin["token"]] = "administrator token"
         path = f"/api/v3/core/authenticated_sessions/{admin['session']}/"
         status, _, _ = signin.client.request(path, headers={"Authorization": "Bearer " + admin["token"]},
                                              method="DELETE")
@@ -743,6 +792,8 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
             case("replayed refresh returns invalid_grant",
                  lambda: signin.refresh(original_refresh, error="invalid_grant"))
             current = case("newest refresh remains usable after replay", lambda: refreshed(current))
+        case("identity changed at the consent prompt gives nothing the front door accepts",
+             identity_changed_at_consent)
         before_disable = case("fresh owner grant before disable", fresh_grant)
         expiry_check = None
         if before_disable:
@@ -759,9 +810,10 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
                            lambda: different_owner(control))
             if current:
                 case("mapping error yields no resource audience and front door refuses it", lambda: raised(current))
-        case("Authentik logs hold no working credential", no_working_credential_in_logs)
+        case("no log holds a credential of these sign-ins while it works", no_working_credential_in_logs)
         if expiry_check and not failures:
             case("pre-disable access token gets 401 after expiry and clock leeway", lambda: expired(*expiry_check))
+        case("the removal blueprint removes the app, its policy, scope and grants", removed)
     require(not failures, f"{len(failures)} Authentik proof case(s) failed")
 
 

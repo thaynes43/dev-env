@@ -9,10 +9,10 @@ disposable. The job prints case names and outcomes and removes the stack.
 
 The vendored blueprint comes from
 `thaynes43/haynes-ops` branch `agent/op1582-duet-signin` at
-`ad8a8c2b1433155e02457541a6690c256410f38f`, PR #5690, path
+`cd8de80c9bbcfa0ac72b48c08dd1353c814f7662`, PR #5690, path
 `kubernetes/main/apps/network/authentik/app/blueprints/100-dev-env-duet-oidc.yaml`.
 It differs only in the owner hash, which is zeros here in both places.
-Its SHA-256 is `01118eb2572fa9306c55a6f92d3e1a45d938d60eba5bdc519643b159cc0eb435`.
+Its SHA-256 is `bd1454bdafb6926421b18b856da7c7ddf7671c485ac5fc95fbc3b10fc11f3f78`.
 The job checks those bytes and substitutes the synthetic owner's hash in the
 two marked places before applying the file with Authentik's importer. It
 creates the named RSA key and two users in the disposable instance. The
@@ -32,7 +32,8 @@ configured 30 seconds of clock leeway.
 
 The worker imports Duet's signing key from a mounted key pair, laid out as
 Kubernetes mounts a Secret. The proof checks that the blueprint creates nothing
-while that key is missing, and that the app signs with it.
+while there is only a key of the same name that Authentik did not import, and
+that the app signs with the imported one.
 
 An administrator is refused as itself. It then impersonates the owner, and
 Authentik reports the owner as the current user. The sign-in is still refused.
@@ -42,11 +43,23 @@ Authentik deletes the code with the owner's sessions, so it returns HTTP 400
 `invalid_grant` and no token. The code stays refused after the owner is enabled
 again.
 
-Near the end the proof reads the server and worker logs. Authentik logs a code
-or refresh token that it refuses, so the proof must find some. Each must have
-been dead when the line was written. The proof prints counts, kinds and message
-names, never a value. The stack logs at `info`, as haynes-ops does. At `debug`
-this case fails: the flow executor logs the redirect with the fresh sign-in code.
+Authentik checks its policy when a sign-in starts, not when it ends. The proof
+makes the owner an administrator, starts a sign-in and impersonates another user
+at the consent prompt. Authentik then issues tokens for that other user. They
+have no resource audience, and the front door refuses them.
+
+Near the end the proof reads the logs of the server, the worker, PostgreSQL and
+the front door. No credential of these sign-ins may be in a line that was written
+before Authentik's answer had ended it. Authentik logs a code or refresh token
+that it refuses, so the proof must find dead ones. It prints counts, kinds and
+message names, never a value. The stack logs at `info`, as haynes-ops does. At
+`debug` this case fails: the flow executor logs the redirect with the fresh
+sign-in code. The case does not cover a token that is sent to the wrong app and
+still works at its own, a failed database statement, or the links of other
+Authentik features. OpenProject #1613 does.
+
+At the end the proof applies `100-dev-env-duet-oidc-remove.yaml` twice, and
+checks that no app, provider, scope, policy, consent, code or token is left.
 
 The proof uses a fresh grant for each session action. It drives the browser
 logout flow and separately calls the Authentik admin API to delete the

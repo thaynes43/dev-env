@@ -6,11 +6,16 @@ import os
 from pathlib import Path
 
 from authentik.blueprints.v1.importer import Importer
-from authentik.core.models import AuthenticatedSession, Group, Token, TokenIntents, User
+from authentik.core.models import Application, AuthenticatedSession, Group, Token, TokenIntents, User
 from authentik.crypto.models import CertificateKeyPair
 from authentik.events.models import Event, EventAction
 from authentik.flows.models import Flow
-from authentik.providers.oauth2.models import OAuth2Provider, ScopeMapping
+from authentik.policies.expression.models import ExpressionPolicy
+from authentik.policies.models import PolicyBinding
+from authentik.providers.oauth2.models import (
+    AccessToken, AuthorizationCode, OAuth2Provider, RefreshToken, ScopeMapping,
+)
+from authentik.stages.consent.models import UserConsent
 from authentik.tenants.models import Tenant
 
 
@@ -48,12 +53,15 @@ def seed():
         return {"failure": "expected two owner hash placeholders"}
     owner_hash = sha256(subject.encode()).hexdigest()
     source = source.replace(placeholder, f'OWNER_SHA256 = "{owner_hash}"')
-    if source.count("name: " + SIGNING_KEY) != 1:
-        return {"failure": "expected one signing key name"}
-    # Before the key is imported, the blueprint must create nothing.
-    missing = Importer.from_string(source.replace("name: " + SIGNING_KEY, "name: not-imported-yet"))
+    # A key of the same name that Authentik did not import is not Duet's key.
+    imported = CertificateKeyPair.objects.get(name=SIGNING_KEY)
+    managed, imported.managed = imported.managed, None
+    imported.save()
+    missing = Importer.from_string(source)
     if missing.validate()[0] or missing.apply() or OAuth2Provider.objects.filter(client_id="dev-env-duet").exists():
-        return {"failure": "the blueprint was accepted without its signing key"}
+        return {"failure": "the blueprint was accepted without its imported signing key"}
+    imported.managed = managed
+    imported.save()
     importer = Importer.from_string(source)
     valid, logs = importer.validate()
     if not valid:
@@ -87,6 +95,37 @@ def run():
             user.save()
             user.groups.add(Group.objects.create(name="duet-proof-impersonators", is_superuser=True))
             return {"owner": User.objects.get(username="duet-proof-owner").pk}
+        if mode in ("owner-admin", "owner-plain"):
+            # The real owner is an Authentik administrator. Saved consent would skip the prompt.
+            owner = User.objects.get(username="duet-proof-owner")
+            admins = Group.objects.get(name="duet-proof-impersonators")
+            if mode == "owner-admin":
+                owner.groups.add(admins)
+                UserConsent.objects.filter(user=owner).delete()
+            else:
+                owner.groups.remove(admins)
+            second = User.objects.get(username="duet-proof-second")
+            return {"second": second.pk, "second_subject": str(second.uuid)}
+        if mode == "remove":
+            provider = OAuth2Provider.objects.get(client_id="dev-env-duet").pk
+            source = Path("/proof/100-dev-env-duet-oidc-remove.yaml").read_text()
+            # Twice: Authentik applies a listed blueprint again and again.
+            for _ in range(2):
+                importer = Importer.from_string(source)
+                if not importer.validate()[0] or not importer.apply():
+                    return {"failure": "the removal blueprint failed"}
+            left = {
+                "application": Application.objects.filter(slug="dev-env-duet"),
+                "provider": OAuth2Provider.objects.filter(pk=provider),
+                "scope": ScopeMapping.objects.filter(name="dev-env-duet"),
+                "policy": ExpressionPolicy.objects.filter(name="dev-env-duet-owner-and-s256"),
+                "binding": PolicyBinding.objects.filter(policy__name="dev-env-duet-owner-and-s256"),
+                "consent": UserConsent.objects.filter(application__slug="dev-env-duet"),
+                "codes": AuthorizationCode.objects.filter(provider_id=provider),
+                "access tokens": AccessToken.objects.filter(provider_id=provider),
+                "refresh tokens": RefreshToken.objects.filter(provider_id=provider),
+            }
+            return {"left": sorted(name for name, rows in left.items() if rows.exists())}
         if mode in ("owner-sessions", "admin-session"):
             sessions = AuthenticatedSession.objects.filter(user__username="duet-proof-owner")
             if mode == "owner-sessions":
