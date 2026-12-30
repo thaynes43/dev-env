@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  attempt, authorize, browserLogout, browserStep, describe, issued, observedGrant, ProofFailure, requireProof,
+  attempt, authorize, browserLogout, browserStep, issued, ProofFailure, refusedGrant, requireProof,
   secret, sessionCookieIsTransient, signedIn, withBrowser, withFixture,
 } from './harness.mjs';
 
@@ -10,42 +10,28 @@ const revokePath = '/application/o/revoke/';
 const approvalGroup = 'approval-operators';
 const day = 86_400_000;
 
-function userInfoObservation(response) {
-  requireProof(response.status === 200 || (response.status >= 400 && response.status < 500),
-    'UserInfo returned an unexpected response');
-  if (response.status === 200) {
-    requireProof(typeof response.json?.sub === 'string', 'UserInfo response lacked a subject');
+function expectUserInfo(response, status = 200, groups) {
+  requireProof(response.status === status, `UserInfo expected HTTP ${status}, got HTTP ${response.status}`);
+  if (status === 200) {
+    requireProof(typeof response.json?.sub === 'string' && response.json.sub.length > 0,
+      'UserInfo response lacked a subject');
   }
-  return describe(response);
-}
-
-function groupObservation(response) {
-  const status = userInfoObservation(response);
-  if (response.status !== 200) return status;
-  const groups = response.json.groups;
-  if (groups === undefined) return `${status}, groups claim omitted`;
-  requireProof(Array.isArray(groups), 'UserInfo groups claim was not an array');
-  if (!groups.length) return `${status}, groups=[]`;
-  if (groups.length === 1 && groups[0] === approvalGroup) {
-    return `${status}, groups=["approval-operators"]`;
+  if (groups) {
+    requireProof(Array.isArray(response.json.groups) && JSON.stringify(response.json.groups) === JSON.stringify(groups),
+      groups.length ? 'UserInfo did not contain exactly the fixture approval group' : 'UserInfo still had groups after removal');
   }
-  return `${status}, groups included a group outside the fixture allowlist`;
 }
 
-function revokeObservation(response) {
-  requireProof(response.status === 200 || (response.status >= 400 && response.status < 500),
-    'revoke endpoint returned an unexpected response');
-  const body = response.raw === '{}' ? '{}' : response.raw === '' ? 'empty' : 'nonempty';
-  const type = response.contentType === 'application/json' ? 'application/json' : 'other or absent';
-  return `${describe(response)}, Content-Type ${type}, body ${body}`;
+function withoutReplacement(response) {
+  const grant = issued(response);
+  requireProof(grant.refresh_token === undefined, 'expected the refresh token to be omitted');
+  return grant;
 }
 
-function refreshField(response, previous) {
-  if (response.status !== 200) return '';
-  const value = response.json.refresh_token;
-  if (value === undefined) return ', refresh_token omitted';
-  requireProof(typeof value === 'string', 'refresh_token was not a string');
-  return value === previous ? ', same refresh_token returned' : ', new refresh_token returned';
+function replacement(response, previous) {
+  const grant = issued(response, { refresh: true });
+  requireProof(grant.refresh_token !== previous, 'expected a replacement refresh token');
+  return grant;
 }
 
 async function run({ origin, request, fixture, setup }) {
@@ -87,7 +73,6 @@ async function run({ origin, request, fixture, setup }) {
   }
 
   const fresh = user => withBrowser(origin, page => signIn(page, user));
-  const observe = async grant => observedGrant(await refresh(grant.refresh_token));
   let failures = 0;
   async function record(label, check) {
     try {
@@ -104,8 +89,7 @@ async function run({ origin, request, fixture, setup }) {
     await withBrowser(origin, async page => {
       const { flow, code } = await authorizeUser(page, 'binding');
       const refusal = await exchange(flow, code, 'approval', secret());
-      requireProof(refusal.status === 400 && !refusal.json?.access_token,
-        'the wrong verifier was not refused');
+      refusedGrant(refusal);
     });
   });
 
@@ -114,8 +98,9 @@ async function run({ origin, request, fixture, setup }) {
     const code = await withBrowser(origin, page =>
       authorize(page, attempt(origin, 'approval'), { observePrompt: true }));
     requireProof(code === null, 'the new browser already had a login');
-    const rows = await sessions('close');
-    return `new browser asked for sign-in; ${rows.length} server-side authenticated row(s) remained; refresh ${await observe(grant)}`;
+    requireProof((await sessions('close')).length === 1, 'closing Chrome did not leave one server-side authenticated row');
+    issued(await refresh(grant.refresh_token));
+    return 'new browser asked for sign-in, one authenticated row remained, refresh HTTP 200';
   });
 
   await record('1b · Refresh after Authentik browser logout', () => withBrowser(origin, async page => {
@@ -123,36 +108,40 @@ async function run({ origin, request, fixture, setup }) {
     await browserLogout(page);
     requireProof(!(await signedIn(page, 'logout')), 'logout left the browser signed in');
     requireProof((await sessions('logout')).length === 0, 'logout did not remove the authenticated session');
-    return `browser signed out, zero authenticated rows; refresh ${await observe(grant)}`;
+    issued(await refresh(grant.refresh_token));
+    return 'browser signed out, zero authenticated rows, refresh HTTP 200';
   }));
 
   await record('1c · Refresh after admin deletes the browser session', () => withBrowser(origin, async page => {
     const grant = await signIn(page, 'delete');
     await deleteSession('delete');
     requireProof(!(await signedIn(page, 'delete')), 'browser retained login after admin deletion');
-    return `admin DELETE HTTP 204, browser signed out, zero authenticated rows; refresh ${await observe(grant)}`;
+    issued(await refresh(grant.refresh_token));
+    return 'admin DELETE HTTP 204, browser signed out, zero authenticated rows, refresh HTTP 200';
   }));
 
   await record('2 · Other sign-in and browser sessions during cookie-free approval refresh', () =>
     withBrowser(origin, async page => {
       const grant = await signIn(page, 'separation');
       const other = attempt(origin, 'other');
-      const otherGrant = issued(await exchange(other, await authorize(page, other)));
-      requireProof(otherGrant.refresh_token === undefined, 'other unexpectedly received a refresh token');
+      withoutReplacement(await exchange(other, await authorize(page, other)));
 
       const liveBefore = await sessions('separation');
       requireProof(liveBefore.length === 1, 'expected exactly one live browser session');
       const liveRefresh = await refresh(grant.refresh_token);
-      const liveAfter = await sessions('separation');
-      const extended = JSON.stringify(liveBefore) !== JSON.stringify(liveAfter);
+      issued(liveRefresh);
+      requireProof(JSON.stringify(liveBefore) === JSON.stringify(await sessions('separation')),
+        'cookie-free refresh changed the browser session or its expiry');
 
       await deleteSession('separation');
       const afterDelete = await refresh(grant.refresh_token);
-      const newSessions = (await sessions('separation')).length;
+      issued(afterDelete);
+      requireProof((await sessions('separation')).length === 0, 'refresh after deletion created an Authentik session');
       const after = attempt(origin, 'other');
       const code = await authorize(page, after, { observePrompt: true });
-      const browserResult = code === null ? 'asked for sign-in' : observedGrant(await exchange(after, code));
-      return `other used SSO before deletion and afterward ${browserResult}; live refresh ${observedGrant(liveRefresh)}, session identity and expiry ${extended ? 'changed' : 'unchanged'}; refresh after deletion ${observedGrant(afterDelete)}, ${newSessions} authenticated row(s); session Set-Cookie on live/deleted refresh ${liveRefresh.sessionCookie}/${afterDelete.sessionCookie}`;
+      requireProof(code === null, 'other used SSO after the browser session was deleted');
+      requireProof(!liveRefresh.sessionCookie && !afterDelete.sessionCookie, 'cookie-free refresh sent an Authentik session cookie');
+      return 'both refreshes HTTP 200; browser session and expiry stayed fixed until deletion; then zero rows and other asked for sign-in';
     }));
 
   await record('3a · One-second threshold with a 30-day grant', async () => {
@@ -162,11 +151,11 @@ async function run({ origin, request, fixture, setup }) {
     const { expiries: original } = await fixture('expiry', { user: 'lifetime' });
     requireProof(original.length === 1 && original[0] >= beforeSignIn + 30 * day &&
       original[0] <= afterSignIn + 30 * day, 'initial refresh token did not have a 30-day expiry');
-    const response = await refresh(grant.refresh_token);
-    const replay = await refresh(grant.refresh_token);
+    withoutReplacement(await refresh(grant.refresh_token));
+    issued(await refresh(grant.refresh_token));
     const { expiries: current } = await fixture('expiry', { user: 'lifetime' });
-    const fixed = JSON.stringify(original) === JSON.stringify(current);
-    return `refresh ${observedGrant(response)}${refreshField(response, grant.refresh_token)}; original reuse ${observedGrant(replay)}; original 30-day expiry ${fixed ? 'unchanged' : 'changed'}`;
+    requireProof(JSON.stringify(original) === JSON.stringify(current), 'ordinary refresh changed the original 30-day expiry');
+    return 'refresh HTTP 200 with no replacement, original reusable, 30-day expiry unchanged';
   });
 
   await record('3b · One-second threshold at expiry and in the final second', async () => {
@@ -174,20 +163,21 @@ async function run({ origin, request, fixture, setup }) {
     try {
       const boundary = await fresh('boundary');
       const { expiries: [edge] } = await fixture('expiry', { user: 'boundary' });
-      const early = await refresh(boundary.refresh_token);
+      withoutReplacement(await refresh(boundary.refresh_token));
       const headroom = edge - Date.now();
       requireProof(headroom > 1_000, 'the boundary setup exhausted its time before the one-second window');
       await sleep(headroom - 750);
       const remaining = edge - Date.now();
       requireProof(remaining > 0 && remaining < 1_000, 'missed the dispatch window for the final-second refresh');
-      const inside = await refresh(boundary.refresh_token);
+      replacement(await refresh(boundary.refresh_token), boundary.refresh_token);
       const { expiries: renewed } = await fixture('expiry', { user: 'boundary' });
+      requireProof(renewed.some(value => value > edge), 'replacement in the final second did not move the expiry');
       const expiry = await fresh('expiry');
       const { expiries: [end] } = await fixture('expiry', { user: 'expiry' });
       requireProof(Number.isFinite(end), 'missing expiry for the independent short-lived grant');
       await sleep(Math.max(0, end + 150 - Date.now()));
-      const expired = await refresh(expiry.refresh_token);
-      return `before the window ${observedGrant(early)}${refreshField(early, boundary.refresh_token)}; in the final second ${observedGrant(inside)}${refreshField(inside, boundary.refresh_token)}, expiry ${renewed.some(value => value > edge) ? 'moved later' : 'did not move later'}; separate grant after its scheduled end ${observedGrant(expired)}`;
+      refusedGrant(await refresh(expiry.refresh_token), 'invalid_grant');
+      return 'refresh omitted replacement before the window, rotated and moved expiry in the final second, and returned HTTP 400 invalid_grant after expiry';
     } finally {
       await fixture('lifetime', { validity: 'days=30', threshold: 'seconds=1' });
     }
@@ -197,11 +187,10 @@ async function run({ origin, request, fixture, setup }) {
     await fixture('lifetime', { validity: 'days=30', threshold: 'seconds=0' });
     try {
       const grant = await fresh('rotate');
-      const next = await refresh(grant.refresh_token);
-      const replay = await refresh(grant.refresh_token);
-      const current = next.json?.refresh_token ? observedGrant(await refresh(next.json.refresh_token))
-        : 'no replacement supplied';
-      return `first use ${observedGrant(next)}${refreshField(next, grant.refresh_token)}; old token ${observedGrant(replay)}; replacement after replay ${current}`;
+      const next = replacement(await refresh(grant.refresh_token), grant.refresh_token);
+      refusedGrant(await refresh(grant.refresh_token), 'invalid_grant');
+      issued(await refresh(next.refresh_token));
+      return 'first use rotated, old refresh returned HTTP 400 invalid_grant, replacement still worked';
     } finally {
       await fixture('lifetime', { validity: 'days=30', threshold: 'seconds=1' });
     }
@@ -209,16 +198,13 @@ async function run({ origin, request, fixture, setup }) {
 
   await record('4 · UserInfo immediately after removing the approval group', async () => {
     const grant = await fresh('group');
-    const before = await userInfo(grant.access_token);
-    requireProof(groupObservation(before) === 'HTTP 200, groups=["approval-operators"]',
-      'initial UserInfo did not show exactly the fixture approval group');
+    expectUserInfo(await userInfo(grant.access_token), 200, [approvalGroup]);
     requireProof((await fixture('remove-group', { user: 'group' })).removed, 'group removal failed');
 
-    const old = await userInfo(grant.access_token);
-    const next = await refresh(grant.refresh_token);
-    const current = next.status === 200 ? groupObservation(await userInfo(issued(next).access_token))
-      : 'no refreshed access token';
-    return `before removal ${groupObservation(before)}; next UserInfo with old access ${groupObservation(old)}; refresh ${observedGrant(next)}; UserInfo with new access ${current}`;
+    expectUserInfo(await userInfo(grant.access_token), 200, []);
+    const next = issued(await refresh(grant.refresh_token));
+    expectUserInfo(await userInfo(next.access_token), 200, []);
+    return 'refresh still worked and UserInfo returned an empty group list with both old and new access';
   });
 
   await record('5 · Revoke and unknown-token response', async () => {
@@ -227,7 +213,7 @@ async function run({ origin, request, fixture, setup }) {
     const second = issued(await refresh(grant.refresh_token));
     requireProof(grant.access_token !== second.access_token, 'expected two distinct access tokens');
     for (const token of [grant.access_token, second.access_token]) {
-      requireProof((await userInfo(token)).status === 200, 'access token failed before revocation');
+      expectUserInfo(await userInfo(token));
     }
     const response = await form(revokePath, 'approval', {
       token: second.refresh_token ?? grant.refresh_token, token_type_hint: 'refresh_token',
@@ -235,46 +221,43 @@ async function run({ origin, request, fixture, setup }) {
     const unknown = await form(revokePath, 'approval', {
       token: secret(), token_type_hint: 'refresh_token',
     });
-    const after = await refresh(second.refresh_token ?? grant.refresh_token);
-    const firstAccess = await userInfo(grant.access_token);
-    const secondAccess = await userInfo(second.access_token);
-    const same = response.status === unknown.status && response.contentType === unknown.contentType &&
-      response.raw === unknown.raw;
-    return `known token ${revokeObservation(response)}; unknown token ${revokeObservation(unknown)}; status, content type and body ${same ? 'identical' : 'differ'}; revoked refresh ${observedGrant(after)}; UserInfo with already-issued original/refreshed access ${userInfoObservation(firstAccess)}/${userInfoObservation(secondAccess)}`;
+    for (const result of [response, unknown]) {
+      requireProof(result.status === 200 && result.contentType === 'application/json' && result.raw === '{}',
+        'revocation response differed from HTTP 200 with an empty JSON object');
+    }
+    refusedGrant(await refresh(second.refresh_token ?? grant.refresh_token), 'invalid_grant');
+    expectUserInfo(await userInfo(grant.access_token));
+    expectUserInfo(await userInfo(second.access_token));
+    return 'revocation returned HTTP 200 {} in both cases; revoked refresh failed, and both previously issued access tokens still worked';
   });
 
   await record('6 · Disable and re-enable the account with old tokens', async () => {
     const grant = await fresh('disable');
-    requireProof((await userInfo(grant.access_token)).status === 200, 'access was invalid before disable');
-    const before = await refresh(grant.refresh_token);
-    const latest = issued(before);
+    expectUserInfo(await userInfo(grant.access_token));
+    const latest = issued(await refresh(grant.refresh_token));
     const token = latest.refresh_token ?? grant.refresh_token;
 
     requireProof((await fixture('set-active', { user: 'disable', active: false })).active === false,
       'account did not become disabled');
-    const disabledAccess = await userInfo(latest.access_token);
-    const disabledRefresh = await refresh(token);
+    expectUserInfo(await userInfo(latest.access_token), 401);
+    refusedGrant(await refresh(token), 'invalid_grant');
     requireProof((await fixture('set-active', { user: 'disable', active: true })).active === true,
       'account did not become enabled');
-    const enabledAccess = await userInfo(latest.access_token);
-    const enabledRefresh = await refresh(token);
-    return `while disabled, UserInfo ${userInfoObservation(disabledAccess)} and refresh ${observedGrant(disabledRefresh)}; after re-enable with the same tokens, UserInfo ${userInfoObservation(enabledAccess)} and refresh ${observedGrant(enabledRefresh)}`;
+    expectUserInfo(await userInfo(latest.access_token), 401);
+    refusedGrant(await refresh(token), 'invalid_grant');
+    return 'UserInfo HTTP 401 and refresh HTTP 400 invalid_grant during disable and after re-enable';
   });
 
   await record('7 · Cross-application refresh and client binding', () => withBrowser(origin, async page => {
     const grant = await signIn(page, 'binding');
-    const crossRefresh = await refresh(grant.refresh_token, 'other');
-    const crossSecret = await refresh(grant.refresh_token, 'other', setup.clients.approval);
+    refusedGrant(await refresh(grant.refresh_token, 'other'), 'invalid_grant');
+    refusedGrant(await refresh(grant.refresh_token, 'other', setup.clients.approval), 'invalid_client');
     const other = attempt(origin, 'other');
     const code = await authorize(page, other);
-    const crossCode = await exchange(other, code, 'approval');
-    let otherControl = 'other code already redeemed';
-    if (crossCode.status !== 200) {
-      const result = await exchange(other, code);
-      otherControl = observedGrant(result);
-    }
-    const approvalControl = await refresh(grant.refresh_token);
-    return `approval refresh with other credentials ${observedGrant(crossRefresh)}; with other client ID and approval secret ${observedGrant(crossSecret)}; other authorization code with approval credentials ${observedGrant(crossCode)}; other credentials for own code ${otherControl}; approval credentials for own refresh ${observedGrant(approvalControl)}`;
+    refusedGrant(await exchange(other, code, 'approval'), 'invalid_client');
+    issued(await exchange(other, code));
+    issued(await refresh(grant.refresh_token));
+    return 'cross-client refresh, mismatched client secret and cross-client code failed; each client could use its own grant';
   }));
 
   await record('8 · Approval-only Authentik passkey flow and shared SSO', () =>
@@ -303,7 +286,8 @@ async function run({ origin, request, fixture, setup }) {
       await fixture('passkey-approval');
       const after = await fixture('default-flow');
       requireProof(after.approval === 'approval-fixture-passkey', 'approval did not select the passkey flow');
-      const defaultUnchanged = JSON.stringify({ ...after, approval: before.approval }) === JSON.stringify(before);
+      requireProof(JSON.stringify({ ...after, approval: before.approval }) === JSON.stringify(before),
+        'the default Authentik flow changed');
       const anonymousOther = await authorize(page, attempt(origin, 'other'), { observePrompt: true });
       requireProof(anonymousOther === null, 'other signed in before the passkey ceremony');
 
@@ -323,18 +307,17 @@ async function run({ origin, request, fixture, setup }) {
       requireProof(options?.userVerification === 'required' && uv,
         'the challenge or assertion did not show required user verification');
       const code = await authorize(page, flow, { opened: true });
-      const result = await exchange(flow, code);
-      issued(result, { refresh: true });
+      issued(await exchange(flow, code), { refresh: true });
       requireProof(await signedIn(page, 'passkey'), 'passkey did not create the expected Authentik login');
 
       const other = attempt(origin, 'other');
       const otherCode = await authorize(page, other, { observePrompt: true });
-      const otherResult = otherCode === null ? 'asked for sign-in'
-        : `opened without sign-in (${observedGrant(await exchange(other, otherCode))})`;
-      return `approval signed in without a password (${describe(result)}, WebAuthn required and reported user verification); default flow ${defaultUnchanged ? 'unchanged' : 'changed'}; other ${otherResult} in that browser`;
+      requireProof(otherCode !== null, 'other did not get SSO after the approval-only Authentik passkey sign-in');
+      issued(await exchange(other, otherCode));
+      return 'approval signed in through WebAuthn with user verification; the default flow was unchanged and other opened through SSO';
     }));
 
-  requireProof(failures === 0, `${failures} case(s) lacked interpretable evidence`);
+  requireProof(failures === 0, `${failures} case(s) differed from the recorded results`);
 }
 
 try {

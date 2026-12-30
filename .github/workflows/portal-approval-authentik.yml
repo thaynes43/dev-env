@@ -3,12 +3,15 @@ name: Portal approval sign-in proof
 on:
   pull_request:
     paths:
-      - 'web/portal/session/testdata/authentik-approval/**'
+      - 'web/portal/**'
+      - '!web/portal/localtest/**'
       - '.github/workflows/portal-approval-authentik.yml'
-      - 'web/portal/phone_approval*'
-      - 'web/portal/session/phone_*.go'
-      - 'web/portal/session/migrations/**'
-      - 'cmd/dev-env-portal/main.go'
+      - '.dockerignore'
+      - 'cmd/dev-env-portal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'images/portal/**'
+      - 'internal/apiserver/apiv1/asks.go'
 
 permissions:
   contents: read
@@ -42,7 +45,7 @@ jobs:
       - name: Install the locked browser driver
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run the disposable approval sign-in proof
-        run: bash run.sh
+        run: nice -n 19 bash run.sh
       - name: Remove the disposable stack and private files
         if: always()
         run: bash run.sh cleanup
@@ -81,6 +84,68 @@ jobs:
         if: always()
         run: bash walk.sh cleanup
 
+  approval-browser:
+    name: Phone browser proof (Chromium and WebKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: synthetic-ci-admin-only
+          POSTGRES_DB: dev_env_v2_portal
+        ports:
+          - 5432:5432
+        options: >-
+          --cpus 2 --memory 512m
+          --health-cmd "pg_isready -U postgres -d dev_env_v2_portal"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the locked Playwright browsers
+        working-directory: web/portal/session/testdata/authentik-approval
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium webkit
+      - name: Require TestPhoneBrowser in both engines
+        env:
+          DB_CONTAINER: ${{ job.services.postgres.id }}
+          GOMAXPROCS: '2'
+          GOTOOLCHAIN: local
+          PHONE_BROWSER_ENGINE: both
+          PHONE_BROWSER_THEME: light
+          PHONE_BROWSER_WIDTH: '390'
+          PORTAL_REQUIRE_DISPOSABLE_PROOF: '1'
+        run: |
+          unset KUBECONFIG "${!KUBERNETES_@}"
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/phone-browser.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout "$scratch/server.key" -out "$scratch/server.crt" >/dev/null 2>&1
+          docker cp "$scratch/." "$DB_CONTAINER:/tmp/phone-tls"
+          docker exec -u root "$DB_CONTAINER" sh -eu -c '
+            install -o postgres -g postgres -m 0600 /tmp/phone-tls/server.key "$PGDATA/server.key"
+            install -o postgres -g postgres -m 0644 /tmp/phone-tls/server.crt "$PGDATA/server.crt"
+            printf "\nssl = on\n" >> "$PGDATA/postgresql.conf"
+          '
+          docker exec "$DB_CONTAINER" psql -U postgres -d dev_env_v2_portal -qAtc 'SELECT pg_reload_conf()' >/dev/null
+          export PORTAL_TEST_DATABASE_URL="postgres://postgres:synthetic-ci-admin-only@localhost:5432/dev_env_v2_portal?sslmode=verify-full&sslrootcert=$scratch/server.crt"
+          export PORTAL_PLAYWRIGHT_MODULE="$PWD/web/portal/session/testdata/authentik-approval/node_modules/playwright-core"
+          export PHONE_BROWSER_SHOTS="$scratch/screenshots"
+          export CHROME_PATH="$(node -p 'require(process.env.PORTAL_PLAYWRIGHT_MODULE).chromium.executablePath()')"
+          nice -n 19 go test -p 2 -count=1 -v -run '^TestPhoneBrowser$' -timeout 5m ./web/portal/session | tee "$scratch/test.log"
+          grep -q '^--- PASS: TestPhoneBrowser (' "$scratch/test.log"
+          grep -q '^ *Chromium virtual passkey ' "$scratch/test.log"
+          grep -q '^ *WebKit layout ' "$scratch/test.log"
+
   installed-portal:
     name: Installed portal on migration 001
     runs-on: ubuntu-24.04
@@ -88,9 +153,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: refs/heads/main
           path: baseline
           persist-credentials: false
+      - name: Pin the checked-out main baseline for this comparison
+        id: baseline
+        run: echo "sha=$(git -C baseline rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -106,7 +174,7 @@ jobs:
         with:
           context: ./baseline
           file: ./baseline/images/portal/Dockerfile
-          build-args: COMMIT=${{ github.event.pull_request.base.sha }}
+          build-args: COMMIT=${{ steps.baseline.outputs.sha }}
           cache-from: type=gha,scope=dev-env-portal
           load: true
           tags: dev-env-portal:baseline
@@ -120,4 +188,6 @@ jobs:
           load: true
           tags: dev-env-portal:draft
       - name: Compare default routes, database check and image sizes
-        run: nice -n 19 bash draft/web/portal/session/testdata/authentik-approval/check-installed.sh dev-env-portal:baseline dev-env-portal:draft
+        run: |
+          nice -n 19 bash draft/web/portal/session/testdata/authentik-approval/check-installed.sh \
+            dev-env-portal:baseline dev-env-portal:draft "$PWD/baseline/web/portal/session/migrations/001_sessions.sql"

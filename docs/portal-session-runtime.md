@@ -684,6 +684,12 @@ original cutoff, 30 days from setup. A missing replacement keeps the prior
 token. Read admission shares a burst of four and refills at two reads per
 second per session across replicas. This covers the Ask list, details and
 the phone list.
+Answer POSTs use a burst of eight and refill at one answer per second per
+session on each replica. A valid phone session and matching CSRF token are
+required before admission. Each replica stores at most 1,024 answer buckets
+and can reclaim fully refilled buckets. Private-mode responses send
+`Strict-Transport-Security: max-age=31536000` and
+`Cross-Origin-Opener-Policy: same-origin`.
 Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
@@ -848,10 +854,11 @@ Refresh Tokens. This ends access for every approval phone whose token is
 deleted. [Authentik user administration](https://docs.goauthentik.io/users-sources/user/user_basic_operations/)
 
 The existing portal PostgreSQL CI job runs the Go integration fixtures. The
-opt-in browser fixture starts the private runtime, a disposable HTTP operator
-and an OIDC stand-in on loopback. It reuses the verified TLS database set up
-for the portal Go tests. Run it with the same `PORTAL_TEST_DATABASE_URL` and
-set `PHONE_BROWSER_SHOTS` to an absolute output directory.
+phone browser CI job requires both engines to complete at 390 × 844 in light
+mode. The fixture starts the private runtime, a disposable HTTP operator and
+an OIDC stand-in on loopback. To run it locally, set
+`PORTAL_TEST_DATABASE_URL` to the verified TLS test database and
+`PHONE_BROWSER_SHOTS` to an absolute output directory.
 
 ```sh
 nice -n 19 go test -p 1 -count=1 -run '^TestPhoneBrowser$' -v ./web/portal/session
@@ -867,7 +874,7 @@ the script back, opens the same request in two tabs, advances the server clock
 past a challenge, and exercises the full phone list and 200 percent text.
 WebKit checks layout with a seeded session.
 
-The optional **Portal approval sign-in proof** workflow also walks the app
+The **Portal approval sign-in proof** workflow also walks the app
 with the digest-pinned patched Authentik 2026.8.5. It starts two real
 `approval-private` processes with one disposable PostgreSQL database. Chromium
 uses a virtual passkey at 390 × 844 and sends requests through both processes
@@ -883,7 +890,10 @@ plus five seconds for the return. It refuses future times. Setup expires five
 minutes after that signed time. Full Authentik sign-in can leave an ordinary browser session that
 other applications on the same Authentik instance can reuse. Later approval
 opens use the server's grant. The walk checks session IDs and expiry before
-and after those opens. A real iPhone is needed to see the native Face ID
+and after those opens. It also signs the same person into a separate browser
+while the original browser has an older Authentik session. The original
+browser must enter its own password or be refused setup. The job records the
+authentication timestamp without logging the token. A real iPhone is needed to see the native Face ID
 prompt and the push opening the exact request outside the home network.
 
 The installed entrypoint still uses migration 001 and the existing production
@@ -891,7 +901,20 @@ assembly. Its `db-check` runs a read-only `SELECT 1`. The private routes and
 mounts require the explicit `approval-private` command. The shared image
 contains the private app's embedded assets and WebAuthn code and licenses.
 The installed portal CI comparison starts the main and draft images with
-only migration 001, compares route responses, and reports both image sizes.
+only migration 001 from the main checkout, compares route responses, and
+reports both image sizes.
+
+### What an address on the internet still needs in front of it
+
+Before exposing the private app, put a per-visitor limit at the edge, keyed
+on the verified client address supplied by the trusted ingress. The proposed
+starting limit is four requests per second per visitor with a burst of 16.
+
+- A repeated sign-in callback can still take an exchange slot. Authentik
+  rejects an authorization code after use.
+- `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
+- Removal uses a best-effort `NOWAIT` mark. If marking is delayed, the
+  removal fence and Authentik revocation proof still protect the grant.
 
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open

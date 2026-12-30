@@ -7,6 +7,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 baseline=$1
 draft=$2
+migration=${3:?pass migration 001 from the main checkout}
+[[ "$migration" = /* && -r "$migration" ]] || { echo 'FAIL missing main baseline migration 001'; exit 1; }
 scratch=$(mktemp -d "${RUNNER_TEMP:?}/installed-portal.XXXXXXXX")
 network="installed-portal-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 db="$network-db"
@@ -86,14 +88,14 @@ if ! {
     ' &&
     pg -c 'SELECT pg_reload_conf()' &&
     {
-      cat <<SQL
+      cat <<SQL &&
 CREATE ROLE dev_env_v2_portal_runtime LOGIN PASSWORD '$runtime_password' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 REVOKE ALL ON DATABASE dev_env_v2_portal FROM PUBLIC;
 GRANT CONNECT ON DATABASE dev_env_v2_portal TO dev_env_v2_portal_runtime;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA portal;
 SQL
-      cat ../../migrations/001_sessions.sql
+      cat "$migration" &&
       cat <<'SQL'
 GRANT USAGE ON SCHEMA portal TO dev_env_v2_portal_runtime;
 GRANT SELECT, INSERT, DELETE ON portal.pending_logins, portal.sessions TO dev_env_v2_portal_runtime;

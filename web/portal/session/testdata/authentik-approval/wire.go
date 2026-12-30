@@ -2,7 +2,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +105,24 @@ func gateways() error {
 		DialContext:           (&net.Dialer{Timeout: time.Second}).DialContext,
 		ResponseHeaderTimeout: 10 * time.Second,
 	}
+	var authTime struct {
+		sync.Mutex
+		sample int
+		unix   int64
+	}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path != "/application/o/token/" || response.StatusCode != http.StatusOK {
+			return nil
+		}
+		unix, present, err := observeAuthTime(response)
+		if present {
+			authTime.Lock()
+			authTime.sample++
+			authTime.unix = unix
+			authTime.Unlock()
+		}
+		return err
+	}
 	identity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/proof/") {
 			w.Header().Set("Cache-Control", "no-store")
@@ -110,6 +130,9 @@ func gateways() error {
 			return
 		}
 		r.Header.Set("X-Forwarded-Proto", "https")
+		if r.URL.Path == "/application/o/token/" {
+			r.Header.Set("Accept-Encoding", "identity")
+		}
 		proxy.ServeHTTP(w, r)
 	})
 	token, err := os.ReadFile(wireFiles + "operator-token")
@@ -120,8 +143,46 @@ func gateways() error {
 	fail := make(chan error, 3)
 	go serve(fail, ":9444", identity, "identity")
 	go serve(fail, ":9445", http.HandlerFunc(operator.request), "operator")
-	go serve(fail, ":9446", http.HandlerFunc(operator.control), "")
+	go serve(fail, ":9446", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/auth-time" {
+			authTime.Lock()
+			defer authTime.Unlock()
+			reply(w, map[string]any{"sample": authTime.sample, "unix": authTime.unix})
+			return
+		}
+		operator.control(w, r)
+	}), "")
 	return <-fail
+}
+
+// The disposable relay exposes only the authentication timestamp for evidence.
+// The actual response goes to the portal, which verifies the signed claims.
+func observeAuthTime(response *http.Response) (int64, bool, error) {
+	const limit = 128 << 10
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	_ = response.Body.Close()
+	if err != nil || len(body) > limit {
+		return 0, false, errors.New("invalid fixture token response size")
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	var token struct {
+		ID string `json:"id_token"`
+	}
+	if json.Unmarshal(body, &token) != nil || token.ID == "" {
+		return 0, false, nil
+	}
+	parts := strings.Split(token.ID, ".")
+	if len(parts) != 3 {
+		return 0, true, nil
+	}
+	claims, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var data struct {
+		AuthTime int64 `json:"auth_time"`
+	}
+	if err != nil || json.Unmarshal(claims, &data) != nil {
+		return 0, true, nil
+	}
+	return data.AuthTime, true, nil
 }
 
 func serve(fail chan<- error, addr string, handler http.Handler, key string) {

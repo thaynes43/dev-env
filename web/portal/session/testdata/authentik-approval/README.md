@@ -1,7 +1,8 @@
 # Approval sign-in proof
 
 The **Approval sign-in with Authentik 2026.8.5** job runs on draft and ready PRs
-that change this directory or the workflow. It starts upstream Authentik and
+that change portal inputs. Each case asserts the recorded result from DESIGN-082
+and the upstream and patched runs. Each job starts its own Authentik and
 PostgreSQL on an internal Docker network. A loopback TLS proxy serves the
 two callbacks and gives the runner's Chrome access to the Authentik UI. Chrome
 uses the real password and consent screens, and the logout flow uses the same
@@ -17,7 +18,7 @@ authenticator, then switches `approval` to its own WebAuthn sign-in flow. The
 Authentik release and PostgreSQL images are digest-pinned. The runner supplies
 Chrome and the lockfile pins its driver.
 
-The job outputs case names and observations. It keeps credentials, browser
+The job outputs case names and fails when a result differs. It keeps credentials, browser
 state and HTTP or container logs out of the output and publishes no artifacts.
 The script removes the containers, network, database volume and temporary
 files on exit. An always-run step repeats cleanup if needed.
@@ -35,9 +36,9 @@ revocation. The passkey-only Authentik flow signed in with user verification
 and created a shared Authentik session that also opened `other`.
 [DESIGN-082](../../../../../.agents/sagas/distributed-dev-env/designs/082-phone-approvals.md)
 
-The deployed image is a patched build of 2026.8.5 and needs its own evidence.
-iPhone behavior and the approval app's passkeys, phone records, cookies,
-approvals and validation of JWTs are outside this proof.
+The matrix runs the same assertions on the upstream and patched builds of
+2026.8.5. The separate app walk below checks the approval app's passkeys,
+phone records, cookies, approvals and JWT validation.
 
 ## Approval app walk
 
@@ -61,18 +62,29 @@ that its Authentik grant still refreshes.
 The walk counts password submissions and checks that each setup starts one
 authorization. It begins signed out, recovers the expired phone with an
 Authentik session older than 120 seconds, delays a signed-out callback by
-10 seconds, and repeats setup with that recent Authentik session.
+10 seconds, and repeats setup with that recent Authentik session. It also
+keeps a separate browser signed in for more than two minutes, signs in
+fresh as the same user in a second browser, then requires the old browser
+to enter its own password or be refused. The job prints the relevant
+`auth_time` values without the ID token.
 
 The job records one observation per work-order step and uploads the made-up
 request screenshots as `approval-app-walk-screenshots`. Its input secrets,
 private fixture files and browser state are kept out of that artifact.
 GitHub's job supplies the image, run identity and screenshot directory.
 
+## Phone browser proof
+
+CI requires the Chromium passkey walk and the WebKit layout walk at a
+390-pixel mobile width. Both run against the private runtime with loopback
+identity and operator stand-ins and disposable TLS PostgreSQL. A skipped
+`TestPhoneBrowser` fails the job.
+
 ## Installed portal comparison
 
 The **Installed portal on migration 001** job builds the base and draft portal
 images and starts each default entrypoint on an isolated Docker network.
 It checks readiness, a real login start that writes to PostgreSQL, matching
-responses on portal and private-app paths, and a passing `db-check`. Only
-migration 001 is loaded. The runner reports both image and binary sizes and
+responses on portal and private-app paths, and a passing `db-check`. The
+runner loads migration 001 from its main checkout for both images. It reports both image and binary sizes and
 the added or removed image paths.

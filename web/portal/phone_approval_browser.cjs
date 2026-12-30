@@ -1046,6 +1046,8 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  // Playwright errors and assertion diffs can contain private browser data.
+  const location = String(error.stack).match(/phone_approval_browser\.cjs:\d+:\d+/)?.[0];
+  console.error("Disposable phone browser proof failed", location || "before a test step");
   process.exitCode = 1;
 });

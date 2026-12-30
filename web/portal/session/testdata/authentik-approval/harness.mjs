@@ -35,19 +35,17 @@ export function describe(response) {
 
 export function issued(response, { refresh = false } = {}) {
   requireProof(response.status === 200 && response.json?.token_type === 'Bearer' &&
-    typeof response.json.access_token === 'string' && response.json.expires_in === 300 &&
-    (!refresh || typeof response.json.refresh_token === 'string'), 'expected a five-minute bearer grant');
+    !response.json.error && typeof response.json.access_token === 'string' && response.json.access_token.length > 0 &&
+    response.json.expires_in === 300 &&
+    (!refresh || (typeof response.json.refresh_token === 'string' && response.json.refresh_token.length > 0)),
+    'expected a five-minute bearer grant');
   return response.json;
 }
 
-export function observedGrant(response) {
-  if (response.status === 200) {
-    issued(response);
-  } else {
-    requireProof(response.status >= 400 && response.status < 500 && !response.json?.access_token,
-      'token endpoint returned an unexpected response');
-  }
-  return describe(response);
+export function refusedGrant(response, error) {
+  requireProof(response.status === 400 && (!error || response.json?.error === error) &&
+    !['access_token', 'refresh_token', 'id_token'].some(key => key in (response.json ?? {})),
+    `expected HTTP 400${error ? ' ' + error : ''} without a grant (got ${describe(response)})`);
 }
 
 async function waitFor(run, description, budget, interval) {
