@@ -270,7 +270,7 @@ identity. The notification controls appear below the open list, in standalone
 mode when the browser exposes `window.pushManager`. A tap requests permission.
 The portal checks the exact Origin, session CSRF and current access twice, as
 for an answer. The operator accepts only the bound home portal
-ServiceAccount and the configured person's exact issuer and subject.
+ServiceAccount and the configured person's exact issuer and subject digest.
 
 The three phone slots live in one precreated ConfigMap. A random ID saved in this
 app installation identifies a slot through re-signup and removal. Each value
@@ -409,7 +409,8 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    holds the SHA-256 of the owner's random Authentik user ID and never the ID.
    While only `{"enabled":true}` is mounted, the portal logs that digest for each
    person who opens the list. The owner opens it once, and the installer checks
-   the time and the person with the owner before using the digest. The operator and portal log the respective
+   the time and the person with the owner before using the digest. Finish the
+   setup promptly: the log line has no limit and ends once the key is mounted. The operator and portal log the respective
    fingerprint segments. Compare both to the keeper's log before enrolling a
    phone. `{"enabled":true}` enables the list, manifest and icons without push
    enrollment. The config file's absence or `{"enabled":false}` disables the
