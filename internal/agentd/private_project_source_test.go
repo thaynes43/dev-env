@@ -444,7 +444,7 @@ func TestPrivateProjectPreMadeTaskFolderBlocksFirstStart(t *testing.T) {
 	}
 
 	ws, step := PrepareRepo(context.Background(), r, s, sess)
-	want := worktree + " was made before this task's first start and is not a git worktree. Agentd left it as it is and started nothing. Copy files only after agent-run show lists its branch at a commit"
+	want := worktree + " was made before this task's first start (not a git worktree). Agentd left it as is and started nothing. Copy files once agent-run show lists its branch at a commit."
 	if step.State != StepFail || len(step.Notes) == 0 || step.Notes[len(step.Notes)-1] != want {
 		t.Fatalf("repo step: %s %q, want failure with %q", step.State, step.Notes, want)
 	}
