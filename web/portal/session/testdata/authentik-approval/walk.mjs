@@ -396,7 +396,7 @@ async function withWalk(browser, stack, router, wire) {
       await sleep(550);
       const read = await pageJSON(p, label, replica, saved.cookie);
       const write = await send(p, saved.data, replica, saved.cookie);
-      const expected = ['outage', 'account disabled'].includes(kind) ? [403, 503] : [403];
+      const expected = kind === 'outage' ? [403, 503] : [403];
       check(expected.includes(read.status) && expected.includes(write.status),
         `${kind} on ${replicas[replica]} returned read HTTP ${read.status} and answer HTTP ${write.status}`);
       statuses.push(`${read.status}/${write.status}`);

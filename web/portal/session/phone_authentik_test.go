@@ -157,7 +157,14 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 		f.revoked[refresh] = true
 	}
 	f.mu.Unlock()
-	if revoked || mode == "invalid-grant" {
+	switch {
+	case mode == "invalid-grant-with-token":
+		return phoneProviderResponse(http.StatusBadRequest, "application/json",
+			`{"error":"invalid_grant","request_id":"synthetic-request-id","access_token":"synthetic"}`), nil
+	case revoked:
+		return phoneProviderResponse(http.StatusBadRequest, "application/json",
+			`{"error":"invalid_grant","error_description":"Invalid grant","request_id":"synthetic-request-id"}`), nil
+	case mode == "invalid-grant":
 		return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
 	}
 	if mode == "wrong-token-type" {
@@ -239,7 +246,7 @@ func TestPhoneAuthentikCodeRefreshAndRevoke(t *testing.T) {
 	if _, err := provider.userInfo(ctx, testPhoneAccess); err != nil {
 		t.Fatal("fixture must retain already-issued access for the revocation proof")
 	}
-	for _, mode := range []string{"down", "slow", "oversized", "wrong-type", "redirect", "wrong-token-type"} {
+	for _, mode := range []string{"down", "slow", "oversized", "wrong-type", "redirect", "wrong-token-type", "invalid-grant-with-token"} {
 		t.Run(mode, func(t *testing.T) {
 			f, provider := newPhoneProviderFixture(t, time.Now)
 			f.mode, provider.client.Timeout = mode, 40*time.Millisecond

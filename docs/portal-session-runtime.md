@@ -699,6 +699,7 @@ read, mark and token lock each have their own 250 ms database wait.
 Once the grant opens, the server retains it in memory. If
 PostgreSQL cannot provide a lock or store the mark, the server still calls
 Authentik and checks for `invalid_grant` on a fresh use of the grant.
+Authentik's OAuth error can include a `request_id` for its own diagnostics.
 Previously issued access tokens can remain usable at Authentik until
 they expire. The app needs a fresh refresh token check before it reads
 or dispatches.
