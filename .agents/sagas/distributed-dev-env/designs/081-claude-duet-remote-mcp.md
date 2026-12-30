@@ -77,7 +77,7 @@ registration. One pre-registered confidential client exists for this server alon
 | --- | --- |
 | Client type, grants | confidential; `authorization_code` and `refresh_token` only |
 | Redirect | the one URL above, strict match |
-| Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An error in it denies |
+| Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An administrator who impersonates that account is refused. An error in it denies |
 | Consent | asked the first time. Authentik then remembers it, so a later sign-in can be silent. The client secret is what keeps another client out |
 | Subject | `user_uuid` |
 | Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh. A disabled account cannot refresh at all, and its last access token ends within 5 minutes |
@@ -96,6 +96,12 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
+A sign-in code redeemed after the account was disabled still gives tokens. They have no
+resource audience, so the server refuses them, and so are those of a refresh. A refresh token
+made that way can work again if the account is enabled again within 30 days. So whoever
+disables the account to stop Duet also turns the switch off. Authentik writes a refused code or
+refresh token to its log. By then it is used, expired or unknown, and it never works without
+the client secret.
 The disposable proof showed that both Authentik browser logout and administrator deletion
 of the login session leave the refresh token usable. The rotated token's new access token
 still works at the front door.
@@ -262,7 +268,8 @@ ends, and Duet cannot see or stop it. Stop or reap it by name.
 | Install and live acceptance | haynes-ops | after the review and OP1547 |
 
 The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
-second account refused, exact `aud`, `iss` and `sub`, `state` returned unchanged, a replayed
-refresh refused, and a disabled account refused at its next refresh.
+second account refused, an impersonating administrator refused, exact `aud`, `iss` and `sub`, `state` returned unchanged, a replayed
+refresh refused, a disabled account refused at its next refresh, a code redeemed after the
+disable useless at the front door, and no unspent credential in Authentik's logs.
 
 Meatball's behaviour is pinned by its existing tests, which must pass unmodified.

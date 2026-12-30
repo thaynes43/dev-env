@@ -8,10 +8,11 @@ captures the registered callback without visiting it. Every credential is
 disposable. The job prints case names and outcomes and removes the stack.
 
 The vendored blueprint comes from
-`thaynes43/haynes-ops` branch `agent/op1582-claude-duet` at
-`a5471ace05738f71b4bf4237f4a1a155b1bd8684`, draft PR #5630, path
+`thaynes43/haynes-ops` branch `agent/op1582-duet-signin` at
+`97a0a4787910472c44370df46d624ea5c8c0ab83`, PR #5690, path
 `kubernetes/main/apps/network/authentik/app/blueprints/100-dev-env-duet-oidc.yaml`.
-Its SHA-256 is `064da498ae3652dbb0591e874a4b2c3a02ab2e70cf523252ff24cc926aeb0736`.
+It differs only in the owner hash, which is zeros here in both places.
+Its SHA-256 is `4253458397a8fab0d18bccb021b6d87e7a0bbc9083968eb962ad4e7a52e8295f`.
 The job checks those bytes and substitutes the synthetic owner's hash in the
 two marked places before applying the file with Authentik's importer. It
 creates the named RSA key and two users in the disposable instance. The
@@ -28,6 +29,19 @@ refresh token refused. The front door still accepts the signed access token
 issued before the disable. The proof checks that its signed lifetime is at
 most five minutes and that the front door refuses it after expiry and the
 configured 30 seconds of clock leeway.
+
+An administrator is refused as itself. It then impersonates the owner, and
+Authentik reports the owner as the current user. The sign-in is still refused.
+
+Authentik 2026.8.5 does not check the account when a sign-in code is redeemed.
+The proof takes a code, disables the owner and redeems it. The tokens have no
+resource audience, and the front door refuses both of them. If Authentik still
+refreshes such a token, the result is refused in the same way.
+
+Authentik logs a code or refresh token that it refuses. The stack logs at
+debug level, as the real server does. Near the end the proof reads both logs.
+It must find at least one spent credential, and no credential that was never
+spent. The proof prints counts only.
 
 The proof uses a fresh grant for each session action. It drives the browser
 logout flow and separately calls the Authentik admin API to delete the

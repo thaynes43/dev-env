@@ -161,6 +161,20 @@ class Browser:
         require(status == 200, f"current user returned HTTP {status}")
         require(json_object(body)["user"]["username"] == username, "wrong signed-in fixture user")
 
+    def impersonate(self, owner_pk):
+        csrf = next((cookie.value for cookie in self.cookies if cookie.name == "authentik_csrf"), "")
+        status, _, _ = self.request(
+            f"/api/v3/core/users/{owner_pk}/impersonate/", json.dumps({"reason": "proof"}).encode(),
+            {"Content-Type": "application/json", "Origin": self.origin, "Referer": self.origin + "/",
+             "X-Authentik-CSRF": csrf},
+        )
+        require(status == 204, f"impersonation returned HTTP {status}")
+        status, _, body = self.request("/api/v3/core/users/me/")
+        me = json_object(body)
+        require(status == 200 and me["user"]["username"] == "duet-proof-owner"
+                and me.get("original", {}).get("username") == "duet-proof-impersonator",
+                "the session does not impersonate the owner")
+
     def logout(self):
         slug = "default-invalidation-flow"
         query = urlencode({"next": "/if/user/"})
@@ -359,6 +373,9 @@ class SignIn:
         self.token_url = discovery["token_endpoint"]
         self.verifier = token_urlsafe(48)
         self.challenge = b64url(sha256(self.verifier.encode()).digest())
+        # Every credential the token endpoint gave out, and those that no longer work.
+        self.issued = {self.client_secret}
+        self.spent = set()
 
     def authorization(self, browser, method="S256", redirect=CALLBACK):
         state = "state +%/" + token_urlsafe(16)
@@ -382,6 +399,7 @@ class SignIn:
         require(params.get("state") == [state], "state changed at the callback")
         if expected_consents is not None:
             require(consents == expected_consents, "sign-in showed an unexpected number of consent prompts")
+        self.issued.add(params["code"][0])
         return params["code"][0], nonce
 
     def denied(self, browser, method, redirect=CALLBACK):
@@ -426,6 +444,8 @@ class SignIn:
             require(all(isinstance(result.get(key), str) and result[key]
                         for key in ("access_token", "refresh_token", "id_token")),
                     "token response is missing an access, refresh, or ID token")
+            self.issued |= {result[key] for key in ("access_token", "refresh_token", "id_token")}
+            self.spent |= {params[key] for key in ("code", "refresh_token") if key in params}
         return result
 
     def exchange(self, code, *, verifier=None, redirect=CALLBACK, secret=None, error=None):
@@ -573,6 +593,43 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
             require(worker(compose, "enable")["active"] is True, "fixture user was not re-enabled")
         return access, claims["exp"]
 
+    def impersonator_denied():
+        browser = Browser(signin.owner.origin, signin.owner.context)
+        owner_pk = worker(compose, "impersonator")["owner"]
+        browser.login("duet-proof-impersonator")
+        signin.denied(browser, "S256")
+        browser.impersonate(owner_pk)
+        signin.denied(browser, "S256")
+
+    def code_after_disable():
+        signin.owner.login("duet-proof-owner")
+        code, _ = signin.code()
+        require(worker(compose, "disable")["active"] is False, "fixture user is still active")
+        try:
+            # Authentik does not check the account here. What it issues must be useless.
+            grant = signin.exchange(code)
+            for _ in range(2):
+                access_claims(grant["access_token"], CLIENT)
+                rejected_by_frontdoor(mcp, grant["access_token"])
+                rejected_by_frontdoor(mcp, grant["id_token"])
+                grant = signin.refresh(grant["refresh_token"], observe_invalid_grant=True)
+                if grant is None:
+                    print("OBSERVED refresh of a token issued while disabled: HTTP 400 invalid_grant", flush=True)
+                    break
+        finally:
+            require(worker(compose, "enable")["active"] is True, "fixture user was not re-enabled")
+
+    def no_working_credential_in_logs():
+        # Authentik logs a code or refresh token that it refuses. Only spent ones may appear.
+        logs = subprocess.run([*compose, "logs", "--no-color", "--no-log-prefix", "server", "worker"],
+                              check=False, capture_output=True, text=True, timeout=45)
+        require(logs.returncode == 0 and '"level"' in logs.stdout, "could not read the Authentik logs")
+        spent = sum(value in logs.stdout for value in signin.spent)
+        working = sum(value in logs.stdout for value in signin.issued - signin.spent)
+        require(spent > 0, "the check found no refused credential, so it proves nothing")
+        require(working == 0, f"{working} credential(s) that were never spent are in the Authentik logs")
+        print(f"OBSERVED Authentik logs: {spent} spent credential(s), none that was still unspent", flush=True)
+
     def fresh_grant():
         signin.owner.login("duet-proof-owner")
         return signin.exchange(signin.code()[0])
@@ -633,6 +690,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
     case("missing PKCE refused", lambda: signin.denied(signin.owner, None))
     case("plain PKCE refused", lambda: signin.denied(signin.owner, "plain"))
     case("second signed-in user refused", lambda: signin.denied(signin.second, "S256"))
+    case("administrator refused as itself and while impersonating the owner", impersonator_denied)
     case("different redirect refused at authorize",
          lambda: signin.denied(signin.owner, "S256", OTHER_CALLBACK))
     first = case("S256 sign-in, explicit consent and unchanged state", initial_sign_in)
@@ -668,6 +726,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
                                 lambda: disabled(before_disable))
             case("re-enabled owner still gets HTTP 400 invalid_grant for the deleted refresh token",
                  lambda: signin.refresh(before_disable["refresh_token"], error="invalid_grant"))
+        case("code redeemed after the owner is disabled gives nothing the front door accepts", code_after_disable)
         case("observe refresh after owner logs out of Authentik", after_logout)
         case("observe refresh after administrator deletes the login session", after_admin_delete)
         control = case("fresh enabled owner grant for the front-door pin and mapping tests", fresh_grant)
@@ -676,6 +735,7 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
                            lambda: different_owner(control))
             if current:
                 case("mapping error yields no resource audience and front door refuses it", lambda: raised(current))
+        case("Authentik logs hold no working credential", no_working_credential_in_logs)
         if expiry_check and not failures:
             case("pre-disable access token gets 401 after expiry and clock leeway", lambda: expired(*expiry_check))
     require(not failures, f"{len(failures)} Authentik proof case(s) failed")

@@ -74,6 +74,12 @@ def run():
             owner.save(update_fields=["is_active"])
             owner.refresh_from_db()
             return {"active": owner.is_active}
+        if mode == "impersonator":
+            user = User(username="duet-proof-impersonator", name="Proof impersonator", is_active=True)
+            user.set_password("synthetic-browser-password")
+            user.save()
+            user.groups.add(Group.objects.create(name="duet-proof-impersonators", is_superuser=True))
+            return {"owner": User.objects.get(username="duet-proof-owner").pk}
         if mode in ("owner-sessions", "admin-session"):
             sessions = AuthenticatedSession.objects.filter(user__username="duet-proof-owner")
             if mode == "owner-sessions":
