@@ -695,6 +695,14 @@ per-file links. Each replica must be able to read the files. Keep the
 installed config mount `/etc/dev-env-portal` and the other approval mode's
 config mount absent.
 
+Run the replicas under the dedicated account in the `dev-env-approvals`
+namespace. Disable the default Kubernetes API token mount and project the
+operator-audience token explicitly as `operator-token`. Grant the image's
+nonroot user read access to the projection. Use TCP 8443 for the application
+Service and HTTPS for liveness on `/healthz` and readiness on `/readyz`.
+Set the probes' Host header to the browser host. The ingress must preserve
+that Host and verify the backend TLS certificate using the same DNS name.
+
 Provide DNS and network access to these three fixed destinations. The three
 CA files are independent trust bundles. The HTTPS clients reject redirects
 and use direct connections. PostgreSQL requires full TLS verification.
@@ -723,8 +731,8 @@ and removal state. The session cookie is opaque and lasts up to ten minutes.
 
 A protected read or dispatch needs the exact live session, its active sealed
 phone, a fresh access token from a serialized refresh, and matching UserInfo
-with both `portal_is_active` and `portal_is_admin` true. The fixture must map
-the latter claim to the portal group. Replacement refresh tokens keep the
+with both `portal_is_active` and `portal_is_admin` true. Map the latter claim
+to live membership in the approval application's allowed group. Replacement refresh tokens keep the
 original cutoff, 30 days from setup. A missing replacement keeps the prior
 token. Read admission shares a burst of four and refills at two reads per
 second per session across replicas. This covers the Ask list, details and
@@ -735,10 +743,10 @@ required before admission. Each replica stores at most 1,024 answer buckets
 and can reclaim fully refilled buckets. Both phone modes send
 `Strict-Transport-Security: max-age=31536000` and
 `Cross-Origin-Opener-Policy: same-origin`. They send
-`Cache-Control: no-store, no-transform` on every response. An ingress can
-forward the original Host and the ordinary address, protocol and Cloudflare
-metadata headers. The app ignores those metadata headers and refuses forwarded
-identity assertions.
+`Cache-Control: no-store, no-transform` on every response. The app ignores
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-Ip`,
+`Cf-Connecting-Ip`, `Cf-Ray` and `Cf-Visitor`. It refuses forwarded identity
+assertions.
 Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
@@ -751,8 +759,8 @@ challenge. HTTP 429 reports the daily limit. Each new attempt requires a
 fresh challenge. An acknowledged notice can outlive a failed file creation
 or commit. The operator token is read anew for each call, including notices.
 
-The allow file is empty. Its filename is a hex HMAC-SHA256 over the generation and phone ID, keyed
-with a key derived from the sealing key. The server creates the file
+The allow file is empty. Its filename is a hex HMAC-SHA256 over the generation
+and phone ID, using a key derived from the sealing key. The server creates the file
 exclusively and syncs it and its directory. If the commit result is unknown,
 the server attempts to unlink the file and queues the phone for removal. A
 committed row supplies the grant for revocation. A rolled-back setup can retry.
@@ -855,7 +863,7 @@ Both approval commands expose this exact route list.
 | POST `/portal/projects/dev-env/environments/internal/asks/<id>/challenge`, POST `/portal/projects/dev-env/environments/internal/asks/<id>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. An uncertain reply returns `unconfirmed` and only the identical decision can retry. A Deny for the same request and display while Approve is pending returns `approve-pending` |
 | POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
 | GET `/phone/this` | Lists current phones with device and browser labels and setup and end dates. Older records display Phone. Removing a different phone opens fresh sign-in and the setup list |
-| GET `/phone/app.js`, `/phone/app.webmanifest`, `/phone/icon-192.png`, `/phone/icon-512.png` | Phone approval web app assets |
+| GET `/phone/app.js`, GET `/phone/app.webmanifest`, GET `/phone/icon-192.png`, GET `/phone/icon-512.png` | Phone approval web app assets |
 | GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
 
 A removal responds with `200 {"state":"removed"}` once Authentik has

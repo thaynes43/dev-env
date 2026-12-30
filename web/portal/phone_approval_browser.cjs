@@ -934,6 +934,28 @@ async function busyLoginCallback(browser, viewport, theme, altSnap) {
   }
 }
 
+async function refusedPhoneNotice(browser, viewport, theme) {
+  for (const [status, message] of [
+    [503, "Couldn't set up this phone. Nothing was added. Try again later."],
+    [429, "Too many phones were set up today. Try again tomorrow."],
+  ]) {
+    await control("reset");
+    const { context, page } = await newPasskeyContext(browser, viewport, theme);
+    try {
+      await visit(page, "open");
+      await button(page, setupChoice).click();
+      await heading(page, "Set up this phone");
+      await control("phone-notice-status", { status });
+      await button(page, "Use Face ID on this phone").click();
+      await heading(page, "Setup couldn’t finish");
+      assert(await page.getByText(message, { exact: true }).isVisible());
+      assert(!(await context.cookies()).some(cookie => cookie.name === fixture.sessionCookie));
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function walkRegressions(browser, viewport, theme) {
   await control("reset");
   const f = await newPasskeyContext(browser, viewport, theme);
@@ -1041,7 +1063,10 @@ async function main() {
       for (const viewport of viewports) {
         for (const theme of themes) {
           await walkChromium(browser, viewport, theme);
-          if (viewport.width === 390) await walkRegressions(browser, viewport, theme);
+          if (viewport.width === 390) {
+            await walkRegressions(browser, viewport, theme);
+            if (theme === "light") await refusedPhoneNotice(browser, viewport, theme);
+          }
         }
       }
     } finally {

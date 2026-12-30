@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 )
 
 var phoneConfigFiles = map[string]struct{}{
@@ -65,7 +66,7 @@ func loadPhoneConfigMount(root string) (phoneConfigMount, string, error) {
 	}
 	for _, entry := range entries {
 		info, err := entry.Info()
-		if _, allowed := phoneConfigFiles[entry.Name()]; !allowed || err != nil || !info.Mode().IsRegular() {
+		if _, allowed := phoneConfigFiles[entry.Name()]; !allowed || err != nil || !phoneConfigRegular(info) {
 			return phoneConfigMount{}, "", errPhoneRuntime
 		}
 	}
@@ -101,8 +102,13 @@ func (m phoneConfigMount) operatorTokenPath() (string, error) {
 	}
 	path := filepath.Join(dir, "operator-token")
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !phoneConfigRegular(info) {
 		return "", errPhoneRuntime
 	}
 	return path, nil
+}
+
+func phoneConfigRegular(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return info.Mode().IsRegular() && ok && stat.Nlink == 1
 }

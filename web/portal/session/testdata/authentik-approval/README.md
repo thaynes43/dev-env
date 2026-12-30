@@ -43,18 +43,23 @@ phone records, cookies, approvals and JWT validation.
 
 ## Approval app walk
 
-The **Approval app walk with patched Authentik 2026.8.5** job uses the same
-pinned Authentik fixture and default flows. It adds a separate TLS PostgreSQL
-database for approval records and runs the built `dev-env-portal
-approval-private` command twice. Loopback relays let the two processes use
-the same browser origin, database and allow directory while each process
-keeps its own listener and removal worker. Each response identifies the copy that served
-it to the test driver.
+The **Approval app walk with patched Authentik 2026.8.5** runs the same
+walk in separate private and public jobs. Both use the pinned Authentik
+fixture, default flows, a TLS PostgreSQL database for approval records and
+one writable allow directory. The private job runs two `approval-private`
+processes with loopback relays. The public job runs two copies of the shipped
+portal image with `approval-public` and a Kubernetes-style projection.
+Docker aliases supply the public browser, Authentik, operator and PostgreSQL
+names. The public Chromium process runs in a container on that same internal
+network. Before the walk, the driver checks container network membership and
+proves that external DNS and TCP are unreachable. Each app response
+identifies the selected replica to the driver.
 
 Chromium uses a 390 × 844 viewport. A fresh browser context receives only the
 virtual credential for the cold open. The other-app check compares Authentik's
 session rows and expiration times across approval opens. The stand-in operator
-counts every answer attempt, including one it would reject itself. Two timed
+counts every answer attempt and verifies one acknowledged notice per
+enrollment. Two timed
 cases wait for a challenge to go stale and for a removal retry to finish after
 the Authentik server comes back. During the outage case the walk restores
 the old active row, restarts both copies and verifies that neither copy
@@ -73,7 +78,8 @@ to enter its own password or be refused. The job prints the relevant
 `auth_time` values without the ID token.
 
 The job records one observation per work-order step and uploads the made-up
-request screenshots as `approval-app-walk-screenshots`. Its input secrets,
+request screenshots as `approval-app-walk-private-screenshots` and
+`approval-app-walk-public-screenshots`. Its input secrets,
 private fixture files and browser state are kept out of that artifact.
 GitHub's job supplies the image, run identity and screenshot directory.
 
@@ -81,7 +87,10 @@ GitHub's job supplies the image, run identity and screenshot directory.
 
 CI requires the Chromium passkey walk and the WebKit layout walk at a
 390-pixel mobile width. Both run against the private runtime with loopback
-identity and operator stand-ins and disposable TLS PostgreSQL. A skipped
+identity and operator stand-ins and disposable TLS PostgreSQL. Chromium
+registers a virtual passkey. WebKit checks the same layout with a fixture
+session and a setup receipt. Both upload setup, setup finished, and the phone
+list in light and dark as `phone-approval-390px-layouts`. A skipped
 `TestPhoneBrowser` fails the job.
 
 ## Installed portal comparison

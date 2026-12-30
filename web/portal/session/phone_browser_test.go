@@ -159,12 +159,13 @@ func (p *phoneBrowserIdentity) token(w http.ResponseWriter, r *http.Request) {
 }
 
 type phoneBrowserOperator struct {
-	mu     sync.Mutex
-	asks   map[string]apiv1.Ask
-	writes map[string]int
-	fail   map[string]bool
-	reads  int
-	token  string
+	mu           sync.Mutex
+	asks         map[string]apiv1.Ask
+	writes       map[string]int
+	fail         map[string]bool
+	reads        int
+	token        string
+	noticeStatus int
 }
 
 func (o *phoneBrowserOperator) serve(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +176,11 @@ func (o *phoneBrowserOperator) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost && r.URL.Path == apiv1.PortalPhoneAddedPath {
-		w.WriteHeader(http.StatusOK)
+		status := o.noticeStatus
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -471,6 +476,7 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		o.asks, o.writes, o.fail, o.reads = make(map[string]apiv1.Ask), make(map[string]int), make(map[string]bool), 0
+		o.noticeStatus = 0
 		p.nonces, p.revoked, p.down, p.logins = make(map[string]string), make(map[string]bool), false, 0
 		p.failExchange, p.refuseLogin = false, false
 		for name, item := range c.cases {
@@ -510,6 +516,13 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+	case "/phone-notice-status":
+		status, err := strconv.Atoi(r.URL.Query().Get("status"))
+		if err != nil || (status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		o.noticeStatus = status
 	case "/fail-write":
 		o.fail[id] = true
 	case "/changed":

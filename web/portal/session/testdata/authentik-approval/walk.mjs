@@ -372,6 +372,10 @@ async function withWalk(browser, stack, router, wire) {
   }
   async function answer(p, label, choice, intercept = false) {
     const routePath = '**' + path(label) + '/answer';
+    // The walk captures the script's JSON. The browser also supports Deny
+    // through the native form before the deferred script has initialized.
+    await browserStep(`initialize the ${label} answer script`, () =>
+      p.page.locator('#approve[data-ready]').waitFor({ state: 'attached' }));
     let payload;
     await p.page.route(routePath, async route => {
       payload = { label, csrf: await route.request().headerValue(css), data: route.request().postDataJSON() };
@@ -382,15 +386,17 @@ async function withWalk(browser, stack, router, wire) {
       }
     }, { times: 1 });
     const [response] = await Promise.all([
-      p.page.waitForResponse(res => pathname(res.url()) === path(label) + '/answer'),
-      button(p.page, choice).click(),
+      browserStep(`receive ${choice} on ${label}`, () =>
+        p.page.waitForResponse(res => pathname(res.url()) === path(label) + '/answer')),
+      browserStep(`tap ${choice} on ${label}`, () => button(p.page, choice).click()),
     ]);
     check(payload?.csrf && payload.data.decision === choice.toLowerCase(), 'browser did not send the selected answer');
     if (!intercept) {
       check(response.status() === 200, `${choice} returned HTTP ${response.status()}`);
       const receipt = await response.json();
       check(receipt.answer.approved === (choice === 'Approve'), 'operator returned an unexpected answer');
-      await heading(p.page, choice === 'Approve' ? 'Approved. Your answer is saved.' : 'Denied. Your answer is saved.');
+      await browserStep(`display the ${choice} receipt on ${label}`, () =>
+        heading(p.page, choice === 'Approve' ? 'Approved. Your answer is saved.' : 'Denied. Your answer is saved.'));
     }
     return payload;
   }

@@ -168,6 +168,13 @@ jobs:
           grep -q 'Chromium virtual passkey .*operator write counts verified' "$scratch/test.log"
           grep -q 'WebKit layout only ' "$scratch/test.log"
 
+          for engine in chromium webkit; do
+            for theme in light dark; do
+              for view in 02-first-setup 03-setup-finished 05-phone-list; do
+                test -s "$PHONE_BROWSER_SHOTS/$engine/390x844/$theme/$view.png"
+              done
+            done
+          done
       - name: Upload both 390-pixel layouts in light and dark
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
