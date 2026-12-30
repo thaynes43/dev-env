@@ -123,3 +123,15 @@ func TestPhoneRoutesAbsentFromInstalledMode(t *testing.T) {
 		}
 	}
 }
+
+func TestPhoneRemovalRetryBackoff(t *testing.T) {
+	var attempt phoneRemovalAttempt
+	now := time.Now()
+	for _, delay := range []time.Duration{5, 10, 20, 40, 80, 160, 300, 300} {
+		attempt = attempt.retryAt(now)
+		if attempt.delay != delay*time.Second || attempt.due.Sub(now) != attempt.delay {
+			t.Fatalf("wrong retry delay at %v", delay*time.Second)
+		}
+		now = attempt.due
+	}
+}

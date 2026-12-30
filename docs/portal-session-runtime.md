@@ -684,12 +684,14 @@ original cutoff, 30 days from setup. A missing replacement keeps the prior
 token. A removal commits the local mark first. The response reports
 `removal-pending` until Authentik refuses a fresh attempt to use the grant.
 Already-issued access tokens may stay usable at Authentik until they expire.
-Each private server retries unfinished revocations from PostgreSQL. The
-server that starts a removal also retains pending tokens in memory, so
-deleting the tombstone cannot cancel its retry. A rollback can still erase
-the shared mark before Authentik refuses the grant. During that window a
-replica without the pending token depends on the retry reaching Authentik.
-A database restore after confirmed revocation still needs the refused grant.
+Each private server retries unfinished revocations with delays that double
+from five seconds to five minutes. The remover keeps pending tokens in
+memory and holds a PostgreSQL session advisory lock that other replicas
+check before refresh and dispatch. Restoring or deleting the record during
+an unfinished removal leaves that lock and its retry in place. A lost lock
+connection or server restart during a database rollback can create a window
+before a retry re-establishes the lock or Authentik refuses the grant.
+After confirmed revocation, restoring a record still needs the refused grant.
 
 The server exposes these routes for the disposable client.
 

@@ -115,18 +115,19 @@ func lockPhoneToken(ctx context.Context, tx pgx.Tx, id Handle) error {
 	return nil
 }
 
-func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle) (phoneRecord, error) {
-	var record phoneRecord
-	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		record, err = s.getPhone(ctx, tx, id, true)
-		if err != nil || record.Removed {
+func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle, protect func(context.Context, phoneRecord)) error {
+	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		record, err := s.getPhone(ctx, tx, id, true)
+		if err != nil || record.Revoked {
 			return err
+		}
+		protect(ctx, record)
+		if record.Removed {
+			return nil
 		}
 		record.Removed = true
 		return s.updatePhone(ctx, tx, id, record)
 	})
-	return record, err
 }
 
 func (s phoneStore) pendingPhoneIDs(ctx context.Context, after Handle) ([]Handle, error) {

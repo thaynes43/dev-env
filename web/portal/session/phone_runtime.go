@@ -205,6 +205,7 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 		return err
 	}
 	defer runtime.store.Close()
+	defer runtime.gate.removals.fence.close()
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", runtime.port))
 	if err != nil {
 		return errPhoneRuntime

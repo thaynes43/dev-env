@@ -76,6 +76,9 @@ func (g phoneGate) withActivePhone(ctx context.Context, id Handle, checked phone
 			!bytes.Equal(record.Credential, checked.Credential) {
 			return portal.ErrDenied
 		}
+		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+			return err
+		}
 		return action(ctx, tx, record)
 	})
 }
@@ -109,6 +112,9 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !phone.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
+		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+			return err
+		}
 		tokens, err := g.identity.refresh(ctx, phone.Refresh)
 		if errors.Is(err, errPhoneInvalidGrant) {
 			return portal.ErrDenied
@@ -138,6 +144,22 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 }
 
 func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) error {
+	end := before.SetupAt.Add(phoneLifetime)
+	if !g.store.db.now().Before(end) {
+		return nil
+	}
+	fenced, err := phoneRemovalFenced(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if fenced {
+		// A pre-mark refresh can produce a replacement even when the DB row
+		// was rolled back or deleted while Authentik was answering. Preserve
+		// independent knowledge of that replacement on this replica as well.
+		if err := g.rememberRemoval(ctx, id, refresh, end); err != nil {
+			return err
+		}
+	}
 	latest, err := g.store.getPhone(ctx, tx, id, true)
 	if err != nil {
 		return err
@@ -145,13 +167,28 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
 		return portal.ErrDenied
 	}
-	if g.store.db.now().Before(latest.SetupAt.Add(phoneLifetime)) {
-		// A concurrent tombstone is never cleared by rotation.
-		latest.Refresh = refresh
-		if latest.Removed {
-			g.removals.remember(id, refresh, latest.SetupAt.Add(phoneLifetime))
+	if !g.store.db.now().Before(end) {
+		return nil
+	}
+	// Never clear a mark. A shared pending fence also wins over restoration
+	// of the pre-removal ciphertext while the refresh was in flight.
+	latest.Refresh = refresh
+	latest.Removed = latest.Removed || fenced
+	if latest.Removed && !fenced {
+		if err := g.rememberRemoval(ctx, id, refresh, end); err != nil {
+			return err
 		}
-		return g.store.updatePhone(ctx, tx, id, latest)
+	}
+	return g.store.updatePhone(ctx, tx, id, latest)
+}
+
+func checkPhoneRemovalFence(ctx context.Context, tx pgx.Tx, id Handle) error {
+	fenced, err := phoneRemovalFenced(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if fenced {
+		return portal.ErrDenied
 	}
 	return nil
 }

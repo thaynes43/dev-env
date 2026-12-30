@@ -223,6 +223,7 @@ func (db *phoneDBFixture) fixture(t *testing.T) phoneHTTPFixture {
 		if err != nil {
 			t.Fatal("construct phone server replica")
 		}
+		t.Cleanup(f.replica[i].gate.removals.fence.close)
 		f.replica[i].login = rate.NewLimiter(rate.Inf, 1)
 		f.replica[i].answers = rate.NewLimiter(rate.Inf, 1)
 	}
@@ -241,10 +242,14 @@ func newSyntheticPasskey(t *testing.T) syntheticPasskey {
 	if err != nil {
 		t.Fatal("generate disposable test authenticator")
 	}
-	id := sha256.Sum256(key.PublicKey.X.Bytes())
+	public, err := key.PublicKey.Bytes()
+	if err != nil || len(public) != 65 {
+		t.Fatal("encode disposable P-256 public key")
+	}
+	id := sha256.Sum256(public)
 	data, err := webauthncbor.Marshal(webauthncose.EC2PublicKeyData{
 		PublicKeyData: webauthncose.PublicKeyData{KeyType: 2, Algorithm: -7}, Curve: 1,
-		XCoord: key.PublicKey.X.FillBytes(make([]byte, 32)), YCoord: key.PublicKey.Y.FillBytes(make([]byte, 32)),
+		XCoord: public[1:33], YCoord: public[33:65],
 	})
 	if err != nil {
 		t.Fatal("marshal disposable COSE public key")
@@ -655,7 +660,7 @@ func testPhoneSignatures(t *testing.T, db *phoneDBFixture) {
 				}
 				close(start)
 				r1, r2 := <-done, <-done
-				if f.operator.writes != 1 || !((r1 == 200 && r2 == 403) || (r1 == 403 && r2 == 200)) {
+				if f.operator.writes != 1 || min(r1, r2) != http.StatusOK || max(r1, r2) != http.StatusForbidden {
 					t.Fatalf("one challenge produced %d sends, with statuses %d and %d", f.operator.writes, r1, r2)
 				}
 			default:
@@ -1045,11 +1050,20 @@ func testPhoneRemovalRetry(t *testing.T, db *phoneDBFixture) {
 				// The server that took the removal still refuses it before
 				// Authentik has seen the retry.
 				f.assertRefused(t, f.deny(0, auth))
+				// The other replica neither marked nor remembers this phone.
+				// A live shared fence must refuse it before a refresh can
+				// rotate the restored grant to a token the remover never saw.
+				f.provider.replacement[testPhoneRefresh] = "synthetic-rollback-rotation"
+				before := len(f.provider.refreshes)
+				f.assertRefused(t, f.deny(1, auth))
+				if len(f.provider.refreshes) != before {
+					t.Fatal("restored phone rotated its grant on the other replica")
+				}
 			}
 			if name == "other-replica-recovers-tombstone" {
 				replica = 1
 			}
-			f.replica[replica].gate.retryPhoneRemovals(ctx, Handle{})
+			f.replica[replica].gate.retryPhoneRemovals(ctx, Handle{}, make(map[Handle]phoneRemovalAttempt))
 			if !f.provider.revoked[testPhoneRefresh] {
 				t.Fatal("background retry did not revoke the grant on recovery")
 			}

@@ -11,7 +11,20 @@ import (
 	"github.com/thaynes43/dev-env/web/portal"
 )
 
-const phoneRemovalInterval = 5 * time.Second
+const (
+	phoneRemovalInterval   = 5 * time.Second
+	phoneRemovalMaxBackoff = 5 * time.Minute
+)
+
+type phoneRemovalAttempt struct {
+	delay time.Duration
+	due   time.Time
+}
+
+func (p phoneRemovalAttempt) retryAt(now time.Time) phoneRemovalAttempt {
+	delay := min(max(2*p.delay, phoneRemovalInterval), phoneRemovalMaxBackoff)
+	return phoneRemovalAttempt{delay, now.Add(delay)}
+}
 
 type pendingPhoneGrant struct {
 	token string
@@ -26,6 +39,7 @@ func (p pendingPhoneGrant) GoString() string { return p.String() }
 type phoneRemovals struct {
 	mu    sync.Mutex
 	items map[Handle][]pendingPhoneGrant
+	fence phoneRemovalFence
 }
 
 func (*phoneRemovals) String() string { return "[pending phone removals]" }
@@ -87,15 +101,24 @@ func (p *phoneRemovals) ids() []Handle {
 	return ids
 }
 
+func (g phoneGate) rememberRemoval(ctx context.Context, id Handle, token string, end time.Time) error {
+	// Remember the token even when the fence connection cannot be opened.
+	// The retry worker can recover the fence without relying on this row.
+	g.removals.remember(id, token, end)
+	return g.removals.fence.pin(ctx, g.store.db.pool, id)
+}
+
 func (g phoneGate) remove(ctx context.Context, id Handle) (bool, error) {
-	record, err := g.store.markPhoneRemoved(ctx, id)
-	if err != nil {
-		// A previously accepted removal can still finish if its row vanished.
-		if !g.removals.contains(id) {
-			return false, err
-		}
-	} else {
-		g.removals.remember(id, record.Refresh, record.SetupAt.Add(phoneLifetime))
+	err := g.store.markPhoneRemoved(ctx, id, func(ctx context.Context, record phoneRecord) {
+		// The local mark still commits if opening the fence connection
+		// fails. A pending retry retains the grant and reopens the fence.
+		fenceCtx, cancel := context.WithTimeout(ctx, phoneProviderTimeout)
+		defer cancel()
+		_ = g.rememberRemoval(fenceCtx, id, record.Refresh, record.SetupAt.Add(phoneLifetime))
+	})
+	// A previously accepted removal can still finish if its row vanished.
+	if err != nil && !g.removals.contains(id) {
+		return false, err
 	}
 	return true, g.proveRemoval(context.WithoutCancel(ctx), id)
 }
@@ -104,8 +127,9 @@ func (g phoneGate) retryRemovals(ctx context.Context) {
 	ticker := time.NewTicker(phoneRemovalInterval)
 	defer ticker.Stop()
 	var after Handle
+	attempts := make(map[Handle]phoneRemovalAttempt)
 	for ctx.Err() == nil {
-		after = g.retryPhoneRemovals(ctx, after)
+		after = g.retryPhoneRemovals(ctx, after, attempts)
 		select {
 		case <-ctx.Done():
 			return
@@ -114,7 +138,7 @@ func (g phoneGate) retryRemovals(ctx context.Context) {
 	}
 }
 
-func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle) Handle {
+func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempts map[Handle]phoneRemovalAttempt) Handle {
 	// Recover database-backed tombstones after a process restart. Awaiting
 	// work remembered locally still runs if the database list was rolled back.
 	ids, err := g.store.pendingPhoneIDs(ctx, after)
@@ -129,9 +153,30 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle) Handle 
 		if ctx.Err() != nil {
 			break
 		}
-		if !seen[id] {
-			seen[id] = true
-			_ = g.proveRemoval(ctx, id)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		attempt := attempts[id]
+		if g.store.db.now().Before(attempt.due) {
+			// Keep or recover the shared fence while backing off Authentik
+			// requests. This is a bounded PostgreSQL operation only.
+			if g.removals.contains(id) {
+				lockCtx, cancel := context.WithTimeout(ctx, phoneProviderTimeout)
+				_ = g.removals.fence.pin(lockCtx, g.store.db.pool, id)
+				cancel()
+			}
+			continue
+		}
+		if err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
+			attempts[id] = attempt.retryAt(g.store.db.now())
+		} else {
+			delete(attempts, id)
+		}
+	}
+	for id := range attempts {
+		if !g.removals.contains(id) {
+			delete(attempts, id)
 		}
 	}
 	return after
@@ -161,6 +206,11 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		}
 		if onDisk {
 			g.removals.remember(id, record.Refresh, record.SetupAt.Add(phoneLifetime))
+		}
+		if g.removals.contains(id) {
+			if err := g.removals.fence.pin(ctx, g.store.db.pool, id); err != nil {
+				return err
+			}
 		}
 		// At most two grant proofs per transaction. A refresh concurrent with
 		// removal can leave both its original and replacement to prove.
@@ -194,6 +244,9 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		record.Revoked, record.Refresh = true, ""
 		return g.store.updatePhone(ctx, tx, id, record)
 	})
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	g.removals.fence.unpin(releaseCtx, id, g.removals.contains)
 	if err != nil {
 		return err
 	}
