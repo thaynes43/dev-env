@@ -16,10 +16,10 @@ services:
     logging:
       driver: "none"
     environment:
-      POSTGRES_DB: dev_env_approval_private
+      POSTGRES_DB: ${WALK_DB_NAME:?}
       POSTGRES_PASSWORD: ${WALK_DB_ADMIN:?}
     healthcheck:
-      test: [CMD, pg_isready, -U, postgres, -d, dev_env_approval_private]
+      test: [CMD, pg_isready, -U, postgres, -d, "${WALK_DB_NAME:?}"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -32,10 +32,11 @@ services:
     entrypoint: [/walk/bin/wire, gateways]
     environment:
       WALK_DB_ADMIN: ${WALK_DB_ADMIN:?}
+      WALK_MODE: ${WALK_MODE:?}
     volumes:
       - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
       - ${WALK_SCRATCH:?}/wire:/walk/wire:ro
-      - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval-private:ro
+      - ${WALK_SCRATCH:?}/runtime:/walk/runtime:ro
 
   replica-a:
     <<: *replica

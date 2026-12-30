@@ -732,9 +732,13 @@ the phone list.
 Answer POSTs use a burst of eight and refill at one answer per second per
 session on each replica. A valid phone session and matching CSRF token are
 required before admission. Each replica stores at most 1,024 answer buckets
-and can reclaim fully refilled buckets. Private-mode responses send
+and can reclaim fully refilled buckets. Both phone modes send
 `Strict-Transport-Security: max-age=31536000` and
-`Cross-Origin-Opener-Policy: same-origin`.
+`Cross-Origin-Opener-Policy: same-origin`. They send
+`Cache-Control: no-store, no-transform` on every response. An ingress can
+forward the original Host and the ordinary address, protocol and Cloudflare
+metadata headers. The app ignores those metadata headers and refuses forwarded
+identity assertions.
 Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.

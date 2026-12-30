@@ -63,6 +63,9 @@ const removeCurrent = (page) => button(page, /^Remove this phone set up /);
 const approveReceipt = "Approved. Your answer is saved.";
 const denyReceipt = "Denied. Your answer is saved.";
 const setupChoice = "First time on this phone? Set it up";
+const setupNote = "Face ID or this phone's passcode both work. Your passkey is also on your other Apple devices that use the same Apple account, and they can approve too.";
+const setupFinished = "You will get a push that a phone was added.";
+const deviceListNote = "Each entry is one passkey. Removing it stops it on every device that has it.";
 
 async function expectReceipt(page, message) {
   await heading(page, message);
@@ -76,7 +79,7 @@ async function capture(page, browser, viewport, theme, state) {
   const target = path.join(output, browser, viewport.width + "x" + viewport.height, theme);
   fs.mkdirSync(target, { recursive: true });
   const layout = await page.evaluate(() => {
-    const wide = Array.from(document.querySelectorAll(".viewport, .layout, main, .content, footer, .actions"))
+    const wide = document.documentElement.scrollWidth > innerWidth + 1 || Array.from(document.querySelectorAll(".viewport, .layout, main, .content, footer, .actions"))
       .some((element) => element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1);
     const short = Array.from(document.querySelectorAll("button, main a, summary"))
       .filter((element) => element.getClientRects().length && !element.closest("[hidden]"))
@@ -93,7 +96,8 @@ async function capture(page, browser, viewport, theme, state) {
   assert(!layout.tight, state + " has a small button without side padding");
   assert.deepEqual(layout.scripts, [["/phone/app.js", ""]]);
   assert.equal(layout.phoneDetection, "telephone=no");
-  await page.screenshot({ path: path.join(target, state + ".png"), animations: "disabled" });
+  const fullPage = ["02-first-setup", "03-setup-finished", "05-phone-list"].includes(state);
+  await page.screenshot({ path: path.join(target, state + ".png"), animations: "disabled", fullPage });
 }
 
 function assertPrivateContext(context) {
@@ -147,6 +151,7 @@ async function newPasskeyPage(context) {
 async function enroll(page, name, snap, options = {}) {
   await button(page, options.signIn || setupChoice).click();
   await heading(page, "Set up this phone");
+  assert(await page.getByText(setupNote, { exact: true }).isVisible());
   assert(await page.getByText("Only set up a phone that is yours. Anyone who can unlock it can approve requests.").isVisible());
   assert(!await page.getByText(fixture.cases[name].Title, { exact: true }).isVisible());
   if (options.shot !== false) await snap(options.shot || "02-first-setup");
@@ -156,6 +161,7 @@ async function enroll(page, name, snap, options = {}) {
   assert.match(user.name, /^Approvals, set up \d{1,2} [A-Z][a-z]{2} \d{4}$/);
   assert.equal(user.displayName, user.name);
   await onRequest(page, name);
+  assert(await page.getByText(setupFinished, { exact: true }).isVisible());
 }
 
 async function withoutPasskey(page, presence, snap) {
@@ -208,7 +214,7 @@ async function walkChromium(browser, viewport, theme) {
     await snap("01-cold-link");
     await withoutPasskey(page, presence, snap);
     await enroll(page, "open", snap);
-    await snap("03-setup-return");
+    await snap("03-setup-finished");
     await counts("open", 0, 1);
     const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
     assert.equal(credentials.length, 1, "exactly one discoverable credential");
@@ -440,7 +446,8 @@ async function walkChromium(browser, viewport, theme) {
     assert(await page.getByText("Set up", { exact: true }).isVisible());
     assert.match(await page.locator(".device-list").textContent(), /in 29 days/);
     assert(await page.getByText("Ends", { exact: true }).isVisible());
-    await snap("29-this-phone");
+    assert(await page.getByText(deviceListNote, { exact: true }).isVisible());
+    await snap("05-phone-list");
     await control("outage", { on: "1" });
     await removeCurrent(page).click();
     await heading(page, "Removal isn’t finished yet");
@@ -989,26 +996,36 @@ async function layoutWebKit(browser, viewport, theme) {
     await page.goto(fixture.origin + "/phone/setup");
     await heading(page, "Setup timed out");
     await capture(page, "webkit", viewport, theme, "02-setup-ended-layout");
+    await visit(page, "open");
+    await button(page, setupChoice).click();
+    await heading(page, "Set up this phone");
+    assert(await page.getByText(setupNote, { exact: true }).isVisible());
+    await capture(page, "webkit", viewport, theme, "02-first-setup");
     const seeded = await control("layout-session");
     await context.addCookies([{
       name: fixture.sessionCookie, value: seeded.session, url: fixture.origin,
+      httpOnly: true, secure: true, sameSite: "Lax",
+    }, {
+      name: "__Host-approval-setup-finished", value: fixture.cases.open.Path, url: fixture.origin,
       httpOnly: true, secure: true, sameSite: "Lax",
     }]);
     await visit(page, "open");
     await onRequest(page, "open");
     assert(!await page.getByText("Read the full question", { exact: true }).isVisible());
-    await capture(page, "webkit", viewport, theme, "03-warm-request-layout");
+    assert(await page.getByText(setupFinished, { exact: true }).isVisible());
+    await capture(page, "webkit", viewport, theme, "03-setup-finished");
     await page.goto(fixture.origin + fixture.list);
     await heading(page, "Open requests");
     await capture(page, "webkit", viewport, theme, "04-list-layout");
     await link(page, "This phone").click();
     await heading(page, "This phone");
-    await capture(page, "webkit", viewport, theme, "05-this-phone-layout");
+    assert(await page.getByText(deviceListNote, { exact: true }).isVisible());
+    await capture(page, "webkit", viewport, theme, "05-phone-list");
     await visit(page, "long");
     await onRequest(page, "long");
     assert(await page.getByText("Read the full question", { exact: true }).isVisible());
     await capture(page, "webkit", viewport, theme, "06-full-question-available");
-    assert.equal((await counts("open", 0, 0)).totalWrites, 0);
+    assert.equal((await counts("open", 0, 1)).totalWrites, 0);
     console.log("WebKit layout only", viewport, theme);
   } finally {
     await context.close();

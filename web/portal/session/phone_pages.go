@@ -276,18 +276,6 @@ func (h *phoneHTTP) finishPhoneLoginPage(w http.ResponseWriter, r *http.Request)
 	return h.problemPage(w, authStatus(err), recovery, "Couldn’t finish sign-in", message)
 }
 
-// Use the same JSON handlers for browser pages and programmatic clients.
-// The page adapter needs the status and, for a recorded response, its Ask.
-type phonePageReply struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *phonePageReply) WriteHeader(status int) {
-	w.status = status
-	w.ResponseWriter.WriteHeader(status)
-}
-
 type phonePageBuffer struct {
 	header http.Header
 	body   bytes.Buffer

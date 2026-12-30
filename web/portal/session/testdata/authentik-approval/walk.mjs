@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { Agent, createServer, request as httpsRequest } from 'node:https';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { Agent, request as httpsRequest } from 'node:https';
 import { isIPv4 } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,9 +13,13 @@ import {
 
 const exec = promisify(execFile);
 const [scratch, project] = process.argv.slice(2);
-const appOrigin = 'https://app.approval.test:9443';
-const identityOrigin = 'https://identity.approval.test:9444';
-const operatorOrigin = 'https://operator.approval.test:9445';
+const publicMode = process.env.WALK_MODE === 'public';
+const appOrigin = publicMode ? 'https://approve.haynesnetwork.com' : 'https://app.approval.test:9443';
+const identityOrigin = publicMode ? 'https://authentik.haynesnetwork.com' : 'https://identity.approval.test:9444';
+const appHost = new URL(appOrigin).hostname;
+const identityHost = new URL(identityOrigin).hostname;
+const approvalSlug = publicMode ? 'dev-env-approvals' : 'approval';
+const walkFiles = ['--file', 'compose.walk.yaml', ...(publicMode ? ['--file', 'compose.public.yaml'] : [])];
 const approvalCookie = '__Host-approval-session';
 const setupCookie = '__Host-approval-setup';
 const identityCookie = 'authentik_session';
@@ -33,7 +37,7 @@ async function docker(label, ...args) {
 }
 
 const compose = (label, ...args) => docker(label, 'compose', '--env-file', '/dev/null',
-  '--file', 'compose.yaml', '--file', 'compose.walk.yaml', '--project-name', project, ...args);
+  '--file', 'compose.yaml', ...walkFiles, '--project-name', project, ...args);
 
 async function bridgeAddress(service) {
   const id = await compose('locate ' + service, 'ps', '--quiet', service);
@@ -65,54 +69,54 @@ function writeOperatorToken() {
 }
 
 function writeRuntime(setup) {
+  const identity = { subject: setup.subject, clientId: 'approval' };
+  const config = publicMode ? identity : {
+    ...identity, origin: appOrigin, issuer: identityOrigin + '/application/o/' + approvalSlug + '/',
+    operatorOrigin: 'https://operator.approval.test:9445', databasePort: 5432,
+  };
   const files = {
-    'config.json': JSON.stringify({
-      origin: appOrigin, issuer: identityOrigin + '/application/o/approval/', subject: setup.subject,
-      clientId: 'approval', operatorOrigin, databasePort: 5432,
-    }),
+    'config.json': JSON.stringify(config),
     'oidc-secret': setup.clients.approval,
     'db-password': process.env.WALK_DB_PASSWORD,
     'phone-key': randomBytes(32).toString('base64'),
     'phone-generation': randomBytes(24).toString('hex'),
   };
+  const runtime = join(scratch, 'runtime');
   for (const [name, value] of Object.entries(files)) {
-    writeFileSync(join(scratch, 'runtime', name), value, { mode: 0o600 });
+    writeFileSync(join(runtime, name), value, { mode: 0o600 });
+  }
+  if (publicMode) {
+    // Run as the shipped image user with a supplemental group for its mounts.
+    const generation = '..2026_01_01_00_00_00.123456789';
+    const names = readdirSync(runtime);
+    mkdirSync(join(runtime, generation), { mode: 0o750 });
+    // walk.sh uses umask 077. Grant only the runtime group access explicitly.
+    chmodSync(runtime, 0o750);
+    chmodSync(join(runtime, generation), 0o750);
+    chmodSync(join(scratch, 'phones'), 0o770);
+    for (const name of names) {
+      chmodSync(join(runtime, name), 0o640);
+      renameSync(join(runtime, name), join(runtime, generation, name));
+      symlinkSync('..data/' + name, join(runtime, name));
+    }
+    symlinkSync(generation, join(runtime, '..data'));
   }
 }
 
-async function withReplicaRouter(run) {
+async function withReplicaRouter(wire, run) {
   const cert = readFileSync(join(scratch, 'runtime/tls.crt'));
-  const key = readFileSync(join(scratch, 'runtime/tls.key'));
-  const targets = await Promise.all(replicas.map(bridgeAddress));
   const agent = new Agent({ ca: cert, keepAlive: false });
-  let selected = 0;
-  const server = createServer({ key, cert }, (incoming, outgoing) => {
-    const replica = selected;
-    const request = httpsRequest({
-      hostname: targets[replica], port: 9440, servername: 'app.approval.test',
-      path: incoming.url, method: incoming.method, headers: { ...incoming.headers, connection: 'close' }, agent,
-    }, response => {
-      outgoing.writeHead(response.statusCode, { ...response.headers, 'x-proof-replica': replicas[replica] });
-      response.pipe(outgoing);
+  const select = async index => {
+    const response = await fetch(`http://${wire}:9446/select/${replicas[index]}`, {
+      method: 'POST', signal: AbortSignal.timeout(5000),
     });
-    request.setTimeout(26_000, () => request.destroy());
-    request.on('error', () => {
-      if (!outgoing.headersSent) outgoing.writeHead(502);
-      outgoing.end();
-    });
-    incoming.on('aborted', () => request.destroy());
-    incoming.pipe(request);
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(9443, '127.0.0.1', resolve);
-  });
-  const select = index => { selected = index; };
+    check(response.status === 204, 'could not select the fixture replica');
+  };
   function api(path, { method = 'GET', headers = {}, data } = {}) {
     const body = data === undefined ? undefined : JSON.stringify(data);
     return new Promise((resolve, reject) => {
       const r = httpsRequest(appOrigin + path, {
-        hostname: '127.0.0.1', servername: 'app.approval.test', ca: cert, method, timeout: 20_000,
+        hostname: wire, servername: appHost, agent, method, timeout: 20_000,
         headers: {
           ...headers, Host: new URL(appOrigin).host,
           ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
@@ -133,7 +137,7 @@ async function withReplicaRouter(run) {
     });
   }
   async function ready(index) {
-    select(index);
+    await select(index);
     await waitFor(replicas[index], async () => {
       const response = await api('/healthz').catch(() => null);
       return response?.status === 200 && response.replica === replicas[index];
@@ -146,23 +150,19 @@ async function withReplicaRouter(run) {
       select, api,
       async restart(index) {
         await compose('restart ' + replicas[index], 'restart', '--timeout', '9', replicas[index]);
-        targets[index] = await bridgeAddress(replicas[index]);
         await ready(index);
       },
       async restartBoth(whileStopped) {
-        await compose('stop both approval-private programs', 'stop', '--timeout', '9', ...replicas);
+        await compose('stop both approval programs', 'stop', '--timeout', '9', ...replicas);
         await whileStopped();
-        await compose('start both approval-private programs again', 'start', ...replicas);
+        await compose('start both approval programs again', 'start', ...replicas);
         for (const index of replicas.keys()) {
-          targets[index] = await bridgeAddress(replicas[index]);
           await ready(index);
         }
       },
     });
   } finally {
     agent.destroy();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
   }
 }
 
@@ -256,7 +256,7 @@ async function withWalk(browser, stack, router, wire) {
     return created;
   }
   async function visit(p, label, replica) {
-    if (replica !== undefined) router.select(replica);
+    if (replica !== undefined) await router.select(replica);
     const response = await p.page.goto(absolute(path(label)));
     if (replica !== undefined) {
       check(response.headers()['x-proof-replica'] === replicas[replica], 'browser request did not reach the selected copy');
@@ -320,9 +320,13 @@ async function withWalk(browser, stack, router, wire) {
       'the setup deadline did not match the reported authentication timestamp');
     return unix;
   }
+  let enrolled = 0;
   async function enroll(p, label) {
     await button(p.page, 'Use Face ID on this phone').click();
     await onRequest(p, label);
+    await p.page.getByText('You will get a push that a phone was added.', { exact: true }).waitFor();
+    const { notices } = await control('counts');
+    check(notices === ++enrolled, 'the operator did not receive exactly one notice per enrolled phone');
   }
   async function signUp(p, label) {
     await visit(p, label, 0);
@@ -342,7 +346,7 @@ async function withWalk(browser, stack, router, wire) {
     return approvalCookie + '=' + cookie.value;
   }
   async function pageJSON(p, label, replica, cookie) {
-    router.select(replica);
+    await router.select(replica);
     const response = await router.api(path(label), {
       headers: { Accept: 'application/json', Cookie: cookie ?? await sessionCookie(p) },
     });
@@ -358,7 +362,7 @@ async function withWalk(browser, stack, router, wire) {
     return { label, csrf, data: { digest, decision: 'deny' } };
   }
   async function send(p, saved, replica, cookie) {
-    router.select(replica);
+    await router.select(replica);
     const response = await router.api(path(saved.label) + '/answer', {
       method: 'POST', data: saved.data,
       headers: { Origin: appOrigin, [css]: saved.csrf, Cookie: cookie ?? await sessionCookie(p) },
@@ -616,7 +620,7 @@ async function withWalk(browser, stack, router, wire) {
     await compose('stop Authentik server', 'stop', '--timeout', '5', 'server');
     check((await request('/-/health/ready/')).status === 502, 'Authentik was still serving during the outage');
     await refused('outage', away, awaySaved, 'outage');
-    router.select(0);
+    await router.select(0);
     await away.page.goto(absolute('/phone/this'));
     await heading(away.page, 'This phone');
     await removeThisPhone(away.page).click();
@@ -733,7 +737,7 @@ async function withWalk(browser, stack, router, wire) {
     check(Date.now() - began < 120_000, 'the Authentik session already aged out before the warm case');
     check((await delayed.context.cookies(identityOrigin)).some(item => item.name === identityCookie),
       'the recent login did not establish an Authentik browser session');
-    await delayed.context.clearCookies({ domain: 'app.approval.test' });
+    await delayed.context.clearCookies({ domain: appHost });
     await visit(delayed, 'first', 1);
     await login(delayed, { expected: 0, label: 'Authentik session under 120 seconds' });
     const reusedSetup = (await delayed.context.cookies(appOrigin)).find(item => item.name === setupCookie);
@@ -747,7 +751,7 @@ async function withWalk(browser, stack, router, wire) {
       'the two browsers did not have distinct Authentik sessions');
     check(browserBAuthTime - upAuthTime > 120 && Date.now() / 1000 - browserBAuthTime < 120,
       'browser B did not establish a fresh sign-in while A was stale');
-    await up.context.clearCookies({ domain: 'app.approval.test' });
+    await up.context.clearCookies({ domain: appHost });
     await visit(up, 'first', 0);
     const before = await control('auth-time');
     const retryAt = Math.floor(Date.now() / 1000);
@@ -808,25 +812,46 @@ async function deleteFromAdmin(page, adminURL, password) {
   check(deletion.status() === 204, `Authentik admin deletion returned HTTP ${deletion.status()}`);
 }
 
+async function proveIsolation(services) {
+  const network = project + '_default';
+  check(await docker('inspect the closed network', 'network', 'inspect',
+    '--format', '{{.Internal}}', network) === 'true', 'the fixture network is not internal');
+  for (const service of services) {
+    const id = await compose('locate ' + service, 'ps', '--quiet', service);
+    const networks = await docker('networks of ' + service, 'inspect',
+      '--format', '{{range $key, $value := .NetworkSettings.Networks}}{{$key}} {{end}}', id);
+    check(networks === network, service + ' is attached to a second network');
+  }
+  for (const service of ['wire', ...(publicMode ? ['browser'] : [])]) {
+    await compose('prove external DNS and TCP are unreachable from ' + service, 'exec', '-T', service, '/walk/bin/wire', 'isolated');
+  }
+  pass('isolation', 'Every fixture container has only the internal bridge. External DNS and TCP are unreachable.');
+}
+
 async function main() {
   writeOperatorToken();
-  await compose('start disposable gateways', 'up', '--detach', 'wire');
+  await compose('start disposable gateways and browser', 'up', '--detach', 'wire', ...(publicMode ? ['browser'] : []));
   const wire = await bridgeAddress('wire');
+  const services = ['database', 'server', 'worker', 'approval-db', 'wire', ...(publicMode ? ['browser'] : [])];
+  await proveIsolation(services);
   await withFixture(scratch, wire, project, async stack => {
     writeRuntime(stack.setup);
-    await compose('start both approval-private programs', 'up', '--detach', ...replicas);
-    await withReplicaRouter(async router => {
-      const browser = await chromium.launch({ channel: 'chrome', args: [
-        `--host-resolver-rules=MAP app.approval.test 127.0.0.1,MAP identity.approval.test ${wire}`,
-        '--disable-background-networking', '--no-proxy-server',
-      ] });
+    await compose('start both approval programs', 'up', '--detach', ...replicas);
+    await proveIsolation([...services, ...replicas]);
+    await withReplicaRouter(wire, async router => {
+      const browser = publicMode
+        ? await chromium.connect(`ws://${await bridgeAddress('browser')}:3000/`, { timeout: 20_000 })
+        : await chromium.launch({ channel: 'chrome', args: [
+          `--host-resolver-rules=MAP ${appHost} ${wire},MAP ${identityHost} ${wire},MAP * ~NOTFOUND`,
+          '--disable-background-networking', '--no-proxy-server',
+        ] });
       try {
         await browserStep('run the mobile approval walk', () => withWalk(browser, stack, router, wire));
       } finally {
         await browser.close();
       }
     });
-  }, { appOrigin });
+  }, { appOrigin, identityOrigin, approvalSlug, walkFiles });
 }
 
 main().catch(error => {

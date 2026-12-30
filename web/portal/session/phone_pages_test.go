@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -238,7 +239,7 @@ func TestPhonePagesNoticeBeforeCommittedSetupPostgres(t *testing.T) {
 		store := f.replica[1].gate.store
 		if err := store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.getPhone(ctx, tx, id, false)
-			if err != errPhoneUnknown {
+			if !errors.Is(err, errPhoneUnknown) {
 				t.Error("notice ran after the phone was visible to the other replica")
 			}
 			return nil

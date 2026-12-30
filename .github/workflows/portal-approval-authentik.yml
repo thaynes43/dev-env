@@ -12,6 +12,7 @@ on:
       - 'go.sum'
       - 'images/portal/**'
       - 'internal/apiserver/apiv1/asks.go'
+      - 'internal/apiserver/apiv1/phone_notices.go'
 
 permissions:
   contents: read
@@ -51,10 +52,15 @@ jobs:
         run: bash run.sh cleanup
 
   approval-app-walk:
-    name: Approval app walk with patched Authentik 2026.8.5
+    name: Approval app walk with patched Authentik 2026.8.5 (${{ matrix.mode }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [private, public]
     env:
+      WALK_MODE: ${{ matrix.mode }}
       APPROVAL_AUTHENTIK_IMAGE: ghcr.io/thaynes43/authentik-userinfo-redaction:2026.8.5@sha256:c99f42e656549a8f36020eb6d2237124216540066db9e119d91804dea9fad8a5
     defaults:
       run:
@@ -67,6 +73,22 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: matrix.mode == 'public'
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Build the shipped portal image for the public walk
+        if: matrix.mode == 'public'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/portal/Dockerfile
+          build-args: COMMIT=${{ github.event.pull_request.head.sha }}
+          cache-from: type=gha,scope=dev-env-portal
+          load: true
+          tags: dev-env-portal:approval-walk
       - name: Install the locked browser driver
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run the two-replica approval walk
@@ -77,7 +99,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: approval-app-walk-screenshots
+          name: approval-app-walk-${{ matrix.mode }}-screenshots
           path: ${{ runner.temp }}/approval-walk-shots/*.png
           if-no-files-found: ignore
       - name: Remove the disposable stack and private files
@@ -87,7 +109,7 @@ jobs:
   approval-browser:
     name: Phone browser proof (Chromium and WebKit)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
@@ -120,8 +142,8 @@ jobs:
           GOMAXPROCS: '2'
           GOTOOLCHAIN: local
           PHONE_BROWSER_ENGINE: both
-          PHONE_BROWSER_THEME: light
           PHONE_BROWSER_WIDTH: '390'
+          PHONE_BROWSER_SHOTS: ${{ runner.temp }}/phone-approval-screenshots
           PORTAL_REQUIRE_DISPOSABLE_PROOF: '1'
         run: |
           unset KUBECONFIG "${!KUBERNETES_@}"
@@ -140,12 +162,22 @@ jobs:
           docker exec "$DB_CONTAINER" psql -U postgres -d dev_env_v2_portal -qAtc 'SELECT pg_reload_conf()' >/dev/null
           export PORTAL_TEST_DATABASE_URL="postgres://postgres:synthetic-ci-admin-only@localhost:5432/dev_env_v2_portal?sslmode=verify-full&sslrootcert=$scratch/server.crt"
           export PORTAL_PLAYWRIGHT_MODULE="$PWD/web/portal/session/testdata/authentik-approval/node_modules/playwright-core"
-          export PHONE_BROWSER_SHOTS="$scratch/screenshots"
           export CHROME_PATH="$(node -p 'require(process.env.PORTAL_PLAYWRIGHT_MODULE).chromium.executablePath()')"
-          nice -n 19 go test -p 2 -count=1 -v -run '^TestPhoneBrowser$' -timeout 5m ./web/portal/session | tee "$scratch/test.log"
+          nice -n 19 go test -p 2 -count=1 -v -run '^TestPhoneBrowser$' -timeout 8m ./web/portal/session | tee "$scratch/test.log"
           grep -q '^--- PASS: TestPhoneBrowser (' "$scratch/test.log"
           grep -q 'Chromium virtual passkey .*operator write counts verified' "$scratch/test.log"
           grep -q 'WebKit layout only ' "$scratch/test.log"
+
+      - name: Upload both 390-pixel layouts in light and dark
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-approval-390px-layouts
+          path: |
+            ${{ runner.temp }}/phone-approval-screenshots/**/02-first-setup.png
+            ${{ runner.temp }}/phone-approval-screenshots/**/03-setup-finished.png
+            ${{ runner.temp }}/phone-approval-screenshots/**/05-phone-list.png
+          if-no-files-found: error
 
   installed-portal:
     name: Installed portal on migration 001

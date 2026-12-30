@@ -1,0 +1,40 @@
+x-public-replica: &public-replica
+  image: dev-env-portal:approval-walk
+  entrypoint: [/usr/local/bin/dev-env-portal]
+  command: [approval-public]
+  group_add: ["${WALK_REPLICA_GID:?}"]
+  volumes: !override
+    - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval:ro
+    - ${WALK_SCRATCH:?}/phones:/etc/dev-env-approval-phones
+
+services:
+  approval-db:
+    networks:
+      default:
+        aliases: [postgres16-rw.database.svc.cluster.local]
+
+  wire:
+    networks:
+      default:
+        aliases:
+          - approve.haynesnetwork.com
+          - authentik.haynesnetwork.com
+          - dev-env-operator.dev-env-system.svc.cluster.local
+
+  replica-a:
+    <<: *public-replica
+
+  replica-b:
+    <<: *public-replica
+
+  browser:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    cpus: 2
+    shm_size: 512m
+    init: true
+    logging:
+      driver: "none"
+    command: [node, /proof/node_modules/playwright-core/cli.js, run-server, --host, "0.0.0.0", --port, "3000"]
+    volumes:
+      - ./node_modules:/proof/node_modules:ro
+      - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
