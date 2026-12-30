@@ -206,7 +206,7 @@ Not shown: a real iPhone, Face ID, a real push, and the notice Tom gets when a p
 
 The approval app and its pods use `dev-env-approvals/dev-env-v2-approvals`. The operator reads the pod directly from the Kubernetes API. The token must name a live pod with the same UID and ServiceAccount. The operator refuses an unreadable pod or a pod being deleted.
 
-The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access; section 11 proposes one more route, to report a new phone. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
+The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access; section 11 proposes one more route, to report a new phone, and section 12 another, to sign a phone up for push. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
 
 Each answer from the approval app must carry its configured HTTPS issuer, exactly as set. The home portal cannot send an answer with that issuer. These rules keep the two services from answering in each other's name.
 
