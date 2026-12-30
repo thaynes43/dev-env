@@ -98,5 +98,5 @@ func writeAsks(dir string) error {
 			return closeErr
 		}
 	}
-	return nil
+	return writeAskDecisions(dir, now)
 }

@@ -3,6 +3,7 @@ package apiserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,8 +46,21 @@ const (
 // what happened, the same document `agentd ctl thread-start` prints.
 func (s *Server) startThread(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	var req apiv1.ThreadStartRequest
-	if err := decodeJSON(w, r, threadMaxBody, &req, true); err != nil {
+	// When titles are off, detect the field even if its value is null. Keep
+	// the old operator's error so agent-run reports route_unsupported.
+	disabled := struct {
+		*apiv1.ThreadStartRequest
+		Title json.RawMessage `json:"title"`
+	}{ThreadStartRequest: &req}
+	var body any = &req
+	if !s.ThreadTitles {
+		body = &disabled
+	}
+	if err := decodeJSON(w, r, threadMaxBody, body, true); err != nil {
 		return 0, nil, err
+	}
+	if disabled.Title != nil {
+		return 0, nil, bodyError(errors.New(`json: unknown field "title"`), threadMaxBody)
 	}
 	wait, fields := validThreadStart(req)
 	if len(fields) > 0 {

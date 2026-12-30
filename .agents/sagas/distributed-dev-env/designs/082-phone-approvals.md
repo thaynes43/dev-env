@@ -1,0 +1,185 @@
+# DESIGN-082 | Approve from the phone in one flow
+
+**Status** 2026-12-29: Proposed. Slice 1 is merged and not installed. The decision page is reviewed source. Section 9 allows a private build of 7B and 7C with nothing live. Everything in section 7 stays held for Tom. [OP219](https://work.haynesnetwork.com/work_packages/219), with OP254 (Asks) and OP614 (update approvals). It builds on [DESIGN-034](034-agent-asks-and-approvals-board.md) and [ADR-021](../adrs/021-grants-through-the-asks-board.md) grant cards, and changes no authority by itself.
+
+## 1. What Tom asked for
+
+Tom, 2026-12-29, as Meatball recorded it on OP219 (15417 and 15428):
+
+> "the dev env approval push doesn't work, the link doesn't open what I'd need to approve things"
+
+> "It's more than fixing the links I need it to bring me to some user friendly app like we do with Claude code approval pushes directly from that app our website for dev-env is unfinished and terrible and I'm always stuck at the auth screen and then brought nowhere useful after. Ideally the push could be self contained with the approval so it's all one fluid flow"
+
+The goal: a push arrives, one tap shows the one request, one clear action decides it, and the agent carries on. No login screen in between and no portal to navigate.
+
+## 2. Why today's flow fails
+
+| Step | Today | Evidence |
+| --- | --- | --- |
+| Tap away from home | Nothing opens. The portal host is on the home network only | Internal Traefik and DNS by design. No portal sign-in has started since 2026-11-25, though six pushes went out from Dec 23 to Dec 28 (portal database insert counter and external access log) |
+| Sign in | Asked nearly every time | The portal session ends with the 5-minute access token. Authentik's session ends with the browser (`session_duration` and `remember_me_offset` are 0). A link opened inside another app uses that app's own cookies |
+| Sign in, inside the ChatGPT app | Stalled nine times on 2026-11-25 | OP945. Cause never found |
+| After sign-in | Before 2026-11-25, always the Sessions list | Fixed by OP945 (#1266), which returns to the Ask |
+| Slow sign-in | A line of plain text and no way back | `login-ttl` is 1 minute. Slice 1 adds a way back |
+| The page | One card inside a full portal, with its menus | `web/portal/asks.html` |
+
+The phone itself gave no record, so the first row is a strong inference, not a trace.
+
+## 3. What a phone allows
+
+| Route | Decide on the notification itself? | Verdict |
+| --- | --- | --- |
+| Pushover | No. Its API documents a link and, for emergency messages, an acknowledgement. No approve or deny buttons are documented. An acknowledgement means "seen" and must never count as approval | Keep it to deliver the link |
+| Home-screen web app with web push | No. iOS supports web push for web apps added to the Home Screen (16.4 and later), but Safari has no notification action buttons. A tap can open one exact page | **Recommended** |
+| Native iPhone app | Yes. iOS lets an app's notification button require the phone to be unlocked. Unlocking is not proof to the server, so the app must also sign the exact request | The only route here that can decide securely on the notification. Needs an Apple developer account, a push key, signing and upkeep. Later, if one tap plus Face ID is not enough |
+| Home Assistant app | Yes, with buttons that can require unlock. Tom already has the app | Not for approving. See below |
+| Claude app question | In the app, yes. It works away from home today | Good for a Claude session's own questions. The answer passes through the agent, so it is the agent's word, not proof of Tom (R-03, D-88). It does not serve Codex |
+| GitHub app | In the app | Right for updates that are pull requests. Tom's GitHub approval is already the record (OP512). OP614 lists them. No change here |
+
+Sources, read 2026-12-29: [Pushover API](https://pushover.net/api), [WebKit on web push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/), [WebKit on declarative web push](https://webkit.org/blog/16535/meet-declarative-web-push/), [browser support data for notification actions](https://github.com/mdn/browser-compat-data/blob/main/api/Notification.json), [Home Assistant actionable notifications](https://companion.home-assistant.io/docs/notifications/actionable-notifications/), [Claude Code Remote Control](https://code.claude.com/docs/en/remote-control), [Apple on unlock-required notification actions](https://developer.apple.com/documentation/usernotifications/unnotificationactionoptions/authenticationrequired), [GitHub notifications](https://docs.github.com/en/subscriptions-and-notifications/get-started/configuring-notifications).
+
+**Home Assistant, looked at again on 2026-12-29.** Its event names the user (`context.user_id`), so a check could refuse an event fired by the agents' own account. That is not enough:
+
+- Agents hold Home Assistant tools that fire events and change automations. Home Assistant itself would then decide what counts as Tom's approval, and agents can change Home Assistant.
+- Nothing in the event is signed by the phone over the exact request, so the broker could not tell a real tap from a made-up one.
+- Its web address is on the home network only, so whether a button works away from home is unverified.
+
+It would become safe only if the phone signed the request itself, which its documentation does not offer. Which account the agents' tools use was not checked. It could carry the same link as Pushover, which gains nothing.
+
+On an Apple Watch a double tap can run the first harmless button of a notification. If a native app is ever built, its first button must be Review, never Approve.
+
+So a push that holds the whole approval needs a native app. The web app gets to: tap, read, Approve, Face ID.
+
+## 4. The recommended experience
+
+1. The push says an agent needs a decision. It carries no request details.
+2. A tap opens one page for that one request, in the dev-env web app on the Home Screen.
+3. The page shows, in this order: the request in one sentence; which agent asks and for which task; the exact target; what it allows and for how long; what happens on no; when the request expires.
+4. **Approve** and **Deny** stay at the bottom of the screen, in reach of a thumb. Neither is preselected.
+5. Face ID confirms an approval. Deny needs no Face ID.
+6. A receipt says what was decided and when, and then whether the agent has picked it up. "Saved" and "the agent continued" are separate facts, and the second shows only when there is proof.
+7. If more requests wait, the receipt offers the next one. Otherwise it says there is nothing else.
+
+A request that is already answered, withdrawn, expired or changed shows that state and no buttons. An unknown request says so. Each of these has a way to the open requests.
+
+## 5. Secure binding
+
+These rules hold in every stage:
+
+- The link holds only the random Ask ID. No token, code or decision. A GET never decides anything, so a preview or a prefetch cannot approve.
+- The page's form carries a digest of exactly what was shown: Ask ID, question, scope, expiry, and for a grant its UID and scope. The server reads the request again and refuses the answer if the digest differs.
+- The existing checks stay: the signed-in person's current group, exact origin, form token, one answer per request, and expiry checked at the moment of the answer.
+- No agent, session or relay can answer. The record keeps the person's issuer and subject.
+- An unclear result is shown as unclear, and only the identical answer can be sent again.
+
+With Face ID (stage 3), the server makes a random challenge, keeps it with the Ask ID, the digest, the decision and the session, accepts it once and drops it after two minutes. The passkey must report that it verified the person. A stolen session cookie lasts minutes. In that time it could read requests and deny them, but not approve one. A false deny stops an agent and shows in the record, and the agent can ask again.
+
+## 6. Stages
+
+| Stage | What Tom gets | Needs his OK |
+| --- | --- | --- |
+| 1. Honest link | The push says it opens on the home network. A failed sign-in leads back to the same request | No |
+| 2. Decision page | The page in section 4 without Face ID, on the current host and sign-in. The push link opens it | No new authority or route. Normal review and release |
+| 3. Fluid away from home, without a VPN | The page opens anywhere, with Face ID instead of a login screen, and Face ID on Approve | Yes, section 7 A, B and C |
+| 4. Own push | The web app on the Home Screen sends its own push. Pushover stays as the fallback until the phone test passes | Yes, section 7 D |
+| 5. Native app | Approve on the notification | Yes. Only if stage 4 is not enough |
+
+## 7. Held for Tom
+
+Nothing here is started.
+
+**A. A narrow public address for the decision page.** Tom said on 2026-10-15, about work items, as Meatball recorded it on OP219 (15436):
+
+> "Yes not for the public though just for users of my lab auth'd by Authentik. I want to be able to manage work items on the go without VPN like when I'm on my work network"
+
+That was about OpenProject, which has had a public address behind Authentik since then. It is not consent for this one, but it rules out a home VPN as the lasting answer. The exact proposal:
+
+| Part | Proposal |
+| --- | --- |
+| Host | One new name under `haynesnetwork.com`, for example `approve.haynesnetwork.com`. The portal stays on the home network |
+| Served | One request page, its answer, the list of open requests, sign-in and callback, and the web app's own files. Every other path is refused by the server and again by the route |
+| Not served | Sessions, conversations, usage, sending messages, launching, claims |
+| Process | A separate deployment of the portal image that mounts only what these routes need. A fault in the portal's larger surface is then not on the internet |
+| Sign-in | Its own Authentik application, for Tom only: his exact account, and the portal's group as well. Another person needs his explicit yes |
+| Record | Each Authentik application has its own issuer, so an answer given here carries a different issuer from one given on the home-network portal. The server accepts exactly these two issuers, checks the person's group with the application that signed them in, and stores the issuer and subject it saw. The record shows which address was used. It does not merge the two into one identity. An unclear answer is retried only from the address that sent it |
+| Limits | The existing limit on sign-in starts, plus a limit on answers |
+| Network | The tunnel and the external Traefik reach only this service. It reaches only Authentik, its database and the operator |
+| Source change | The portal fixes its host, origin, callback, Authentik issuer and client ID in code (`web/portal/session/production.go`). The new host and its own Authentik application each need a reviewed code change there |
+| Undo | Remove the route. The home-network portal keeps working |
+
+What it costs: anyone on the internet can reach the sign-in page of a service that approves access. Section 5 and C are what stand behind it.
+
+**B. Opening with Face ID instead of a login screen.** Revised 2026-12-29: the first version kept Tom signed in to Authentik itself, which would also have kept other household apps open. This version touches only this app. Authentik's shared sign-in, its flows and its session length do not change.
+
+- **Setup, once:** Tom signs in through Authentik as today, then adds a passkey for this app on the phone.
+- **After that:** a link opens the page, the page asks for Face ID, and the exact request appears. No password, code or Authentik screen.
+- **On the phone:** only the passkey, in the phone's keychain, and a session cookie that ends after ten minutes at most. A new cookie is given only after Face ID with that phone's own passkey, or after a full Authentik sign-in. The refresh token alone never creates or extends one, so a stolen cookie cannot be kept alive. Nothing long-lived sits in the browser, and nothing secret is in a link.
+- **On the server:** this app's own Authentik application also grants `offline_access`, so the server holds one refresh token for each phone set up. The token never goes to the phone. The server uses it to get a new access token, then reads the person's groups from Authentik's UserInfo, as the portal does today, before every read and answer.
+- **Kept safe from agents:** an agent's normal access can open a shell in the database pods, so the database counts as readable and writable by agents. Every phone record, with its passkey and its token, is sealed with a key that only this service holds, and bound to the person and the phone. A copied record is unreadable, and a changed or added one is refused. The key is in a Secret that only this deployment mounts, in a namespace where agents can neither read Secrets nor open a shell. Cluster controllers that may read Secrets stay trusted, as they are for the portal's key today.
+- **Limits:** 30 days from setup, then one normal sign-in. The app enforces this itself, from the setup time inside the sealed record, because Authentik can move the end later. At most three phones or computers.
+- **Ending it:** Tom can remove a phone on the page. The server first revokes the phone's token at Authentik, then tries to use it, and shows the phone as removed only once Authentik refuses it. The answer to the revoke request alone proves nothing, because it is the same for an unknown token. Until then the page says the removal is not finished. This is also what refuses an old record put back in the database: its seal is valid, but its token no longer works, and without a working token there is no read and no answer. Removing the person from the group, or turning off the account, stops it at the next read.
+
+What a throwaway Authentik 2026.8.5 showed on 2026-12-29 ([job](https://github.com/thaynes43/dev-env/actions/runs/52634864011/job/162882021273), dev-env #1412):
+
+| Question | Answer | What the app must do |
+| --- | --- | --- |
+| Does the token work after the browser's Authentik session ends? | Yes, after closing the browser, after logout and after an administrator deletes the session | |
+| Does another application still ask for its own sign-in? | Yes. Using the token neither creates nor extends an Authentik session | Use the token from the server only |
+| Is the end fixed? | With `refresh_token_threshold` at one second the token stays the same and its end does not move, except that a use in the last second gives a new token with a later end | Enforce the 30 days itself, and never store a token from after the end |
+| Does removing the group show at once? | Yes, in the next UserInfo, also with an old access token. Refresh itself keeps working | Read UserInfo before every read and answer |
+| Does revoking stop access at once? | The refresh token, yes. Access tokens already given out still work, for at most five minutes | Refresh first, every time. Never rely on a stored access token |
+| Does turning off the account stop it? | Yes, for both kinds of token, and turning it on again does not bring them back | |
+| Can another application use the token? | No | |
+
+The patched build we have installed gave the same answers in the same test ([job](https://github.com/thaynes43/dev-env/actions/runs/52638490675/job/162894075407)). Not covered: a real iPhone and the app itself.
+
+If Authentik cannot be reached, or answers in a way the server does not expect, nothing is read and nothing is sent.
+
+What it costs: a new long-lived secret on the server. This service is its only owner, and its two copies take a database lock before using it, so the rule of one owner for each refresh token holds. If the token is lost or refused, Tom signs in once more.
+
+**Rejected: a passkey sign-in at Authentik itself, used only by this app.** It worked in the same test, with no password and no token on the server. But it starts an ordinary Authentik session, and the other application then opened in that browser without a sign-in. That is the side effect this version exists to avoid.
+
+**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. Only two things in a phone's record may change, and each change seals it again: the removed mark, and a new token if Authentik gives one. The passkey and the setup time never change. Replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
+
+**D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
+
+## 8. Proof
+
+Each stage records source, tested, installed and accepted separately.
+
+- **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
+- **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, the old record of a removed phone or a replaced passkey put back in the database, a changed or added record, a removed group and an account turned off. The Authentik half of this is shown in 7B. The app's half needs the app. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
+- **Installed:** the running image digest and a read of the live page.
+- **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
+
+The OP945 stall must be tried again on the real phone. Stage 4 avoids it only if the web app opens in its own window, which that test has to show.
+
+## 9. Private build
+
+Meatball asked on 2026-12-29 (OP219 notes 15609 and 15620) for the source and its tests now, with nothing live. This section is what gets built. It needs no address, no Authentik application, no real passkey and no change to the installed portal.
+
+**Shape.** A separate mode of the portal program, off unless asked for, with its own list of allowed paths. It reuses the decision page and the answer path of stage 2. It refuses to start with settings for any other portal feature. The installed portal behaves as before.
+
+**A phone record** holds the person's issuer and subject, the passkey's public key, the refresh token and the setup time. It is sealed as section 7B says, in its own table. Apart from unfinished removals, no copy is kept in memory between requests, so both copies of the server see a change at once.
+
+**Before every read and every answer,** in this order. Any failure, timeout or unexpected reply stops it:
+
+1. The session cookie is known and younger than ten minutes.
+2. The phone record opens, belongs to this session, is not marked removed, and is less than 30 days old by the server's clock.
+3. Under a database lock for that phone, the refresh token gives a new access token.
+4. UserInfo with that token shows exactly Tom's account and the group.
+
+**Setup** needs a full Authentik sign-in from the last five minutes, then a passkey with the person verified. **Opening** needs the passkey of a stored phone.
+
+**Approve** needs a new passkey signature. The server makes a random challenge, bound to the request, its digest, the decision, the session and the phone. It works once, on either copy of the server, for two minutes. The four checks run again after the signature and before the answer is sent.
+
+**Removing a phone** marks the record first, so every copy refuses it at once. Then the token is revoked and tried until Authentik refuses it. The wait between tries doubles, up to five minutes. Each try holds that phone's database lock, so two copies of the server never try the same phone at once. Until then the page says the removal is not finished, and that Tom can also end it in Authentik himself.
+
+While Authentik is down, no phone gets in at all, because checks 3 and 4 fail. The unfinished removal is kept in the database and also in the memory of the server that took it. So deleting it from the database does not stop the retry.
+
+What remains: to use a removed phone, someone would need that phone and its unlock, write access to the database, and a restart of the server before Authentik is back and the retry has run. Closing this too would need a list outside the database, and so a new right for this service. That is not proposed. It belongs in the list of risks Tom sees.
+
+**Script.** A passkey needs a small script from the app itself. Without script, the request can be read in a live session and Deny works, but Approve cannot.
+
+**Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense; a removal that starts while Authentik is down. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.

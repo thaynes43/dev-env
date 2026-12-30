@@ -148,7 +148,8 @@ func TestAskNotificationsCoalescePrivacyAndRestart(t *testing.T) {
 		t.Fatal("missing leader gate or coalescing")
 	}
 	n := f.sender.notices[0]
-	if n.Title != askNoticeText || n.Message != askNoticeText || n.Priority != 0 || n.URL != "https://portal.example"+askNoticePath+"?ask="+first {
+	if n.Title != "An agent needs your answer" || n.Message != "An agent needs your answer. The link opens on your home network." ||
+		n.Priority != 0 || n.URL != "https://portal.example"+askNoticePath+"?ask="+first {
 		t.Fatalf("unexpected push: %+v", n)
 	}
 	l := f.ledger(t)

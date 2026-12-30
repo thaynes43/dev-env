@@ -69,9 +69,10 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now ti
 	runtimeOK := claudeHoldRuntimeReady(runtimeDir)
 	if launch.FileLogin && l.ExplicitClaudeRC == nil && l.BootID != "" && runtimeOK {
 		launch.HoldBoot = l.BootID
-		hooks["PostToolBatch"] = []claudeWakeMatcher{{Hooks: []claudeWakeCommand{
-			claudeHoldCommand(runtimeDir, self, id),
-		}}}
+		hold := []claudeWakeMatcher{{Hooks: []claudeWakeCommand{claudeHoldCommand(runtimeDir, self, id)}}}
+		for _, event := range claudeHoldEvents {
+			hooks[event] = hold
+		}
 	}
 	settings, err := json.Marshal(struct {
 		Hooks map[string][]claudeWakeMatcher `json:"hooks"`

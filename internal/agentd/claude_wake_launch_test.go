@@ -151,15 +151,20 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 					t.Fatalf("invalid launch command for %s", event)
 				}
 			}
-			hold := stored.Hooks["PostToolBatch"]
-			if len(hold) != 1 || hold[0].Matcher != "" || len(hold[0].Hooks) != 1 {
-				t.Fatal("the PostToolBatch hold is missing")
+			if len(stored.Hooks) != 5 {
+				t.Fatalf("launch settings have %d hook events, want 5", len(stored.Hooks))
 			}
-			command := hold[0].Hooks[0]
-			if command.AsyncRewake || command.Timeout != 240 || command.StatusMessage == "" ||
-				!strings.HasPrefix(command.Command, "if [ -f "+shellQuote(staleHold)) ||
-				!strings.HasSuffix(command.Command, "; exit 0") {
-				t.Fatal("the hold command does not use the synchronous, fail-open boundary")
+			for _, event := range []string{"PostToolBatch", "UserPromptSubmit", "SubagentStart"} {
+				hold := stored.Hooks[event]
+				if len(hold) != 1 || hold[0].Matcher != "" || len(hold[0].Hooks) != 1 {
+					t.Fatalf("the %s hold is missing", event)
+				}
+				command := hold[0].Hooks[0]
+				if command.AsyncRewake || command.Timeout != 240 || command.StatusMessage == "" ||
+					!strings.HasPrefix(command.Command, "if [ -f "+shellQuote(staleHold)) ||
+					!strings.HasSuffix(command.Command, "; exit 0") {
+					t.Fatalf("the %s hold does not use the synchronous, fail-open boundary", event)
+				}
 			}
 			if _, err := os.Stat(staleHold); !os.IsNotExist(err) {
 				t.Fatal("an earlier launch's hold file remained")

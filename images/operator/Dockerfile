@@ -11,7 +11,7 @@
 # publish.yml builds this file on every merge to main that changes a build input and
 # pushes ghcr.io/thaynes43/dev-env-operator:sha-<short>, signed with keyless cosign.
 
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS build
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 WORKDIR /src
 # go-licenses collects the license texts of the modules linked into the binaries (#55).
 # It goes in before the sources, so a Go change does not rebuild it.
@@ -36,7 +36,7 @@ RUN mkdir -p /out/licenses/go-stdlib \
  && mkdir -p /out/licenses/go-modules \
  && cp "$(go env GOROOT)/LICENSE" /out/licenses/go-stdlib/LICENSE
 
-FROM gcr.io/distroless/static:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /src/bin/dev-env-operator /src/bin/dev-env-keeper /src/bin/agent-run /usr/local/bin/
 # This repo's license, the third-party list and the module license texts (#55). The
 # distroless base keeps its Debian packages' copyright files in /usr/share/doc.

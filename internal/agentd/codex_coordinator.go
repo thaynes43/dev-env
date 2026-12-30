@@ -8,6 +8,13 @@ import (
 
 var errCodexCoordinatorRequired = errors.New("coordinator intent or host identity did not match")
 
+// The coordinator's fixed title, used by a launch without --title while default
+// titles are off, and the diagnostic v2.119.1 gave when it was not set.
+const (
+	codexCoordinatorTitle        = "GPT | Dev-env coordinator 2"
+	codexCoordinatorTitleUnbound = "The new thread exists; its title was not set because the thread could not be identified exactly. Do not start it again"
+)
+
 // This metadata checks the supported exec route only. A workbench process can
 // forge its environment; construction and API authorization remain the trust root.
 func codexCoordinatorEntry(s Settings, sess protocol.Session, req CodexThreadRequest) error {

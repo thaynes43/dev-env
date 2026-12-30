@@ -177,6 +177,7 @@ func TestCodexLaunchNativeTitleBothRoutes(t *testing.T) {
 
 func TestCodexDefaultThreadTitlesOnOneHost(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	cases := []struct{ model, effort, name, title string }{
 		{"gpt-6.3-astra", "high", "first-task", "Astra | dev-env first-task"},
 		{"gpt-6.3-astra", "high", "second-task", "Astra | dev-env second-task"},
@@ -224,6 +225,7 @@ func TestCodexDefaultThreadTitlesOnOneHost(t *testing.T) {
 
 func TestCodexLaunchRefusesDuplicateDefaultTitle(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	req := goodThreadRequest()
 	f := newThreadFake(cwd)
 	d := f.deps()
@@ -252,6 +254,7 @@ func TestCodexLaunchTitleListingUnavailable(t *testing.T) {
 			}
 			t.Run(listing+"/"+mode, func(t *testing.T) {
 				s, sess, cwd := threadHost(t)
+				s.CodexDefaultTitles = true
 				req := goodThreadRequest()
 				if explicit {
 					title := "Explicit task title"
@@ -582,6 +585,7 @@ func takeCodexTitleFixtureLock(t *testing.T, s Settings, key string) {
 
 func TestCodexThreadTitleLockAllowsIndependentTitles(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	sess.SessionUID = "synthetic-uid"
 	takeCodexTitleFixtureLock(t, s, codexTitleKey("Another title still binding"))
 	takeCodexTitleFixtureLock(t, s, codexBindingKey(cwd, "An independent handoff"))
@@ -613,6 +617,7 @@ func TestCodexThreadTitleLockAllowsIndependentTitles(t *testing.T) {
 
 func TestCodexThreadTitleLockFencesThreadID(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	sess.SessionUID = "synthetic-uid"
 	takeCodexTitleFixtureLock(t, s, "thread:"+newThread)
 	f := newThreadFake(cwd)
