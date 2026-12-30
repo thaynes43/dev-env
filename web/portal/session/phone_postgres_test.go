@@ -126,12 +126,14 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 		}
 		config.ConnConfig.Port = uint16(port)
 		config.ConnConfig.Database = "dev_env_approval_private"
-		store.pool, err = pgxpool.NewWithConfig(ctx, config)
+		mainPoolConfig := config.Copy()
+		mainPoolConfig.MaxConns = phoneWorkConnections + 1
+		store.pool, err = pgxpool.NewWithConfig(ctx, mainPoolConfig)
 		if err != nil || store.pool.Ping(ctx) != nil {
 			t.Fatal("connect disposable phone replica")
 		}
 		t.Cleanup(store.Close)
-		removalPool, err := pgxpool.NewWithConfig(ctx, config.Copy())
+		removalPool, err := pgxpool.NewWithConfig(ctx, config)
 		if err != nil {
 			t.Fatal("configure disposable removal pool")
 		}
@@ -230,7 +232,7 @@ func (db *phoneDBFixture) fixture(t *testing.T) phoneHTTPFixture {
 			t.Fatal("construct phone server replica")
 		}
 		t.Cleanup(f.replica[i].gate.removals.fence.close)
-		f.replica[i].login = rate.NewLimiter(rate.Inf, 1)
+		f.replica[i].loginExchanges = rate.NewLimiter(rate.Inf, 1)
 		f.replica[i].answers = rate.NewLimiter(rate.Inf, 1)
 	}
 	return f
@@ -326,6 +328,15 @@ func phoneTestRequest(h http.Handler, method, path, cookieName string, auth phon
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(phoneCSRFHeader, auth.csrf)
 	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func phoneTestCallback(h http.Handler, path, browser, login string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+path, nil)
+	r.AddCookie(&http.Cookie{Name: phoneBrowserCookie, Value: browser})
+	r.AddCookie(&http.Cookie{Name: phoneLoginCookie, Value: login})
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -925,6 +936,9 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			p := newSyntheticPasskey(t)
+			if name == "full-flow" {
+				assertAnonymousPhoneStartsLeaveNoRows(t, f)
+			}
 			cfg := VerifierConfig{Issuer: testPhoneIssuer, ClientID: f.replica[0].provider.oauth.ClientID, Algorithms: []string{oidc.ES256},
 				Keys: &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&p.key.PublicKey}}, Now: db.now}
 			v, err := NewTokenVerifier(cfg)
@@ -966,7 +980,7 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			}
 			f.provider.idToken = signedFixture(t, p.key, jose.ES256, claims)
 			callback := phoneLoginCallback + "?" + url.Values{"code": {"synthetic-code"}, "state": {params.Get("state")}}.Encode()
-			finish := phoneTestRequest(f.replica[1], "GET", callback, phoneLoginCookie, phoneTestSession{text: login.Value}, testPhoneOrigin, nil)
+			finish := phoneTestCallback(f.replica[1], callback, bootAuth.text, login.Value)
 			switch name {
 			case "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce":
 				f.assertRefused(t, finish)
@@ -984,7 +998,7 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatalf("fresh full sign-in failed with status %d", finish.Code)
 			}
 			setup := findCookie(t, finish, phoneSetupCookie)
-			replay := phoneTestRequest(f.replica[0], "GET", callback, phoneLoginCookie, phoneTestSession{text: login.Value}, testPhoneOrigin, nil)
+			replay := phoneTestCallback(f.replica[0], callback, bootAuth.text, login.Value)
 			f.assertRefused(t, replay)
 			setupPage := phoneTestRequest(f.replica[0], "GET", "/phone/setup", phoneSetupCookie, phoneTestSession{text: setup.Value}, testPhoneOrigin, nil)
 			status = nil
@@ -993,6 +1007,14 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			}
 			setupAuth := phoneTestSession{text: setup.Value, csrf: status["csrf"]}
 			f.assertRefused(t, f.deny(0, setupAuth))
+			setupKey := sha256.Sum256([]byte(setup.Value))
+			var setupExpiry time.Time
+			var setupPayload []byte
+			if err := db.admin.QueryRow(context.Background(),
+				"SELECT expires_at,payload FROM portal.approval_challenges WHERE handle=$1", setupKey[:]).
+				Scan(&setupExpiry, &setupPayload); err != nil {
+				t.Fatal("snapshot the real pre-enrollment setup row")
+			}
 
 			if name == "setup-abandoned" {
 				db.clock.Add(phoneSetupTTL.Microseconds())
@@ -1020,9 +1042,6 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			if name == "invalid-registration" {
 				regBody["credential"] = json.RawMessage("{}")
 			}
-			if name == "fourth-phone" {
-				f.provider.replacement[testPhoneRefresh] = "synthetic-setup-rotation"
-			}
 			if name == "setup-expired" {
 				db.clock.Add(time.Minute.Microseconds())
 			}
@@ -1037,9 +1056,23 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				return
 			case "invalid-registration", "fourth-phone":
 				f.assertRefused(t, registered)
-				if !f.provider.revoked[testPhoneRefresh] ||
-					(name == "fourth-phone" && !f.provider.revoked["synthetic-setup-rotation"]) {
-					t.Fatal("a failed enrollment left a setup grant live")
+				if f.provider.revoked[testPhoneRefresh] {
+					t.Fatal("a retryable enrollment revoked the setup grant")
+				}
+				if name == "fourth-phone" {
+					if _, err := db.admin.Exec(context.Background(), "DELETE FROM portal.approval_phones"); err != nil {
+						t.Fatal("free the disposable enrollment slots")
+					}
+				}
+				regBody["credential"] = registration
+				f.assertRefused(t, phoneTestRequest(f.replica[0], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, regBody))
+				fresh := phoneOptions(t, phoneTestRequest(f.replica[1], "POST", "/phone/setup/begin", phoneSetupCookie, setupAuth, testPhoneOrigin, nil))
+				retry := phoneTestRequest(f.replica[0], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, map[string]any{
+					"challenge": fresh.ID, "phone": fresh.Options.PublicKey.User.ID,
+					"credential": p.registration(t, fresh.Options.PublicKey.Challenge, testPhoneOrigin),
+				})
+				if retry.Code != http.StatusOK {
+					t.Fatalf("fresh registration with the same setup session returned %d", retry.Code)
 				}
 				return
 			}
@@ -1074,12 +1107,28 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			}
 			f.assertRefused(t, phoneTestRequest(f.replica[0], "POST", "/phone/open/finish", phoneBrowserCookie, bootAuth, testPhoneOrigin, openBody))
 			db.clock.Add(phoneSetupTTL.Microseconds())
-			f.replica[0].gate.expireSetups(context.Background())
+			if _, err := db.admin.Exec(context.Background(),
+				"INSERT INTO portal.approval_challenges (handle,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
+				setupKey[:], db.store[0].db.generation, setupExpiry, setupPayload); err != nil {
+				t.Fatal("restore the consumed setup row")
+			}
+			f.replica[1].gate.expireSetups(context.Background())
 			if f.provider.revoked[testPhoneRefresh] {
 				t.Fatal("setup cleanup revoked a successfully enrolled phone")
 			}
-			if w := phoneTestRequest(f.replica[0], "GET", f.path, phoneAuthCookie, phoneTestSession{text: second.Value}, testPhoneOrigin, nil); w.Code != http.StatusOK || f.operator.writes != 0 {
-				t.Fatal("fresh phone session could not read the selected ask")
+			for _, replica := range f.replica {
+				if w := phoneTestRequest(replica, "GET", f.path, phoneAuthCookie, phoneTestSession{text: second.Value}, testPhoneOrigin, nil); w.Code != http.StatusOK || f.operator.writes != 0 {
+					t.Fatal("fresh phone session could not read the selected ask after setup cleanup")
+				}
+			}
+			status = nil
+			if json.Unmarshal(opened.Body.Bytes(), &status) != nil || status["csrf"] == "" {
+				t.Fatal("opening did not return its session CSRF token")
+			}
+			auth := phoneTestSession{phone: id, text: second.Value, csrf: status["csrf"]}
+			approved := phoneTestRequest(f.replica[1], "POST", f.path+"/answer", phoneAuthCookie, auth, testPhoneOrigin, f.signedApproval(t, p, auth))
+			if approved.Code != http.StatusOK || f.operator.writes != 1 {
+				t.Fatalf("valid phone approval returned %d with %d operator writes", approved.Code, f.operator.writes)
 			}
 		})
 	}

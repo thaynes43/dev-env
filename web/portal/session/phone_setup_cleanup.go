@@ -83,9 +83,44 @@ func (g phoneGate) discardSetupGrant(ctx context.Context, refresh string) {
 	if refresh == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneProviderTimeout)
-	defer cancel()
-	_ = g.identity.revoke(ctx, refresh)
+	_ = g.runPhoneWork(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		// A setup row can be restored after enrollment. Check the sealed
+		// phone records and exclude concurrent enrollment until revoke ends.
+		if err := lockPhoneEnrollment(ctx, tx); err != nil {
+			return err
+		}
+		used, err := g.store.enrolledGrant(ctx, tx, refresh)
+		if err != nil || used {
+			return err
+		}
+		return g.identity.revoke(ctx, refresh)
+	})
+}
+
+func (s phoneStore) enrolledGrant(ctx context.Context, tx pgx.Tx, refresh string) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT phone_id,expires_at,removed,revoked,payload FROM portal.approval_phones
+		WHERE generation=$1`, s.db.generation)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, data []byte
+		var expiry time.Time
+		var removed, revoked bool
+		if err := rows.Scan(&id, &expiry, &removed, &revoked, &data); err != nil {
+			return false, err
+		}
+		if len(id) != len(Handle{}) {
+			return false, portal.ErrUnavailable
+		}
+		record, err := s.openPhoneRecord(Handle(id), expiry, removed, revoked, data)
+		if err != nil || record.Refresh == refresh {
+			// When a record cannot be opened we cannot rule out a match.
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (g phoneGate) expireSetups(ctx context.Context) {

@@ -23,11 +23,15 @@ func (h *phoneHTTP) saveCeremony(w http.ResponseWriter, r *http.Request, kind st
 	if err := h.gate.store.putChallenge(r.Context(), kind, id, binding.Phone, phoneCeremony{binding, *state}, state.Expires); err != nil {
 		return err
 	}
+	sendPhoneCeremony(w, phoneHandleText(id), options)
+	return nil
+}
+
+func sendPhoneCeremony(w http.ResponseWriter, challenge string, options any) {
 	phoneJSON(w, http.StatusOK, struct {
 		Challenge string `json:"challenge"`
 		Options   any    `json:"options"`
-	}{phoneHandleText(id), options})
-	return nil
+	}{challenge, options})
 }
 
 func (h *phoneHTTP) takeCeremony(r *http.Request, kind string, raw json.RawMessage, phone Handle) (phoneCeremony, error) {
@@ -64,27 +68,6 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// Take ownership before using or revoking the setup grant. A racing
-	// finish or expiry worker can never revoke a successful enrollment.
-	ctx := context.WithoutCancel(r.Context())
-	err = h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		session, err := h.gate.store.session(ctx, tx, key, true, true)
-		if err != nil || session != setup {
-			return portal.ErrDenied
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	refresh := setup.Refresh
-	enrolled := false
-	defer func() {
-		if !enrolled {
-			h.gate.discardSetupGrant(ctx, refresh)
-		}
-	}()
-
 	fields, err := phoneInput(w, r, []string{"challenge", "phone", "credential"})
 	if err != nil {
 		return err
@@ -105,32 +88,51 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// Verify current account and group outside the database transaction.
-	tokens, err := h.gate.identity.refresh(ctx, refresh)
-	if tokens.refresh != "" {
-		refresh = tokens.refresh
+	// The access token from the full sign-in rechecks current account and
+	// group without rotating the setup grant on a failed attempt.
+	if setup.SetupAccess != "" {
+		if _, err := h.gate.identity.userInfo(r.Context(), setup.SetupAccess); err != nil {
+			return err
+		}
 	}
-	if err != nil || !tokens.expires.After(h.now()) {
-		return portal.ErrDenied
-	}
-	if _, err := h.gate.identity.userInfo(ctx, tokens.access); err != nil {
-		return err
-	}
-	err = h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if !setup.valid(h.now(), phoneSetupTTL) || !h.now().Before(ceremony.Session.Expires) {
+	err = h.gate.runPhoneWork(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
+		// Consumption and enrollment commit together. The registration
+		// challenge was already consumed independently.
+		session, err := h.gate.store.session(ctx, tx, key, true, true)
+		if err != nil {
+			return err
+		}
+		if session != setup || !h.now().Before(ceremony.Session.Expires) {
 			return portal.ErrDenied
 		}
-		record := phoneRecord{Credential: credential, Refresh: refresh, SetupAt: h.now()}
+		record := phoneRecord{Credential: credential, Refresh: setup.Refresh, SetupAt: h.now()}
 		if err := h.gate.store.addPhone(ctx, tx, id, record); err != nil {
 			return err
 		}
 		auth.Created = record.SetupAt
-		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
+		if err := h.gate.store.putSession(ctx, tx, sessionKey, auth, false); err != nil {
+			return err
+		}
+		if setup.SetupAccess != "" {
+			return nil
+		}
+		// Previously issued setup sessions only carry a refresh token.
+		tokens, err := h.gate.identity.refresh(ctx, setup.Refresh)
+		if err != nil || !tokens.expires.After(h.now()) {
+			return portal.ErrDenied
+		}
+		if _, err := h.gate.identity.userInfo(ctx, tokens.access); err != nil {
+			return err
+		}
+		if tokens.refresh == "" || tokens.refresh == setup.Refresh {
+			return nil
+		}
+		record.Refresh = tokens.refresh
+		return h.gate.store.updatePhone(ctx, tx, id, record)
 	})
 	if err != nil {
 		return err
 	}
-	enrolled = true
 	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
 	h.sendPhoneSession(w, text, auth, setup.ReturnTarget)
 	return nil
@@ -141,19 +143,18 @@ func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if !h.openings.Allow() {
-		w.WriteHeader(http.StatusTooManyRequests)
-		return nil
-	}
-	if err := h.gate.store.admitOpening(r.Context()); err != nil {
-		return err
-	}
 	options, state, err := h.passkeys.webauthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired),
 		webauthn.WithLoginOrigin(h.origin), webauthn.WithLoginRelyingPartyID(h.passkeys.webauthn.Config.RPID))
 	if err != nil {
 		return portal.ErrUnavailable
 	}
-	return h.saveCeremony(w, r, "open", phoneBinding{Session: browser}, options, state)
+	state.Expires = h.now().Add(phoneChallengeTTL)
+	sealed, err := h.gate.store.sealClientChallenge("open", browser, state.Expires, state)
+	if err != nil {
+		return err
+	}
+	sendPhoneCeremony(w, sealed, options)
+	return nil
 }
 
 func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
@@ -165,8 +166,13 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ceremony, err := h.takeCeremony(r, "open", fields["challenge"], Handle{})
-	if err != nil || ceremony.Binding != (phoneBinding{Session: browser}) {
+	sealed, ok := jsonString(fields["challenge"])
+	if !ok {
+		return portal.ErrDenied
+	}
+	var ceremony webauthn.SessionData
+	proof, err := h.gate.store.openClientChallenge("open", browser, sealed, &ceremony)
+	if err != nil {
 		return portal.ErrDenied
 	}
 	parsed, err := h.passkeys.assertion(fields["credential"])
@@ -190,8 +196,11 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	credential, err := h.passkeys.verify(user, ceremony.Session, parsed, true)
+	credential, err := h.passkeys.verify(user, ceremony, parsed, true)
 	if err != nil {
+		return err
+	}
+	if err := h.gate.store.recordClientUse(r.Context(), "open-use", proof, id); err != nil {
 		return err
 	}
 	checked, _, err := h.gate.liveGrant(r.Context(), id)
@@ -206,7 +215,7 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	err = h.gate.withActivePhone(r.Context(), id, checked, func(ctx context.Context, tx pgx.Tx, record phoneRecord) error {
-		if !h.now().Before(ceremony.Session.Expires) {
+		if !h.now().Before(proof.expiry) {
 			return portal.ErrDenied
 		}
 		record.Credential = credential
@@ -261,7 +270,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), phoneRemovalDBWait)
-	err = h.gate.store.runRemoval(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		session, err := h.gate.store.session(ctx, tx, key, setup, false)
 		if err != nil {
 			return err

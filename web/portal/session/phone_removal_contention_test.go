@@ -87,6 +87,8 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 		err = lockPhoneToken(ctx, tx, id)
 	case "row":
 		_, err = tx.Exec(ctx, "SELECT phone_id FROM portal.approval_phones WHERE phone_id=$1 FOR UPDATE", id[:])
+	case "table":
+		_, err = tx.Exec(ctx, "LOCK TABLE portal.approval_phones IN ACCESS EXCLUSIVE MODE")
 	default:
 		t.Fatal("unknown lock fixture")
 	}
@@ -108,10 +110,10 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	waiter := conn.Hijack()
 	waiterID := waiter.PgConn().PID()
 	waitCtx, stopWait := context.WithCancel(ctx)
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var waitErr error
 	go func() {
-		_, err := waiter.Exec(waitCtx, "SELECT pg_advisory_lock($1,$2)", hi, lo)
-		done <- err
+		_, waitErr = waiter.Exec(waitCtx, "SELECT pg_advisory_lock($1,$2)", hi, lo)
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -141,7 +143,11 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 		t.Fatal("the waiting advisory lock did not count as a fence")
 	}
 	return func() {
-		if tx.Rollback(ctx) != nil || <-done != nil {
+		if tx.Rollback(ctx) != nil {
+			t.Fatal("release the disposable lock")
+		}
+		<-done
+		if waitErr != nil {
 			t.Fatal("let the disposable waiter take its lock")
 		}
 		if waiter.Close(ctx) != nil {

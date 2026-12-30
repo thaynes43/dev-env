@@ -13,17 +13,23 @@ import (
 const (
 	phoneRemovalInterval   = 5 * time.Second
 	phoneRemovalMaxBackoff = 5 * time.Minute
+	phoneUnfencedBackoff   = time.Minute
 	phoneRemovalDBWait     = 250 * time.Millisecond
 )
 
 type phoneRemovalAttempt struct {
 	delay time.Duration
 	due   time.Time
+	fence *pgx.Conn
 }
 
-func (p phoneRemovalAttempt) retryAt(now time.Time) phoneRemovalAttempt {
-	delay := min(max(2*p.delay, phoneRemovalInterval), phoneRemovalMaxBackoff)
-	return phoneRemovalAttempt{delay, now.Add(delay)}
+func (p phoneRemovalAttempt) retryAt(now time.Time, fenced bool) phoneRemovalAttempt {
+	limit := phoneRemovalMaxBackoff
+	if !fenced {
+		limit = phoneUnfencedBackoff
+	}
+	delay := min(max(2*p.delay, phoneRemovalInterval), limit)
+	return phoneRemovalAttempt{delay: delay, due: now.Add(delay)}
 }
 
 type pendingPhoneGrant struct {
@@ -34,8 +40,8 @@ type pendingPhoneGrant struct {
 func (pendingPhoneGrant) String() string     { return "[pending phone grant]" }
 func (p pendingPhoneGrant) GoString() string { return p.String() }
 
-// Keep only unfinished revocations in memory. A writable-database rollback
-// cannot erase this replica's pending token or stop it retrying with Authentik.
+// Keep only unfinished removals in memory. An empty grant list is still a
+// pending removal when a verified session requested it before the row opened.
 type phoneRemovals struct {
 	mu    sync.Mutex
 	items map[Handle][]pendingPhoneGrant
@@ -52,7 +58,16 @@ func newPhoneRemovals() *phoneRemovals {
 func (p *phoneRemovals) contains(id Handle) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.items[id]) != 0
+	_, pending := p.items[id]
+	return pending
+}
+
+func (p *phoneRemovals) request(id Handle) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, pending := p.items[id]; !pending {
+		p.items[id] = nil
+	}
 }
 
 func (p *phoneRemovals) remember(id Handle, token string) {
@@ -124,23 +139,29 @@ func (p *phoneRemovals) ids() []Handle {
 }
 
 func (g phoneGate) remove(ctx context.Context, id Handle) (bool, error) {
-	// Open the sealed grant without a row lock. Remember it before any
-	// contested SQL or commit, and finish the attempt after browser disconnect.
-	if !g.removals.contains(id) {
-		readCtx, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-		record, err := g.store.readPhone(readCtx, g.store.removalPool, id, "")
-		cancel()
-		if err != nil {
-			return false, err
-		}
-		g.removals.remember(id, record.Refresh)
+	g.removals.request(id)
+	_, err := g.proveRemoval(context.WithoutCancel(ctx), id)
+	return err == nil || len(g.removals.grants(id)) != 0, err
+}
 
-		if !g.removals.contains(id) {
-			// The stored, sealed tombstone already carries the proof.
-			return true, nil
-		}
+func (g phoneGate) pinRemovalFence(ctx context.Context, id Handle) *pgx.Conn {
+	if !g.removals.contains(id) {
+		return nil
 	}
-	return true, g.proveRemoval(context.WithoutCancel(ctx), id)
+	wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+	defer cancel()
+	fence := g.removals.fence.pin(wait, g.store, id)
+	if fence != nil && !g.removals.contains(id) {
+		g.releaseRemovalFence(ctx, id)
+		return nil
+	}
+	return fence
+}
+
+func (g phoneGate) releaseRemovalFence(ctx context.Context, id Handle) {
+	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
+	defer cancel()
+	g.removals.fence.unpin(wait, id, g.removals.contains)
 }
 
 func (g phoneGate) retryRemovals(ctx context.Context) {
@@ -167,16 +188,16 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 		seen[id] = true
 		attempt := attempts[id]
 		if g.store.db.now().Before(attempt.due) {
-			// Keep or recover the shared fence while backing off Authentik.
-			if g.removals.contains(id) {
-				wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-				defer cancel()
-				g.removals.fence.pin(wait, g.store, id)
+			// A lost or replaced fence makes proof urgent. A database
+			// rollback may have restored the row in the meantime.
+			if g.pinRemovalFence(ctx, id) == attempt.fence {
+				return
 			}
-			return
 		}
-		if err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
-			attempts[id] = attempt.retryAt(g.store.db.now())
+		if fence, err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
+			attempt = attempt.retryAt(g.store.db.now(), fence != nil)
+			attempt.fence = fence
+			attempts[id] = attempt
 		} else {
 			delete(attempts, id)
 		}
@@ -206,30 +227,44 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 	return after
 }
 
-func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
+func (g phoneGate) proveRemoval(ctx context.Context, id Handle) (*pgx.Conn, error) {
 	if !g.removals.begin(id) {
-		return portal.ErrUnavailable
+		return g.pinRemovalFence(ctx, id), portal.ErrUnavailable
 	}
 	defer g.removals.end(id)
-	// All preparation after opening the grant shares a single deadline.
-	// Authentik uses its own deadline and never depends on a SQL result.
-	wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
-	defer cancelWait()
-	if !g.removals.contains(id) {
-		// A background retry must open a sealed tombstone. The untrusted
-		// pending IDs query alone does not authorize revoking an active grant.
+	pending := g.removals.contains(id)
+	var fence *pgx.Conn
+	if pending {
+		fence = g.pinRemovalFence(ctx, id)
+	}
+	if len(g.removals.grants(id)) == 0 {
+		// A database scan is only a hint. It must open a sealed tombstone
+		// before it may fence a phone or revoke anything.
+		wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
 		record, err := g.store.readPhone(wait, g.store.removalPool, id, "")
-		if err == nil && record.Removed {
-			g.removals.remember(id, record.Refresh)
+		cancelWait()
+		if err != nil {
+			return fence, err
 		}
-
-		if !g.removals.contains(id) {
-			return err
+		if !pending && !record.Removed {
+			return nil, portal.ErrDenied
+		}
+		g.removals.remember(id, record.Refresh)
+		if !pending && !record.Revoked {
+			fence = g.pinRemovalFence(ctx, id)
+		}
+		if record.Revoked {
+			g.removals.finish(id)
+			if !g.removals.contains(id) {
+				g.releaseRemovalFence(ctx, id)
+				return nil, nil
+			}
 		}
 	}
 
-	g.removals.fence.pin(wait, g.store, id)
-	_ = g.store.runRemoval(wait, func(ctx context.Context, tx pgx.Tx) error {
+	// Fencing, marking and acquiring the token lock have separate waits.
+	mark, cancelMark := context.WithTimeout(ctx, phoneRemovalDBWait)
+	_ = g.store.runRemoval(mark, func(ctx context.Context, tx pgx.Tx) error {
 		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
 		if err != nil {
 			return err
@@ -241,7 +276,10 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		record.Removed = true
 		return g.store.updatePhone(ctx, tx, id, record)
 	})
+	cancelMark()
 
+	wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
+	defer cancelWait()
 	proofCtx, cancelProof := context.WithTimeout(ctx, g.store.db.timeout)
 	defer cancelProof()
 	proofStarted, err := g.proveLocked(wait, proofCtx, id)
@@ -251,19 +289,14 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		g.provePhoneGrants(proofCtx, id, "")
 	}
 	if err != nil {
-		recoverFence, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-		defer cancel()
-		g.removals.fence.pin(recoverFence, g.store, id)
-		return err
+		return g.pinRemovalFence(ctx, id), err
 	}
 	g.removals.finish(id)
 	if g.removals.contains(id) {
-		return portal.ErrUnavailable
+		return fence, portal.ErrUnavailable
 	}
-	releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
-	defer cancelRelease()
-	g.removals.fence.unpin(releaseCtx, id, g.removals.contains)
-	return nil
+	g.releaseRemovalFence(ctx, id)
+	return nil, nil
 }
 
 func (g phoneGate) proveLocked(wait, proofCtx context.Context, id Handle) (bool, error) {

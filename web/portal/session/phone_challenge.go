@@ -18,9 +18,9 @@ func phoneChallengePrefix(kind string) []byte { return []byte("approval/v1/" + k
 
 func phoneChallengeLock(kind string) (int32, bool) {
 	switch kind {
-	case "login":
+	case "login-use":
 		return 50, true
-	case "open":
+	case "open-use":
 		return 51, true
 	case "register":
 		return 52, true
@@ -107,6 +107,10 @@ func (s phoneStore) insertChallenge(ctx context.Context, tx pgx.Tx, kind string,
 		return portal.ErrUnavailable
 	}
 	now, prefix := s.db.now(), phoneChallengePrefix(kind)
+	clientUse := kind == "login-use" || kind == "open-use"
+	if clientUse && !now.Before(expiry) {
+		return portal.ErrDenied
+	}
 	// The prefix is used for capacity only. It carries no authority, and
 	// the reader still verifies the sealed purpose and ceremony binding.
 	// Expired setup grants must be owned by the revocation worker.
@@ -119,6 +123,10 @@ func (s phoneStore) insertChallenge(ctx context.Context, tx pgx.Tx, kind string,
 		}
 	}
 	scoped := prefix
+	if kind == "open-use" {
+		scoped = append(bytes.Clone(prefix), session[:]...)
+		prefix = scoped
+	}
 	if kind == "approve" {
 		scoped = append(bytes.Clone(prefix), session[:]...)
 		// Keep only the newest previous challenge for this session. The
@@ -137,7 +145,8 @@ func (s phoneStore) insertChallenge(ctx context.Context, tx pgx.Tx, kind string,
 	}
 	var count int
 	if tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM portal.approval_challenges WHERE generation=$1
-		AND substring(payload for length($2::bytea))=$2 LIMIT 256) AS bounded`, s.db.generation, prefix).Scan(&count) != nil ||
+		AND substring(payload for length($2::bytea))=$2 AND (NOT $3::boolean OR expires_at>$4)
+		LIMIT 256) AS bounded`, s.db.generation, prefix, clientUse, now).Scan(&count) != nil ||
 		count >= phoneChallengeCap {
 		return portal.ErrUnavailable
 	}

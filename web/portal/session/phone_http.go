@@ -47,15 +47,14 @@ func (s phoneAsks) open(ctx context.Context, cursor string) (apiv1.AskList, erro
 }
 
 type phoneHTTP struct {
-	gate     phoneGate
-	passkeys phonePasskeys
-	provider *phoneAuthentik
-	verifier *TokenVerifier
-	asks     phoneAskSource
-	origin   string
-	login    *rate.Limiter
-	openings *rate.Limiter
-	answers  *rate.Limiter
+	gate           phoneGate
+	passkeys       phonePasskeys
+	provider       *phoneAuthentik
+	verifier       *TokenVerifier
+	asks           phoneAskSource
+	origin         string
+	loginExchanges *rate.Limiter
+	answers        *rate.Limiter
 }
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
@@ -70,8 +69,9 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 		return nil, err
 	}
 	return &phoneHTTP{
-		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals()}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
-		login: rate.NewLimiter(rate.Every(time.Second), 4), openings: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
+		gate:     phoneGate{store: store, identity: provider, removals: newPhoneRemovals(), work: make(chan struct{}, phoneWorkConnections)},
+		passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
+		loginExchanges: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
 	}, nil
 }
 
@@ -212,12 +212,9 @@ func (h *phoneHTTP) bootstrap(w http.ResponseWriter, _ *http.Request) error {
 }
 
 func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
-	if _, err := phoneBootstrapKey(r); err != nil {
+	browser, err := phoneBootstrapKey(r)
+	if err != nil {
 		return err
-	}
-	if !h.login.Allow() {
-		w.WriteHeader(http.StatusTooManyRequests)
-		return nil
 	}
 	var target string
 	if r.ContentLength != 0 {
@@ -234,13 +231,6 @@ func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	if err := h.gate.store.db.AdmitLogin(r.Context()); err != nil {
-		return err
-	}
-	text, id, err := randomHandle()
-	if err != nil {
-		return err
-	}
 	state, _, err := randomHandle()
 	if err != nil {
 		return err
@@ -254,32 +244,37 @@ func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	login := Login{State: state, Nonce: nonce, Verifier: pkce, ExpiresAt: h.now().Add(phoneSetupTTL), ReturnTarget: target}
-	if err := h.gate.store.putChallenge(r.Context(), "login", id, Handle{}, login, login.ExpiresAt); err != nil {
+	sealed, err := h.gate.store.sealClientChallenge("login", browser, login.ExpiresAt, login)
+	if err != nil {
 		return err
 	}
-	cookie(w, phoneLoginCookie, text, login.ExpiresAt, int(phoneSetupTTL/time.Second))
+	cookie(w, phoneLoginCookie, sealed, login.ExpiresAt, int(phoneSetupTTL/time.Second))
 	phoneJSON(w, http.StatusOK, map[string]string{"authorizationURL": h.provider.authorization(login)})
 	return nil
 }
 
 func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
-	id, err := requestHandle(r, phoneLoginCookie)
-	if err != nil {
-		return err
+	browser, err := requestHandle(r, phoneBrowserCookie)
+	cookies := r.CookiesNamed(phoneLoginCookie)
+	if err != nil || len(cookies) != 1 {
+		return portal.ErrDenied
 	}
 	q, queryErr := url.ParseQuery(r.URL.RawQuery)
 	if queryErr != nil || len(r.URL.RawQuery) > 8192 || len(q) != 2 || len(q["code"]) != 1 || len(q["state"]) != 1 || len(q.Get("state")) != 43 {
 		return portal.ErrDenied
 	}
 	var login Login
-	if err := h.gate.store.takeChallenge(r.Context(), "login", id, Handle{}, &login); err != nil {
-		return err
-	}
-	cookie(w, phoneLoginCookie, "", time.Unix(1, 0), -1)
-	if q.Get("state") != login.State {
+	proof, err := h.gate.store.openClientChallenge("login", browser, cookies[0].Value, &login)
+	code := q.Get("code")
+	if err != nil || q.Get("state") != login.State || !bearerText(code) || len(code) > 4096 {
 		return portal.ErrDenied
 	}
-	tokens, err := h.provider.exchange(r.Context(), q.Get("code"), login.Verifier)
+	if !h.loginExchanges.Allow() {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return nil
+	}
+	cookie(w, phoneLoginCookie, "", time.Unix(1, 0), -1)
+	tokens, err := h.provider.exchange(r.Context(), code, login.Verifier)
 	kept := false
 	defer func() {
 		if !kept {
@@ -298,11 +293,18 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	if _, err := h.provider.userInfo(r.Context(), tokens.access); err != nil {
 		return err
 	}
+	if err := h.gate.store.recordClientUse(r.Context(), "login-use", proof, Handle{}); err != nil {
+		// A duplicate callback should leave the winning exchange alone.
+		kept = errors.Is(err, portal.ErrDenied)
+		return err
+	}
 	maxAge := int(authenticated.Add(phoneSetupTTL).Sub(h.now()) / time.Second)
 	if maxAge < 1 {
 		return portal.ErrDenied
 	}
-	text, err := h.newSession(r.Context(), phoneSession{Created: authenticated, Refresh: tokens.refresh, ReturnTarget: login.ReturnTarget}, true)
+	text, err := h.newSession(r.Context(), phoneSession{
+		Created: authenticated, Refresh: tokens.refresh, SetupAccess: tokens.access, ReturnTarget: login.ReturnTarget,
+	}, true)
 	if err != nil {
 		return err
 	}

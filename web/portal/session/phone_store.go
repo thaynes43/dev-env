@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	phoneLifetime      = 30 * 24 * time.Hour
-	phoneSessionTTL    = 10 * time.Minute
-	phoneSetupTTL      = 5 * time.Minute
-	phoneChallengeTTL  = 2 * time.Minute
-	phoneEnrollmentCap = 3
+	phoneLifetime        = 30 * 24 * time.Hour
+	phoneSessionTTL      = 10 * time.Minute
+	phoneSetupTTL        = 5 * time.Minute
+	phoneChallengeTTL    = 2 * time.Minute
+	phoneEnrollmentCap   = 3
+	phoneWorkConnections = 2
 )
 
 // phoneStore owns a dedicated key and generation. The same pool implementation
@@ -48,6 +49,7 @@ type phoneSession struct {
 	// Setup sessions have a refresh token but no phone. They are purpose-bound
 	// and are consumed by a successful registration, never by approval routes.
 	Refresh      string
+	SetupAccess  string `json:",omitempty"`
 	ReturnTarget string
 }
 
@@ -80,13 +82,17 @@ func (s phoneStore) readPhone(ctx context.Context, tx phoneRowReader, id Handle,
 	var removed, revoked bool
 	var data []byte
 	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &removed, &revoked, &data)
-	var record phoneRecord
 	if errors.Is(err, pgx.ErrNoRows) {
-		return record, portal.ErrDenied
+		return phoneRecord{}, portal.ErrDenied
 	}
 	if err != nil {
-		return record, portal.ErrUnavailable
+		return phoneRecord{}, portal.ErrUnavailable
 	}
+	return s.openPhoneRecord(id, expiry, removed, revoked, data)
+}
+
+func (s phoneStore) openPhoneRecord(id Handle, expiry time.Time, removed, revoked bool, data []byte) (phoneRecord, error) {
+	var record phoneRecord
 	if s.db.decrypt(s.row("approval_phones", id, id, expiry, removed), data, &record) != nil ||
 		!record.SetupAt.Add(phoneLifetime).Equal(expiry) || record.Removed != removed || record.Revoked != revoked ||
 		len(record.Credential) == 0 || (!record.Revoked && !bearerText(record.Refresh)) ||
@@ -160,9 +166,16 @@ func (s phoneStore) pendingPhoneIDs(ctx context.Context, after Handle) ([]Handle
 	return ids, err
 }
 
-func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
+func lockPhoneEnrollment(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(219,4)"); err != nil {
 		return portal.ErrUnavailable
+	}
+	return nil
+}
+
+func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
+	if err := lockPhoneEnrollment(ctx, tx); err != nil {
+		return err
 	}
 	var count int
 	if tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM portal.approval_phones
@@ -234,8 +247,8 @@ func (s phoneStore) openPhoneSession(id Handle, expiry time.Time, data []byte, s
 	purpose, ttl := phoneSessionPurpose(setup)
 	if s.db.decrypt(s.row(purpose, id, Handle{}, expiry, false), data, &session) != nil ||
 		!session.valid(now, ttl) || !session.Created.Add(ttl).Equal(expiry) ||
-		(setup && (session.Phone != (Handle{}) || !bearerText(session.Refresh))) ||
-		(!setup && (session.Phone == (Handle{}) || session.Refresh != "" || session.ReturnTarget != "")) {
+		(setup && (session.Phone != (Handle{}) || !bearerText(session.Refresh) || (session.SetupAccess != "" && !bearerText(session.SetupAccess)))) ||
+		(!setup && (session.Phone == (Handle{}) || session.Refresh != "" || session.SetupAccess != "" || session.ReturnTarget != "")) {
 		return phoneSession{}, portal.ErrDenied
 	}
 	return session, nil

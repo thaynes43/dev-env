@@ -174,11 +174,13 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	db.pool, err = pgxpool.NewWithConfig(ctx, poolConfig)
+	mainPoolConfig := poolConfig.Copy()
+	mainPoolConfig.MaxConns = phoneWorkConnections + 1
+	db.pool, err = pgxpool.NewWithConfig(ctx, mainPoolConfig)
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	removalPool, err := pgxpool.NewWithConfig(ctx, poolConfig.Copy())
+	removalPool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		db.Close()
 		return phoneRuntime{}, errPhoneRuntime

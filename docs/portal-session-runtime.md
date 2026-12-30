@@ -683,15 +683,19 @@ the latter claim to the portal group. Replacement refresh tokens keep the
 original cutoff, 30 days from setup. A missing replacement keeps the prior
 token. Read admission shares a burst of four and refills at two reads per
 second per session across replicas. This covers the Ask list and detail.
-Removal uses its own connection pool.
+Two transactions per replica can hold main-pool connections across
+provider or operator calls. A third connection keeps short session lookups
+available. Removal uses a separate pool after session proof.
 
-Removal first opens the sealed grant without taking a row lock and holds it
-in memory. The marker, fence and token lock have one 250 ms budget before
-revocation. If PostgreSQL cannot provide a lock or store the mark, the
-server still calls Authentik and checks for `invalid_grant` on a fresh use
-of that grant. Previously issued access tokens can remain usable at
-Authentik until they expire. The app needs a fresh refresh token check
-before it reads or dispatches.
+Removal verifies the session and CSRF on the main pool. It then records
+the phone ID in memory and tries to fence it before opening its grant.
+The fence, record read, mark and token lock each have their own 250 ms
+database wait. Once the grant opens, the server retains it in memory. If
+PostgreSQL cannot provide a lock or store the mark, the server still calls
+Authentik and checks for `invalid_grant` on a fresh use of the grant.
+Previously issued access tokens can remain usable at Authentik until
+they expire. The app needs a fresh refresh token check before it reads
+or dispatches.
 
 Other replicas refuse a phone when any granted or waiting advisory lock
 exists on either fence key. A removal tries shared locks on the phone's
@@ -700,10 +704,12 @@ its locks on a separate connection for that phone. The second key
 protects the in-flight refresh when a conflicting public lock is released.
 The refresh path retains an in-flight
 replacement for revocation if removal wins or if its write cannot be
-confirmed. Unfinished removals are retried with delays that double from
-five seconds to five minutes. A pending grant or its completed proof
-stays in memory until the server confirms a sealed tombstone under the
-token and row locks.
+confirmed. Unfinished removals retry with delays that double from five
+seconds to five minutes. The next retry tick attempts proof immediately
+if the fence connection was lost or replaced. Retries without a fence
+wait at most one minute. The phone ID, opened grants and completed proof
+stay in memory until the server confirms a sealed tombstone under the token
+and row locks.
 
 A database user can deny service with locks or edits and can delay the
 stored mark. With no readable record or remembered grant, the server
@@ -713,12 +719,29 @@ re-establishes the fence or Authentik refuses the grant. An app restart
 can lose pending work whose tombstone was deleted. Once Authentik has
 refused a grant, restoring its sealed record cannot make that grant work.
 
-Full sign-in, discoverable opening, registration, and approval each have a
-capacity of 256 stored challenges. Opening and full sign-in also have
-separate start rate limits. Approval keeps the two latest live challenges
-per session across replicas. The server best-effort revokes an unused
-setup grant after callback or enrollment failure and when its setup
-session expires.
+Discoverable opening and full sign-in starts make no database writes and
+have no shared start limit. Opening returns a sealed value in
+`challenge`. Sign-in sets a sealed login cookie, and its callback also
+requires the browser cookie. The values authenticate their purpose,
+browser, expiry, person and generation. An opening records one use after
+verifying the enrolled passkey signature. A sign-in records one use after
+the code exchange and identity checks. The first use wins across replicas.
+The cap is 256 unexpired uses per enrolled phone for opening and 256
+unexpired uses for full sign-in. The callback token exchange has a shared
+limit within each replica of four requests in a burst and one per second
+after that. A stranger can spend this budget by pairing their own valid
+login cookie and state with a rejected code. That leaves no use or session
+row and does not spend opening or approval capacity.
+
+Registration and approval still require a session and each have a
+capacity of 256 stored challenges. Approval keeps the two latest live
+challenges per session across replicas. A failed registration can start
+again during the same setup session with a fresh one-use challenge.
+The enrollment and session consumption commit together. Setup checks
+current account and group using the access token from full sign-in.
+When cleanup reclaims an expired setup grant, it checks the sealed phone
+records before sending a revoke so a restored setup row cannot revoke
+the grant in an enrolled phone's record.
 
 The server exposes these routes for the disposable client.
 
@@ -735,10 +758,10 @@ The server exposes these routes for the disposable client.
 
 A removal responds with `200 {"state":"removed"}` once Authentik has
 refused the refresh grant and the server has stored the proof under lock.
-`503 {"state":"removal-pending"}` means the server is still working on
-the proof or mark. `503 {"state":"removal-unproven"}` means the signed-in
-request could not open a grant to revoke. In that case, end the grant in
-Authentik.
+`503 {"state":"removal-pending"}` means the server opened the grant and
+is still working on the proof or mark. `503 {"state":"removal-unproven"}`
+means the server recorded the intent and will retry opening the grant.
+The owner can also end the grant directly in Authentik.
 
 POSTs require the exact `Origin` and the appropriate `X-CSRF-Token`. Body
 parameters use JSON. Each passkey start returns `challenge` and

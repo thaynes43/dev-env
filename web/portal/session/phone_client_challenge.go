@@ -1,0 +1,66 @@
+package session
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/thaynes43/dev-env/web/portal"
+)
+
+const phoneClientChallengeHeader = 8 + len(Handle{})
+
+type phoneClientChallenge struct {
+	id     Handle
+	expiry time.Time
+}
+
+func (s phoneStore) sealClientChallenge(kind string, browser Handle, expiry time.Time, payload any) (string, error) {
+	_, id, err := randomHandle()
+	if err != nil {
+		return "", err
+	}
+	sealed, err := s.db.encrypt(s.row("approval_client/"+kind, id, browser, expiry, false), payload)
+	if err != nil {
+		return "", err
+	}
+	header := binary.BigEndian.AppendUint64(nil, uint64(expiry.UnixMicro()))
+	header = append(header, id[:]...)
+	return base64.RawURLEncoding.EncodeToString(append(header, sealed...)), nil
+}
+
+func (s phoneStore) openClientChallenge(kind string, browser Handle, text string, out any) (phoneClientChallenge, error) {
+	// The expiry and handle travel with the ciphertext and are authenticated
+	// as associated data, along with the purpose, browser, person and generation.
+	if len(text) > 4096 {
+		return phoneClientChallenge{}, portal.ErrDenied
+	}
+	data, err := base64.RawURLEncoding.Strict().DecodeString(text)
+	if err != nil || len(data) <= phoneClientChallengeHeader {
+		return phoneClientChallenge{}, portal.ErrDenied
+	}
+	proof := phoneClientChallenge{
+		id:     Handle(data[8:phoneClientChallengeHeader]),
+		expiry: time.UnixMicro(int64(binary.BigEndian.Uint64(data[:8]))).UTC(),
+	}
+	if !s.db.now().Before(proof.expiry) ||
+		s.db.decrypt(s.row("approval_client/"+kind, proof.id, browser, proof.expiry, false), data[phoneClientChallengeHeader:], out) != nil {
+		return phoneClientChallenge{}, portal.ErrDenied
+	}
+	return proof, nil
+}
+
+// The unique handle makes one proof win across replicas. Call this only after
+// the credential is verified. Opening capacity is scoped to the proven phone.
+func (s phoneStore) recordClientUse(ctx context.Context, kind string, proof phoneClientChallenge, phone Handle) error {
+	sealed, err := s.db.encrypt(s.row("approval_use/"+kind, proof.id, phone, proof.expiry, false), struct{}{})
+	if err != nil {
+		return err
+	}
+	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.insertChallenge(ctx, tx, kind, proof.id, phone, proof.expiry, sealed)
+	})
+}

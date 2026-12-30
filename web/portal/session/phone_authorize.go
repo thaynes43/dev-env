@@ -24,6 +24,21 @@ type phoneGate struct {
 	store    phoneStore
 	identity phoneIdentity
 	removals *phoneRemovals
+	work     chan struct{}
+}
+
+// Bound transactions that hold a connection across a provider or operator
+// call. The main pool has one more slot for short queries such as session proof.
+func (g phoneGate) runPhoneWork(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, g.store.db.timeout)
+	defer cancel()
+	select {
+	case g.work <- struct{}{}:
+		defer func() { <-g.work }()
+	case <-ctx.Done():
+		return portal.ErrUnavailable
+	}
+	return g.store.db.run(ctx, fn)
 }
 
 type phoneDecision struct {
@@ -80,7 +95,7 @@ func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRe
 }
 
 func (g phoneGate) withActivePhone(ctx context.Context, id Handle, checked phoneRecord, action func(context.Context, pgx.Tx, phoneRecord) error) error {
-	return g.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return g.runPhoneWork(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		record, err := g.store.getPhone(ctx, tx, id, true)
 		if err != nil {
 			return err
@@ -106,7 +121,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 	}
 	// The transaction still has its own deadline. A disconnected browser
 	// cannot interrupt persistence of a replacement after Authentik rotated it.
-	err := g.store.db.run(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
+	err := g.runPhoneWork(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		// A committed tombstone takes effect even while another replica
 		// still holds the provider lock.
 		before, err := g.store.getPhone(ctx, tx, id, false)
@@ -160,9 +175,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		// that grant for revocation so it cannot outlive the record.
 		if replacement != "" {
 			g.removals.remember(id, replacement)
-			wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
-			defer cancel()
-			g.removals.fence.pin(wait, g.store, id)
+			g.pinRemovalFence(context.WithoutCancel(ctx), id)
 		}
 		return phoneRecord{}, "", err
 	}
@@ -199,9 +212,7 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 		// A pre-mark refresh may have rotated the token even when a
 		// database rollback erased the mark during the provider call.
 		g.removals.remember(id, refresh)
-		wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-		defer cancel()
-		g.removals.fence.pin(wait, g.store, id)
+		g.pinRemovalFence(ctx, id)
 	}
 	if rowErr != nil {
 		return rowErr

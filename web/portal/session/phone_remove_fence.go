@@ -77,18 +77,20 @@ func (f *phoneRemovalFence) reserve(id Handle) *phoneFenceConnection {
 	return entry
 }
 
-func (f *phoneRemovalFence) pin(ctx context.Context, store phoneStore, id Handle) {
+// The connection identity lets retries detect replacement even if another
+// request recovered the fence first. Callers must not use the connection.
+func (f *phoneRemovalFence) pin(ctx context.Context, store phoneStore, id Handle) *pgx.Conn {
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	entry := f.reserve(id)
 	if entry == nil {
-		return
+		return nil
 	}
 	defer entry.mu.Unlock()
 	if entry.conn != nil {
 		if entry.conn.Ping(ctx) == nil {
-			return
+			return entry.conn
 		}
 		_ = entry.conn.Close(ctx)
 		entry.conn = nil
@@ -104,11 +106,12 @@ func (f *phoneRemovalFence) pin(ctx context.Context, store phoneStore, id Handle
 		if err := conn.QueryRow(ctx, `SELECT pg_catalog.pg_try_advisory_lock_shared($1,$2),
 			pg_catalog.pg_try_advisory_lock_shared($3,$4)`, privateHi, privateLo, hi, lo).Scan(&privateHeld, &held); err == nil && (held || privateHeld) {
 			entry.conn = conn
-			return
+			return conn
 		}
 		_ = conn.Close(ctx)
 	}
 	f.release(id, entry)
+	return nil
 }
 
 func (f *phoneRemovalFence) release(id Handle, entry *phoneFenceConnection) {

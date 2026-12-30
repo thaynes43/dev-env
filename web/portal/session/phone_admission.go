@@ -18,25 +18,9 @@ const (
 )
 
 var (
-	errPhoneReadLimited   = errors.New("phone session read limit")
-	phoneOpeningAdmission = sha256.Sum256([]byte("dev-env-portal/shared-phone-opening-admission/v1"))
-	phoneReadDebtPrefix   = []byte("approval/v1/read-admission/")
+	errPhoneReadLimited = errors.New("phone session read limit")
+	phoneReadDebtPrefix = []byte("approval/v1/read-admission/")
 )
-
-// Opening and full sign-in have separate burst-four, one-per-second buckets
-// shared across replicas.
-func (s phoneStore) admitOpening(ctx context.Context) error {
-	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(219,55)"); err != nil {
-			return portal.ErrUnavailable
-		}
-		allowed, err := s.admitPhoneDebt(ctx, tx, phoneOpeningAdmission, "opening-admission", nil, time.Second, 4)
-		if err == nil && !allowed {
-			return portal.ErrUnavailable
-		}
-		return err
-	})
-}
 
 // Admission follows validation of the sealed session. List and detail
 // requests use the same bucket, including across replicas.
