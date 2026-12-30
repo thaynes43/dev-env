@@ -148,7 +148,7 @@ def run_case(cli, case, agentd=None):
                 wake_command = command("launch")
                 if agentd:
                     invoke = shlex.join([agentd, "claude-wake-hook", "--state-dir",
-                                         str(root), "--launch", launch_id])
+                                         str(root), "--launch", launch_id]) + ' --parent "$$"'
                     wake_command = (f'status=0; {invoke} || status=$?; case "$status" in '
                                     '42) exit 2 ;; *) exit 1 ;; esac')
                     launch = {"version": 1, "id": launch_id, "conversation": session,
