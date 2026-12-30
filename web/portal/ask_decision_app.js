@@ -30,6 +30,7 @@
       cancelReturn();
     }
   });
+  window.navigation?.addEventListener("navigate", cancelReturn);
   window.addEventListener("pagehide", () => {
     leaving = true;
     lastSeen = Date.now();

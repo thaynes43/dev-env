@@ -100,7 +100,8 @@ func TestApprovalAppResumeOnlyOnFinishedPage(t *testing.T) {
 			if script {
 				raw, _, closed := strings.Cut(tail, "</script>")
 				if !closed || !strings.Contains(csp, "script-src "+approvalScriptHash(raw)) ||
-					!strings.Contains(raw, "pagehide") || !strings.Contains(raw, "setTimeout") {
+					!strings.Contains(raw, "pagehide") || !strings.Contains(raw, "setTimeout") ||
+					!strings.Contains(raw, `addEventListener("navigate"`) {
 					t.Fatal("app return timer or its exact policy hash was missing")
 				}
 			}

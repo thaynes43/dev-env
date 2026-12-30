@@ -348,8 +348,9 @@ the Pages entry records Pushover and the keeper logs Apple by status code.
 The finished page links to open requests. In a browser it keeps the existing
 resume behavior. In the Home Screen app, returning to a finished page after
 more than five seconds schedules a return to the list one second later.
-Hiding or leaving the page during that second cancels the return, so a push
-can open the new request. Open forms, drafts and retry pages stay in place.
+Hiding or leaving the page during that second cancels the return. Browsers
+with the Navigation API also cancel as soon as the next navigation starts,
+while the new request is still loading. Open forms, drafts and retry pages stay in place.
 
 ### Later installation, after approval
 
