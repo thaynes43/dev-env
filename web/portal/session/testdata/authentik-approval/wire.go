@@ -81,6 +81,7 @@ func replica() error {
 	cmd := exec.CommandContext(ctx, "/walk/bin/dev-env-portal", "approval-private")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 8 * time.Second
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 

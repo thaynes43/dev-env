@@ -63,7 +63,7 @@ const removeCurrent = (page) => button(page, /^Remove this phone set up /);
 const approveReceipt = "Approved. Your answer is saved.";
 const denyReceipt = "Denied. Your answer is saved.";
 const setupChoice = "First time on this phone? Set it up";
-const setupNote = "Face ID or this phone's passcode both work. Your passkey is also on your other Apple devices that use the same Apple account, and they can approve too.";
+const setupNote = "Face ID or this phone's passcode both work. Your passkey may also be on your other devices, or with people you share passwords with. Anyone who can use it there can approve too.";
 const setupFinished = "You will get a push that a phone was added.";
 const deviceListNote = "Each entry is one passkey. Removing it stops it on every device that has it.";
 

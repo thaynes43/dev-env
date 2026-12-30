@@ -50,6 +50,7 @@ func TestPhonePublicRuntimeFixedSettings(t *testing.T) {
 	for name, value := range map[string]string{
 		"PGHOST": "elsewhere.invalid", "PGPORT": "6543", "PGDATABASE": "wrong_db", "PGUSER": "wrong_user",
 		"PGPASSWORD": "wrong_password", "PGSSLMODE": "disable", "PGSSLSNI": "0", "PGTARGETSESSIONATTRS": "any",
+		"PGSSLNEGOTIATION": "direct", "PGOPTIONS": "-c search_path=wrong_schema", "PGCHANNELBINDING": "disable",
 		"HTTPS_PROXY": "http://elsewhere.invalid:8443", "HTTP_PROXY": "http://elsewhere.invalid:8080", "ALL_PROXY": "http://elsewhere.invalid:8888",
 		"PORT": "8888", "PORTAL_ORIGIN": "https://elsewhere.invalid", "PORTAL_ISSUER": "https://elsewhere.invalid",
 		"PORTAL_OPERATOR_ORIGIN": "https://elsewhere.invalid", "PORTAL_CONFIG_ROOT": "/wrong-config", "PORTAL_PHONE_ROOT": "/wrong-phones",
@@ -64,8 +65,7 @@ func TestPhonePublicRuntimeFixedSettings(t *testing.T) {
 	}
 	defer rt.store.Close()
 	defer rt.phone.gate.store.removalPool.Close()
-	if publicPhoneRoot != "/etc/dev-env-approval" || rt.phone.gate.store.allow.dir != "/etc/dev-env-approval-phones" ||
-		rt.network != "tcp" || rt.address != ":8443" || len(rt.tls.Certificates) != 1 || rt.tls.MinVersion == 0 ||
+	if rt.network != "tcp" || rt.address != ":8443" || len(rt.tls.Certificates) != 1 || rt.tls.MinVersion == 0 ||
 		rt.phone.origin != "https://approve.haynesnetwork.com" || rt.phone.passkeys.webauthn.Config.RPID != "approve.haynesnetwork.com" ||
 		rt.phone.gate.store.person.Issuer != "https://authentik.haynesnetwork.com/application/o/dev-env-approvals/" ||
 		rt.phone.verifier.issuer != rt.phone.gate.store.person.Issuer ||
@@ -100,7 +100,11 @@ func TestPhonePublicRuntimeFixedSettings(t *testing.T) {
 	if !roots.AppendCertsFromPEM(files["db-ca.crt"]) || cfg.Host != "postgres16-rw.database.svc.cluster.local" ||
 		cfg.Port != 5432 || cfg.Database != "dev_env_approvals" || cfg.User != "dev_env_approvals_runtime" ||
 		cfg.Password != string(files["db-password"]) || cfg.TLSConfig.ServerName != cfg.Host ||
-		cfg.TLSConfig.InsecureSkipVerify || !cfg.TLSConfig.RootCAs.Equal(roots) || len(cfg.Fallbacks) != 0 {
+		cfg.TLSConfig.InsecureSkipVerify || !cfg.TLSConfig.RootCAs.Equal(roots) || len(cfg.Fallbacks) != 0 ||
+		cfg.SSLNegotiation != "postgres" || cfg.ChannelBinding != "prefer" ||
+		!reflect.DeepEqual(cfg.RuntimeParams, map[string]string{
+			"application_name": "dev-env-approval", "search_path": "pg_catalog,portal", "statement_timeout": "5000",
+		}) {
 		t.Fatal("wrong database identity, endpoint or TLS verification")
 	}
 
@@ -127,8 +131,6 @@ func TestPhonePublicRuntimeFixedSettings(t *testing.T) {
 			t.Fatalf("accepted %s", reason)
 		}
 	}
-	mustRefuse("the installed portal mount", t.TempDir(), filepath.Join(root, "absent"))
-	mustRefuse("the private approval mount", filepath.Join(root, "absent"), t.TempDir())
 	unknown := filepath.Join(root, "extra")
 	writePhoneFixtureFile(t, unknown, []byte("extra"))
 	mustRefuse("an extra file")

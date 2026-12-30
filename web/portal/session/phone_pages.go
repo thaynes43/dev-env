@@ -319,7 +319,7 @@ func (h *phoneHTTP) listPhonePage(w http.ResponseWriter, r *http.Request) error 
 }
 
 func (h *phoneHTTP) thisPhonePage(w http.ResponseWriter, r *http.Request) error {
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return h.unlockPage(w, phoneSettingsPath, "Use Face ID to see your phones.")
 	}

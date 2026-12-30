@@ -591,7 +591,7 @@ func testPhoneAllowFilesEnrollmentCommit(t *testing.T, db *phoneDBFixture, commi
 	store := *s.db
 	store.pool = pool
 	h.gate.store.db = &store
-	text, key, setup, err := h.preparePhoneSession(Handle{})
+	text, key, setup, err := h.preparePhoneSession(phoneSetupCookie, Handle{})
 	if err != nil {
 		t.Fatal("prepare the disposable setup session")
 	}

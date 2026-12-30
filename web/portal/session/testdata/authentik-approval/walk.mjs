@@ -21,6 +21,7 @@ const approvalSlug = publicMode ? 'dev-env-approvals' : 'approval';
 const walkFiles = ['--file', 'compose.walk.yaml', ...(publicMode ? ['--file', 'compose.public.yaml'] : [])];
 const approvalCookie = '__Host-approval-session';
 const setupCookie = '__Host-approval-setup';
+const callbackPath = '/auth/callback';
 const identityCookie = 'authentik_session';
 const asksPath = '/portal/projects/dev-env/environments/internal/asks';
 const replicas = ['replica-a', 'replica-b'];
@@ -35,8 +36,8 @@ async function docker(label, ...args) {
   }
 }
 
-const compose = (label, ...args) => docker(label, 'compose', '--env-file', '/dev/null',
-  '--file', 'compose.yaml', ...walkFiles, '--project-name', project, ...args);
+const composeArgs = ['compose', '--env-file', '/dev/null', '--file', 'compose.yaml', ...walkFiles, '--project-name', project];
+const compose = (label, ...args) => docker(label, ...composeArgs, ...args);
 
 async function bridgeAddress(service) {
   const id = await compose('locate ' + service, 'ps', '--quiet', service);
@@ -125,7 +126,7 @@ async function withReplicaRouter(wire, run) {
           const chunks = [];
           for await (const chunk of res) chunks.push(chunk);
           const raw = Buffer.concat(chunks).toString();
-          resolve({ status: res.statusCode, replica: res.headers['x-proof-replica'], json: () => JSON.parse(raw) });
+          resolve({ status: res.statusCode, replica: res.headers['x-proof-replica'], headers: res.headers, json: () => JSON.parse(raw) });
         } catch (error) {
           reject(error);
         }
@@ -172,6 +173,44 @@ async function database(action, label) {
   const state = /(?:^|\n)WALK_DB_STATE (saved|active|pending|revoked|restored|aged)(?:\n|$)/.exec(output);
   check(state, 'database fixture returned no recognized result');
   return state[1];
+}
+
+async function noCallbackQueryInLogs(service, values) {
+  const id = await compose('locate ' + service, 'ps', '--quiet', service);
+  let logs;
+  try {
+    logs = await exec('docker', ['logs', id], { timeout: 5000, maxBuffer: 1024 * 1024 });
+  } catch {
+    throw new ProofFailure(`could not inspect the app logs from ${service}`);
+  }
+  for (const output of [logs.stdout, logs.stderr]) {
+    check(!values.some(value => output.includes(value)), `callback query appeared in app logs from ${service}`);
+  }
+}
+
+async function proveRejectedCallbacksDoNotLog(router) {
+  for (const [index, service] of replicas.entries()) {
+    await router.select(index);
+    const boot = await router.api('/auth/bootstrap');
+    check(boot.status === 200 && boot.headers['set-cookie']?.length === 1, 'callback proof could not start a browser');
+    const browser = boot.headers['set-cookie'][0].split(';', 1)[0];
+    const start = await router.api('/auth/login', {
+      method: 'POST', headers: { Origin: appOrigin, Cookie: browser, [css]: boot.json().csrf },
+    });
+    check(start.status === 200 && start.headers['set-cookie']?.length === 1, 'callback proof could not start sign-in');
+    const login = start.headers['set-cookie'][0].split(';', 1)[0];
+    const state = new URL(start.json().authorizationURL).searchParams.get('state');
+    check(state?.length === 43, 'callback proof did not get a browser-bound state');
+    const code = 'synthetic-callback-code-' + randomBytes(16).toString('hex');
+    const description = 'synthetic-callback-error-' + randomBytes(16).toString('hex');
+    const headers = { Cookie: `${browser}; ${login}`, Accept: 'text/html' };
+    const malformed = await router.api(`${callbackPath}?error_description=${description}&code=%ZZ`, { headers });
+    const rejected = await router.api(`${callbackPath}?${new URLSearchParams({ code, state })}`, { headers });
+    check(malformed.status === 403 && rejected.status === 403 && rejected.replica === service,
+      'callback proof did not receive its two refusals from the chosen copy');
+    await noCallbackQueryInLogs(service, [code, state, description]);
+  }
+  pass('callback logs', 'Neither app copy logged the query on malformed callbacks or rejected code exchanges.');
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -478,9 +517,21 @@ async function withWalk(browser, stack, router, wire) {
     await visit(first, 'first', 0);
     await heading(first.page, 'Open your request');
     await shot(first, '01-exact-link');
-    await login(first);
+    const [callback] = await Promise.all([
+      first.page.waitForRequest(req => isPath(req.url(), appOrigin, callbackPath)),
+      login(first),
+    ]);
+    const callbackQuery = new URL(callback.url()).searchParams;
+    const callbackSecrets = ['code', 'state'].map(name => callbackQuery.get(name));
+    check(callbackSecrets.every(value => value?.length > 0), 'successful callback lacked its code or state');
+    await noCallbackQueryInLogs(replicas[0], callbackSecrets);
     await shot(first, '01-face-id-setup');
     await enroll(first, 'first');
+    if (publicMode) {
+      const markers = readdirSync(join(scratch, 'phones'));
+      check(markers.length === 1 && /^[0-9a-f]{64}$/.test(markers[0]), 'public entry point did not write to the fixed allow mount');
+      pass('fixed mounts', 'The shipped public entry point read its fixed config mount and wrote its first allow file to the fixed shared mount.');
+    }
     await shot(first, '01-back-to-the-same-request');
     const initiallyUnsigned = await phone();
     check((await authorize(initiallyUnsigned.page, attempt(identityOrigin, 'other'), { observePrompt: true })) === null,
@@ -817,7 +868,7 @@ async function deleteFromAdmin(page, adminURL, password) {
   check(deletion.status() === 204, `Authentik admin deletion returned HTTP ${deletion.status()}`);
 }
 
-async function proveIsolation(services) {
+async function proveIsolation(services, probeServices) {
   const network = project + '_default';
   check(await docker('inspect the closed network', 'network', 'inspect',
     '--format', '{{.Internal}}', network) === 'true', 'the fixture network is not internal');
@@ -827,10 +878,26 @@ async function proveIsolation(services) {
       '--format', '{{range $key, $value := .NetworkSettings.Networks}}{{$key}} {{end}}', id);
     check(networks === network, service + ' is attached to a second network');
   }
-  for (const service of ['wire', 'browser']) {
+  for (const service of probeServices) {
     await compose('prove external DNS and TCP are unreachable from ' + service, 'exec', '-T', service, '/walk/bin/wire', 'isolated');
   }
-  pass('isolation', 'Every fixture container has only the internal bridge. External DNS and TCP are unreachable.');
+  pass('isolation', `Only the internal bridge is attached. External DNS and TCP failed from ${probeServices.join(', ')}.`);
+}
+
+async function provePublicMountRefusals() {
+  const empty = join(scratch, 'other-mode');
+  mkdirSync(empty, { mode: 0o750 });
+  for (const root of ['/etc/dev-env-portal', '/etc/dev-env-approval-private']) {
+    try {
+      await exec('docker', [...composeArgs, 'run', '--rm', '--no-deps', '-T', '--volume', `${empty}:${root}:ro`, replicas[0]],
+        { timeout: 10_000 });
+    } catch (error) {
+      if (error.code === 1 && error.stderr?.split('\n').includes('public phone approval runtime unavailable')) continue;
+      throw new ProofFailure(`could not verify public startup refusal with ${root} mounted`);
+    }
+    throw new ProofFailure(`public startup accepted ${root} mounted`);
+  }
+  pass('mount refusal', 'The shipped public entry point refused each other mode’s config mount beside a valid public mount.');
 }
 
 async function main() {
@@ -838,12 +905,14 @@ async function main() {
   await compose('start disposable gateways and browser', 'up', '--detach', 'wire', 'browser');
   const wire = await bridgeAddress('wire');
   const services = ['database', 'server', 'worker', 'approval-db', 'wire', 'browser'];
-  await proveIsolation(services);
+  await proveIsolation(services, ['wire', 'browser']);
   await withFixture(scratch, wire, project, async stack => {
     writeRuntime(stack.setup);
+    if (publicMode) await provePublicMountRefusals();
     await compose('start both approval programs', 'up', '--detach', ...replicas);
-    await proveIsolation([...services, ...replicas]);
+    await proveIsolation([...services, ...replicas], replicas);
     await withReplicaRouter(wire, async router => {
+      await proveRejectedCallbacksDoNotLog(router);
       const browser = await chromium.connect(`ws://${await bridgeAddress('browser')}:3000/`, { timeout: 20_000 });
       try {
         await browserStep('run the mobile approval walk', () => withWalk(browser, stack, router, wire));

@@ -138,8 +138,9 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 			t.Fatal("configure disposable removal pool")
 		}
 		t.Cleanup(removalPool.Close)
+		key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 		f.store[i] = phoneStore{db: store, person: testPhonePerson, removalPool: removalPool,
-			allow: newPhoneAllowFiles(allowDir, base64.StdEncoding.EncodeToString(make([]byte, 32)), store.generation)}
+			allow: newPhoneAllowFiles(allowDir, key, store.generation), cookies: newPhoneSessionCookies(key, store.generation, privatePhoneMode)}
 	}
 	return f
 }
@@ -306,7 +307,7 @@ func (f phoneHTTPFixture) addPhone(t *testing.T, passkey syntheticPasskey, creat
 
 func (f phoneHTTPFixture) addSession(t *testing.T, store phoneStore, id Handle, created time.Time) phoneTestSession {
 	t.Helper()
-	text, key, s, err := f.replica[0].preparePhoneSession(id)
+	text, key, s, err := f.replica[0].preparePhoneSession(phoneAuthCookie, id)
 	if err != nil {
 		t.Fatal("generate disposable browser session")
 	}
@@ -1029,7 +1030,8 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			}
 			setupAuth := phoneTestSession{text: setup.Value, csrf: status["csrf"]}
 			f.assertRefused(t, f.deny(0, setupAuth))
-			setupKey := sha256.Sum256([]byte(setup.Value))
+			setupHandle, _, _ := strings.Cut(setup.Value, ".")
+			setupKey := sha256.Sum256([]byte(setupHandle))
 			var setupExpiry time.Time
 			var setupPayload []byte
 			if err := db.admin.QueryRow(context.Background(),
@@ -1209,7 +1211,7 @@ func TestPhoneLegacySetupRetainsRotatedGrantAfterEnrollmentFailure(t *testing.T)
 	db := newPhoneDBFixture(t)
 	f := db.fixture(t)
 	ctx := context.Background()
-	text, key, setup, err := f.replica[0].preparePhoneSession(Handle{})
+	text, key, setup, err := f.replica[0].preparePhoneSession(phoneSetupCookie, Handle{})
 	if err != nil {
 		t.Fatal("prepare the legacy setup session")
 	}

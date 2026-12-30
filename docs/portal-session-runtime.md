@@ -695,6 +695,12 @@ per-file links. Each replica must be able to read the files. Keep the
 installed config mount `/etc/dev-env-portal` and the other approval mode's
 config mount absent.
 
+Both copies read the sealing key, generation, TLS certificate and key, CAs,
+OIDC client secret and subject at startup. A running copy keeps its old
+values until it restarts. The install must restart both copies whenever the
+Secret or serving certificate changes. The quickest way to stop approvals
+is to remove the public route or turn off the Authentik application.
+
 Run the replicas under the dedicated account in the `dev-env-approvals`
 namespace. Disable the default Kubernetes API token mount and project the
 operator-audience token explicitly as `operator-token`. Grant the image's
@@ -727,7 +733,11 @@ database owner. Give the runtime role CONNECT on its database, USAGE on
 `portal`, SELECT, INSERT and DELETE on `sessions` and
 `approval_challenges`, and SELECT, INSERT and UPDATE on `approval_phones`.
 Phone records authenticate the table, person, phone ID, generation, expiry
-and removal state. The session cookie is opaque and lasts up to ten minutes.
+and removal state. The approval session lasts up to ten minutes and the
+setup session up to five minutes. Both cookies carry a tag that the app
+checks before contacting PostgreSQL, Authentik or the operator. The tag
+uses a key derived from the sealing key and binds the cookie to its purpose,
+mode and generation. PostgreSQL still stores the hash of the random handle.
 
 A protected read or dispatch needs the exact live session, its active sealed
 phone, a fresh access token from a serialized refresh, and matching UserInfo
@@ -986,17 +996,38 @@ The installed portal CI comparison starts the main and draft images with
 only migration 001 from the main checkout, compares route responses, and
 reports both image sizes.
 
-### What an address on the internet still needs in front of it
+### What the public address needs in front of it
 
-Before exposing the private app, put a per-visitor limit at the edge, keyed
+Trust Cloudflare, the tunnel, the external Traefik, and anyone who can change
+them or merge a change to them. The delivery path could show one request
+and get another signed. The passkey signs a random challenge. The server
+keeps the link between that challenge and the request. The delivery path
+could also take a session and use it to read, deny or remove that phone for
+up to ten minutes. A stolen setup session can add a passkey or remove a
+phone for up to five minutes.
+
+Someone can start a sign-in and send the link to Tom. After Tom signs in,
+the unused code is in the callback address in his browser. No log anywhere
+may keep the query string for `/auth/callback`, including on errors. Set the
+authorization code lifetime in Authentik to at most one minute. Tom must
+open sign-in only from the approval page or a real push. The sender of the
+link chooses the response mode, so adding `form_post` leaves this risk.
+
+Pages on sibling hosts can cause the browser to send GETs with the approval
+cookies. They can slow the app down. The browser keeps them from reading the
+responses, and the app requires its exact origin for answer POSTs.
+
+Before exposing the public app, put a per-visitor limit at the edge, keyed
 on the verified client address supplied by the trusted ingress. The proposed
 starting limit is four requests per second per visitor with a burst of 16.
 
-- A sign-in callback with a valid browser-bound challenge can still take an
-  exchange slot. Authentik rejects invalid and previously used codes.
-- `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
-- Removal attempts to unlink the shared allow file first. It tries the
-  database mark with `NOWAIT` even when unlink fails.
+- Apply the limit to all approval routes. Bootstrap, sign-in start and
+  open start can run without a phone session.
+- `/auth/callback` can take an exchange slot and call Authentik with a false
+  or previously used code when the browser-bound challenge is valid.
+- `/phone/open/finish` can use PostgreSQL before it can verify a passkey.
+- Reads, setup, answers and removal need a valid session. Removal can still
+  use the shared filesystem and PostgreSQL during a provider outage.
 
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open

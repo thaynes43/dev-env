@@ -58,7 +58,7 @@ type phoneHTTP struct {
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
 	u, err := configuredURL(origin)
-	if err != nil || u.Path != "" || store.removalPool == nil || store.allow == nil || provider == nil || verifier == nil || asks == nil ||
+	if err != nil || u.Path != "" || store.removalPool == nil || store.allow == nil || store.cookies == nil || provider == nil || verifier == nil || asks == nil ||
 		provider.subject != store.person.Subject || verifier.issuer != store.person.Issuer ||
 		verifier.clientID != provider.oauth.ClientID || provider.oauth.RedirectURL != origin+phoneLoginCallback {
 		return nil, portal.ErrUnavailable
@@ -348,9 +348,9 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	if maxAge < 1 {
 		return portal.ErrDenied
 	}
-	text, err := h.newSession(r.Context(), phoneSession{
+	text, err := h.newSetupSession(r.Context(), phoneSession{
 		Created: authenticated, Refresh: tokens.refresh, SetupAccess: tokens.access, ReturnTarget: login.ReturnTarget,
-	}, true)
+	})
 	if err != nil {
 		return err
 	}
@@ -386,22 +386,19 @@ func (h *phoneHTTP) verifyPhoneLogin(ctx context.Context, tokens phoneTokens, no
 	return authTime, nil
 }
 
-func (h *phoneHTTP) newSession(ctx context.Context, session phoneSession, setup bool) (string, error) {
-	text, key, err := randomHandle()
+func (h *phoneHTTP) newSetupSession(ctx context.Context, session phoneSession) (string, error) {
+	text, key, prepared, err := h.preparePhoneSession(phoneSetupCookie, Handle{})
 	if err != nil {
 		return "", err
 	}
-	session.CSRF, _, err = randomHandle()
-	if err != nil {
-		return "", err
-	}
+	session.CSRF = prepared.CSRF
 	return text, h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return h.gate.store.putSession(ctx, tx, key, session, setup)
+		return h.gate.store.putSession(ctx, tx, key, session, true)
 	})
 }
 
 func (h *phoneHTTP) setupSession(r *http.Request, csrf bool) (Handle, phoneSession, error) {
-	key, err := requestHandle(r, phoneSetupCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneSetupCookie)
 	if err != nil {
 		return key, phoneSession{}, err
 	}
@@ -427,7 +424,7 @@ func (h *phoneHTTP) setupStatus(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *phoneHTTP) logout(w http.ResponseWriter, r *http.Request) error {
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
 	}

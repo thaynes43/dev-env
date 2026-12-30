@@ -120,7 +120,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	text, sessionKey, auth, err := h.preparePhoneSession(id)
+	text, sessionKey, auth, err := h.preparePhoneSession(phoneAuthCookie, id)
 	if err != nil {
 		return err
 	}
@@ -385,7 +385,7 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	if !bytes.Equal(saved.Credential, checked.Credential) {
 		return portal.ErrDenied
 	}
-	text, key, auth, err := h.preparePhoneSession(id)
+	text, key, auth, err := h.preparePhoneSession(phoneAuthCookie, id)
 	if err != nil {
 		return err
 	}
@@ -410,8 +410,8 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (h *phoneHTTP) preparePhoneSession(id Handle) (string, Handle, phoneSession, error) {
-	text, key, err := randomHandle()
+func (h *phoneHTTP) preparePhoneSession(name string, id Handle) (string, Handle, phoneSession, error) {
+	text, key, err := h.gate.store.cookies.newHandle(name)
 	if err != nil {
 		return "", Handle{}, phoneSession{}, err
 	}
@@ -443,7 +443,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		}
 		cookieName = phoneSetupCookie
 	}
-	key, err := requestHandle(r, cookieName)
+	key, err := h.gate.store.cookies.requestHandle(r, cookieName)
 	if err != nil {
 		return err
 	}

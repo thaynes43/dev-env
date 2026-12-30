@@ -94,6 +94,9 @@ if ! (
   cat "$WALK_SCRATCH/go-build" >&2
   exit 1
 fi
+if [[ "$WALK_MODE" == public ]]; then
+  chmod 0750 "$WALK_SCRATCH/bin" "$WALK_SCRATCH/bin/wire"
+fi
 cd "$fixture"
 
 if ! "${compose[@]}" up --detach --wait database server worker approval-db >"$WALK_SCRATCH/compose-up" 2>&1; then

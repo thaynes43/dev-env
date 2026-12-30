@@ -37,6 +37,7 @@ type phoneStore struct {
 	person      portal.Principal
 	removalPool *pgxpool.Pool
 	allow       *phoneAllowFiles
+	cookies     *phoneSessionCookies
 }
 
 type phoneRecord struct {
@@ -272,7 +273,7 @@ func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record p
 func (s phoneStore) putSession(ctx context.Context, tx pgx.Tx, id Handle, session phoneSession, setup bool) error {
 	purpose, ttl := phoneSessionPurpose(setup)
 	expiry := session.Created.Add(ttl)
-	// The handle is already a digest of the cookie. Only the sealed payload
+	// The handle is already a digest of the cookie's random part. Only the sealed payload
 	// contains the phone ID, so lookup need not trust a browser-provided ID.
 	data, err := s.db.encrypt(s.row(purpose, id, Handle{}, expiry, false), session)
 	if err != nil {

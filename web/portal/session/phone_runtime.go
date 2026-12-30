@@ -134,6 +134,9 @@ func (mode phoneRuntimeMode) database(port int, password string, roots *x509.Cer
 		config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
 			return []string{"127.0.0.1"}, nil
 		}
+	} else {
+		config.ConnConfig.SSLNegotiation = "postgres"
+		config.ConnConfig.ChannelBinding = "prefer"
 	}
 	return config, nil
 }
@@ -245,8 +248,11 @@ func loadPhoneRuntime(ctx context.Context, mode phoneRuntimeMode, root string, o
 		allowRoot = filepath.Join(filepath.Dir(root), phoneAllowMount)
 		network, address = "tcp4", net.JoinHostPort("127.0.0.1", origin.Port())
 	}
-	allow := newPhoneAllowFiles(allowRoot, key, generation)
-	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool, allow: allow}, provider, verifier, asks, c.Origin)
+	store := phoneStore{
+		db: db, person: person, removalPool: removalPool,
+		allow: newPhoneAllowFiles(allowRoot, key, generation), cookies: newPhoneSessionCookies(key, generation, mode),
+	}
+	handler, err := newPhoneHTTP(store, provider, verifier, asks, c.Origin)
 	if err != nil {
 		removalPool.Close()
 		db.Close()

@@ -612,7 +612,7 @@ func (c *phoneBrowserControl) expirePhone(ctx context.Context) error {
 // WebKit checks layout with a disposable session seeded on the server.
 // Chromium separately proves the actual registration and assertion flow.
 func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json.RawMessage, age time.Duration) (string, error) {
-	text, sessionKey, err := randomHandle()
+	text, sessionKey, err := c.store.cookies.newHandle(phoneAuthCookie)
 	if err != nil {
 		return "", err
 	}

@@ -27,9 +27,9 @@ type phoneNoticeRegistration struct {
 
 func preparePhoneNoticeRegistration(t *testing.T, h *phoneHTTP, refresh string) phoneNoticeRegistration {
 	t.Helper()
-	text, err := h.newSession(t.Context(), phoneSession{
+	text, err := h.newSetupSession(t.Context(), phoneSession{
 		Created: h.now(), Refresh: refresh, SetupAccess: testPhoneAccess,
-	}, true)
+	})
 	if err != nil {
 		t.Fatal("seed a disposable setup session")
 	}

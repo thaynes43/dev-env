@@ -35,7 +35,7 @@
 {{if .Kind}}<p class="kind">{{.Kind}} · Agent’s words</p>{{end}}
 </header>
 {{if .Message}}<p class="notice"{{if eq .Screen "unlock"}} id="unlock-instruction"{{end}}>{{.Message}}</p>{{end}}
-{{if eq .Screen "setup"}}<p>Face ID or this phone's passcode both work. Your passkey is also on your other Apple devices that use the same Apple account, and they can approve too.</p>{{end}}
+{{if eq .Screen "setup"}}<p>Face ID or this phone's passcode both work. Your passkey may also be on your other devices, or with people you share passwords with. Anyone who can use it there can approve too.</p>{{end}}
 {{if .SetupFinished}}<p class="notice" role="status">You will get a push that a phone was added.</p>{{end}}
 <p id="activity" class="assistive" role="status" aria-live="polite" aria-atomic="true">{{if .Receipt}}{{.Receipt}}{{if .Saved}} You can close this page.{{end}}{{else if .RetryDecision}}Answer not confirmed. Your answer is still being confirmed.{{else if eq .State "withdrawn"}}Request withdrawn. The agent took this request back.{{else if eq .State "expired"}}Request expired. Ask the agent for a new request if it still needs an answer.{{else if .FocusResult}}{{.Title}}{{if .Message}}. {{.Message}}{{end}}{{end}}</p>
 <section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title" aria-describedby="feedback-text">

@@ -25,7 +25,9 @@ func TestPhonePagesPrivateHeadersAndExactRoutes(t *testing.T) {
 	f, provider := newPhoneProviderFixture(t, fixtureStore(t).now)
 	ask := decisionApproval(provider.now())
 	ops := &phoneOperatorFixture{asks: map[string]apiv1.Ask{ask.ID: ask}}
-	h, err := newPhoneHTTP(phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{}, allow: newPhoneAllowFiles(t.TempDir(), "synthetic", "")}, provider,
+	store := phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{},
+		allow: newPhoneAllowFiles(t.TempDir(), "synthetic", ""), cookies: newPhoneSessionCookies("synthetic", "", privatePhoneMode)}
+	h, err := newPhoneHTTP(store, provider,
 		&TokenVerifier{issuer: testPhoneIssuer, clientID: provider.oauth.ClientID}, ops, testPhoneOrigin)
 	if err != nil {
 		t.Fatal(err)
@@ -212,9 +214,9 @@ func TestPhonePagesNoticeBeforeCommittedSetupPostgres(t *testing.T) {
 	f := newPhoneDBFixture(t).fixture(t)
 	h := f.replica[0]
 	created := h.now()
-	setupText, err := h.newSession(t.Context(), phoneSession{
+	setupText, err := h.newSetupSession(t.Context(), phoneSession{
 		Created: created, Refresh: testPhoneRefresh, ReturnTarget: f.path,
-	}, true)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +294,7 @@ func TestPhonePagesRefusesDuplicateEnrollmentWithoutEndingSetup(t *testing.T) {
 	passkey := newSyntheticPasskey(t)
 	f.addPhone(t, passkey, h.now(), "synthetic-existing-phone-grant")
 	setup := phoneSession{Created: h.now(), Refresh: testPhoneRefresh, SetupAccess: testPhoneAccess, ReturnTarget: f.path}
-	text, err := h.newSession(t.Context(), setup, true)
+	text, err := h.newSetupSession(t.Context(), setup)
 	if err != nil {
 		t.Fatal(err)
 	}
