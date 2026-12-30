@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
+<title>{{if .Confirm}}Confirm approval{{else}}Request{{end}} · dev-env</title>
+<style>/*PORTAL_STYLE*/</style>
+</head>
+<body>
+<div class="viewport">
+<div class="layout{{if .Confirm}} layout-confirm{{else if and .CanAnswer (not .Retry)}} layout-actions{{end}}">
+<main tabindex="0" aria-labelledby="request-title">
+<div class="content">
+{{if .Preview}}<p class="preview">Preview · Synthetic request</p>{{end}}
+<header class="heading">
+{{if .Kind}}<p class="kind">{{.Kind}}</p>{{end}}
+<h1 id="request-title">{{if .Ask}}<bdi>{{.Title}}</bdi>{{else}}{{.Title}}{{end}}</h1>
+{{if .Confirm}}<p class="confirm-guide">Check the details below. The button to approve is at the end.</p>{{end}}
+{{if .AgentHeadline}}<p class="attribution">Agent’s words</p>{{end}}
+</header>
+{{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}
+{{if .Confirm}}
+<dl class="facts">{{template "decision-scope" .}}</dl>
+{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if .AnswerText}}<p class="answer-text" dir="auto">{{.AnswerText}}</p>{{end}}
+{{else if eq .State "answered"}}
+<section class="outcome" aria-labelledby="outcome-title">
+<h2 id="outcome-title">{{if .Saved}}{{.Decision}}{{else}}Already answered{{end}}</h2>
+<p>{{if not .Saved}}{{.Decision}} · {{end}}{{template "decision-time" .AnsweredAt}}</p>
+{{if .RecordedOption}}<p dir="auto">{{.RecordedOption}}</p>{{end}}
+{{if .Ask.Answer.Text}}<p class="answer-text" dir="auto">{{.Ask.Answer.Text}}</p>{{end}}
+{{if .Saved}}<p>Saved. The agent sees it when it next checks.</p>{{end}}
+</section>
+{{if .NextHref}}<p><a class="link" href="{{.NextHref}}">Next open request</a></p>{{else if .NoMore}}<p>Nothing else needs you.</p>{{end}}
+{{else if eq .State "withdrawn"}}<h2>Request withdrawn</h2>
+{{else if eq .State "expired"}}<h2>Request expired</h2>
+{{else if eq .State "open"}}
+<dl class="facts">
+<div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
+<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}OP{{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+{{template "decision-scope" .}}
+{{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
+<div><dt>Answer before</dt><dd>{{if .AskExpiry.UTC}}{{template "decision-time" .AskExpiry}}{{else}}Open until answered or withdrawn{{end}}</dd></div>
+</dl>
+{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
+<ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
+{{if .Retry}}
+<p>{{if eq .RetryDecision "approve"}}You chose Approve. {{else if eq .RetryDecision "deny"}}You chose Deny. {{end}}You can send the same answer again.</p>
+{{else if not .CanAnswer}}
+{{if not .Notice}}<p>This request can’t be answered here right now.</p>{{end}}
+{{end}}
+{{end}}
+
+{{if .CanAnswer}}
+{{if .Preview}}<div class="answer-preview">{{else}}<form id="answer" method="post" action="{{.AnswerHref}}">{{end}}
+{{if not .Preview}}<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="requestID" value="{{.RequestID}}">
+<input type="hidden" name="askID" value="{{.Ask.ID}}">
+<input type="hidden" name="digest" value="{{.Digest}}">{{end}}
+{{if and .Retry .RetryOf (not .Preview)}}<input type="hidden" name="retryOf" value="{{.RetryOf}}">{{end}}
+{{if or .Retry .Confirm}}
+<input type="hidden" name="optionId" value="{{.AnswerOption}}">
+<input type="hidden" name="text" value="{{.AnswerText}}">
+{{if .Confirm}}<input type="hidden" name="decision" value="approve">
+<input type="hidden" name="confirm" value="yes">
+{{else if .RetryDecision}}<input type="hidden" name="decision" value="{{.RetryDecision}}">
+<input type="hidden" name="confirm" value="yes">{{end}}
+{{else if or .Approval .Grant}}
+<input type="hidden" name="optionId" value="">
+<details class="note-entry"><summary>Add a note (optional)</summary>
+<label for="answer-text">Note to the agent</label>
+<textarea id="answer-text" dir="auto" name="text" maxlength="2000" rows="3" {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea></details>
+{{else}}
+{{if .Ask.Options}}
+<fieldset><legend>Choose an answer</legend>
+{{range .Ask.Options}}<label class="choice"><input type="radio" name="optionId" value="{{.ID}}" {{if eq .ID $.AnswerOption}}checked{{end}} {{if not $.Ask.AllowFreeText}}required{{end}} {{if $.Preview}}disabled{{end}}>
+<span><bdi>{{.Label}}</bdi>{{if eq .ID $.Ask.Recommended}} <small>Recommended</small>{{end}}{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</span></label>{{end}}
+{{if .Ask.AllowFreeText}}<label class="choice"><input type="radio" name="optionId" value="" {{if not .AnswerOption}}checked{{end}} {{if .Preview}}disabled{{end}}><span>Write my own answer</span></label>{{end}}
+</fieldset>
+{{else}}<input type="hidden" name="optionId" value="">{{end}}
+{{if .Ask.AllowFreeText}}<label class="text-label" for="answer-text">Your answer</label>
+<textarea id="answer-text" dir="auto" name="text" maxlength="2000" rows="3" {{if not .Ask.Options}}required{{end}} {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea>
+{{else}}<input type="hidden" name="text" value="">{{end}}
+{{end}}
+{{if .Confirm}}
+<button class="button flow-submit" type="submit" {{if .Preview}}disabled{{end}}>{{.ConfirmLabel}}</button>
+{{else if .Retry}}
+<button class="button flow-submit" type="submit" {{if .Preview}}disabled{{end}}>{{.RetryLabel}}</button>
+{{end}}
+{{if .Preview}}</div>{{else}}</form>{{end}}
+{{end}}
+{{if .RecoveryHref}}<p><a class="link" href="{{.RecoveryHref}}">{{.RecoveryLabel}}</a></p>{{end}}
+{{if and (or .Retry (not .CanAnswer)) .OpenHref}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+</div>
+</main>
+{{if and .CanAnswer (not .Retry)}}
+<footer class="footer"><div class="actions">
+{{if .Confirm}}
+<a class="button" href="{{.DetailHref}}">Cancel</a>
+{{else if or .Approval .Grant}}
+<button class="button" form="answer" type="submit" name="decision" value="review" {{if .Preview}}disabled{{end}}>Approve</button>
+<button class="button" form="answer" type="submit" name="decision" value="deny" {{if .Preview}}disabled{{end}}>Deny</button>
+{{else}}
+<button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Send answer</button>
+{{end}}
+</div></footer>
+{{end}}
+</div>
+</div>
+</body>
+</html>
+
+{{define "decision-scope"}}
+{{if .Grant}}
+<div><dt>{{if .PodExec}}Pod{{else}}Target{{end}}</dt><dd><bdi>{{.Ask.Grant.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd>{{if .PodExec}}New shells{{else}}{{.Ask.Grant.Type}} access{{end}}{{if .Ask.Grant.Detail}}<bdi class="access-detail">{{.Ask.Grant.Detail}}</bdi>{{end}}</dd></div>
+<div><dt>{{if .PodExec}}Time to open new shells{{else}}Duration{{end}}</dt><dd>{{.GrantDuration}}</dd></div>
+{{else if .Approval}}
+<div><dt>Target</dt><dd><bdi>{{.Ask.Scope.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd><bdi>{{.Ask.Scope.Action}}</bdi></dd></div>
+<div><dt>Valid until</dt><dd>{{template "decision-time" .ScopeExpiry}}</dd></div>
+{{end}}
+{{end}}
+
+{{define "decision-time"}}<time datetime="{{.UTC}}">{{.Local}}</time> <span class="relative">({{.Relative}})</span>{{end}}
