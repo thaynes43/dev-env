@@ -38,3 +38,27 @@ and created a shared Authentik session that also opened `other`.
 The deployed image is a patched build of 2026.8.5 and needs its own evidence.
 iPhone behavior and the approval app's passkeys, phone records, cookies,
 approvals and validation of JWTs are outside this proof.
+
+## Approval app walk
+
+The **Approval app walk with patched Authentik 2026.8.5** job uses the same
+pinned Authentik fixture and default flows. It adds a separate TLS PostgreSQL
+database for approval records and runs the built `dev-env-portal
+approval-private` command twice. Loopback relays let the two processes use
+the same browser origin and shared database while each process keeps its own
+listener and removal worker. Each response identifies the copy that served
+it to the test driver.
+
+Chromium uses a 390 × 844 viewport. A fresh browser context receives only the
+virtual credential for the cold open. The other-app check compares Authentik's
+session rows and expiration times across approval opens. The stand-in operator
+counts every answer attempt, including one it would reject itself. Two timed
+cases wait for a challenge to go stale and for a removal retry to finish after
+the Authentik server comes back. The 30-day case uses the runtime's encoder
+to reseal a genuinely enrolled record with an older setup date and verifies
+that its Authentik grant still refreshes.
+
+The job records one observation per work-order step and uploads the made-up
+request screenshots as `approval-app-walk-screenshots`. Its input secrets,
+private fixture files and browser state are kept out of that artifact.
+GitHub's job supplies the image, run identity and screenshot directory.
