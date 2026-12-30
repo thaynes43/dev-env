@@ -1,0 +1,43 @@
+x-replica: &replica
+  image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+  cpus: 1
+  logging:
+    driver: "none"
+  entrypoint: [/walk/bin/wire, replica]
+  volumes:
+    - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
+    - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval-private:ro
+
+services:
+  approval-db:
+    image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    cpus: 1
+    logging:
+      driver: "none"
+    environment:
+      POSTGRES_DB: dev_env_approval_private
+      POSTGRES_PASSWORD: ${WALK_DB_ADMIN:?}
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres, -d, dev_env_approval_private]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  wire:
+    image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    cpus: 1
+    logging:
+      driver: "none"
+    entrypoint: [/walk/bin/wire, gateways]
+    environment:
+      WALK_DB_ADMIN: ${WALK_DB_ADMIN:?}
+    volumes:
+      - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
+      - ${WALK_SCRATCH:?}/wire:/walk/wire:ro
+      - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval-private:ro
+
+  replica-a:
+    <<: *replica
+
+  replica-b:
+    <<: *replica
