@@ -8,7 +8,9 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/hpke"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -35,13 +37,31 @@ var (
 	ErrFull        = errors.New("approval push phone limit reached")
 )
 
+// Principal names the one person who may sign up a phone. The configuration is
+// public, so it holds a digest of the identity provider's random user ID.
 type Principal struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
+	Issuer        string
+	SubjectSHA256 string
+}
+
+// SubjectSHA256 is the lower-case hex digest used in configuration.
+func SubjectSHA256(subject string) string {
+	sum := sha256.Sum256([]byte(subject))
+	return hex.EncodeToString(sum[:])
+}
+
+func (p Principal) Valid() bool {
+	raw, err := hex.DecodeString(p.SubjectSHA256)
+	return err == nil && len(raw) == sha256.Size && p.SubjectSHA256 == strings.ToLower(p.SubjectSHA256) &&
+		apiv1.ValidPushPrincipal(p.Issuer, p.SubjectSHA256)
+}
+
+func (p Principal) Is(issuer, subject string) bool {
+	return p.Valid() && p.Issuer == issuer && p.SubjectSHA256 == SubjectSHA256(subject)
 }
 
 func (p Principal) Matches(r apiv1.ApprovalPushRequest) bool {
-	return p.Issuer == r.Issuer && p.Subject == r.Subject
+	return p.Is(r.Issuer, r.Subject)
 }
 
 func LoadSealingKey(path string) (hpke.PublicKey, error) {

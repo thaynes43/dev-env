@@ -289,7 +289,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.askNotifications.ApprovalPush.Mode, "approval-push-mode", "", "home approval app delivery: both, own-first, or empty to disable")
 	fs.StringVar(&o.askNotifications.ApprovalPush.SeedFile, "approval-push-seed-file", "", "keeper-only seed file for the approval push keys")
 	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
-	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Subject, "approval-push-subject", "", "exact home portal identity subject for approval notifications")
+	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.SubjectSHA256, "approval-push-subject-sha256", "", "SHA-256 (lower-case hex) of the home portal identity subject for approval notifications")
 	var summonPagesMalformed bool
 	fs.Var(summonPagesBool{on: &o.summonPages.Enabled, malformed: &summonPagesMalformed}, "enable-summon-pages", "page Tom once per failed, lost or escalated summoned session and once per recorded lifecycle event (DESIGN-064 6.8), at most 6 pages in any 60 minutes; needs leader election, the precreated ledger ConfigMap, list on agentsessions in --session-namespace and the Pushover files above; a malformed pager flag disables only the pager")
 	fs.StringVar(&o.summonPages.PortalOrigin, "summon-pages-portal-origin", "", "HTTPS console origin: a page whose session has no verified Remote Control link links the console's sessions list here")

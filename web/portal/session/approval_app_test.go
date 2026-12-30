@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/web/portal"
 )
 
@@ -40,7 +43,7 @@ func TestApprovalAppAssetsAndPageScope(t *testing.T) {
 	old := NewAssembly(c)
 	c.ApprovalApp = &ApprovalAppConfig{}
 	manifestOnly := NewAssembly(c)
-	c.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: approvalPublicKey(t), Issuer: f.e.config.Verifier.issuer, Subject: "synthetic-subject"}
+	c.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: approvalPublicKey(t), Owner: approvalOwner(f.e.config.Verifier.issuer, "synthetic-subject")}
 	on := NewAssembly(c)
 	detail := AsksPath + "/" + operator.items[0].ID
 	for _, path := range []string{AsksPath, OpenRequestsPath, detail, SessionsPath, TasksPath} {
@@ -171,7 +174,7 @@ func TestApprovalPushPostAuthorizationAndMixedOperator(t *testing.T) {
 	f, c, _, askForm := asksFixture(t)
 	const subject = "synthetic-subject"
 	key := approvalPublicKey(t)
-	c.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: key, Issuer: f.e.config.Verifier.issuer, Subject: subject}
+	c.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: key, Owner: approvalOwner(f.e.config.Verifier.issuer, "synthetic-subject")}
 	calls, operatorStatus := 0, http.StatusNoContent
 	var saved apiv1.ApprovalPushRequest
 	c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
@@ -232,7 +235,7 @@ func TestApprovalPushPostAuthorizationAndMixedOperator(t *testing.T) {
 		t.Fatal("the home portal route was not absent by default")
 	}
 	other := c
-	other.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: key, Issuer: c.ApprovalApp.Issuer, Subject: "another-person"}
+	other.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: key, Owner: approvalOwner(c.ApprovalApp.Owner.Issuer, "another-person")}
 	if code := send(other, request()); code != http.StatusForbidden || calls != 0 {
 		t.Fatal("unexpected person could set notifications")
 	}
@@ -251,7 +254,7 @@ func TestApprovalPushPostAuthorizationAndMixedOperator(t *testing.T) {
 		}
 	}
 	if code := send(c, request()); code != http.StatusNoContent || calls != 1 ||
-		saved.Issuer != c.ApprovalApp.Issuer || saved.Subject != subject || saved.Subscription == nil {
+		saved.Issuer != c.ApprovalApp.Owner.Issuer || saved.Subject != subject || saved.Subscription == nil {
 		t.Fatalf("signup HTTP %d or wrong actor", code)
 	}
 	operatorStatus = http.StatusNotFound
@@ -272,5 +275,50 @@ func TestApprovalPushPostAuthorizationAndMixedOperator(t *testing.T) {
 	form.Del("auth")
 	if code := send(c, request()); code != http.StatusNoContent || saved.Subscription != nil {
 		t.Fatalf("removal HTTP %d or wrote another subscription", code)
+	}
+}
+
+func approvalOwner(issuer, subject string) approvalpush.Principal {
+	return approvalpush.Principal{Issuer: issuer, SubjectSHA256: approvalpush.SubjectSHA256(subject)}
+}
+
+func TestApprovalAppMountedConfiguration(t *testing.T) {
+	key := approvalPublicKey(t)
+	digest := approvalpush.SubjectSHA256("synthetic-subject")
+	full := func(issuer, name, value string) string {
+		return `{"enabled":true,"vapidPublicKey":"` + key + `","issuer":"` + issuer + `","` + name + `":"` + value + `"}`
+	}
+	const issuer = "https://issuer.example/"
+	for _, tc := range []struct {
+		name, file   string
+		on, push, ok bool
+	}{
+		{"absent", "", false, false, true},
+		{"off", `{"enabled":false}`, false, false, true},
+		{"list only", `{"enabled":true}`, true, false, true},
+		{"push", full(issuer, "subjectSha256", digest), true, true, true},
+		{"plain subject", full(issuer, "subject", "synthetic-subject"), false, false, false},
+		{"subject in the digest", full(issuer, "subjectSha256", "synthetic-subject"), false, false, false},
+		{"upper-case digest", full(issuer, "subjectSha256", strings.ToUpper(digest)), false, false, false},
+		{"plain issuer", full("http://issuer.example/", "subjectSha256", digest), false, false, false},
+		{"no owner", `{"enabled":true,"vapidPublicKey":"` + key + `"}`, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.file != "" {
+				if err := os.MkdirAll(filepath.Join(root, "config"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "config", "approval-app.json"), []byte(tc.file), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app, err := optionalApprovalApp(root, &AsksSource{})
+			if (err == nil) != tc.ok || (app != nil) != tc.on ||
+				app.canSubscribe(portal.Principal{Issuer: issuer, Subject: "synthetic-subject"}) != tc.push ||
+				app.canSubscribe(portal.Principal{Issuer: issuer, Subject: digest}) {
+				t.Fatalf("app on = %t, error = %v", app != nil, err)
+			}
+		})
 	}
 }

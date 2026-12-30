@@ -344,7 +344,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.portalApprovalsIssuer, "portal-approvals-issuer", "", "exact HTTPS issuer reserved for answers from the approval app; requires --enable-portal-approvals")
 	fs.StringVar(&o.approvalPushKeyFile, "approval-push-sealing-key-file", "", "public X25519 key file that enables the home portal approval push subscription route")
 	fs.StringVar(&o.approvalPushPrincipal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
-	fs.StringVar(&o.approvalPushPrincipal.Subject, "approval-push-subject", "", "exact home portal identity subject for approval notifications")
+	fs.StringVar(&o.approvalPushPrincipal.SubjectSHA256, "approval-push-subject-sha256", "", "SHA-256 (lower-case hex) of the home portal identity subject for approval notifications")
 	fs.Func("portal-send-target", "explicit send target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalMessageTargets, v, false) })
 	fs.Func("portal-launch-repo", "repository the portal may launch a constrained claude session in; repeat for each repository", func(v string) error { return addPortalLaunchRepo(&o.portalLaunchRepos, v) })
 	fs.StringVar(&o.portalLaunchProfile, "portal-launch-profile", "", "templates profile every portal-launched session runs on; required with --portal-launch-repo")
@@ -527,9 +527,9 @@ func parseFlags(args []string) (options, error) {
 	}
 	if o.approvalPushKeyFile != "" || o.approvalPushPrincipal != (approvalpush.Principal{}) {
 		if o.approvalPushKeyFile == "" || !o.asksEnabled || !o.portalReaderEnabled ||
-			!apiv1.ValidPushPrincipal(o.approvalPushPrincipal.Issuer, o.approvalPushPrincipal.Subject) ||
+			!o.approvalPushPrincipal.Valid() ||
 			o.approvalPushPrincipal.Issuer == o.portalApprovalsIssuer {
-			return o, errors.New("approval push requires enabled home portal Asks, a sealing public key, and a distinct home portal issuer and subject")
+			return o, errors.New("approval push requires enabled home portal Asks, a sealing public key, and a distinct home portal issuer and subject digest")
 		}
 		key, err := approvalpush.LoadSealingKey(o.approvalPushKeyFile)
 		if err != nil {

@@ -60,7 +60,7 @@ func TestPortalApprovalPushRegistration(t *testing.T) {
 	// The existing Ask read has the same bytes before and after registration.
 	sample := apiv1.PortalAsksPath + "?state=open"
 	before := f.do(http.MethodGet, sample, homePortalToken, nil)
-	f.srv.ApprovalPush = &PortalApprovalPush{Key: pub, Principal: approvalpush.Principal{Issuer: issuer, Subject: subject}, Namespace: sessionNS}
+	f.srv.ApprovalPush = &PortalApprovalPush{Key: pub, Principal: approvalpush.Principal{Issuer: issuer, SubjectSHA256: approvalpush.SubjectSHA256(subject)}, Namespace: sessionNS}
 	if err := f.srv.Client.Create(t.Context(), &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: approvalpush.ConfigMapName, Namespace: sessionNS},
 	}); err != nil {

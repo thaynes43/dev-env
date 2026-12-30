@@ -52,7 +52,7 @@ func (o ApprovalPushOptions) setup(origin string, store approvalPushStore, log l
 		return nil
 	}
 	if (o.Mode != "both" && o.Mode != "own-first") ||
-		!apiv1.ValidPushPrincipal(o.Principal.Issuer, o.Principal.Subject) {
+		!o.Principal.Valid() {
 		log.Error(nil, "approval push disabled: invalid configuration")
 		return nil
 	}

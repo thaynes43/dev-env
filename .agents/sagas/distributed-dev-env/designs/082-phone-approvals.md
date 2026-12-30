@@ -396,16 +396,20 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    lifetimes.
 4. Ship the three images with the feature off. Start the keeper on its existing
    Ask notification settings with `--approval-push-mode=both`, the home portal's
-   exact `--approval-push-issuer` and `--approval-push-subject`, and
+   exact `--approval-push-issuer`, `--approval-push-subject-sha256`, and
    `--approval-push-seed-file=/etc/dev-env-keeper/approval-push/seed`.
    Its startup log gives the base64url X25519 sealing and P-256 VAPID public
    keys and one fingerprint in sealing/VAPID order. Install the sealing public
    key in the operator's GitOps-managed `sealing.pub` file with
-   `--approval-push-sealing-key-file`. Use the same issuer and subject flags
+   `--approval-push-sealing-key-file`. Use the same issuer and digest flags
    with the existing `--enable-portal-reader` and `--enable-asks` settings.
    Mount `config/approval-app.json` through GitOps in the home portal with
    `enabled: true`, the `vapidPublicKey` from the keeper, and the exact
-   `issuer` and `subject`. The operator and portal log the respective
+   `issuer` and `subjectSha256`. The repository is public, so the configuration
+   holds the SHA-256 of the owner's random Authentik user ID and never the ID.
+   While only `{"enabled":true}` is mounted, the portal logs that digest for each
+   person who opens the list. The owner opens it once, and the installer checks
+   the time and the person with the owner before using the digest. The operator and portal log the respective
    fingerprint segments. Compare both to the keeper's log before enrolling a
    phone. `{"enabled":true}` enables the list, manifest and icons without push
    enrollment. The config file's absence or `{"enabled":false}` disables the

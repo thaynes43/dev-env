@@ -72,7 +72,7 @@ func installApprovalPushFixture(t *testing.T, f *askNoticeFixture, both bool, co
 	store := approvalpush.Store{Reader: cl, Writer: cl, Namespace: f.store.name.Namespace}
 	sender := &approvalPushFake{codes: codes}
 	p := &askApprovalPush{
-		both: both, portal: f.n.portalOrigin, principal: approvalpush.Principal{Issuer: "https://issuer.example", Subject: "fixture-reader"},
+		both: both, portal: f.n.portalOrigin, principal: approvalpush.Principal{Issuer: "https://issuer.example", SubjectSHA256: approvalpush.SubjectSHA256("fixture-reader")},
 		key: private, store: store, sender: sender, log: f.n.log,
 	}
 	f.n.push = p
@@ -81,6 +81,10 @@ func installApprovalPushFixture(t *testing.T, f *askNoticeFixture, both bool, co
 
 func saveApprovalPushFixture(t *testing.T, store approvalpush.Store, public hpke.PublicKey, p approvalpush.Principal, id byte) {
 	t.Helper()
+	subject := "fixture-reader"
+	if !p.Is(p.Issuer, subject) {
+		subject = "another-person"
+	}
 	phone, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +92,7 @@ func saveApprovalPushFixture(t *testing.T, store approvalpush.Store, public hpke
 	encoded := base64.RawURLEncoding
 	value := apiv1.ApprovalPushRequest{
 		PhoneID: encoded.EncodeToString(append([]byte{id}, make([]byte, 15)...)),
-		Issuer:  p.Issuer, Subject: p.Subject,
+		Issuer:  p.Issuer, Subject: subject,
 		Subscription: &apiv1.ApprovalPushSubscription{
 			Endpoint: "https://web.push.apple.com/private-fixture-push-address",
 			P256DH:   encoded.EncodeToString(phone.PublicKey().Bytes()),
@@ -156,7 +160,7 @@ func TestApprovalPushModesAndGoneSlots(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "wrong person":
-					saveApprovalPushFixture(t, store, public, approvalpush.Principal{Issuer: p.principal.Issuer, Subject: "another-person"}, 1)
+					saveApprovalPushFixture(t, store, public, approvalpush.Principal{Issuer: p.principal.Issuer}, 1)
 				}
 				pushover := 1
 				if !both && tc.accepted {
@@ -355,7 +359,7 @@ func TestApprovalPushStartupLogsPublicKeysAndFingerprint(t *testing.T) {
 	}
 	opts := ApprovalPushOptions{
 		Mode: "both", SeedFile: file,
-		Principal: approvalpush.Principal{Issuer: "https://issuer.example", Subject: "fixture-reader"},
+		Principal: approvalpush.Principal{Issuer: "https://issuer.example", SubjectSHA256: approvalpush.SubjectSHA256("fixture-reader")},
 	}
 	if opts.setup(f.n.portalOrigin, nil, f.n.log) == nil {
 		t.Fatal("public test vector did not start Web Push")

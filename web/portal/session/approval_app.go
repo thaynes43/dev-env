@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/web/portal"
 )
 
@@ -20,13 +22,11 @@ const (
 
 type ApprovalAppConfig struct {
 	VAPIDPublicKey string
-	Issuer         string
-	Subject        string
+	Owner          approvalpush.Principal
 }
 
 func (app *ApprovalAppConfig) canSubscribe(p portal.Principal) bool {
-	return app != nil && app.VAPIDPublicKey != "" && app.Issuer != "" &&
-		app.Subject != "" && app.Issuer == p.Issuer && app.Subject == p.Subject
+	return app != nil && app.VAPIDPublicKey != "" && app.Owner.Is(p.Issuer, p.Subject)
 }
 
 func optionalApprovalApp(root string, asks *AsksSource) (*ApprovalAppConfig, error) {
@@ -40,7 +40,7 @@ func optionalApprovalApp(root string, asks *AsksSource) (*ApprovalAppConfig, err
 		return nil, errProductionConfig
 	}
 	obj, err := jsonObject(raw)
-	if err != nil || !exactKeys(obj, []string{"enabled"}, "vapidPublicKey", "issuer", "subject") {
+	if err != nil || !exactKeys(obj, []string{"enabled"}, "vapidPublicKey", "issuer", "subjectSha256") {
 		return nil, errProductionConfig
 	}
 	on, ok := jsonBool(obj["enabled"])
@@ -58,12 +58,13 @@ func optionalApprovalApp(root string, asks *AsksSource) (*ApprovalAppConfig, err
 	}
 	key, keyOK := jsonString(obj["vapidPublicKey"])
 	issuer, issuerOK := jsonString(obj["issuer"])
-	subject, subjectOK := jsonString(obj["subject"])
+	digest, digestOK := jsonString(obj["subjectSha256"])
+	owner := approvalpush.Principal{Issuer: issuer, SubjectSHA256: digest}
 	_, validKey := apiv1.PushPublicKey(key)
-	if asks == nil || !keyOK || !issuerOK || !subjectOK || !validKey || !apiv1.ValidPushPrincipal(issuer, subject) {
+	if asks == nil || !keyOK || !issuerOK || !digestOK || !validKey || !owner.Valid() {
 		return nil, errProductionConfig
 	}
-	return &ApprovalAppConfig{VAPIDPublicKey: key, Issuer: issuer, Subject: subject}, nil
+	return &ApprovalAppConfig{VAPIDPublicKey: key, Owner: owner}, nil
 }
 
 func serveOpenRequests(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record) {
@@ -86,6 +87,10 @@ func serveOpenRequests(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 	if _, _, err := freshAskAuthorization(c, r, key, record); err != nil {
 		authFailure(w, err)
 		return
+	}
+	if c.ApprovalApp.VAPIDPublicKey == "" {
+		// Before push is set up, an installer needs the owner's digest.
+		slog.Default().Info("portal_approval_app_opened", "subject_sha256", approvalpush.SubjectSHA256(record.Principal.Subject))
 	}
 	page.Now = c.Now()
 	if c.ApprovalApp.canSubscribe(record.Principal) {
