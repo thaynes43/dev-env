@@ -82,7 +82,7 @@ func assertDecisionCopy(t *testing.T, w *httptest.ResponseRecorder, status int, 
 
 func assertDecisionPolicy(t *testing.T, w *httptest.ResponseRecorder, resume bool) {
 	t.Helper()
-	const original = "default-src 'none'; style-src 'sha256-etNzE2ElS927SY0n7KWCdPC/grC+GoqHhbjTaIRH6l0='; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	const original = "default-src 'none'; style-src 'sha256-elZ4mA3RqcinUeAMuDpSjTTf96mZ26meBvZpizsNFvc='; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 	body := w.Body.String()
 	want := original
 	if resume {

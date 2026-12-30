@@ -22,7 +22,6 @@ var askDecisionStyle string
 //go:embed ask_decision.js
 var askDecisionResumeScript string
 
-// Keep the existing stylesheet bytes so the policy for scriptless pages stays pinned.
 var askDecisionPolicy = strings.Replace(policy(askDecisionStyle), "form-action 'none'", "form-action 'self'", 1)
 
 var askDecisionFinishedPolicy = func() string {

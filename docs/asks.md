@@ -284,6 +284,8 @@ Asks board with `?ask=<ask-id>` forwards to the page for that request.
 
 Tom decided on 2026-12-30 that one tap approves a request or grant, with the
 target, action, duration or expiry, and shell safety details above the buttons.
+The buttons appear 0.6 seconds after the page, so the second tap of a double tap
+on a link cannot answer the request that just opened.
 Questions offer listed options and free text where the requester allows it.
 The form binds to the displayed request. The portal reads it again before
 sending the answer. A changed request must be read again.
