@@ -36,7 +36,7 @@ func decisionGrant(now time.Time) apiv1.Ask {
 	ask.ExpiresAt = time.Time{}
 	ask.Grant = &apiv1.AskGrant{
 		UID: "fixture-grant", ScopeDigest: strings.Repeat("a", 43), Type: apiv1.GrantTypePodExec,
-		Target: "synthetic/preview-worker", Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, powerful ServiceAccount: no", TTL: "20m0s",
+		Target: "synthetic/preview-worker", Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, protected target: no", TTL: "20m0s",
 	}
 	return ask
 }

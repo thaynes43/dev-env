@@ -57,7 +57,7 @@ func TestPodExecAskApprovalAndCleanup(t *testing.T) {
 			f.openAsk()
 			ask := f.onlyAsk().Spec.Grant
 			if ask.Type != "pod-exec" || ask.Target != pod.Name || ask.TTL != "20m0s" ||
-				ask.Detail != "Shell in app (fixture). Privileged: no, host PID: no, powerful ServiceAccount: no" || ask.ScopeDigest != grantattest.ScopeDigest(f.g) {
+				ask.Detail != "Shell in app (fixture). Privileged: no, host PID: no, protected target: no" || ask.ScopeDigest != grantattest.ScopeDigest(f.g) {
 				t.Fatalf("wrong scope on the Ask: %+v", ask)
 			}
 			f.answer(ptr.To(true), "approver", "")
@@ -122,8 +122,87 @@ func TestPodExecAskDetailFitsLongestNames(t *testing.T) {
 	target.Security = &v1alpha1.PodExecTargetSecurity{Privileged: true, HostPID: true, PowerfulServiceAccount: true}
 	detail, fits := grantAskDetail(f.g)
 	if !fits || !strings.Contains(detail, target.Container+" ("+target.Namespace+")") ||
-		!strings.HasSuffix(detail, "Privileged: yes, host PID: yes, powerful ServiceAccount: yes") {
+		!strings.HasSuffix(detail, "Privileged: yes, host PID: yes, protected target: yes") {
 		t.Fatalf("longest names must fit with all security facts: %q", detail)
+	}
+}
+
+func TestPodExecTunnelTargetSecurity(t *testing.T) {
+	for _, account := range []string{"cloudflare-tunnel", "cloudflare-tunnel-sigoalumni"} {
+		t.Run(account, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "network", Name: "target", UID: "fixture-uid"},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: account,
+					Containers:         []corev1.Container{{Name: "app"}},
+				},
+			}
+			f := newGrantAskFixture(t, true, pod)
+			target := &v1alpha1.PodExecGrant{Namespace: pod.Namespace, Pod: pod.Name, Container: "app"}
+			if err := ResolvePodExecTarget(f.ctx, f.base, target); err != nil {
+				t.Fatal(err)
+			}
+			want := v1alpha1.PodExecTargetSecurity{PowerfulServiceAccount: true}
+			if target.Security == nil || *target.Security != want {
+				t.Fatalf("target security = %+v, want %+v", target.Security, want)
+			}
+		})
+	}
+}
+
+func TestPodExecIdentityTargetSecurity(t *testing.T) {
+	authentikLabels := map[string]string{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}
+	for _, tc := range []struct {
+		name, namespace, account string
+		labels                   map[string]string
+		protected                bool
+	}{
+		{"authentik-server", "network", "default", authentikLabels, true},
+		{"authentik-worker", "network", "authentik", authentikLabels, true},
+		{"authentik-worker-labels-removed", "network", "authentik", nil, true},
+		{"authentik-outpost", "network", "default", map[string]string{"app.kubernetes.io/managed-by": "goauthentik.io", "goauthentik.io/outpost-name": "fixture"}, true},
+		{"postgres16", "database", "postgres16", map[string]string{"cnpg.io/cluster": "postgres16"}, true},
+		{"postgres16-labels-removed", "database", "postgres16", nil, true},
+		{"postgres16-label-only", "database", "default", map[string]string{"cnpg.io/cluster": "postgres16"}, true},
+		{"external-dns-cloudflare", "network", "external-dns-cloudflare", nil, true},
+		{"alloy", "observability", "alloy", nil, true},
+		{"former-promtail-account", "observability", "promtail", nil, false},
+		{"no-labels", "network", "default", nil, false},
+		{"authentik-elsewhere", "frontend", "default", authentikLabels, false},
+		{"authentik-name-only", "network", "default", map[string]string{"app.kubernetes.io/name": "authentik"}, false},
+		{"authentik-instance-only", "network", "default", map[string]string{"app.kubernetes.io/instance": "authentik"}, false},
+		{"authentik-wrong-name", "network", "default", map[string]string{"app.kubernetes.io/name": "other", "app.kubernetes.io/instance": "authentik"}, false},
+		{"authentik-wrong-instance", "network", "default", map[string]string{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "other"}, false},
+		{"outpost-wrong-manager", "network", "default", map[string]string{"app.kubernetes.io/managed-by": "other"}, false},
+		{"postgres16-pgvecto", "database", "postgres16-pgvecto", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: "target", UID: "fixture-uid", Labels: tc.labels},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: tc.account,
+					Containers:         []corev1.Container{{Name: "app"}},
+				},
+			}
+			f := newGrantAskFixture(t, true, pod)
+			target := &v1alpha1.PodExecGrant{Namespace: pod.Namespace, Pod: pod.Name, Container: "app"}
+			if err := ResolvePodExecTarget(f.ctx, f.base, target); err != nil {
+				t.Fatal(err)
+			}
+			want := v1alpha1.PodExecTargetSecurity{PowerfulServiceAccount: tc.protected}
+			if target.Security == nil || *target.Security != want {
+				t.Fatalf("target security = %+v, want %+v", target.Security, want)
+			}
+			f.g.Spec.Type, f.g.Spec.PodExec = v1alpha1.GrantPodExec, target
+			detail, fits := grantAskDetail(f.g)
+			wantStatus := "no"
+			if tc.protected {
+				wantStatus = "yes"
+			}
+			if !fits || !strings.HasSuffix(detail, "protected target: "+wantStatus) {
+				t.Fatalf("Ask detail = %q, want protection status %q", detail, wantStatus)
+			}
+		})
 	}
 }
 

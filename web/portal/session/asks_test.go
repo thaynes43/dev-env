@@ -221,7 +221,7 @@ func TestPodExecGrantAskCardAndAnswer(t *testing.T) {
 			ask.Question = "Inspect the running process"
 			ask.Grant = &apiv1.AskGrant{UID: "fixture-grant", ScopeDigest: strings.Repeat("a", 43),
 				Type: apiv1.GrantTypePodExec, Target: "target", TTL: "20m0s",
-				Detail: "Shell in app (fixture). Privileged: yes, host PID: no, powerful ServiceAccount: yes"}
+				Detail: "Shell in app (fixture). Privileged: yes, host PID: no, protected target: yes"}
 			userInfo := strings.TrimSuffix(currentAllow, "}") + `,"preferred_username":"fixture-approver"}`
 			switch mode {
 			case "missing username":
