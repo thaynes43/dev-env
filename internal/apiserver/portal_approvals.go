@@ -76,10 +76,15 @@ func (s *Server) resolvePortalApprovals(ctx context.Context, id Identity) (*call
 func (s *Server) fencePortalApprovals(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, err := s.authenticateRequest(r)
+		if s.Asks != nil && r.URL.Path == apiv1.PortalPhoneAddedPath &&
+			(err != nil || id.serviceAccountRef() != PortalApprovalsServiceAccount) {
+			writeError(w, forbidden("only the approval app may report a new phone"))
+			return
+		}
 		if err == nil && id.serviceAccountRef() == PortalApprovalsServiceAccount {
 			_, pattern := mux.Handler(r)
 			if s.Asks == nil || !portalApprovalsRoute(r, pattern) {
-				writeError(w, forbidden("the approval app may only list open asks, read an ask, and answer an ask"))
+				writeError(w, forbidden("the approval app may only list open asks, read an ask, answer an ask, and report a new phone"))
 				return
 			}
 		}
@@ -100,6 +105,8 @@ func portalApprovalsRoute(r *http.Request, pattern string) bool {
 	case apiv1.PortalAsksPath + "/{id}":
 		return r.Method == http.MethodGet
 	case apiv1.PortalAsksPath + "/{id}" + apiv1.AskAnswerSuffix:
+		return r.Method == http.MethodPost
+	case apiv1.PortalPhoneAddedPath:
 		return r.Method == http.MethodPost
 	default:
 		return false
