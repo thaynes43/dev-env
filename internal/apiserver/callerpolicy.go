@@ -98,7 +98,7 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 		return deny("mode", "CallerPolicy permits task sessions only")
 	}
 	if req.Profile != p.Profile {
-		return deny("profile", fmt.Sprintf("CallerPolicy requires profile %s", p.Profile))
+		return deny("profile", "CallerPolicy requires profile dev")
 	}
 	if req.Model == "" {
 		return deny("model", "a driver model is required; CallerPolicy has no default")
@@ -128,15 +128,15 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 		return req, forbidden("CallerPolicy permits fresh ordinary tasks only, without restore, canary or coordinator instruction enrollment")
 	}
 	if s.Templates == nil {
-		return req, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "CallerPolicy requires the %s profile templates", p.Profile)
+		return req, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "CallerPolicy requires the dev profile templates")
 	}
 	t, err := s.Templates(ctx)
 	if err != nil || t == nil {
-		return req, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "CallerPolicy %s profile cannot be verified", p.Profile)
+		return req, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "CallerPolicy dev profile cannot be verified")
 	}
-	_, profile, err := t.Profile(p.Profile)
+	_, profile, err := t.Profile("dev")
 	if err != nil || profile.ServiceAccount != "" {
-		return req, forbidden("CallerPolicy requires %s to run as the ordinary session ServiceAccount", p.Profile)
+		return req, forbidden("CallerPolicy requires dev to run as the ordinary session ServiceAccount")
 	}
 	req.Effort = effort
 	return req, nil

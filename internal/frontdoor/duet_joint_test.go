@@ -165,7 +165,7 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 	}
 	jointOperatorCall[apiv1.ErrorResponse](j, j.duetToken, http.MethodDelete, apiv1.SessionPath(root.Name), nil, http.StatusForbidden)
 
-	workerReq := apiv1.CreateSessionRequest{Project: jointProject, Agent: "claude", Mode: "task", Prompt: "Fixture worker"}
+	workerReq := apiv1.CreateSessionRequest{Project: jointProject, Agent: "claude", Mode: "task", Model: "claude-sonnet-5-5", Prompt: "Fixture worker"}
 	child := jointOperatorCall[apiv1.Session](j, rootToken, http.MethodPost, apiv1.SessionsPath, workerReq, http.StatusCreated)
 	if worker := j.session(child.Name); worker.Spec.Parent != root.Name || worker.Spec.Profile != "dev" {
 		t.Fatal("the coordinator did not dispatch an ordinary worker")
@@ -196,10 +196,12 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 	}
 
 	stage(45, "Ready")
+	beforeDirect := load()
 	neverTransferred := start(45)
 	j.markFinished(neverTransferred.Name, false)
 	tool("backlog_close", map[string]any{"id": 45, "evidence": "Fixture task finished before taking the claim."}, false, "completed (read back)")
-	if direct := load(); direct.Status != "Accepted" || direct.Item["customField2"] != duet || len(direct.PatchLocks) != 2 {
+	if direct := load(); direct.Status != "Accepted" || direct.Item["customField2"] != duet ||
+		len(direct.PatchLocks) != len(beforeDirect.PatchLocks)+2 {
 		t.Fatal("Duet did not complete directly when it still held the original claim")
 	}
 
@@ -216,10 +218,11 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 	// Inject a transfer after the claim, before the operator's refusal arrives.
 	// Every board write still goes through the real opwork command and lock.
 	stage(49, "Ready")
+	beforeTransfer := load()
 	j.transfer.Store(true)
 	tool("coordinator_start", startArgs(49), true, "changed after the claim")
 	if after := load(); after.Item["customField2"] != "agent | worktree fixture-transferred | branch agent/fixture-transferred" ||
-		after.Status != "In progress" || !slices.Equal(after.PatchLocks, []int{9, 10}) {
+		after.Status != "In progress" || !slices.Equal(after.PatchLocks, append(beforeTransfer.PatchLocks, 9, 10)) {
 		t.Fatal("the refused start overwrote the coordinator's transferred claim")
 	}
 	stage(48, "Ready")
@@ -246,6 +249,7 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool("coordinator_start", startArgs(48), true, "CallerPolicy is unavailable")
+	tool("session_stop", map[string]any{"name": root.Name}, true, "no session owned")
 	if load().Item["customField2"] != "" {
 		t.Fatal("the missing policy left an item claimed")
 	}
@@ -505,6 +509,17 @@ func assertJointCoordinatorParity(t *testing.T, duetSession, meatballSession *v1
 	normalize := func(pod *corev1.Pod, sess *v1alpha1.AgentSession) []byte {
 		t.Helper()
 		obj := pod.DeepCopy()
+		if obj.Name != sess.Name || obj.Labels[v1alpha1.LabelSession] != sess.Name ||
+			len(obj.OwnerReferences) != 1 || obj.OwnerReferences[0].Name != sess.Name ||
+			obj.OwnerReferences[0].UID != sess.UID || obj.Spec.ServiceAccountName != controller.ServiceAccountName {
+			t.Fatal("the pod is not an ordinary executor bound to its Session")
+		}
+		obj.Labels[v1alpha1.LabelSession] = "fixture-session"
+		obj.OwnerReferences[0].Name, obj.OwnerReferences[0].UID = "fixture-session", "fixture-session-uid"
+		obj.ObjectMeta = metav1.ObjectMeta{
+			Namespace: obj.Namespace, Labels: obj.Labels, Annotations: obj.Annotations,
+			OwnerReferences: obj.OwnerReferences, Finalizers: obj.Finalizers,
+		}
 		spec := &obj.Spec
 		for i := range spec.Volumes {
 			if pvc := spec.Volumes[i].PersistentVolumeClaim; pvc != nil && pvc.ClaimName == controller.HomeClaimName(sess.Name) {
@@ -525,10 +540,11 @@ func assertJointCoordinatorParity(t *testing.T, duetSession, meatballSession *v1
 				spec.Containers[i].Env[j].Value = string(mustJSON(t, doc))
 			}
 		}
-		return mustJSON(t, spec)
+		obj.Status = corev1.PodStatus{}
+		return mustJSON(t, obj)
 	}
 	if !bytes.Equal(normalize(meatballPod, meatballSession), normalize(duetPod, duetSession)) {
-		t.Fatal("executor pod specs differ beyond the session name, UID and brief")
+		t.Fatal("executor pods differ beyond the session name, UID and brief")
 	}
 }
 
