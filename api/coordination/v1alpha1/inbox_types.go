@@ -1,10 +1,6 @@
 package v1alpha1
 
-import (
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
-)
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // InboxMessage is durable API content. It has no Session owner reference,
 // status controller, expiry or provider-delivery side effect.
@@ -25,9 +21,14 @@ type InboxMessageList struct {
 
 // Parent-note caller accounts. The schema enum repeats these values.
 const (
-	MeatballServiceAccount = apiv1.MeatballServiceAccount
-	DuetServiceAccount     = apiv1.DuetServiceAccount
+	MeatballServiceAccount = "dev-env-system/dev-env-meatball"
+	DuetServiceAccount     = "dev-env-system/dev-env-claude-duet"
 )
+
+// IsParentCallerAccount reports whether the account can be a parent-note party.
+func IsParentCallerAccount(account string) bool {
+	return account == MeatballServiceAccount || account == DuetServiceAccount
+}
 
 // InboxCaller is a front-door account and the CallerPolicy that admitted it.
 // The server sets both fields. serviceAccount is namespace/name, at most 317

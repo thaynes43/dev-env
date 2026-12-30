@@ -378,6 +378,9 @@ Duet offers all Meatball tools. It also offers `backlog_comment(id, text)`,
 among Ungroomed, In progress and In review. It preserves holds. Ungroomed
 releases Duet's claim once its coordinator is gone. `backlog_show` includes
 comment excerpts and takes an optional comment number to read in full.
+It redacts complete item text before cutting it to fit. Large replies keep
+the lock, owner and status and mark the cut with `[truncated]`.
+The shared OpenProject client accepts response bodies up to 8 MiB.
 Groom and order can edit another owner's item. Both use the lock from the
 front door's read and name the owner in the result. Groom also accepts an
 optional previous lock to detect changes since `backlog_show`.
@@ -387,6 +390,9 @@ then requests a session. The create key includes the resulting claim lock.
 A confirmed refusal restores the prior owner and status if the claim is
 still at that lock. An uncertain result keeps the claim and directs Duet
 to `session_list`. A held item or an active or unverified owner blocks start.
+To take over from a previous coordinator, it must be suspended. If its task
+ended, the operator must report exactly one `TerminalTaskPodReclaim` condition
+with reason `Reclaimed`. `coordinator_start` has `idempotentHint: false` for Duet.
 
 The coordinator reads the current owner, status and lock with
 `opwork show --history`. When Duet still owns the item and the item is
@@ -406,12 +412,15 @@ original note's name and UID.
 
 Duet has four call slots, a 90-second tool deadline and 240 write and message
 calls per hour. A stop bypasses these limits. Its optional tracker comment
-uses the write budget. The server logs one JSON audit entry per request and
+requires a free slot and write budget. The reply says when the comment was
+skipped. The server logs one JSON audit entry per request and
 scrubs returned credentials. Request diagnostics carry the audit ID.
 
 Install a separate `dev-env-system/dev-env-claude-duet` account and
 `dev-env-system/claude-duet` CallerPolicy. The policy has the same `dev`
 profile, model IDs, time and worker limits as Meatball's policy. Both launch
 ordinary sessions. Duet's operator account can suspend its own sessions.
+After policy replacement, a person's resume uses the current policy's
+capacity. Duet's own session view stays bound to the original policy UID.
 The deployment, public route, Authentik application, network policies and
 switch are installed through haynes-ops.

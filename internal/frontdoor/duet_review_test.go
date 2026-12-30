@@ -11,11 +11,103 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentrun"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
+
+func TestDuetStopBurstSkipsCommentsWhenToolSlotsAreFull(t *testing.T) {
+	p := newDuetProof(t)
+	token := p.login().AccessToken
+	const stops = 40
+	for range cap(p.h.slots) {
+		if !p.h.admit() {
+			t.Fatal("could not occupy a tool slot")
+		}
+	}
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	body := string(mustJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "session_stop", "arguments": map[string]any{"name": "duet-coord"}},
+	}))
+	for range stops {
+		group.Go(func() {
+			<-start
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, p.mcp.URL+mcpPath, strings.NewReader(body))
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Cf-Connecting-Ip", proofClientIP)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			p.h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `state: stopping\ntracker comment: skipped, busy`) ||
+				!strings.Contains(rec.Body.String(), `"isError":false`) {
+				t.Errorf("stop did not acknowledge suspension and skip the busy tracker: %s", rec.Body.String())
+			}
+		})
+	}
+	close(start)
+	group.Wait()
+	for range cap(p.h.slots) {
+		p.h.release()
+	}
+	calls, _ := p.operator.snapshot()
+	if got := strings.Count(strings.Join(calls, "\n"), "POST "+apiv1.SessionSuspendPath("duet-coord")); got != stops {
+		t.Errorf("got %d suspend requests, want %d", got, stops)
+	}
+	if p.workCalls() != "" || len(p.h.writes.admitted) != 0 {
+		t.Fatal("busy stops reached opwork or charged the write budget")
+	}
+	p.wantTool(token, "session_stop", map[string]any{"name": "duet-coord"}, false, "state: stopping", "tracker comment: recorded")
+}
+
+func TestDuetStartRequiresStoppedPreviousOwner(t *testing.T) {
+	request := map[string]any{"item": 5, "repo": "fixture", "model": "claude-opus-5-5", "hours": 2, "workers": 1}
+	finished := &apiv1.AgentStatus{State: "exited", Task: &apiv1.TaskResult{FinishedAt: time.Now(), Subtype: "success"}}
+	reclaimed := apiv1.Condition{Type: conditionTerminalTaskReclaim, Reason: "Reclaimed"}
+	for _, tc := range []struct {
+		name       string
+		phase      string
+		conditions []apiv1.Condition
+		want       string
+	}{
+		{"still running", "Running", nil, "phase is not Suspended"},
+		{"missing condition", phaseSuspended, nil, "exactly one TerminalTaskPodReclaim"},
+		{"conflicting conditions", phaseSuspended, []apiv1.Condition{reclaimed, reclaimed}, "exactly one TerminalTaskPodReclaim"},
+		{"workers active", phaseSuspended, []apiv1.Condition{{Type: conditionTerminalTaskReclaim, Reason: "ChildrenActive"}}, "pod was reclaimed after its workers stopped"},
+		{"reclaimed", phaseSuspended, []apiv1.Condition{reclaimed}, "duet-started-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDuetProof(t)
+			token := p.login().AccessToken
+			previous := proofSession("duet-coord", duetAccount, 5)
+			previous.Phase, previous.AgentStatus, previous.Conditions = tc.phase, finished, tc.conditions
+			p.operator.mu.Lock()
+			p.operator.coordinator = &previous
+			p.operator.mu.Unlock()
+			p.wantTool(token, "coordinator_start", request, tc.name != "reclaimed", tc.want)
+			if tc.name != "reclaimed" && strings.Contains(p.workCalls(), "claim 5 ") {
+				t.Fatal("a start tried to claim before proving the previous owner had stopped")
+			}
+		})
+	}
+}
+
+func TestCoordinatorStartIdempotencyHintByCaller(t *testing.T) {
+	for _, tc := range []struct {
+		tools []map[string]any
+		want  bool
+	}{{buildDuetTools(), false}, {frontDoorTools, true}} {
+		index := slices.IndexFunc(tc.tools, func(tool map[string]any) bool { return tool["name"] == "coordinator_start" })
+		if index < 0 || tc.tools[index]["annotations"].(map[string]any)["idempotentHint"] != tc.want {
+			t.Errorf("want coordinator_start idempotentHint %t", tc.want)
+		}
+	}
+}
 
 func TestDuetNumericBoundsBeforeAnyBackendOrCharge(t *testing.T) {
 	p := newDuetProof(t)

@@ -129,7 +129,7 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		var bounded *caller
 		if mode == v1alpha1.OperatingModeRunning {
 			var err error
-			if bounded, err = s.callerForBoundedResume(ctx, &sess); err != nil {
+			if bounded, err = s.callerForBoundedResume(ctx, &sess, c.kind == kindHuman); err != nil {
 				return 0, nil, err
 			}
 		}

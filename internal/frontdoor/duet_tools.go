@@ -78,11 +78,12 @@ func buildDuetTools() []map[string]any {
 	reuse("backlog_close")
 	entry := maps.Clone(legacy["coordinator_start"])
 	entry["description"] = "Claim an item and start a coordinator. Refuses an item with a live coordinator."
+	entry["annotations"] = hints(false, false, false, true)
 	tools = append(tools, entry)
 	reuse("session_status", "item")
 	add(tool("session_list", "List sessions Claude Duet started, including their current state.",
 		hints(true, false, true, false), map[string]any{}, nil))
-	add(tool("session_stop", "Request suspension and rescue for one of your sessions and record the request on its item.",
+	add(tool("session_stop", "Request suspension and rescue for one of your sessions. Record it on its item if a tracker slot is free.",
 		hints(false, true, false, false), map[string]any{"name": text}, []string{"name"}))
 	reuse("parent_send")
 	add(tool("parent_waiting", "List unanswered notes and a separate page of matched replies from your sessions.",
@@ -147,7 +148,12 @@ func (h *handler) duetStartOwner(ctx context.Context, item duetItem) error {
 		if errors.Is(err, agentrun.ErrOperatorAnswerUnavailable) {
 			return err
 		}
-		if err == nil && ownsDuetSession(sess, owner[1]) && sessionForItem(sess, item.ID) && !duetSessionLive(sess) {
+		if err == nil && ownsDuetSession(sess, owner[1]) && sessionForItem(sess, item.ID) {
+			report := sess.AgentStatus
+			taskEnded := report != nil && (report.State == "exited" || report.Task != nil && !report.Task.FinishedAt.IsZero())
+			if reason := coordinatorStopRefusal(sess, taskEnded); reason != "" {
+				return fmt.Errorf("refused: %s", reason)
+			}
 			return nil
 		}
 	}
@@ -308,15 +314,20 @@ func (h *handler) duetSessionStop(ctx context.Context, name string) (string, err
 		state = "suspend unconfirmed"
 		note = "Suspend and rescue for session " + name + " was requested but the operator did not confirm it."
 	}
-	// The write limit never holds back a stop. It only skips the comment.
+	// The slot and write budget apply only to the optional tracker comment.
 	comment := "recorded"
 	var commentErr error
 	if out.Item <= 0 {
 		comment = "skipped, the session's work item could not be verified"
-	} else if h.oauth != nil && !h.writes.take(time.Now()).IsZero() {
-		comment = "skipped, the hourly write limit is reached"
-	} else if _, commentErr = h.duetComment(ctx, out.Item, note); commentErr != nil {
-		comment = "not confirmed"
+	} else if !h.admit() {
+		comment = "skipped, busy"
+	} else {
+		defer h.release()
+		if !h.writes.take(time.Now()).IsZero() {
+			comment = "skipped, the hourly write limit is reached"
+		} else if _, commentErr = h.duetComment(ctx, out.Item, note); commentErr != nil {
+			comment = "not confirmed"
+		}
 	}
 	text := fmt.Sprintf("name: %s\nstate: %s\ntracker comment: %s", name, state, comment)
 	return text, errors.Join(suspendErr, commentErr)

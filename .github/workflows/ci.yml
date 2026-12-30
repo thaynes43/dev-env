@@ -59,7 +59,6 @@ jobs:
             frontdoor_authentik:
               - 'internal/frontdoor/**'
               - 'cmd/dev-env-frontdoor/**'
-              - '.github/workflows/ci.yml'
             memory_guard:
               - 'internal/agentd/memory_guard_*.go'
               - 'internal/agentd/runagent.go'

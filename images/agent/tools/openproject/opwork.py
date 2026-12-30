@@ -741,18 +741,19 @@ def show_handoff(t, a):
 
 
 def cmd_show(t, a, session):
+    if (a.comments or a.comments_json or a.edit_state or a.start_context or
+            any(value is not None for value in (a.output_limit, a.comment_id, a.comment_limit))) and not duet_write(session):
+        raise Fail("These show options are only available to Claude Duet.", 3)
     if a.handoff_json:
         return show_handoff(t, a)
     w = t.resolve_item(a.id)
     if a.edit_state:
         return duet_edit_state(t, w, a.start_context, a.output_limit)
     if a.comment_id is not None or a.comments_json:
-        if not duet_write(session):
-            raise Fail("This comment view is only available to Claude Duet.", 3)
         limit = min(max(a.comment_limit or 16384, 1), 16384)
         if a.comment_id is not None:
             return duet_read_comment(t, w, a.comment_id, limit)
-        return duet_comment_view(t, w, a.output_limit or 24000, limit)
+        return duet_comment_view(t, w, limit)
     if a.comments:
         return duet_show_comments(t, w, a.output_limit or 24000)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
@@ -800,21 +801,11 @@ def duet_identity(value):
     return re.sub("meatball", "[redacted]", value, flags=re.IGNORECASE)
 
 
-def duet_show_fields(w, output_limit):
+def duet_show_fields(w):
     out = [line(w), "  source-key: " + duet_identity(text_of(w.get(SOURCE_KEY))),
            "  repos: " + text_of(w.get(REPOS))]
-    more = "  [more activities or comments may exist]"
-    size = sum(len(row.encode("utf-8")) + 1 for row in (*out, "  comments:", more))
-    if size > output_limit:
-        raise Fail("REFUSED: item metadata exceeds the output cap.", 3)
-    for name, field in DUET_CONTEXT_FIELDS[1:4]:
-        row = "  %s: %s" % (name, text_of(w.get(field)))
-        size += len(row.encode("utf-8")) + 1
-        if size > output_limit:
-            label = "scope (description)" if name == "description" else name
-            raise Fail("REFUSED: %s would be cut by the output cap. No partial field was returned." % label, 3)
-        out.append(row)
-    return out, size, more
+    out.extend("  %s: %s" % (name, text_of(w.get(field))) for name, field in DUET_CONTEXT_FIELDS[1:4])
+    return out
 
 
 def duet_activity_comment(activity, limit):
@@ -830,12 +821,11 @@ def duet_activity_comment(activity, limit):
             "text": "" if over_limit else text, "overLimit": over_limit}
 
 
-def duet_comment_view(t, w, output_limit, limit):
-    lines, _, _ = duet_show_fields(w, output_limit)
+def duet_comment_view(t, w, limit):
     activities, complete = activity_page(t, w["id"])
     comments = [row for act in activities if (row := duet_activity_comment(act, limit)) is not None]
     comments.sort(key=lambda row: (row["createdAt"], row["id"]), reverse=True)
-    return json.dumps({"lines": lines, "comments": comments[:10], "more": not complete or len(comments) > 10},
+    return json.dumps({"lines": duet_show_fields(w), "comments": comments[:10], "more": not complete or len(comments) > 10},
                       ensure_ascii=False)
 
 
@@ -864,7 +854,15 @@ def duet_show_comments(t, w, output_limit):
         # Cutting an excerpt can expose the start of an unrecognized credential.
         return json.dumps(value if len(value) <= limit else "[truncated]", ensure_ascii=False)
 
-    out, size, more = duet_show_fields(w, output_limit)
+    out = duet_show_fields(w)
+    more = "  [more activities or comments may exist]"
+    size = sum(len(row.encode("utf-8")) + 1 for row in (*out[:3], "  comments:", more))
+    if size > output_limit:
+        raise Fail("REFUSED: item metadata exceeds the output cap.", 3)
+    for row, label in zip(out[3:], ("scope (description)", "acceptance", "constraints")):
+        size += len(row.encode("utf-8")) + 1
+        if size > output_limit:
+            raise Fail("REFUSED: %s would be cut by the output cap. No partial field was returned." % label, 3)
     out.append("  comments:")
     activities, complete = activity_page(t, w["id"])
     comments = [a for a in activities if text_of(a.get("comment"))]

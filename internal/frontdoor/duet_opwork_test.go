@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/agentrun"
@@ -166,7 +167,9 @@ func TestDuetBoardTextThroughMCP(t *testing.T) {
 	} {
 		state.Item[field.key] = rawField(strings.Repeat("界", opworkOutputCap/3))
 		store(state)
-		p.wantTool(token, "backlog_show", id, true, field.name, "would be cut by the output cap")
+		if text := show(); !strings.Contains(text, "lock=12") || !strings.Contains(text, "\n[truncated]\n") {
+			t.Errorf("large %s did not return the current lock and truncation marker", field.name)
+		}
 		state.Item[field.key] = rawField(strings.Repeat("界", protocol.MaxPromptBytes/3+1))
 		store(state)
 		p.wantTool(token, "coordinator_start", startArgs, true, field.name, "does not fit in the coordinator prompt")
@@ -196,6 +199,38 @@ func TestDuetBoardTextThroughMCP(t *testing.T) {
 		item.Subject != "A title about Meatball" ||
 		item.Description != scope || item.Acceptance != acceptance || item.Constraints != constraints {
 		t.Fatal("the coordinator brief did not preserve the complete board text")
+	}
+}
+
+func TestDuetShowsLargeItemAfterRedactingTheCompleteField(t *testing.T) {
+	p, path := newDuetOpworkProof(t)
+	token := p.login().AccessToken
+	id := map[string]any{"id": 41}
+	const owner = "agent | worktree previous-coord | branch agent/previous-coord"
+	state := duetProofBoard{
+		Item:     map[string]any{"lockVersion": 72, "subject": "Large fixture item", "customField2": owner},
+		Status:   "In review",
+		Comments: []string{"recent fixture comment"},
+	}
+	store := func(description string) {
+		state.Item["description"] = map[string]string{"raw": description}
+		writeFile(t, path, string(mustJSON(t, state)))
+	}
+	const tail = "description starts here "
+	store(tail + strings.Repeat("x", 2<<20))
+	got := p.wantTool(token, "backlog_show", id, false, "[In review]", "lock=72", "owner=<"+owner+">", "\n[truncated]\n", "recent fixture comment")
+	beforeMarker, _, found := strings.Cut(got, "\n[truncated]\n")
+	_, body, hasBody := strings.Cut(beforeMarker, tail)
+	if !found || !hasBody || len(body) < 1000 || len(got) > opworkOutputCap {
+		t.Fatal("large item did not return bounded field text with the legacy truncation marker")
+	}
+	// Twelve bytes of this fake credential fit before the cut. The complete
+	// credential must be redacted while it still matches the scrubber.
+	const fake = "ghp_made_up_fixture_1234567890"
+	store(tail + strings.Repeat("x", len(body)-12) + " " + fake + strings.Repeat("界", 50_000))
+	got = p.wantTool(token, "backlog_show", id, false, "[redacted]", "\n[truncated]\n")
+	if strings.Contains(got, "ghp_") || len(got) > opworkOutputCap || !utf8.ValidString(got) || strings.ContainsRune(got, utf8.RuneError) {
+		t.Fatal("truncation exposed a credential fragment or invalid UTF-8")
 	}
 }
 

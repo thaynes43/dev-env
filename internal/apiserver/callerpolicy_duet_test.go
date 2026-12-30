@@ -54,3 +54,32 @@ func TestDuetRefusesMissingOrMismatchedPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestHumanResumesDuetUnderReplacementPolicy(t *testing.T) {
+	p := duetPolicy()
+	f := meatballFixture(t, meatballPolicy(), p)
+	bindDuetFixture(t, f)
+	old := createDuet(t, f, meatballRequest())
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(old.Name), tokDuet, nil), http.StatusAccepted)
+	if err := f.c.Delete(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	p = duetPolicy()
+	p.UID = "replacement-duet-policy-uid"
+	p.Spec.MaxConcurrent = 1
+	if err := f.c.Create(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	req := meatballRequest()
+	req.IdempotencyKey = "coordinator-replacement"
+	current := createDuet(t, f, req)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(old.Name), tokHuman, nil), http.StatusTooManyRequests)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(current.Name), tokDuet, nil), http.StatusAccepted)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(old.Name), tokClient, nil), http.StatusForbidden)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(old.Name), tokHuman, nil), http.StatusAccepted)
+	wantStatus(t, f.do(http.MethodGet, apiv1.SessionPath(old.Name), tokDuet, nil), http.StatusForbidden)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(old.Name), tokDuet, nil), http.StatusForbidden)
+	if got := f.session(old.Name).Annotations[duetPolicyUID]; got != string(duetPolicy().UID) {
+		t.Fatal("a human resume rebound the session to the replacement policy")
+	}
+}

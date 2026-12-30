@@ -66,7 +66,7 @@ func (s *Server) resizeSession(ctx context.Context, w http.ResponseWriter, r *ht
 	if refusal := s.namedCoordinatorResizeRefusal(&sess); refusal != "" {
 		return 0, nil, forbidden("%s", refusal)
 	}
-	if _, err := s.callerForBoundedResume(ctx, &sess); err != nil {
+	if _, err := s.callerForBoundedResume(ctx, &sess, false); err != nil {
 		return 0, nil, err
 	}
 	if err := controller.CheckResizeOriginalHome(ctx, s.Live, &sess, s.OriginalHome); err != nil {

@@ -15,7 +15,10 @@ const (
 	duetCommentBytes    = 16 << 10
 	duetCommentCount    = 10
 	duetCommentPreview  = 280
-	duetCommentWireSize = 6 * (duetCommentBytes*duetCommentCount + opworkOutputCap)
+	duetCommentWireSize = 6*(duetCommentBytes+256)*duetCommentCount + 4096
+	// agent-api.py accepts up to 8 MiB for the complete work item. opwork
+	// projects each displayed value once, with a small fixed text envelope.
+	duetItemWireSize = 8<<20 + 4096
 )
 
 type duetBoardComment struct {
@@ -44,8 +47,8 @@ func (h *handler) duetShowBoard(ctx context.Context, argv []string, comment int6
 		return text, nil
 	}
 
-	argv = append(argv, "--comments-json", opt("output-limit", strconv.Itoa(opworkOutputCap)), opt("comment-limit", strconv.Itoa(duetCommentBytes)))
-	raw, err := h.work.run(ctx, duetCommentWireSize, true, "", argv...)
+	argv = append(argv, "--comments-json", opt("comment-limit", strconv.Itoa(duetCommentBytes)))
+	raw, err := h.work.run(ctx, duetItemWireSize+duetCommentWireSize, true, "", argv...)
 	if err != nil {
 		return raw, err
 	}
@@ -57,21 +60,37 @@ func (h *handler) duetShowBoard(ctx context.Context, argv []string, comment int6
 	if json.Unmarshal([]byte(raw), &board) != nil || len(board.Lines) == 0 || len(board.Comments) > duetCommentCount {
 		return "", errors.New("the tracker returned an unreadable comment view")
 	}
-	const more = "  [more activities or comments may exist]"
-	text := strings.Join(board.Lines, "\n") + "\n  comments:"
-	if len(text)+len(more)+1 > opworkOutputCap {
-		return "", errors.New("the item metadata exceeds the output cap")
+	const (
+		more      = "\n  [more activities or comments may exist]"
+		heading   = "\n  comments:"
+		truncated = "\n[truncated]"
+	)
+	// opwork puts the lock, owner and status before the subject and fields.
+	// Redact the complete item text before emitting any bounded prefix.
+	text := redact(strings.Join(board.Lines, "\n"))
+	limit := opworkOutputCap - len(heading) - len(more)
+	if len(text) > limit {
+		limit -= len(truncated)
+		if len(board.Comments) != 0 {
+			// Keep room for the newest comment even when an item field fills the reply.
+			limit -= min(1+len(formatDuetBoardComment(board.Comments[0], redact, true)), opworkOutputCap/4)
+		}
+		for !utf8.RuneStart(text[limit]) {
+			limit--
+		}
+		text = text[:limit] + truncated
 	}
+	text += heading
 	for _, row := range board.Comments {
-		line := formatDuetBoardComment(row, redact, true)
-		if len(text)+len(line)+len(more)+2 > opworkOutputCap {
+		line := "\n" + formatDuetBoardComment(row, redact, true)
+		if len(text)+len(line)+len(more) > opworkOutputCap {
 			board.More = true
 			break
 		}
-		text += "\n" + line
+		text += line
 	}
 	if board.More {
-		text += "\n" + more
+		text += more
 	}
 	return text, nil
 }

@@ -546,6 +546,7 @@ type proofOperator struct {
 	question    apiv1.InboxMessage
 	lost        bool
 	liveItem    int
+	coordinator *apiv1.Session
 	createReply func(http.ResponseWriter, apiv1.CreateSessionRequest)
 }
 
@@ -597,6 +598,9 @@ func (o *proofOperator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"duet-no-item-fail": proofSession("duet-no-item-fail", duetAccount, 0),
 		"duet-owner-41":     proofSession("duet-owner-41", duetAccount, 41),
 		"other-coord":       proofSession("other-coord", "fixture/foreign", 3),
+	}
+	if o.coordinator != nil {
+		sessions[o.coordinator.Name] = *o.coordinator
 	}
 	live := proofSession("duet-live", duetAccount, 12)
 	live.Phase = "Running"

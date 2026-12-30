@@ -125,12 +125,15 @@ Two differences are kept, because they take no ability away:
 
 - **Stop suspends.** `session_stop` saves the work, ends the pod and keeps the volume.
   Meatball's stop reaps the session. It returns `stopping` once the operator confirms, and
-  `session_status` shows the result.
+  `session_status` shows the result. The optional tracker comment takes a call slot and write
+  budget. The reply says when the comment was skipped.
 - **Start claims.** `coordinator_start` first claims the item for `claude-duet`, with the lock
   from its own read, so that it and another lane cannot start on one item together. If the
   operator refuses for certain, the owner and status are put back. If the outcome is unknown,
   the item stays claimed and the answer says to look at `session_list` first. An item that is
-  held or has a live owner is refused with that reason.
+  held or has a live owner is refused with that reason. A previous coordinator must be
+  suspended. If its task ended, the operator must report exactly one `TerminalTaskPodReclaim`
+  condition with reason `Reclaimed`.
   The coordinator's brief then has it take the item over from `claude-duet`, at the lock it
   read, and only from that owner. From there Meatball's close rule applies unchanged.
 
@@ -240,7 +243,8 @@ branch stays for a later caller that must not merge.
 **Full stop:** switch off; stop Duet's sessions by name; remove the two `duet` Kustomizations,
 which prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
 change is additive and stays. An older operator refuses the caller, so a rollback of the image
-is safe at any time.
+is safe at any time. After reinstall, a person's resume of a retained Duet session takes a slot
+under the current `claude-duet` policy. Duet's own view stays bound to the original policy UID.
 
 ## 10. Delivery
 

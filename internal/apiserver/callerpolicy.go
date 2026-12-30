@@ -356,7 +356,7 @@ func staleTitleCRD(err error) bool {
 // Only newly bounded targets enter this path, whoever requested their resume.
 // A worker's durable parent UID prevents orphaning or name reuse from turning
 // its next resume into an unbounded legacy operation.
-func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.AgentSession) (*caller, error) {
+func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.AgentSession, humanResume bool) (*caller, error) {
 	if _, ok := frontDoorCallers[sess.Spec.Parent]; ok && sess.Spec.Limits != nil && sess.Spec.Limits.MaxWorkers != nil {
 		p, err := s.readCallerPolicy(ctx, sess.Spec.Parent)
 		if err != nil {
@@ -366,7 +366,9 @@ func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.Agen
 			return nil, forbidden("CallerPolicy is unavailable; cannot resume its bounded session")
 		}
 		c := &caller{kind: kindPolicy, parent: sess.Spec.Parent, policy: p}
-		if sess.Spec.Parent == duetAccount && !policyOwns(c, sess) {
+		// A human resumes under the current policy's capacity without moving
+		// the session into the replacement policy's own view.
+		if !humanResume && sess.Spec.Parent == duetAccount && !policyOwns(c, sess) {
 			return nil, policyCallerDenied(c)
 		}
 		return c, nil

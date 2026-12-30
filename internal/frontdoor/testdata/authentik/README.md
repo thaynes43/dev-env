@@ -9,9 +9,9 @@ disposable. The job prints case names and outcomes and removes the stack.
 
 The vendored blueprint comes from
 `thaynes43/haynes-ops` branch `agent/op1582-claude-duet` at
-`dc164676e874fee8f052ec62e59fd3b0bd6e5b5f`, draft PR #5630, path
+`a5471ace05738f71b4bf4237f4a1a155b1bd8684`, draft PR #5630, path
 `kubernetes/main/apps/network/authentik/app/blueprints/100-dev-env-duet-oidc.yaml`.
-Its SHA-256 is `7a54d82e3222fe87e30d711d6d835e0d85f0cec29aedd03f1d8919762f8acfd7`.
+Its SHA-256 is `064da498ae3652dbb0591e874a4b2c3a02ab2e70cf523252ff24cc926aeb0736`.
 The job checks those bytes and substitutes the synthetic owner's hash in the
 two marked places before applying the file with Authentik's importer. It
 creates the named RSA key and two users in the disposable instance. The

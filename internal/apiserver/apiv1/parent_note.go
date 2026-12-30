@@ -3,18 +3,20 @@ package apiv1
 import (
 	"strconv"
 	"time"
+
+	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 )
 
 const ParentNotesPath = "/v1/parent-notes"
 
 const (
-	MeatballServiceAccount = "dev-env-system/dev-env-meatball"
-	DuetServiceAccount     = "dev-env-system/dev-env-claude-duet"
+	MeatballServiceAccount = coord.MeatballServiceAccount
+	DuetServiceAccount     = coord.DuetServiceAccount
 )
 
 // IsParentCallerAccount reports whether the account can be a parent-note party.
 func IsParentCallerAccount(account string) bool {
-	return account == MeatballServiceAccount || account == DuetServiceAccount
+	return coord.IsParentCallerAccount(account)
 }
 
 // ParentNotesWaitAnyPath is the session's own held read for new notes.

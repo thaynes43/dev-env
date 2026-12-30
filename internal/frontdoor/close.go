@@ -74,21 +74,8 @@ func (h *handler) closeCoordinatorItem(ctx context.Context, id int64, evidence s
 	if verdict != apiv1.TaskSucceeded && verdict != apiv1.TaskFailed {
 		return refuse("the coordinator's task did not end with Succeeded or Failed")
 	}
-	if sess.Phase != phaseSuspended {
-		return refuse("the coordinator's phase is not Suspended, so its pod is not proven reclaimed")
-	}
-	reclaimConditions, reclaimReason := 0, ""
-	for _, condition := range sess.Conditions {
-		if condition.Type == conditionTerminalTaskReclaim {
-			reclaimConditions++
-			reclaimReason = condition.Reason
-		}
-	}
-	if reclaimConditions != 1 {
-		return refuse("the operator did not report exactly one TerminalTaskPodReclaim condition proving the coordinator's pod was reclaimed")
-	}
-	if reclaimReason != "Reclaimed" {
-		return refuse("the operator has not confirmed the coordinator's pod was reclaimed after its workers stopped")
+	if reason := coordinatorStopRefusal(sess, true); reason != "" {
+		return refuse(reason)
 	}
 	note := fmt.Sprintf("Taking over from this caller's own finished coordinator %s for item #%s; task %s.", sess.Name, item, verdict)
 	claimText, claimErr := h.work.call(ctx, "claim", item, "--force", opt("expect-lock", strconv.FormatInt(*g.LockVersion, 10)), opt("note", note))
@@ -104,6 +91,29 @@ func (h *handler) closeCoordinatorItem(ctx context.Context, id int64, evidence s
 		return h.closeReadBack(ctx, item, text, fmt.Errorf("the claim succeeded; completion was not confirmed: %w", err))
 	}
 	return claimText + "\n" + text, nil
+}
+
+func coordinatorStopRefusal(sess apiv1.Session, taskEnded bool) string {
+	if sess.Phase != phaseSuspended {
+		return "the coordinator's phase is not Suspended, so its pod is not proven reclaimed"
+	}
+	if !taskEnded {
+		return ""
+	}
+	reclaimConditions, reclaimReason := 0, ""
+	for _, condition := range sess.Conditions {
+		if condition.Type == conditionTerminalTaskReclaim {
+			reclaimConditions++
+			reclaimReason = condition.Reason
+		}
+	}
+	if reclaimConditions != 1 {
+		return "the operator did not report exactly one TerminalTaskPodReclaim condition proving the coordinator's pod was reclaimed"
+	}
+	if reclaimReason != "Reclaimed" {
+		return "the operator has not confirmed the coordinator's pod was reclaimed after its workers stopped"
+	}
+	return ""
 }
 
 // Prove one retained coordinator by its claimed-item key, then read it fresh.
