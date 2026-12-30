@@ -54,6 +54,7 @@ type phoneHTTP struct {
 	asks     phoneAskSource
 	origin   string
 	login    *rate.Limiter
+	openings *rate.Limiter
 	answers  *rate.Limiter
 }
 
@@ -69,8 +70,8 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 		return nil, err
 	}
 	return &phoneHTTP{
-		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals()}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
-		login: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
+		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals(), reads: &phoneReadAdmission{sessions: make(map[Handle]phoneReadBucket)}}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
+		login: rate.NewLimiter(rate.Every(time.Second), 4), openings: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
 	}, nil
 }
 
@@ -279,6 +280,12 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 		return portal.ErrDenied
 	}
 	tokens, err := h.provider.exchange(r.Context(), q.Get("code"), login.Verifier)
+	kept := false
+	defer func() {
+		if !kept {
+			h.gate.discardSetupGrant(r.Context(), tokens.refresh)
+		}
+	}()
 	if err != nil {
 		return err
 	}
@@ -291,14 +298,15 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	if _, err := h.provider.userInfo(r.Context(), tokens.access); err != nil {
 		return err
 	}
-	text, err := h.newSession(r.Context(), phoneSession{Created: authenticated, Refresh: tokens.refresh, ReturnTarget: login.ReturnTarget}, true)
-	if err != nil {
-		return err
-	}
 	maxAge := int(authenticated.Add(phoneSetupTTL).Sub(h.now()) / time.Second)
 	if maxAge < 1 {
 		return portal.ErrDenied
 	}
+	text, err := h.newSession(r.Context(), phoneSession{Created: authenticated, Refresh: tokens.refresh, ReturnTarget: login.ReturnTarget}, true)
+	if err != nil {
+		return err
+	}
+	kept = true
 	cookie(w, phoneSetupCookie, text, authenticated.Add(phoneSetupTTL), maxAge)
 	http.Redirect(w, r, "/phone/setup", http.StatusSeeOther)
 	return nil
@@ -391,6 +399,8 @@ func phoneAskFailure(w http.ResponseWriter, err error) error {
 	switch {
 	case errors.Is(err, portal.ErrDenied):
 		return portal.ErrDenied
+	case errors.Is(err, errPhoneReadLimited):
+		w.WriteHeader(http.StatusTooManyRequests)
 	case errors.Is(err, apiv1.ErrAskNotOpen), errors.Is(err, apiv1.ErrAskExpired):
 		phoneJSON(w, http.StatusConflict, map[string]string{"state": "closed"})
 	case errors.Is(err, errPhoneAskUnknown), sessionFailure(err).HTTPStatus == http.StatusNotFound:

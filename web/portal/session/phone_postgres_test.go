@@ -131,7 +131,12 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 			t.Fatal("connect disposable phone replica")
 		}
 		t.Cleanup(store.Close)
-		f.store[i] = phoneStore{store, testPhonePerson}
+		removalPool, err := pgxpool.NewWithConfig(ctx, config.Copy())
+		if err != nil {
+			t.Fatal("configure disposable removal pool")
+		}
+		t.Cleanup(removalPool.Close)
+		f.store[i] = phoneStore{db: store, person: testPhonePerson, removalPool: removalPool}
 	}
 	return f
 }

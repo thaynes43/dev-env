@@ -114,14 +114,7 @@ func (a *phoneAuthentik) token(ctx context.Context, form url.Values, exchange bo
 	if status != http.StatusOK || fields["error"] != nil {
 		return phoneTokens{}, portal.ErrUnavailable
 	}
-	access, accessOK := jsonString(fields["access_token"])
-	kind, kindOK := jsonString(fields["token_type"])
-	var lifetime int
-	if !accessOK || !bearerText(access) || !kindOK || !strings.EqualFold(kind, "bearer") ||
-		json.Unmarshal(fields["expires_in"], &lifetime) != nil || lifetime <= 0 || lifetime > 86400 {
-		return phoneTokens{}, portal.ErrUnavailable
-	}
-	result := phoneTokens{access: access, expires: a.now().Add(time.Duration(lifetime) * time.Second)}
+	var result phoneTokens
 	if value, exists := fields["refresh_token"]; exists {
 		refresh, ok := jsonString(value)
 		if !ok || !bearerText(refresh) || len(refresh) > 32<<10 {
@@ -129,10 +122,18 @@ func (a *phoneAuthentik) token(ctx context.Context, form url.Values, exchange bo
 		}
 		result.refresh = refresh
 	}
+	access, accessOK := jsonString(fields["access_token"])
+	kind, kindOK := jsonString(fields["token_type"])
+	var lifetime int
+	if !accessOK || !bearerText(access) || !kindOK || !strings.EqualFold(kind, "bearer") ||
+		json.Unmarshal(fields["expires_in"], &lifetime) != nil || lifetime <= 0 || lifetime > 86400 {
+		return result, portal.ErrUnavailable
+	}
+	result.access, result.expires = access, a.now().Add(time.Duration(lifetime)*time.Second)
 	if exchange {
 		id, ok := jsonString(fields["id_token"])
 		if !ok || !bearerText(id) || result.refresh == "" {
-			return phoneTokens{}, portal.ErrUnavailable
+			return result, portal.ErrUnavailable
 		}
 		result.id = id
 	}
@@ -160,19 +161,26 @@ func (a *phoneAuthentik) userInfo(ctx context.Context, access string) (string, e
 	return username, nil
 }
 
-// A 200 at revoke is also the response for an unknown token. Only the exact
-// invalid_grant reply from a new refresh proves refusal. If proof instead
-// rotates the token, hand the replacement back so a retry can revoke it.
-func (a *phoneAuthentik) revokeAndProve(ctx context.Context, refresh string) (phoneTokens, error) {
+func (a *phoneAuthentik) revoke(ctx context.Context, refresh string) error {
 	status, body, err := a.call(ctx, http.MethodPost, "/application/o/revoke/", url.Values{
 		"token": {refresh}, "token_type_hint": {"refresh_token"},
 	}, "")
 	if err != nil || status != http.StatusOK {
-		return phoneTokens{}, portal.ErrUnavailable
+		return portal.ErrUnavailable
 	}
 	fields, err := jsonObject(body)
 	if err != nil || len(fields) != 0 {
-		return phoneTokens{}, portal.ErrUnavailable
+		return portal.ErrUnavailable
+	}
+	return nil
+}
+
+// A 200 at revoke is also the response for an unknown token. Only the exact
+// invalid_grant reply from a new refresh proves refusal. If proof instead
+// rotates the token, hand the replacement back so a retry can revoke it.
+func (a *phoneAuthentik) revokeAndProve(ctx context.Context, refresh string) (phoneTokens, error) {
+	if err := a.revoke(ctx, refresh); err != nil {
+		return phoneTokens{}, err
 	}
 	tokens, err := a.refresh(ctx, refresh)
 	if errors.Is(err, errPhoneInvalidGrant) {

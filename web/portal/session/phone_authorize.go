@@ -16,6 +16,7 @@ import (
 type phoneIdentity interface {
 	refresh(context.Context, string) (phoneTokens, error)
 	userInfo(context.Context, string) (string, error)
+	revoke(context.Context, string) error
 	revokeAndProve(context.Context, string) (phoneTokens, error)
 }
 
@@ -23,6 +24,7 @@ type phoneGate struct {
 	store    phoneStore
 	identity phoneIdentity
 	removals *phoneRemovals
+	reads    *phoneReadAdmission
 }
 
 type phoneDecision struct {
@@ -36,7 +38,7 @@ type phoneDecision struct {
 // UserInfo in that order. The action runs only on an allow, under the phone row
 // lock. A removal that commits before this lock wins. An action that already
 // holds it has passed the dispatch boundary and may be in flight.
-func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, action func(context.Context, pgx.Tx, phoneDecision) error) error {
+func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRead bool, action func(context.Context, pgx.Tx, phoneDecision) error) error {
 	var session phoneSession
 	if err := g.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -47,6 +49,10 @@ func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, action 
 	}
 	if csrf != nil && subtle.ConstantTimeCompare([]byte(*csrf), []byte(session.CSRF)) != 1 {
 		return portal.ErrDenied
+	}
+
+	if limitRead && !g.reads.allow(key, g.store.db.now(), session.Created.Add(phoneSessionTTL)) {
+		return errPhoneReadLimited
 	}
 
 	phone, username, err := g.liveGrant(ctx, session.Phone)
@@ -87,6 +93,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 	var phone phoneRecord
 	var username string
 	var decision error
+	var replacement string
 	if ctx.Err() != nil {
 		return phone, "", portal.ErrUnavailable
 	}
@@ -102,6 +109,9 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !before.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
+		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := lockPhoneToken(ctx, tx, id); err != nil {
 			return err
 		}
@@ -116,6 +126,9 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 			return err
 		}
 		tokens, err := g.identity.refresh(ctx, phone.Refresh)
+		if tokens.refresh != phone.Refresh {
+			replacement = tokens.refresh
+		}
 		if errors.Is(err, errPhoneInvalidGrant) {
 			return portal.ErrDenied
 		}
@@ -129,12 +142,16 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		} else {
 			decision = portal.ErrDenied
 		}
-		if tokens.refresh != "" && tokens.refresh != phone.Refresh {
-			return g.persistRotation(ctx, tx, id, phone, tokens.refresh)
+		if replacement != "" {
+			return g.persistRotation(ctx, tx, id, phone, replacement)
 		}
 		return nil
 	})
 	if err != nil {
+		// A rotation can succeed at Authentik even if its database write
+		// stalls, loses its commit, or finds a deleted/replaced row. Keep
+		// that grant for revocation so it cannot outlive the record.
+		g.removals.remember(id, replacement)
 		return phoneRecord{}, "", err
 	}
 	if ctx.Err() != nil {
@@ -146,6 +163,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) error {
 	end := before.SetupAt.Add(phoneLifetime)
 	if !g.store.db.now().Before(end) {
+		g.removals.remember(id, refresh)
 		return nil
 	}
 	fencedBefore, err := phoneRemovalFenced(ctx, tx, id)
@@ -161,15 +179,17 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 		return err
 	}
 	if !g.store.db.now().Before(end) {
+		g.removals.remember(id, refresh)
 		return nil
 	}
-	fenced := fencedBefore || fencedAfter
+	fenced := fencedBefore || fencedAfter || g.removals.contains(id)
 	if fenced || latest.Removed {
 		// A pre-mark refresh may have rotated the token even when a
 		// database rollback erased the mark during the provider call.
-		if err := g.rememberRemoval(ctx, id, refresh, end); err != nil {
-			return err
-		}
+		g.removals.remember(id, refresh)
+		wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+		defer cancel()
+		g.removals.fence.pin(wait, g.store.removalPool, id)
 	}
 	if rowErr != nil {
 		return rowErr

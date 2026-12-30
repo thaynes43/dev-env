@@ -178,8 +178,14 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	handler, err := newPhoneHTTP(phoneStore{db, person}, provider, verifier, asks, c.Origin)
+	removalPool, err := pgxpool.NewWithConfig(ctx, poolConfig.Copy())
 	if err != nil {
+		db.Close()
+		return phoneRuntime{}, errPhoneRuntime
+	}
+	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool}, provider, verifier, asks, c.Origin)
+	if err != nil {
+		removalPool.Close()
 		db.Close()
 		return phoneRuntime{}, errPhoneRuntime
 	}
@@ -205,6 +211,7 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 		return err
 	}
 	defer runtime.store.Close()
+	defer runtime.gate.store.removalPool.Close()
 	defer runtime.gate.removals.fence.close()
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", runtime.port))
 	if err != nil {
@@ -219,6 +226,11 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 	}
 	retryCtx, stopRetries := context.WithCancel(ctx)
 	retriesDone := make(chan struct{})
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		runtime.gate.cleanupSetups(retryCtx)
+	}()
 	go func() {
 		defer close(retriesDone)
 		runtime.gate.retryRemovals(retryCtx)
@@ -226,6 +238,7 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 	defer func() {
 		stopRetries()
 		<-retriesDone
+		<-cleanupDone
 	}()
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- server.Serve(tls.NewListener(listener, runtime.tls)) }()

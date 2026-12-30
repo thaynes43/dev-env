@@ -28,13 +28,13 @@ func (h *phoneHTTP) openAsks(w http.ResponseWriter, r *http.Request) error {
 	var page apiv1.AskList
 	var readErr error
 	var csrf string
-	err = h.gate.decide(r.Context(), key, nil, func(ctx context.Context, _ pgx.Tx, decision phoneDecision) error {
+	err = h.gate.decide(r.Context(), key, nil, true, func(ctx context.Context, _ pgx.Tx, decision phoneDecision) error {
 		csrf = decision.session.CSRF
 		page, readErr = h.asks.open(ctx, cursor)
 		return nil
 	})
 	if err != nil {
-		return err
+		return phoneAskFailure(w, err)
 	}
 	if readErr != nil {
 		return phoneAskFailure(w, readErr)
@@ -82,7 +82,7 @@ func (h *phoneHTTP) getAsk(r *http.Request, id string, csrf *string) (Handle, ph
 	var decision phoneDecision
 	var view phoneAskView
 	var readErr error
-	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, _ pgx.Tx, checked phoneDecision) error {
+	err = h.gate.decide(r.Context(), key, csrf, r.Method == http.MethodGet, func(ctx context.Context, _ pgx.Tx, checked phoneDecision) error {
 		decision = checked
 		view, readErr = h.loadAskView(ctx, id, checked.session.CSRF)
 		return nil
@@ -220,7 +220,7 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 		Issuer: h.gate.store.person.Issuer, Subject: h.gate.store.person.Subject,
 	}}
 	csrf := phoneCSRF(r)
-	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
+	err = h.gate.decide(r.Context(), key, csrf, false, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
 		if approved && (current.session != proof.session || !h.now().Before(proof.expires) ||
 			!bytes.Equal(current.credential, proof.previous)) {
 			return portal.ErrDenied
@@ -271,7 +271,7 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 	var sent bool
 	// The intent is durable. Run all four checks again before the outbound
 	// request and keep the phone lock until the bounded request returns.
-	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
+	err = h.gate.decide(r.Context(), key, csrf, false, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
 		if current.session != readDecision.session ||
 			(view.Ask.Type == apiv1.AskTypeGrant && request.Actor.Username != current.username) ||
 			(approved && (!h.now().Before(proof.expires) || !bytes.Equal(current.credential, proof.previous))) {

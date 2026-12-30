@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/thaynes43/dev-env/web/portal"
 )
@@ -23,8 +24,9 @@ const (
 // phoneStore owns a dedicated key and generation. The same pool implementation
 // as the installed session store supplies bounded, durable transactions.
 type phoneStore struct {
-	db     *PostgresStore
-	person portal.Principal
+	db          *PostgresStore
+	person      portal.Principal
+	removalPool *pgxpool.Pool
 }
 
 type phoneRecord struct {
@@ -61,10 +63,18 @@ func (s phoneStore) row(purpose string, id, phone Handle, expiry time.Time, remo
 }
 
 func (s phoneStore) getPhone(ctx context.Context, tx pgx.Tx, id Handle, lock bool) (phoneRecord, error) {
-	query := "SELECT expires_at,removed,revoked,payload FROM portal.approval_phones WHERE phone_id=$1 AND generation=$2"
 	if lock {
-		query += " FOR UPDATE"
+		return s.readPhone(ctx, tx, id, " FOR UPDATE")
 	}
+	return s.readPhone(ctx, tx, id, "")
+}
+
+type phoneRowReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (s phoneStore) readPhone(ctx context.Context, tx phoneRowReader, id Handle, locking string) (phoneRecord, error) {
+	query := "SELECT expires_at,removed,revoked,payload FROM portal.approval_phones WHERE phone_id=$1 AND generation=$2" + locking
 	var expiry time.Time
 	var removed, revoked bool
 	var data []byte
@@ -115,24 +125,19 @@ func lockPhoneToken(ctx context.Context, tx pgx.Tx, id Handle) error {
 	return nil
 }
 
-func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle, protect func(context.Context, phoneRecord)) error {
-	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		record, err := s.getPhone(ctx, tx, id, true)
-		if err != nil || record.Revoked {
-			return err
-		}
-		protect(ctx, record)
-		if record.Removed {
-			return nil
-		}
-		record.Removed = true
-		return s.updatePhone(ctx, tx, id, record)
-	})
+// Read and removal transactions use separate pools. Requests that hold both
+// read connections across provider calls leave the removal pool available.
+func (s phoneStore) runRemoval(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	tx, err := s.removalPool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return portal.ErrUnavailable
+	}
+	return s.db.runAcquired(ctx, tx, fn)
 }
 
 func (s phoneStore) pendingPhoneIDs(ctx context.Context, after Handle) ([]Handle, error) {
 	var ids []Handle
-	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.runRemoval(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT phone_id FROM portal.approval_phones
 			WHERE generation=$1 AND removed AND NOT revoked AND phone_id>$2 ORDER BY phone_id LIMIT 16`, s.db.generation, after[:])
 		if err != nil {
@@ -184,6 +189,9 @@ func (s phoneStore) putSession(ctx context.Context, tx pgx.Tx, id Handle, sessio
 	if err != nil {
 		return err
 	}
+	if setup {
+		return s.insertChallenge(ctx, tx, "setup-session", id, Handle{}, expiry, data)
+	}
 	if err = admitPortalInsert(ctx, tx, "sessions"); err != nil {
 		return err
 	}
@@ -200,7 +208,9 @@ func phoneSessionPurpose(setup bool) (string, time.Duration) {
 }
 
 func (s phoneStore) session(ctx context.Context, tx pgx.Tx, id Handle, setup bool, consume bool) (phoneSession, error) {
-	purpose, ttl := phoneSessionPurpose(setup)
+	if setup {
+		return s.setupSessionRecord(ctx, tx, id, consume)
+	}
 	query := "SELECT expires_at,payload FROM portal.sessions WHERE handle=$1 AND generation=$2 AND version=1"
 	if consume {
 		query = "DELETE FROM portal.sessions WHERE handle=$1 AND generation=$2 AND version=1 RETURNING expires_at,payload"
@@ -215,8 +225,14 @@ func (s phoneStore) session(ctx context.Context, tx pgx.Tx, id Handle, setup boo
 	if err != nil {
 		return session, portal.ErrUnavailable
 	}
+	return s.openPhoneSession(id, expiry, data, false, s.db.now())
+}
+
+func (s phoneStore) openPhoneSession(id Handle, expiry time.Time, data []byte, setup bool, now time.Time) (phoneSession, error) {
+	var session phoneSession
+	purpose, ttl := phoneSessionPurpose(setup)
 	if s.db.decrypt(s.row(purpose, id, Handle{}, expiry, false), data, &session) != nil ||
-		!session.valid(s.db.now(), ttl) || !session.Created.Add(ttl).Equal(expiry) ||
+		!session.valid(now, ttl) || !session.Created.Add(ttl).Equal(expiry) ||
 		(setup && (session.Phone != (Handle{}) || !bearerText(session.Refresh))) ||
 		(!setup && (session.Phone == (Handle{}) || session.Refresh != "" || session.ReturnTarget != "")) {
 		return phoneSession{}, portal.ErrDenied
@@ -230,54 +246,4 @@ func (s phoneSession) valid(now time.Time, ttl time.Duration) bool {
 
 func (p phoneRecord) active(now time.Time) bool {
 	return !p.Removed && !p.SetupAt.After(now) && now.Before(p.SetupAt.Add(phoneLifetime))
-}
-
-// Only the winning transaction may open the one-time payload. Consumption
-// commits before invoking WebAuthn, so even a bad or late assertion is spent.
-// The opaque handle plus purpose, person and phone are authenticated by AEAD.
-func (s phoneStore) takeChallenge(ctx context.Context, kind string, id, phone Handle, out any) error {
-	var expiry time.Time
-	var data []byte
-	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, "DELETE FROM portal.approval_challenges WHERE handle=$1 AND generation=$2 RETURNING expires_at,payload",
-			id[:], s.db.generation).Scan(&expiry, &data)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return portal.ErrDenied
-		}
-		if err != nil {
-			return portal.ErrUnavailable
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if !s.db.now().Before(expiry) || s.db.decrypt(s.row("approval_challenges/"+kind, id, phone, expiry, false), data, out) != nil {
-		return portal.ErrDenied
-	}
-	return nil
-}
-
-func (s phoneStore) putChallenge(ctx context.Context, kind string, id, phone Handle, payload any, expiry time.Time) error {
-	expiry = expiry.UTC().Truncate(time.Microsecond)
-	data, err := s.db.encrypt(s.row("approval_challenges/"+kind, id, phone, expiry, false), payload)
-	if err != nil {
-		return err
-	}
-	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(219,5)"); err != nil {
-			return portal.ErrUnavailable
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM portal.approval_challenges WHERE handle IN
-			(SELECT handle FROM portal.approval_challenges WHERE expires_at<=$1 LIMIT 32)`, s.db.now()); err != nil {
-			return portal.ErrUnavailable
-		}
-		var count int
-		if tx.QueryRow(ctx, "SELECT count(*) FROM (SELECT 1 FROM portal.approval_challenges LIMIT 256) AS bounded").Scan(&count) != nil || count >= 256 {
-			return portal.ErrUnavailable
-		}
-		_, err := tx.Exec(ctx, "INSERT INTO portal.approval_challenges (handle,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
-			id[:], s.db.generation, expiry, data)
-		return insertError(err)
-	})
 }
