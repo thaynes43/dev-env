@@ -169,7 +169,8 @@ type CreateSessionRequest struct {
 	// Model is a full model id, never an alias, for example claude-opus-5-5.
 	Model string `json:"model"`
 	// Title is optional role text, set at create and not changed later
-	// (DESIGN-065). Empty is absent. The API stores an accepted value unchanged.
+	// (DESIGN-065). Fresh ordinary Claude remote sessions get a default
+	// when empty. The API stores a supplied value unchanged.
 	Title string `json:"title,omitempty"`
 	// Effort is a level the model takes (low, medium, high, xhigh, max, or
 	// ultracode where the model takes xhigh). Empty leaves the CLI's default.

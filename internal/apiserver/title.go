@@ -2,7 +2,9 @@ package apiserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,6 +14,38 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/sessiontitle"
 )
+
+// Only call this for fresh ordinary creates and the operator standby.
+// Never recalculate a title on replay, a later clear or a pod replacement.
+func needsClaudeTitle(spec v1alpha1.AgentSessionSpec) bool {
+	return spec.Agent == v1alpha1.AgentClaude && spec.Mode == v1alpha1.ModeRemote &&
+		spec.Title == "" && spec.Restore == "" && spec.Caller == ""
+}
+
+// claudeLaunchTitle uses only a public display label and the same instant
+// and collision number as generatedName. Never mine the handoff for a role.
+func claudeLaunchTitle(label string, created time.Time, attempt int) string {
+	suffix := created.UTC().Format(" · 2 Jan 15:04:05Z")
+	if attempt > 1 {
+		suffix += fmt.Sprintf(" #%d", attempt)
+	}
+	// Repository names are ASCII. Leave room for the distinguishing suffix
+	// even when two repositories share a long prefix.
+	label = strings.TrimSpace(nameUnsafe.ReplaceAllString(strings.ToLower(label), " "))
+	if label == "" {
+		label = "session"
+	}
+	const maxLabel = 26 // 48 minus " · 31 Dec 23:59:59Z #9"
+	if len(label) > maxLabel {
+		label = strings.TrimSpace(label[:maxLabel-7]) + "-" + sessiontitle.HashPrefix(label)[:6]
+	}
+	label = strings.ToUpper(label[:1]) + label[1:]
+	if sessiontitle.Validate(label+suffix) != "" {
+		// A repository name can contain a reserved selection phrase.
+		return "Session " + sessiontitle.HashPrefix(label)[:6] + suffix
+	}
+	return label + suffix
+}
 
 const maxTitleBody = 4096
 

@@ -41,16 +41,21 @@ func (s *Server) CreateStandby(ctx context.Context, req apiv1.CreateSessionReque
 
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
-	base := generatedName(sess.Spec.Repo, s.now())
+	created := s.now()
+	base := generatedName(sess.Spec.Repo, created)
+	defaultTitle := needsClaudeTitle(sess.Spec)
 	for i := 1; i <= nameAttempts; i++ {
 		sess.Name = base
 		if i > 1 {
 			sess.Name = fmt.Sprintf("%s-%d", base, i)
 		}
+		if defaultTitle {
+			sess.Spec.Title = claudeLaunchTitle("Remote standby", created, i)
+		}
 		if err := checkAgentd(sess); err != nil {
 			return "", err
 		}
-		err := s.createAdmittedSession(ctx, sess)
+		err := s.createWithCallerCap(ctx, sess, c)
 		if apierrors.IsAlreadyExists(err) {
 			sess.ResourceVersion = ""
 			continue

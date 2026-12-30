@@ -206,7 +206,7 @@ func TestShowRemoteControl(t *testing.T) {
 	cases := []struct {
 		agent, state, want string
 	}{
-		{"claude", "registered", "registered; recorded title none; provider title none"},
+		{"claude", "registered", "registered; recorded title none; provider title unobserved"},
 		{"claude", "starting", "starting as " + name + ": not registered with the Claude app yet"},
 		{"claude", "offline", "offline as " + name + ": agentd records no live CLI process"},
 		{"codex", "starting", "the Codex daemon is not connected yet"},
@@ -573,5 +573,14 @@ func TestReapTaskSessionUnderTheCleanupSaysWhatIsTrue(t *testing.T) {
 		h.api.handle = func(w http.ResponseWriter, r *http.Request, body []byte) { writeTestJSON(w, http.StatusOK, s) }
 		h.mustRun(ExitOK, "show", name)
 		contains(t, "show "+reason, h.stdout.String(), want)
+	}
+}
+
+func TestClaudeLaunchTitleIsNotProviderConfirmation(t *testing.T) {
+	s := apiv1.Session{Title: "Build review", TitleRename: "off"}
+	rc := apiv1.RemoteControl{Title: "Opus | Original"}
+	got := claudeRegisteredLine(s, rc, testNow)
+	if got != "registered; recorded title Build review; launch title Opus | Original; provider title unobserved; not enabled for this session" {
+		t.Errorf("unexpected title report %q", got)
 	}
 }

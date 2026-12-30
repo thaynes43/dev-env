@@ -490,3 +490,20 @@ func TestThreadStartExplicitModels(t *testing.T) {
 		})
 	}
 }
+
+func TestThreadStartClaudeTitle(t *testing.T) {
+	h := newHarness(t)
+	rcServe(h, http.StatusCreated, func(poll int) apiv1.Session { return rcView(min(poll, 5)) }, http.StatusAccepted)
+	args := []string{"thread", "start", "--agent", "claude", "--project", "sample", "--model", "claude-opus-5-5", "--handoff", h.write("handoff.txt", rcTestText), "--title"}
+	for _, bad := range []string{"  ", "Opus | Test", "-flag", strings.Repeat("a", 49)} {
+		h.mustRun(ExitUsage, append(args, bad)...)
+		if len(h.api.requests()) != 0 || threadResult(t, h).Error.Code != "invalid_input" {
+			t.Fatal("invalid role reached the API or lost the refusal")
+		}
+	}
+	h.mustRun(ExitPending, append(args, "  Café review  ")...)
+	posts := sessionPosts(h)
+	if len(posts) != 1 || decodeCreate(t, posts[0].body).Title != "Café review" || rcCountMessages(h) != 1 {
+		t.Fatal("expected the role on one create and the original handoff exactly once")
+	}
+}

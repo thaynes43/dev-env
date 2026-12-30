@@ -24,7 +24,7 @@ func TestCreateStandby(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Labels[v1alpha1.LabelStandby] != "true" || got.Labels[v1alpha1.LabelDepth] != "0" ||
-		got.Spec.Mode != v1alpha1.ModeRemote || got.Spec.Agent != v1alpha1.AgentClaude ||
+		got.Spec.Title != "Remote standby · 6 Oct 17:22:26Z" || got.Spec.Mode != v1alpha1.ModeRemote || got.Spec.Agent != v1alpha1.AgentClaude ||
 		got.Spec.Model != "claude-opus-5-5" || got.Spec.Parent != StandbyParent {
 		t.Errorf("standby session: labels %v spec %+v", got.Labels, got.Spec)
 	}

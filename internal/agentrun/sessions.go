@@ -556,9 +556,13 @@ func claudeRegisteredLine(s apiv1.Session, rc apiv1.RemoteControl, now time.Time
 	}
 	provider := rc.ProviderTitle
 	if provider == "" {
-		provider = "none"
+		provider = "unobserved"
 	}
-	line := "registered; recorded title " + recorded + "; provider title " + provider
+	line := "registered; recorded title " + recorded
+	if rc.Title != "" {
+		line += "; launch title " + rc.Title
+	}
+	line += "; provider title " + provider
 	if s.TitleRename == "off" {
 		return line + "; not enabled for this session"
 	}

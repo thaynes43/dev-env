@@ -693,8 +693,9 @@ Flags:
                              later. 1 to 48 characters, at most 96 bytes, no bar.
                              The first character is a letter or a digit.
                              For claude-opus-5-5 the Claude app shows
-                             Opus | Main coordinator. An empty title leaves the
-                             app showing the session name
+                             Opus | Main coordinator. For a new Claude remote
+                             session without a role, an updated operator uses
+                             the repository and UTC creation time.
   --effort <level>           low, medium, high, xhigh, max or ultracode, as the
                              model takes them (default xhigh, or the highest level
                              below it the model takes; none on models without effort
@@ -967,7 +968,7 @@ This select command, even with --fresh-host, never creates a host.
        agent-run thread start --agent codex --coordinator --host <reserved-host>
                          --model <full id> --effort <e>
                          --name <fresh-unique-name> --handoff FILE [--title TEXT]
-       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e] [--size S|M|L]
+       agent-run thread start --agent claude --project P [--repo R] --model <full id> [--effort e] [--size S|M|L] [--title TEXT]
                          --handoff FILE [--wait 5m] [--idempotency-key K] [--allow-no-workers] [-o json]
        agent-run thread status --agent codex --host <codex-host> --thread <id> [--repo R] [-o json]
        agent-run thread title <codex-host> <thread-id> --title TEXT [--coordinator]
@@ -988,7 +989,10 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback.
 
---title           native Codex display title. Without it the platform sets no title,
+--title           Claude: give a distinct role, e.g. "Build review". Use 1 to 48
+                  characters, at most 96 bytes and no bar. The model family is added
+                  at launch. An updated operator defaults to repository and UTC time.
+                  Codex: native display title. Without it the platform sets no title,
                   except the fixed GPT | Dev-env coordinator 2 with --coordinator.
                   A host with AGENTD_ENABLE_CODEX_DEFAULT_TITLES=true instead sets
                   MODEL-LABEL | REPO NAME, where NAME is the tmux --name and the label

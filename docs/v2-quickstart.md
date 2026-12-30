@@ -74,11 +74,13 @@ Open it in the Claude app and type. It is named like `haynes-ops-1020-002115`;
 To start another session, ask the standby or any coordinator, or run:
 
 ```bash
-agent-run --repo haynes-ops --interactive --model claude-opus-5-5
+agent-run --repo haynes-ops --interactive --model claude-opus-5-5 --title "Upgrade review"
 ```
 
 To start a Claude coordinator with a handoff file, use `agent-run rc start` or
-`agent-run thread start --agent claude`. Both take `--size S|M|L` and default to
+`agent-run thread start --agent claude`. Give each a [distinct role](workflow-guide.md#claude-remote-control-titles)
+with `--title "Upgrade review"` at launch. The model family is added for you.
+Both take `--size S|M|L` and default to
 M. Choose L for a coordinator that runs several local workers, browsers or large
 builds. L reserves 1 CPU and 6Gi of memory. The launch JSON reports `size` when
 the operator confirms the explicit selection. On a fresh create, `--cpu`,

@@ -122,7 +122,7 @@ func (a *app) threadStart(ctx context.Context, args []string) error {
 		}
 		return a.threadRefuse(t.agent, apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
-	if t.title != nil {
+	if t.title != nil && p.Name != "claude" {
 		title, valid := apiv1.NormalizeThreadTitle(*t.title)
 		if p.Name != "codex" || !valid {
 			rec := threadlaunch.NewRecorder(p.Name, a.env.Now)
@@ -512,10 +512,17 @@ func (a *app) threadInSession(ctx context.Context, cmd *command, t threadArgs) e
 		_, _ = io.WriteString(a.env.Stderr, "agent-run: claude starts a new remote session per conversation: give --project, not --host or --name\n")
 		return a.threadRefuse("claude", apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
+	r := newRCRun(a)
+	if t.title != nil {
+		title, reason := normalizeTitle(*t.title)
+		if reason != "" || title == "" {
+			return a.threadRefuse("claude", apiv1.ThreadFailed, "invalid_input", ExitUsage)
+		}
+		r.title = title
+	}
 	if _, ok := threadReadHandoff(t.handoff); !ok {
 		return a.threadRefuse("claude", apiv1.ThreadFailed, "invalid_input", ExitUsage)
 	}
-	r := newRCRun(a)
 	r.wait = t.wait
 	r.resources = t.resources
 	var rc *rcLaunchResult

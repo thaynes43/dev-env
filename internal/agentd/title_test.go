@@ -177,3 +177,27 @@ func argvSignature(argv []string) (name, rest string) {
 	}
 	return name, strings.Join(cp, "\x00")
 }
+
+func TestClaudeLaunchTitleReachesRemoteControlOnResume(t *testing.T) {
+	s, _, ws := launchFixture(t)
+	s.Getenv = envOf(nil)
+	sess := remoteSession()
+	sess.Title = "Sample project · 31 Dec 23:59:59Z #2"
+	first, err := BuildLaunch(s, sess, ws, "first", rescueNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := BuildResume(s, sess, ws, first, "second", rescueNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []Launch{first, resumed} {
+		name, ok := argvFlagValue(l.Argv, "--remote-control")
+		if !ok || argvFlagCount(l.Argv, "--remote-control") != 1 || name != "Haiku | "+sess.Title {
+			t.Fatalf("unexpected remote launch name %q", name)
+		}
+		if l.ConversationID == "" || l.ConversationID != first.ConversationID {
+			t.Fatal("title changed the conversation")
+		}
+	}
+}
