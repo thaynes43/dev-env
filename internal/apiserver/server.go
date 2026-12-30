@@ -22,6 +22,7 @@
 //	GET    /v1/portal/asks                 portal list (?state=open|all)
 //	GET    /v1/portal/asks/{id}            portal read, any state
 //	POST   /v1/portal/asks/{id}/answer     portal answer; v1 writes no inbox message
+//	POST   /v1/portal/approvals/phone-added   store a phone enrollment notice, approval app only
 //	POST   /v1/grants                      request an access grant, sessions only (D-56)
 //	GET    /v1/grants                      list, with filters
 //	GET    /v1/grants/{name}               one grant

@@ -40,9 +40,25 @@ func seedPhoneNoticeConfigMap(t *testing.T, f *portalApprovalsFixture) *corev1.C
 func TestPhoneAddedCallerAndDefaultOff(t *testing.T) {
 	f := newPortalApprovalsFixture(t)
 	seedPhoneNoticeConfigMap(t, f)
+	c := interceptor.NewClient(f.c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				t.Fatal("disabled or unauthorized route read a ConfigMap")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			t.Fatal("disabled or unauthorized route attempted an update")
+			return nil
+		},
+	})
+	f.srv.Live, f.srv.Client = c, c
 	body := phoneAddedRequest(f.now, 1)
 	for _, token := range []string{homePortalToken, tokHuman, tokStranger, "", "invalid"} {
 		wantError(t, f.do(http.MethodPost, apiv1.PortalPhoneAddedPath, token, body), http.StatusForbidden, apiv1.CodeForbidden)
+	}
+	for _, target := range []string{apiv1.PortalPhoneAddedPath + "/", "/v1/portal/approvals/%70hone-added", "/v1/portal/approvals//phone-added"} {
+		wantError(t, f.do(http.MethodPost, target, approvalsToken, body), http.StatusForbidden, apiv1.CodeForbidden)
 	}
 	id := f.auth[approvalsToken]
 	id.PodUID = "old-uid"
@@ -57,6 +73,11 @@ func TestPhoneAddedCallerAndDefaultOff(t *testing.T) {
 	if _, ok := registered[apiv1.PortalPhoneAddedPath]; ok {
 		t.Fatal("phone notice route registered with approval flags off")
 	}
+
+	f.srv.Policy.PortalApprovalsIssuer = approvalsIssuer
+	f.srv.Asks = nil
+	f.h = f.srv.Handler()
+	wantStatus(t, f.do(http.MethodPost, apiv1.PortalPhoneAddedPath, homePortalToken, body), http.StatusNotFound)
 }
 
 func TestPhoneAddedStrictBodyAndTime(t *testing.T) {

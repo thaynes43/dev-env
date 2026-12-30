@@ -131,12 +131,13 @@ principal the portal authenticated.
 | GET | `/v1/portal/asks?state=open` | approval app | 200 |
 | GET | `/v1/portal/asks/{id}` | portal reader or approval app, any state | 200 |
 | POST | `/v1/portal/asks/{id}/answer` | portal reader or approval app, while open and unexpired | 200 |
+| POST | `/v1/portal/approvals/phone-added` | approval app | 200 after durable storage or for a retained ID |
 
 The approval app uses `dev-env-approvals/dev-env-v2-approvals`. The operator
 reads the pod directly from the Kubernetes API and checks the token against its
 UID and ServiceAccount. An unreadable pod or a pod being deleted is refused.
 The account is reserved against other caller classes and grant delegation.
-It gets 403 for every route or method outside its three
+It gets 403 for every route or method outside its four
 entries above, including listing asks with `state=all` or no state.
 
 The account is off by default. To enable it, the operator requires
@@ -167,6 +168,45 @@ fail the page. `Complete` is false when `NextCursor` leads to more, or when
 the server skipped an unreadable record. An empty `NextCursor` ends the list.
 `?mine=true` keeps a record only when `spec.context` names the
 calling session; the requester label is not enough.
+
+## Approval phone notices
+
+The new-phone route is available with the existing operator approval flag pair.
+It takes only a 64-character lowercase hex `id` and a UTC RFC 3339
+`addedAt`. The time can be up to 10 minutes old or one minute ahead of the
+operator's clock. For a valid retry, a retained ID returns 200 without an update.
+The home portal and all other callers receive 403. Five new IDs can be stored
+in a rolling 24 hours, measured by the operator's storage time. Further new
+IDs receive 429 until a slot opens. A missing, malformed or unavailable
+ledger returns 503.
+
+Set keeper `--enable-phone-notices` and
+`--phone-notice-removal-url=https://...` to deliver notices. The keeper must
+use leader election, the existing Pushover credential files and an HTTPS
+Pushover endpoint. It uses `--notice-timezone` (default `America/New_York`)
+for the timestamp in the fixed **New approval phone** message. The keeper polls
+every five seconds and delivers at any hour with its own retry backoff.
+The Ask notification window and budget do not apply. The keeper records
+delivery once Pushover confirms acceptance.
+A restart between acceptance and recording can repeat that push. Unsent
+notices are kept indefinitely. The keeper removes sent entries 40 days after
+delivery. The ledger holds up to 4,096 entries. If it fills, new IDs receive
+503 and pending entries remain.
+
+GitOps must precreate the mutable ConfigMap `dev-env-phone-notices` in the
+operator pod's namespace (`dev-env-system` by default) with the single data
+key `notices.json` initialized to `{}`. Preserve its runtime data on
+reconciliation. The keeper's `--namespace` must point to the same namespace.
+Grant the operator and the keeper each `get` and `update` on core
+`configmaps` with `resourceNames: ["dev-env-phone-notices"]` in that
+namespace. These are the only extra Kubernetes permissions. The operator
+appends notices and the keeper leader records receipts and prunes sent
+entries. Both updates use the resourceVersion from a named, uncached read.
+
+The operator approval flags and keeper phone notice flag default to off.
+With them off, the route is absent and neither process reads or writes the
+ConfigMap. Deployment and approval-app integration are separate from this
+source change.
 
 ## Time and approval scope
 

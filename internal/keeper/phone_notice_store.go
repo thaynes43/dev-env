@@ -93,6 +93,8 @@ func (s PhoneNoticeStore) save(ctx context.Context, cm *corev1.ConfigMap, entrie
 // Enqueue appends a validated request. Rate limiting uses the operator's time,
 // not the app's timestamp. A conflict rechecks the ID and cap on a fresh read.
 func (s PhoneNoticeStore) Enqueue(ctx context.Context, id string, addedAt, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, noticeStoreTimeout)
+	defer cancel()
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm, entries, err := s.load(ctx)
 		if err != nil {

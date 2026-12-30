@@ -132,7 +132,8 @@ func (n *phoneNotifier) tick(ctx context.Context) {
 		n.deliver(ctx, cm.UID, entries, now)
 	}
 	if ack := n.accepted; ack != nil && ack.ledgerUID == cm.UID {
-		if entry, ok := entries[ack.id]; ok && entry == ack.record {
+		if entry, ok := entries[ack.id]; ok && entry.SentAt.IsZero() &&
+			entry.StoredAt.Equal(ack.record.StoredAt) && entry.AddedAt.Equal(ack.record.AddedAt) {
 			entry.SentAt = ack.sentAt
 			entries[ack.id] = entry
 			changed = true
