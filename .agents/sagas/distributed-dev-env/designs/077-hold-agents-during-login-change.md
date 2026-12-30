@@ -199,6 +199,8 @@ through Remote Control.
 with the image's own hold. At the natural change of 22:34:20Z a message from another session
 arrived at 22:34:21.7Z, waited 42 s for the new login and ran once. No request was refused.
 At that change five other sessions had refused requests, and Tom's phone showed five pushes.
+The push count is from Tom's screenshot of 22:35:22Z (OP1583, note 15568). It does not name the
+sessions, so one push for each session is likely and not proved.
 
 **Acceptance on an image:** one session gets a prompt through Remote Control just after a
 natural login change. There is no refused request, the prompt runs once, and Tom's phone

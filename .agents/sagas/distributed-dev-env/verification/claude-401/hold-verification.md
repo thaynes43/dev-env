@@ -54,7 +54,7 @@ the script.
 | Probe | Observed result |
 | --- | --- |
 | Prompt of 300 KB, with the exact command of the launch file, which does not read its input | It arrived whole, once, at once without a hold and at the end of a 12 s hold |
-| Background command that ends while the session is idle | `UserPromptSubmit` ran for its notice, before the request |
+| Background command that ends while the session is idle | `UserPromptSubmit` ran for its notice. The log has no times, so the order against the request is not known |
 | Transcript entry of a wake's notice | Type `user`, with its own time. This run used the script's own wake hook, not agentd |
 
 ## Measurements
