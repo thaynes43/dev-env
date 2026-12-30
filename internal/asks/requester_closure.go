@@ -192,7 +192,8 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 	}
 	const reason = apiv1.AskClosureRequesterEnded
 	fresh.Status.State = string(apiv1.AskStateWithdrawn)
-	fresh.Status.Closure = &coord.AskClosure{Reason: reason, At: metav1.NewTime(whole(now))}
+	want := coord.AskClosure{Reason: reason, At: metav1.NewTime(whole(now))}
+	fresh.Status.Closure = want.DeepCopy()
 	// The operator's Role allows update on asks/status and not patch.
 	if err := s.Store.Client.Status().Update(ctx, fresh); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
@@ -207,7 +208,7 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 	if err != nil {
 		return err
 	}
-	if c := stored.Status.Closure; c == nil || c.Reason != reason || !c.At.Equal(&fresh.Status.Closure.At) {
+	if c := stored.Status.Closure; c == nil || c.Reason != want.Reason || !c.At.Equal(&want.At) {
 		s.closureDisabled = true
 		s.Store.log().Error(nil, "ask status update dropped closure; requester closures disabled until operator restart")
 		return s.repairClosureLabel(ctx, stored)
