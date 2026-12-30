@@ -312,7 +312,7 @@ func TestPhoneBrowser(t *testing.T) {
 
 	cases := make(map[string]phoneBrowserCase)
 	for i, name := range []string{"open", "approve", "deny", "cancel", "answered", "change", "lost", "double",
-		"withdrawn", "expired", "no-script", "retry", "shift", "long", "stale-deny", "limited"} {
+		"withdrawn", "expired", "no-script", "retry", "shift", "long", "stale-deny", "limited", "pending-link"} {
 		cases[name] = phoneBrowserCase{
 			Path:  fmt.Sprintf("%s/ask-%016x", AsksPath, i+1),
 			Title: "Run the " + name + " check on sample files?",

@@ -494,6 +494,43 @@ async function heldScript(page, snap) {
   await counts("shift", 1);
 }
 
+async function signInWithSecondNotification(f, snap) {
+  const { context, page } = f;
+  const other = await newPasskeyPage(context);
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/application/o/authorize/?*", async (route) => {
+    held.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await button(page, setupChoice).click();
+    await held.promise;
+    await visit(other.page, "pending-link");
+    await heading(other.page, "Open your request");
+    await other.presence(false);
+    const begun = other.page.waitForResponse((response) => response.url().endsWith("/phone/open/begin"));
+    await button(other.page, "Open with Face ID").click();
+    assert((await begun).ok());
+    await button(other.page, "Cancel").click();
+    await heading(other.page, "Face ID didn’t finish");
+    release.resolve();
+    await page.bringToFront();
+    await heading(page, "Set up this phone");
+    await button(page, "Use Face ID on this phone").click();
+    await onRequest(page, "open");
+    await snap("51-first-tab-after-sign-in");
+    await visit(other.page, "pending-link");
+    await onRequest(other.page, "pending-link");
+    await counts("open", 0, 1);
+    await counts("pending-link", 0, 1);
+  } finally {
+    release.resolve();
+    await other.page.close();
+  }
+}
+
 async function openInTwoTabs(f, snap) {
   const { context, page, session, authenticatorId } = f;
   const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
@@ -517,11 +554,13 @@ async function openInTwoTabs(f, snap) {
     await other.page.bringToFront();
     await button(other.page, "Open with Face ID").click();
     await onRequest(other.page, "open");
-    const tryAgain = page.waitForResponse((response) =>
-      response.url().endsWith("/phone/open/finish") && response.status() === 403);
+    // Both virtual authenticators represent the same installed passkey.
+    // Give the held tab the counter the other tab just advanced.
+    const updated = await other.session.send("WebAuthn.getCredentials", { authenticatorId: other.authenticatorId });
+    await session.send("WebAuthn.removeCredential", { authenticatorId, credentialId: credentials[0].credentialId });
+    await session.send("WebAuthn.addCredential", { authenticatorId, credential: updated.credentials[0] });
     await page.bringToFront();
     release.resolve();
-    assert.deepEqual(await (await tryAgain).json(), { state: "try-again" });
     await onRequest(page, "open");
     await snap("38-two-tabs-recovered");
     await counts("open", 0, 1);
@@ -781,7 +820,7 @@ async function walkRegressions(browser, viewport, theme) {
     assert(await button(page, "Open with Face ID").isVisible());
     assert(await button(page, setupChoice).isVisible());
     await counts("open", 0, 0);
-    await enroll(page, "open", snap, { shot: false });
+    await signInWithSecondNotification(f, snap);
     await heldScript(page, snap);
     await openInTwoTabs(f, snap);
     await staleOpening(f, snap);

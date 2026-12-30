@@ -211,10 +211,17 @@ func phoneHandle(raw json.RawMessage) (Handle, bool) {
 
 func phoneHandleText(id Handle) string { return base64.RawURLEncoding.EncodeToString(id[:]) }
 
-func (h *phoneHTTP) bootstrap(w http.ResponseWriter, _ *http.Request) error {
-	text, _, err := randomHandle()
-	if err != nil {
-		return err
+func (h *phoneHTTP) bootstrap(w http.ResponseWriter, r *http.Request) error {
+	var text string
+	if _, err := requestHandle(r, phoneBrowserCookie); err == nil {
+		existing, _ := r.Cookie(phoneBrowserCookie)
+		text = existing.Value
+	} else {
+		var err error
+		text, _, err = randomHandle()
+		if err != nil {
+			return err
+		}
 	}
 	cookie(w, phoneBrowserCookie, text, h.now().Add(phoneSessionTTL), int(phoneSessionTTL/time.Second))
 	phoneJSON(w, http.StatusOK, map[string]string{"csrf": text})
