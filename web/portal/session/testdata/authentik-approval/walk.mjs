@@ -606,6 +606,7 @@ async function withWalk(browser, stack, router, wire) {
     previousGrants = await grants();
     const expiry = await phone();
     await signUp(expiry, 'expiry');
+    const lastSignIn = Date.now();
     const expiryGrant = await newGrant(previousGrants);
     check(await database('backup', 'expiry') === 'saved', 'could not find the phone to age');
     const expirySaved = await preRemoval(expiry, 'expiry');
@@ -618,6 +619,9 @@ async function withWalk(browser, stack, router, wire) {
     await heading(expiry.page, 'This phone can’t open requests');
     await shot(expiry, '08-thirty-day-refusal');
     const expiredCredential = await credentialOf(expiry);
+    // Retain the ordinary Authentik cookie and let its sign-in age past the
+    // provider's max_age so this tests actual reauthentication in that browser.
+    await sleep(Math.max(0, 6000 - (Date.now() - lastSignIn)));
     check(await login(expiry, 'Sign in again') === 1, 'expiry recovery needed more than one password submission');
     await enroll(expiry, 'expiry');
     await expiry.cdp.send('WebAuthn.removeCredential', {

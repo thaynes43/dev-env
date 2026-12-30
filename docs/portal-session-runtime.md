@@ -866,7 +866,9 @@ Authentik. It reseals an enrolled phone with an older setup timestamp to test
 the app's 30-day cutoff while its Authentik grant is still valid. The job
 uploads screenshots of made-up requests only.
 
-Full Authentik sign-in at setup can leave an ordinary browser session that
+Setup asks Authentik for a fresh login with `prompt=login` and a positive
+`max_age`. The approval callback requires a signed authentication time from
+the current setup attempt. Full Authentik sign-in can leave an ordinary browser session that
 other applications on the same Authentik instance can reuse. Later approval
 opens use the server's grant. The walk checks session IDs and expiry before
 and after those opens. A real iPhone is needed to see the native Face ID

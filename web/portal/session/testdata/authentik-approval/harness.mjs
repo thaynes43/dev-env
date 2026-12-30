@@ -230,19 +230,26 @@ const usernameField = page => identify(page).locator('input[name="uidField"]');
 const callbackURL = redirect => url => url.origin + url.pathname === redirect;
 
 export async function enterPassword(page, user, password) {
-  await browserStep('wait for the default identification prompt', async () => {
-    await usernameField(page).waitFor({ state: 'visible' });
+  const passwordStage = page.locator('ak-stage-password');
+  const passwordField = passwordStage.locator('input[type="password"]');
+  const first = await browserStep('wait for the default Authentik sign-in', async () => {
+    const screen = await Promise.race([
+      usernameField(page).waitFor({ state: 'visible' }).then(() => 'identify'),
+      passwordField.waitFor({ state: 'visible' }).then(() => 'password'),
+    ]);
     requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
-      'identification prompt was outside the default authentication flow');
+      'sign-in prompt was outside the default authentication flow');
+    return screen;
   });
-  await browserStep('submit username', async () => {
-    await usernameField(page).fill(`proof-${user}`);
-    await identify(page).locator('button[type="submit"]').click();
-  });
+  if (first === 'identify') {
+    await browserStep('submit username', async () => {
+      await usernameField(page).fill(`proof-${user}`);
+      await identify(page).locator('button[type="submit"]').click();
+    });
+  }
   await browserStep('submit password', async () => {
-    const stage = page.locator('ak-stage-password');
-    await stage.locator('input[type="password"]').fill(password);
-    await stage.locator('button[type="submit"]').click();
+    await passwordField.fill(password);
+    await passwordStage.locator('button[type="submit"]').click();
   });
 }
 

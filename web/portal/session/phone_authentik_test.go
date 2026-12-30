@@ -214,7 +214,7 @@ func TestPhoneAuthentikCodeRefreshAndRevoke(t *testing.T) {
 	q := url.Query()
 	if url.Host != "identity.approval.test:9444" || url.Path != "/application/o/authorize/" ||
 		q.Get("scope") != "openid profile offline_access" || q.Get("code_challenge_method") != "S256" ||
-		q.Get("state") != "state" || q.Get("nonce") != "nonce" || q.Get("prompt") != "login" || q.Get("max_age") != "0" ||
+		q.Get("state") != "state" || q.Get("nonce") != "nonce" || q.Get("prompt") != "login" || q.Get("max_age") != "5" ||
 		strings.Contains(url.String(), "canary") {
 		t.Fatal("wrong authorization contract")
 	}
