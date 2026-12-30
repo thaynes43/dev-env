@@ -83,6 +83,15 @@
       matchPackageNames: ['kubernetes/kubernetes'],
       allowedVersions: '<1.37.0',
     },
+    // Talos asks for a talosctl that matches the version the nodes run. The cluster runs
+    // 1.13, so the image carries 1.13. Move this limit together with the cluster, never
+    // before it: cluster on 1.14 -> '<1.15.0'.
+    {
+      description: 'talosctl: the same minor version as the cluster, which runs Talos 1.13 (OP1588)',
+      matchDatasources: ['github-releases'],
+      matchPackageNames: ['siderolabs/talos'],
+      allowedVersions: '<1.14.0',
+    },
     {
       description: "pinned to Kyverno 1.19.1's cel-go; bump together with the Kyverno version and source-provenance.json",
       matchFileNames: ['tools/h7-metadata-checker/celhelper/go.mod'],
