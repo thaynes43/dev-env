@@ -53,6 +53,7 @@ func confinedGitCommand(s Settings, args ...string) Cmd {
 const (
 	confinedExtraClones        = 4
 	confinedOfflineBundleLimit = 256 << 20
+	confinedObjectCount        = 250000
 )
 
 type confinedRescueGit struct {
@@ -505,11 +506,16 @@ func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) e
 	if noSymlinkComponents(root) != nil || strings.ContainsAny(root, "\r\n") {
 		return errConfinedGit
 	}
+	if offline {
+		if err := checkOfflineConfinedPacks(root); err != nil {
+			return err
+		}
+	}
 	count := 0
 	var size int64
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		count++
-		if err != nil || count > 250000 || ctx.Err() != nil {
+		if err != nil || count > confinedObjectCount || ctx.Err() != nil {
 			return errConfinedGit
 		}
 		if !entry.IsDir() {
@@ -517,9 +523,6 @@ func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) e
 				return errConfinedGit
 			}
 			if offline {
-				if filepath.Dir(path) == filepath.Join(root, "pack") && strings.HasSuffix(entry.Name(), ".promisor") {
-					return fmt.Errorf("%w: an offline partial clone cannot be bundled without its missing objects", errConfinedGit)
-				}
 				info, err := entry.Info()
 				if err != nil || info.Size() > confinedOfflineBundleLimit-size {
 					return fmt.Errorf("%w: offline object storage exceeds the bundle limit or is unreadable", errConfinedGit)
@@ -529,6 +532,29 @@ func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) e
 		}
 		return nil
 	})
+}
+
+func checkOfflineConfinedPacks(root string) error {
+	pack := filepath.Join(root, "pack")
+	if err := noSymlinkComponents(pack); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errConfinedGit
+	}
+	dir, err := os.Open(pack)
+	if err != nil {
+		return errConfinedGit
+	}
+	defer func() { _ = dir.Close() }()
+	names, err := boundedRescueNames(dir, confinedObjectCount)
+	if err != nil {
+		return errConfinedGit
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.HasSuffix(name, ".promisor") }) {
+		return fmt.Errorf("%w: an offline partial clone cannot be bundled without its missing objects", errConfinedGit)
+	}
+	return nil
 }
 
 func (g *confinedRescueGit) Run(ctx context.Context, c Cmd) (Result, error) {

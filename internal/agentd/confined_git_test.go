@@ -356,6 +356,15 @@ func TestConfinedExtraPartialCloneAcceptsOnlyTheAllowedOrigin(t *testing.T) {
 			if missing := gitRun(t, rig.g.env, repo, "rev-list", "--objects", "--all", "--missing=print"); !strings.Contains(missing, "\n?") {
 				t.Fatal("the fixture clone has no missing blobs")
 			}
+			if fixture.offline {
+				// Promisor packs explain the refusal even when an earlier
+				// loose object would also exceed the offline size limit.
+				loose := filepath.Join(repo, ".git", "objects", "00", strings.Repeat("1", 38))
+				writeFile(t, loose, "")
+				if err := os.Truncate(loose, confinedOfflineBundleLimit+1); err != nil {
+					t.Fatal(err)
+				}
+			}
 			runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
 			g, err := newConfinedRescueGit(runner, s)
 			if err != nil {
