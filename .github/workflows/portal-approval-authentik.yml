@@ -5,6 +5,10 @@ on:
     paths:
       - 'web/portal/session/testdata/authentik-approval/**'
       - '.github/workflows/portal-approval-authentik.yml'
+      - 'web/portal/phone_approval*'
+      - 'web/portal/session/phone_*.go'
+      - 'web/portal/session/migrations/**'
+      - 'cmd/dev-env-portal/main.go'
 
 permissions:
   contents: read
@@ -42,3 +46,36 @@ jobs:
       - name: Remove the disposable stack and private files
         if: always()
         run: bash run.sh cleanup
+
+  approval-app-walk:
+    name: Approval app walk with patched Authentik 2026.8.5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    env:
+      APPROVAL_AUTHENTIK_IMAGE: ghcr.io/thaynes43/authentik-userinfo-redaction:2026.8.5@sha256:c99f42e656549a8f36020eb6d2237124216540066db9e119d91804dea9fad8a5
+      WALK_SHOTS: ${{ runner.temp }}/approval-walk-shots
+    defaults:
+      run:
+        working-directory: web/portal/session/testdata/authentik-approval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the locked browser driver
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the two-replica approval walk
+        run: nice -n 19 bash walk.sh
+      - name: Upload made-up request screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approval-app-walk-screenshots
+          path: ${{ env.WALK_SHOTS }}/*.png
+          if-no-files-found: ignore
+      - name: Remove the disposable stack and private files
+        if: always()
+        run: bash walk.sh cleanup

@@ -522,7 +522,7 @@ async function removePhone(button) {
   button.disabled = true;
   const ownPhone = screen === "phone";
   show(ownPhone ? "Removing this phone" : "Removing the phone", "Wait while the phone’s access is checked.");
-  const endInAuthentik = "In Authentik’s Admin interface, open Directory, then Users. Open your account and choose OAuth Refresh Tokens. Delete the tokens for Approvals.";
+  const endInAuthentik = "In Authentik’s Admin interface, open Directory, then Users. Open your account, choose Credentials / Tokens, then OAuth Refresh Tokens. Delete the tokens for Approvals.";
   try {
     const token = byID(ownPhone ? "remove-token" : "setup-token").value;
     const result = await api("/phone/remove", token, id ? { phone: id } : {});

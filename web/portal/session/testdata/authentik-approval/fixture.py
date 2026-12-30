@@ -7,6 +7,7 @@ from secrets import token_urlsafe
 from django.db import transaction
 
 from authentik.core.models import Application, AuthenticatedSession, Group, Token, TokenIntents, User
+from authentik.crypto.models import CertificateKeyPair
 from authentik.flows.models import Flow, FlowStageBinding
 from authentik.policies.expression.models import ExpressionPolicy
 from authentik.policies.models import PolicyBinding
@@ -24,7 +25,7 @@ AUTHORIZATION = "default-provider-authorization-explicit-consent"
 INVALIDATION = "default-provider-invalidation-flow"
 
 
-def setup(origin):
+def setup(origin, app_origin=None):
     flows = {flow.slug: flow for flow in Flow.objects.filter(
         slug__in=(DEFAULT_AUTHENTICATION, AUTHORIZATION, INVALIDATION, "default-invalidation-flow")
     )}
@@ -38,15 +39,23 @@ def setup(origin):
     if login_stage.session_duration != "seconds=0" or login_stage.remember_me_offset != "seconds=0":
         raise ValueError("Expected the default browser-session duration")
 
+    signing_key = None
+    if app_origin:
+        signing_key = CertificateKeyPair.objects.filter(name="authentik Self-signed Certificate").first()
+        if signing_key is None:
+            return {"waiting": True}
+
     password = token_urlsafe(30)
+    labels = ("walk",) if app_origin else USERS
     with transaction.atomic():
         operators = Group.objects.create(name=ALLOWED_GROUP)
         unrelated = Group.objects.create(name="unrelated-group")
-        for label in USERS:
+        for label in labels:
             user = User.objects.create_user(username=f"proof-{label}", password=password)
             user.groups.add(operators, unrelated)
 
-        admin = User.objects.create(username="proof-admin")
+        admin_password = token_urlsafe(30)
+        admin = User.objects.create_user(username="proof-admin", password=admin_password)
         admin.groups.add(Group.objects.create(name="proof-admins", is_superuser=True))
         admin_token = Token.objects.create(
             identifier="proof-admin", user=admin, intent=TokenIntents.INTENT_API,
@@ -54,12 +63,13 @@ def setup(origin):
         )
 
         # Profile does not expose unrelated groups, and UserInfo reads fresh membership.
+        portal_claims = ', "portal_is_active": current.is_active, "portal_is_admin": bool(groups)' if app_origin else ""
         profile = ScopeMapping.objects.create(
             name="Approval fixture profile", scope_name="profile", description="Approval profile",
             expression=f"""from authentik.core.models import User
 current = User.objects.get(pk=user.pk)
-return {{"preferred_username": current.username,
-        "groups": list(current.groups.filter(name={ALLOWED_GROUP!r}).values_list("name", flat=True))}}
+groups = list(current.groups.filter(name={ALLOWED_GROUP!r}).values_list("name", flat=True))
+return {{"preferred_username": current.username, "groups": groups{portal_claims}}}
 """,
         )
         pkce = ExpressionPolicy.objects.create(
@@ -73,7 +83,7 @@ return {{"preferred_username": current.username,
         clients = {}
         for slug in ("approval", "other"):
             provider = OAuth2Provider(
-                name=slug, client_id=slug, client_type="confidential",
+                name="Approvals" if app_origin and slug == "approval" else slug, client_id=slug, client_type="confidential",
                 authentication_flow=flows[DEFAULT_AUTHENTICATION],
                 authorization_flow=flows[AUTHORIZATION],
                 invalidation_flow=flows[INVALIDATION],
@@ -81,13 +91,19 @@ return {{"preferred_username": current.username,
                 sub_mode="user_uuid", issuer_mode="per_provider",
                 access_token_validity="minutes=5", refresh_token_validity="days=30",
                 refresh_token_threshold="seconds=1",
+                signing_key=signing_key if slug == "approval" else None,
             )
             provider._redirect_uris = [{
-                "matching_mode": "strict", "url": f"{origin}/proof/callback/{slug}",
+                "matching_mode": "strict",
+                "url": f"{app_origin}/auth/callback" if app_origin and slug == "approval"
+                       else f"{origin}/proof/callback/{slug}",
                 "redirect_uri_type": "authorization",
             }]
             provider.save()
-            app = Application.objects.create(name=slug, slug=slug, provider=provider, policy_engine_mode="all")
+            app = Application.objects.create(
+                name="Approvals" if app_origin and slug == "approval" else slug,
+                slug=slug, provider=provider, policy_engine_mode="all",
+            )
             PolicyBinding.objects.create(target=app, policy=pkce, order=0, failure_result=False)
             if slug == "approval":
                 provider.property_mappings.set([scopes["openid"], profile, scopes["offline_access"]])
@@ -95,7 +111,10 @@ return {{"preferred_username": current.username,
             else:
                 provider.property_mappings.set([scopes["openid"], scopes["profile"]])
             clients[slug] = provider.client_secret
-    return {"password": password, "admin": admin_token.key, "clients": clients}
+    result = {"password": password, "admin": admin_token.key, "clients": clients}
+    if app_origin:
+        result.update({"subject": str(user.uuid), "admin_password": admin_password})
+    return result
 
 
 def apply(op, args):
@@ -104,7 +123,7 @@ def apply(op, args):
         return {"waiting": True}
     with tenants.get():
         if op == "setup":
-            return setup(args["origin"])
+            return setup(args["origin"], args.get("app_origin"))
         provider = OAuth2Provider.objects.get(client_id="approval")
         if op == "passkey-enrollment":
             flow = Flow.objects.create(
@@ -162,6 +181,12 @@ def apply(op, args):
             rows = RefreshToken.objects.including_expired().filter(user=user, provider=provider, revoked=False)
             return {"expiries": [t.timestamp() * 1000 for t in rows.order_by("expires")
                                  .values_list("expires", flat=True)]}
+        if op == "grants":
+            rows = RefreshToken.objects.filter(user=user, provider=provider, revoked=False).order_by("expires")
+            return {"grants": list(rows.values_list("token", flat=True))}
+        if op == "add-group":
+            user.groups.add(Group.objects.get(name=ALLOWED_GROUP))
+            return {"added": True}
         if op == "remove-group":
             user.groups.remove(Group.objects.get(name=ALLOWED_GROUP))
             return {"removed": not user.groups.filter(name=ALLOWED_GROUP).exists()}

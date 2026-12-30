@@ -93,17 +93,21 @@ export async function browserStep(label, run) {
   }
 }
 
-export async function withFixture(scratch, upstream, project, run) {
+export async function withFixture(scratch, upstream, project, run, { appOrigin } = {}) {
   requireProof(isIPv4(upstream) && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(upstream),
     'expected a private Docker bridge address');
-  const cert = readFileSync(join(scratch, 'tls.crt'));
-  const key = readFileSync(join(scratch, 'tls.key'));
-  const server = createServer({ key, cert }, (incoming, outgoing) => relay(upstream, incoming, outgoing));
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const origin = `https://localhost:${server.address().port}`;
+  const cert = readFileSync(join(scratch, appOrigin ? 'wire/identity.crt' : 'tls.crt'));
+  let server;
+  let origin = 'https://identity.approval.test:9444';
+  if (!appOrigin) {
+    const key = readFileSync(join(scratch, 'tls.key'));
+    server = createServer({ key, cert }, (incoming, outgoing) => relay(upstream, incoming, outgoing));
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    origin = `https://localhost:${server.address().port}`;
+  }
   const agent = new Agent({ ca: cert, keepAlive: true });
 
   async function request(path, { form, bearer, method } = {}) {
@@ -116,9 +120,13 @@ export async function withFixture(scratch, upstream, project, run) {
       headers['Content-Length'] = Buffer.byteLength(body);
     }
     if (bearer) headers.Authorization = `Bearer ${bearer}`;
+    const options = appOrigin ? {
+      hostname: upstream, servername: 'identity.approval.test',
+    } : {};
+    if (appOrigin) headers.Host = new URL(origin).host;
     return await new Promise((resolve, reject) => {
       const req = httpsRequest(origin + path, {
-        agent, family: 4, method: method ?? (form ? 'POST' : 'GET'), headers,
+        ...options, agent, family: 4, method: method ?? (form ? 'POST' : 'GET'), headers,
       },
         async res => {
           try {
@@ -143,7 +151,9 @@ export async function withFixture(scratch, upstream, project, run) {
 
   async function fixture(op, args = {}) {
     const argv = [
-      'compose', '--env-file', '/dev/null', '--file', 'compose.yaml', '--project-name', project,
+      'compose', '--env-file', '/dev/null', '--file', 'compose.yaml',
+      ...(appOrigin ? ['--file', 'compose.walk.yaml'] : []),
+      '--project-name', project,
       'exec', '-T', '-e', 'APPROVAL_FIXTURE_REQUEST', 'worker',
       'ak', 'shell', '-c', "exec(open('/proof/fixture.py').read())",
     ];
@@ -175,15 +185,17 @@ export async function withFixture(scratch, upstream, project, run) {
       }
     }, 'Authentik HTTP readiness', 140_000, 2_000);
     const setup = await waitFor(async () => {
-      const result = await fixture('setup', { origin });
+      const result = await fixture('setup', { origin, app_origin: appOrigin });
       return result.waiting ? null : result;
     }, 'the upstream default flows and scopes', 140_000, 4_000);
     console.log('PASS synthetic fixture initialized with default browser-duration sign-in');
     await run({ origin, request, fixture, setup });
   } finally {
     agent.destroy();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
+    if (server) {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
   }
 }
 
@@ -217,24 +229,26 @@ const identify = page => page.locator('ak-stage-identification');
 const usernameField = page => identify(page).locator('input[name="uidField"]');
 const callbackURL = redirect => url => url.origin + url.pathname === redirect;
 
+export async function enterPassword(page, user, password) {
+  await browserStep('wait for the default identification prompt', async () => {
+    await usernameField(page).waitFor({ state: 'visible' });
+    requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
+      'identification prompt was outside the default authentication flow');
+  });
+  await browserStep('submit username', async () => {
+    await usernameField(page).fill(`proof-${user}`);
+    await identify(page).locator('button[type="submit"]').click();
+  });
+  await browserStep('submit password', async () => {
+    const stage = page.locator('ak-stage-password');
+    await stage.locator('input[type="password"]').fill(password);
+    await stage.locator('button[type="submit"]').click();
+  });
+}
+
 export async function authorize(page, flow, { user, password, observePrompt = false, opened = false } = {}) {
   if (!opened) await browserStep('open Authentik authorization', () => page.goto(flow.url));
-  if (user) {
-    await browserStep('wait for the default identification prompt', async () => {
-      await usernameField(page).waitFor({ state: 'visible' });
-      requireProof(new URL(page.url()).pathname === '/if/flow/default-authentication-flow/',
-        'identification prompt was outside the default authentication flow');
-    });
-    await browserStep('submit username', async () => {
-      await usernameField(page).fill(`proof-${user}`);
-      await identify(page).locator('button[type="submit"]').click();
-    });
-    await browserStep('submit password', async () => {
-      const stage = page.locator('ak-stage-password');
-      await stage.locator('input[type="password"]').fill(password);
-      await stage.locator('button[type="submit"]').click();
-    });
-  }
+  if (user) await enterPassword(page, user, password);
 
   const next = await browserStep('observe the Authentik authorization flow', async () => {
     const consent = page.locator('ak-stage-consent button[type="submit"]');
