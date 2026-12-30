@@ -29,6 +29,34 @@ func (*phoneCookieDBProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 func (*phoneCookieDBProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func TestPhoneSessionCookiesShareHandlesAcrossCopies(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, mode := range []phoneRuntimeMode{privatePhoneMode, publicPhoneMode} {
+		copies := [2]*phoneSessionCookies{
+			newPhoneSessionCookies(key, strings.Repeat("g", 32), mode),
+			newPhoneSessionCookies(key, strings.Repeat("g", 32), mode),
+		}
+		for i, copy := range copies {
+			for _, name := range []string{phoneAuthCookie, phoneSetupCookie} {
+				value, handle, err := copy.newHandle(name)
+				if err != nil {
+					t.Fatal("mint cookie")
+				}
+				plain, _, _ := strings.Cut(value, ".")
+				if handle != sha256.Sum256([]byte(plain)) {
+					t.Fatal("tag changed the stored handle")
+				}
+				r := httptest.NewRequest("GET", testPhoneOrigin, nil)
+				r.AddCookie(&http.Cookie{Name: name, Value: value})
+				verified, err := copies[1-i].requestHandle(r, name)
+				if err != nil || verified != handle {
+					t.Fatalf("mode %t: copy %d refused copy %d's %s cookie", mode, 1-i, i, name)
+				}
+			}
+		}
+	}
+}
+
 func TestPhoneFalseSessionCookiesHaveNoDownstreamCalls(t *testing.T) {
 	db := fixtureStore(t)
 	probe := &phoneCookieDBProbe{}
@@ -78,7 +106,6 @@ func TestPhoneFalseSessionCookiesHaveNoDownstreamCalls(t *testing.T) {
 	}{{"private", privatePhoneMode}, {"public", publicPhoneMode}} {
 		t.Run(mode.name, func(t *testing.T) {
 			signer := newPhoneSessionCookies(key, db.generation, mode.mode)
-			peer := newPhoneSessionCookies(key, db.generation, mode.mode)
 			otherMode := newPhoneSessionCookies(key, db.generation, !mode.mode)
 			oldGeneration := newPhoneSessionCookies(key, strings.Repeat("o", 32), mode.mode)
 			h, err := newPhoneHTTP(phoneStore{db: db, person: testPhonePerson, removalPool: db.pool, allow: allow, cookies: signer}, provider,
@@ -88,13 +115,9 @@ func TestPhoneFalseSessionCookiesHaveNoDownstreamCalls(t *testing.T) {
 			}
 			mint := func(s *phoneSessionCookies, name string) string {
 				t.Helper()
-				value, handle, err := s.newHandle(name)
-				r := httptest.NewRequest("GET", testPhoneOrigin, nil)
-				r.AddCookie(&http.Cookie{Name: name, Value: value})
-				verified, verifyErr := peer.requestHandle(r, name)
-				plain, _, _ := strings.Cut(value, ".")
-				if err != nil || sha256.Sum256([]byte(plain)) != handle || (s == signer && (verifyErr != nil || verified != handle)) {
-					t.Fatal("minted cookie did not preserve its handle across copies")
+				value, _, err := s.newHandle(name)
+				if err != nil {
+					t.Fatal("mint cookie")
 				}
 				return value
 			}
@@ -102,6 +125,7 @@ func TestPhoneFalseSessionCookiesHaveNoDownstreamCalls(t *testing.T) {
 			for name, other := range map[string]string{phoneAuthCookie: phoneSetupCookie, phoneSetupCookie: phoneAuthCookie} {
 				valid := mint(signer, name)
 				plain, tag, _ := strings.Cut(valid, ".")
+				unissued, _, _ := strings.Cut(mint(signer, name), ".")
 				first := "A"
 				if tag[0] == 'A' {
 					first = "B"
@@ -109,6 +133,7 @@ func TestPhoneFalseSessionCookiesHaveNoDownstreamCalls(t *testing.T) {
 				values[name] = []struct{ label, value string }{
 					{"missing", ""}, {"untagged", plain}, {"short-tag", valid[:len(valid)-1]},
 					{"invalid-encoding", plain + ".!" + tag[1:]}, {"wrong-tag", plain + "." + first + tag[1:]},
+					{"swapped-handle", unissued + "." + tag},
 					{"other-purpose", mint(signer, other)}, {"other-mode", mint(otherMode, name)},
 					{"old-generation", mint(oldGeneration, name)}, {"duplicate", valid},
 				}

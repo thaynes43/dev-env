@@ -738,6 +738,7 @@ setup session up to five minutes. Both cookies carry a tag that the app
 checks before contacting PostgreSQL, Authentik or the operator. The tag
 uses a key derived from the sealing key and binds the cookie to its purpose,
 mode and generation. PostgreSQL still stores the hash of the random handle.
+Anyone with an older, untagged cookie must open the request or sign in again.
 
 A protected read or dispatch needs the exact live session, its active sealed
 phone, a fresh access token from a serialized refresh, and matching UserInfo
@@ -1021,7 +1022,7 @@ Before exposing the public app, put a per-visitor limit at the edge, keyed
 on the verified client address supplied by the trusted ingress. The proposed
 starting limit is four requests per second per visitor with a burst of 16.
 
-- Apply the limit to all approval routes. Bootstrap, sign-in start and
+- Apply the limit to all public routes. Bootstrap, sign-in start and
   open start can run without a phone session.
 - `/auth/callback` can take an exchange slot and call Authentik with a false
   or previously used code when the browser-bound challenge is valid.

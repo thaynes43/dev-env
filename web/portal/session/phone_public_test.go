@@ -122,9 +122,9 @@ func TestPhonePublicRuntimeFixedSettings(t *testing.T) {
 		}
 	}
 
-	mustRefuse := func(reason string, otherRoots ...string) {
+	mustRefuse := func(reason string) {
 		t.Helper()
-		runtime, err := loadPhoneRuntime(t.Context(), publicPhoneMode, root, otherRoots...)
+		runtime, err := loadPhoneRuntime(t.Context(), publicPhoneMode, root)
 		if err == nil {
 			runtime.store.Close()
 			runtime.phone.gate.store.removalPool.Close()

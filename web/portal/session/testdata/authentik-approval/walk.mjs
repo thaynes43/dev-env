@@ -184,7 +184,8 @@ async function noCallbackQueryInLogs(service, values) {
     throw new ProofFailure(`could not inspect the app logs from ${service}`);
   }
   for (const output of [logs.stdout, logs.stderr]) {
-    check(!values.some(value => output.includes(value)), `callback query appeared in app logs from ${service}`);
+    check(!output.includes(callbackPath + '?') && !values.some(value => output.includes(value)),
+      `callback query appeared in app logs from ${service}`);
   }
 }
 
@@ -892,7 +893,8 @@ async function provePublicMountRefusals() {
       await exec('docker', [...composeArgs, 'run', '--rm', '--no-deps', '-T', '--volume', `${empty}:${root}:ro`, replicas[0]],
         { timeout: 10_000 });
     } catch (error) {
-      if (error.code === 1 && error.stderr?.split('\n').includes('public phone approval runtime unavailable')) continue;
+      const output = [error.stdout, error.stderr].join('\n');
+      if (error.code === 1 && output.split('\n').includes('public phone approval runtime unavailable')) continue;
       throw new ProofFailure(`could not verify public startup refusal with ${root} mounted`);
     }
     throw new ProofFailure(`public startup accepted ${root} mounted`);

@@ -135,6 +135,7 @@ func (mode phoneRuntimeMode) database(port int, password string, roots *x509.Cer
 			return []string{"127.0.0.1"}, nil
 		}
 	} else {
+		// pgx can take both settings from the environment while parsing.
 		config.ConnConfig.SSLNegotiation = "postgres"
 		config.ConnConfig.ChannelBinding = "prefer"
 	}
