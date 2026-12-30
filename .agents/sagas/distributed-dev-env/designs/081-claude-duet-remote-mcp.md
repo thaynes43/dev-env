@@ -242,6 +242,10 @@ which prunes the route, pod and policy; remove the Authentik entries with `state
 change is additive and stays. An older operator refuses the caller, so a rollback of the image
 is safe at any time.
 
+**After a reinstall** the new policy object has a new UID, so Duet no longer sees the sessions
+it stopped before. Tom can still resume one. It then uses one of Duet's two places until it
+ends, and Duet cannot see or stop it. Stop or reap it by name.
+
 ## 10. Delivery
 
 | Step | Repository | State |
