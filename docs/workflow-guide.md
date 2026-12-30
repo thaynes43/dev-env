@@ -1287,10 +1287,21 @@ is off unless the host's pod has this environment variable:
 switch. Threads that already have a title keep it when the switch goes off.
 Images 2.121.0 and 2.122.0 have no switch and always set default titles.
 
-To turn it on, add the variable to `env` in the templates or to the `env` of one
-profile in haynes-ops. It needs no operator or image change. A pod reads its
-environment when it is built, so a running host changes at its next pod move.
+To turn it on, add the variable to the shared `env` of the templates in
+haynes-ops, or to the `env` of a profile. It needs no operator or image change.
 Only the exact value `true` turns it on.
+
+- **Not in both places.** The operator refuses templates in which a profile
+  repeats a variable of the shared `env` (`is set twice`). Two profiles may each
+  have it.
+- **Every session's pod revision changes**, whichever place you use: the
+  revision covers the shared `env` and all profiles. Every running session shows
+  as `outdated`, and the
+  [usual rules](v2-quickstart.md#5-upgrades-and-restarts) decide which idle ones
+  move to a new pod.
+- **A running host keeps its old setting** until it gets a new pod, because a pod
+  reads its environment when it is built. A Codex host never moves by itself:
+  suspend and resume it.
 
 With the switch off, a launch without `--title` holds no binding lock. If it runs
 at the same time as a titled launch with the same handoff in the same

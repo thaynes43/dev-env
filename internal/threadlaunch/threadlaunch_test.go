@@ -212,6 +212,65 @@ func TestRunDeadlineStopsPolling(t *testing.T) {
 	}
 }
 
+// deadlineAdapter records the context deadline of each first-response read.
+type deadlineAdapter struct {
+	*fakeAdapter
+	reads []time.Time // zero: that read had no deadline
+}
+
+func (d *deadlineAdapter) FirstResponse(ctx context.Context, r *Recorder) (bool, error) {
+	deadline, _ := ctx.Deadline()
+	d.reads = append(d.reads, deadline)
+	return d.fakeAdapter.FirstResponse(ctx, r)
+}
+
+// Every first-response read after a normal binding carries the launch's wait,
+// so a read that hangs cannot outlive it. Only the one read after
+// VisibilityAtDeadline runs on the caller's context, as Options says.
+func TestRunBoundsFirstResponseReads(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		f            *fakeAdapter
+		hook, hooked bool // VisibilityAtDeadline is set, and it runs
+		reads        int
+	}{
+		{"bound during the wait", &fakeAdapter{visibleAfter: 1, respondAfter: 2}, false, false, 3},
+		{"bound during the wait, deadline hook set", &fakeAdapter{respondAfter: 2}, true, false, 3},
+		{"bound at the deadline", &fakeAdapter{visibleAfter: 1000}, true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const wait, callerWait = time.Minute, time.Hour
+			c := &clock{now: time.Date(2026, 11, 9, 18, 0, 0, 0, time.UTC)}
+			start := time.Now()
+			parent, cancel := context.WithDeadline(context.Background(), start.Add(callerWait))
+			defer cancel()
+			o := Options{Wait: wait, Poll: 2 * time.Second, Sleep: c.Sleep}
+			hooked := false
+			if tc.hook {
+				o.VisibilityAtDeadline = func(context.Context, *Recorder) (bool, error) {
+					hooked = true
+					return true, nil
+				}
+			}
+			a := &deadlineAdapter{fakeAdapter: tc.f}
+			got := Run(parent, a, NewRecorder("codex", c.Now), o)
+			if got.Outcome != apiv1.ThreadResponded || len(a.reads) != tc.reads || hooked != tc.hooked {
+				t.Fatalf("outcome %s/%s, reads %d, want %d, deadline hook ran %t", got.Outcome, code(got), len(a.reads), tc.reads, hooked)
+			}
+			latest := time.Now().Add(wait)
+			for i, deadline := range a.reads {
+				if hooked {
+					if !deadline.Equal(start.Add(callerWait)) {
+						t.Errorf("read %d after the deadline: %v, want the caller's own deadline", i+1, deadline)
+					}
+				} else if deadline.IsZero() || deadline.After(latest) {
+					t.Errorf("read %d may outlive the wait: deadline %v, want at most %v", i+1, deadline, latest)
+				}
+			}
+		})
+	}
+}
+
 func TestExitAndRegistry(t *testing.T) {
 	for outcome, want := range map[string]int{apiv1.ThreadResponded: 0, apiv1.ThreadVisible: 7, apiv1.ThreadActionRequired: 7, apiv1.ThreadTimedOut: 7, apiv1.ThreadUnconfirmed: 6, apiv1.ThreadHidden: 1, apiv1.ThreadFailed: 1, apiv1.ThreadBlocked: 1, "other": 1} {
 		if apiv1.ThreadLaunchExit(outcome) != want {

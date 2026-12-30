@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +130,69 @@ func TestShowResourceResizeAdviceUsesTheSessionName(t *testing.T) {
 	contains(t, "HOME hint", h.stdout.String(), "agent-run resize "+s.Name+" --home 32Gi", "Wait for any pending HOME claim write")
 	if strings.Count(h.stdout.String(), "agent-run resize ") != 1 || strings.Contains(h.stdout.String(), "--memory") {
 		t.Fatal("show printed an irrelevant resize")
+	}
+}
+
+// Every agent-run command in the resource advice runs as printed: the real flag
+// parser takes it and it reaches the API. "-o text", for one, is refused.
+func TestResourceAdviceCommandsRun(t *testing.T) {
+	printed := regexp.MustCompile(`agent-run [^\n]*`)
+	for _, tc := range []struct {
+		name   string
+		memory *apiv1.MemoryReading
+		advice *apiv1.ResourceResizeAdvice
+		want   []string
+	}{
+		{"memory", &apiv1.MemoryReading{NearLimit: true}, &apiv1.ResourceResizeAdvice{Memory: &apiv1.ResourceGrowthAdvice{Target: "20Gi"}},
+			[]string{"suspend NAME", "show NAME", "resize NAME --memory 20Gi", "resume NAME"}},
+		{"home", nil, &apiv1.ResourceResizeAdvice{HomeBytes: &apiv1.ResourceGrowthAdvice{Target: "32Gi"}},
+			[]string{"suspend NAME", "show NAME", "resize NAME --home 32Gi", "resume NAME"}},
+		{"no target", &apiv1.MemoryReading{NearLimit: true}, nil, []string{"show NAME --resources -o json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			s := showOnceSession()
+			s.Mode = protocol.ModeRemote
+			s.ResourceSizing = &apiv1.ResourceSizing{
+				Actual: &apiv1.ActualResources{Memory: tc.memory, Home: &apiv1.HomeReading{
+					Bytes: &apiv1.HomeFigure{Total: 100, Available: 9, Pressure: apiv1.HomePressureLow},
+				}},
+				ResizeAdvice: tc.advice,
+			}
+			h.api.handle = func(w http.ResponseWriter, r *http.Request, raw []byte) {
+				if r.URL.Path != apiv1.SessionResizePath(s.Name) {
+					writeTestJSON(w, http.StatusOK, s)
+					return
+				}
+				var req apiv1.ResizeSessionRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Error(err)
+				}
+				result := apiv1.ResizeSessionResult{Name: s.Name, SessionUID: "uid", Resources: req.Resources}
+				if req.Home != "" {
+					result.Home = &apiv1.HomeResize{Storage: req.Home, State: "Pending"}
+				}
+				writeTestJSON(w, http.StatusOK, result)
+			}
+			h.mustRun(ExitOK, "show", s.Name)
+			var got []string
+			for _, line := range printed.FindAllString(h.stdout.String(), -1) {
+				got = append(got, strings.TrimSuffix(strings.TrimPrefix(line, "agent-run "), "."))
+			}
+			for i, want := range tc.want {
+				tc.want[i] = strings.ReplaceAll(want, "NAME", s.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("printed commands %q, want %q", got, tc.want)
+			}
+			for _, command := range got {
+				before := len(h.api.requests())
+				h.mustRun(ExitOK, strings.Fields(command)...)
+				if len(h.api.requests()) == before {
+					t.Errorf("agent-run %s sent no request", command)
+				}
+			}
+		})
 	}
 }
 

@@ -73,7 +73,7 @@ Fleet text keeps the session table, including sessions waiting for a pod. Below 
 
 ## 5. Capacity and warnings
 
-Under D-21, preflight reports the resolved requests and limits. Create reports any scheduler reason already available, and `agent-run show NAME -o text` shows later observations. Keep the existing non-preempting priority of −10 and check worker ephemeral-disk headroom before enabling larger `/tmp`. [D-21](001-dev-env-v2.md#73-capacity-the-scheduler-not-a-fleet-cap)
+Under D-21, preflight reports the resolved requests and limits. Create reports any scheduler reason already available, and `agent-run show NAME` shows later observations. Keep the existing non-preempting priority of −10 and check worker ephemeral-disk headroom before enabling larger `/tmp`. [D-21](001-dev-env-v2.md#73-capacity-the-scheduler-not-a-fleet-cap)
 
 We recommend accepting the burst risk under D-21's existing placement and eviction policy. On an otherwise empty worker with 15 allocatable CPUs and about 101Gi allocatable memory, the scheduler can place 16 M sessions raised to 24Gi (250m CPU and 6Gi memory requested each). They request 4 CPU and 96Gi in total and could demand 384Gi together. At L, CPU requests cap the worker at 15 sessions, with 360Gi of combined limits. Other workloads reduce headroom. The kubelet evicts low-priority sessions above their requests ahead of higher-priority household pods that also exceed their requests. Sessions can still be evicted when browser swarms peak together. Soft anti-affinity for pods above M's limit could spread them when space permits and would never leave a pod Pending on its own. An explicit larger request could reserve room for known sustained use and make that pod wait if it cannot fit. Keeping D-21 as it stands preserves L pod placement and the template revision.
 
@@ -85,13 +85,13 @@ Per OP1547 note 15235 (2026-12-29), use the existing one-minute allowance for cl
 
 Per OP1547 note 15222 (2026-12-29), the read-only views use the current fresh sample. Mark memory at 85% or higher. Mark HOME below 15% available bytes or 10% available inodes, and mark it critical below 3% bytes or 2% inodes. Bind the evidence to the current executor and, for HOME, its claim. The mark clears when the current reading recovers or expires after three minutes. Deployed warning rules follow their own intervals and thresholds. Keeping the session alive through a runaway child belongs to OP1482. [DESIGN-076](https://github.com/thaynes43/dev-env/pull/1345)
 
-Meatball and the session owner read active rules in Prometheus/Grafana. The rule annotation names the Session and gives `agent-run show NAME -o text` to verify the live limit and see the action when the resource view is installed. Warnings also appear in CLI and portal resource views. The rules and views are read-only. Any later push notification requires an explicit routing decision.
+Meatball and the session owner read active rules in Prometheus/Grafana. The rule annotation names the Session and gives `agent-run show NAME` to verify the live limit and see the action when the resource view is installed. Warnings also appear in CLI and portal resource views. The rules and views are read-only. Any later push notification requires an explicit routing decision.
 
 Render commands with the real Session name and an admissible target. For memory, double the greater of the enacted and intended limits, capped at the enabled maximum. For low HOME bytes, double the current claim request, capped at its maximum. For example, an 8Gi memory limit and 20Gi claim with sufficient ceilings yield:
 
 ```sh
 agent-run suspend example-session
-agent-run show example-session -o text
+agent-run show example-session
 agent-run resize example-session --memory 16Gi
 agent-run resize example-session --home 40Gi
 agent-run resume example-session
