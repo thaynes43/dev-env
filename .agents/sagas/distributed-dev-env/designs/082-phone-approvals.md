@@ -410,7 +410,8 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    While only `{"enabled":true}` is mounted, the portal logs that digest for each
    person who opens the list. The owner opens it once, and the installer checks
    the time and the person with the owner before using the digest. Finish the
-   setup promptly: the log line has no limit and ends once the key is mounted. The operator and portal log the respective
+   setup promptly: the portal logs the digest on every open, with no time or
+   rate limit, until `vapidPublicKey` is mounted. The operator and portal log the respective
    fingerprint segments. Compare both to the keeper's log before enrolling a
    phone. `{"enabled":true}` enables the list, manifest and icons without push
    enrollment. The config file's absence or `{"enabled":false}` disables the
