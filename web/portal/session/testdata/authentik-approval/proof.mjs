@@ -288,7 +288,9 @@ async function run({ origin, request, fixture, setup }) {
       requireProof(after.approval === 'approval-fixture-passkey', 'approval did not select the passkey flow');
       requireProof(JSON.stringify({ ...after, approval: before.approval }) === JSON.stringify(before),
         'the default Authentik flow changed');
-      const anonymousOther = await authorize(page, attempt(origin, 'other'), { observePrompt: true });
+      const anonymousOther = await authorize(page, attempt(origin, 'other'), {
+        observePrompt: true, label: 'check other before the passkey sign-in',
+      });
       requireProof(anonymousOther === null, 'other signed in before the passkey ceremony');
 
       const flow = attempt(origin, 'approval');
@@ -306,12 +308,12 @@ async function run({ origin, request, fixture, setup }) {
       const uv = Boolean(Buffer.from(data, 'base64url')[32] & 0x04);
       requireProof(options?.userVerification === 'required' && uv,
         'the challenge or assertion did not show required user verification');
-      const code = await authorize(page, flow, { opened: true });
+      const code = await authorize(page, flow, { opened: true, label: 'complete approval consent or callback after WebAuthn' });
       issued(await exchange(flow, code), { refresh: true });
       requireProof(await signedIn(page, 'passkey'), 'passkey did not create the expected Authentik login');
 
       const other = attempt(origin, 'other');
-      const otherCode = await authorize(page, other, { observePrompt: true });
+      const otherCode = await authorize(page, other, { observePrompt: true, label: 'check other after the passkey sign-in' });
       requireProof(otherCode !== null, 'other did not get SSO after the approval-only Authentik passkey sign-in');
       issued(await exchange(other, otherCode));
       return 'approval signed in through WebAuthn with user verification; the default flow was unchanged and other opened through SSO';

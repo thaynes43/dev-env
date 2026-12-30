@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import {
-  attempt, authorize, browserStep, enterPassword, issued, ProofFailure, requireProof as check, withFixture,
+  attempt, authorize, browserStep, enterPassword, issued, ProofFailure, requireProof as check, signedIn, withFixture,
 } from './harness.mjs';
 
 const exec = promisify(execFile);
@@ -673,8 +673,8 @@ async function withWalk(browser, stack, router, wire) {
     pass(10, 'Authentik showed Directory → Users → the account → Credentials / Tokens → OAuth Refresh Tokens. Deleting the Approvals row there refused its refresh and cut off both copies. The removal page names the same menus.');
 
     step = 'password cases';
-    const browserAStatus = await up.context.request.get(identityOrigin + '/api/v3/core/users/me/');
-    check(browserAStatus.status() === 200 && (await browserAStatus.json()).user?.username === 'proof-walk',
+    await up.page.goto(identityOrigin + '/proof/session-check');
+    check(await signedIn(up.page, user),
       'browser A no longer held its original Authentik sign-in');
     check(Date.now() / 1000 - upAuthTime > 120, 'browser A sign-in had not yet aged past 120 seconds');
     const browserAIdentity = (await up.context.cookies(identityOrigin)).find(item => item.name === identityCookie);
