@@ -183,3 +183,15 @@ What remains: to use a removed phone, someone would need that phone and its unlo
 **Script.** A passkey needs a small script from the app itself. Without script, the request can be read in a live session and Deny works, but Approve cannot.
 
 **Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense; a removal that starts while Authentik is down. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.
+
+## 10. The operator account the approval app uses
+
+**Status** Proposed.
+
+The approval app uses `dev-agents/dev-env-v2-approvals`. Its token must name a live pod with the same UID and ServiceAccount. The operator refuses a pod being deleted. It also refuses to share the account with another caller class.
+
+The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
+
+Each answer from the approval app must carry its configured HTTPS issuer, exactly as set. The home portal cannot send an answer with that issuer. These rules keep the two services from answering in each other's name.
+
+The operator enables this account only with `--enable-portal-approvals` and `--portal-approvals-issuer` together. It also requires `--enable-asks` and the `dev-agents` session namespace. The default leaves the account disabled.
