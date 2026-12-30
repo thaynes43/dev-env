@@ -123,6 +123,9 @@ func TestConfinedRescueFileWriterRefusesExistingDestinations(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			dst := filepath.Join(root, "stamp", "demo.bundle")
+			if err := os.Mkdir(filepath.Dir(dst), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			keep := dst
 			switch kind {
 			case "symlink":
