@@ -209,11 +209,19 @@ func ExecuteCoordinatorStatus(ctx context.Context, door SessionDoor, in Coordina
 	if err != nil {
 		return CoordinatorOutcome{}, err
 	}
-	if item == 0 && strings.HasPrefix(sess.IdempotencyKey, "coordinator-") {
-		id, _, _ := strings.Cut(strings.TrimPrefix(sess.IdempotencyKey, "coordinator-"), "-")
-		item, _ = strconv.ParseInt(id, 10, 64)
+	if item == 0 {
+		item = coordinatorItem(sess.IdempotencyKey)
 	}
 	return CoordinatorOutcome{Item: item, Session: sess}, nil
+}
+
+func coordinatorItem(key string) int64 {
+	if remainder, ok := strings.CutPrefix(key, "coordinator-"); ok {
+		id, _, _ := strings.Cut(remainder, "-")
+		item, _ := strconv.ParseInt(id, 10, 64)
+		return item
+	}
+	return 0
 }
 
 // ExecuteCoordinatorStop reaps one session by name. An invalid name is refused
@@ -387,11 +395,16 @@ func (s *appSessions) Get(ctx context.Context, name string) (apiv1.Session, erro
 	return sess, err
 }
 
-func (s *appSessions) Create(ctx context.Context, req apiv1.CreateSessionRequest) (apiv1.Session, error) {
-	hc := *s.c.http
+func coordinatorCreateConn(c *conn) conn {
+	hc := *c.http
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	one := *s.c
+	one := *c
 	one.http, one.rejectOversizeResponse = &hc, true
+	return one
+}
+
+func (s *appSessions) Create(ctx context.Context, req apiv1.CreateSessionRequest) (apiv1.Session, error) {
+	one := coordinatorCreateConn(s.c)
 	var sess apiv1.Session
 	// POST dedupes only unfinished tasks. An automatic retry could create
 	// again after the first task exits; explicit retries redo the lookup.

@@ -78,8 +78,8 @@ func (s *Server) tellParent(ctx context.Context, _ http.ResponseWriter, r *http.
 	if err != nil {
 		return 0, nil, newError(http.StatusUnprocessableEntity, apiv1.CodeInvalid, "a child needs a project snapshot and no workspace to tell its parent")
 	}
-	if sender.Spec.Parent == meatballAccount {
-		return s.tellMeatballParent(ctx, c, sender, snapshot, req)
+	if _, ok := frontDoorCallers[sender.Spec.Parent]; ok {
+		return s.tellPolicyParent(ctx, c, sender, snapshot, req)
 	}
 	if sender.Spec.Parent == "" || strings.Contains(sender.Spec.Parent, "/") || len(validation.IsDNS1123Subdomain(sender.Spec.Parent)) != 0 {
 		return 0, nil, newError(http.StatusUnprocessableEntity, apiv1.CodeInvalid, "this Session has no recorded session parent")

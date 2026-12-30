@@ -99,10 +99,11 @@ DESCRIPTION = "description"
 MARKDOWN = (DESCRIPTION, ACCEPT, CONSTRAINTS, PROVENANCE)
 FIELD_NAMES = {DESCRIPTION: "description", ACCEPT: "acceptance", CONSTRAINTS: "constraints", PROVENANCE: "provenance"}
 HOLDS = ("Needs answer", "Needs approval", "Paused")  # an explicit hold or pause stays one without --force
+DUET_HOLDS = frozenset(name.casefold() for name in (*HOLDS, "On hold"))
 RELATIONS = ("relates", "follows", "precedes", "blocks", "blocked")
 REVERSE = {"follows": "precedes", "precedes": "follows", "blocks": "blocked", "blocked": "blocks", "relates": "relates"}
 PARENT_OF = {"Epic": "Saga", "Story": "Epic"}
-WRITE_CMDS = {"claim", "comment", "status", "complete", "relate", "create", "groom", "order", "checkpoint-update", "checkpoint", "flush"}
+WRITE_CMDS = {"claim", "restore-duet-claim", "comment", "status", "complete", "relate", "create", "groom", "order", "checkpoint-update", "checkpoint", "flush"}
 ORIGIN_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}\Z")
 MAX_FIELD = 200000
 # A scan (search by source key or owner, create's source-key and duplicate checks) reads the
@@ -255,6 +256,8 @@ def wp_url(wp_id):
 def line(wp):
     parent = href_id(wp["_links"].get("parent"))
     owner = text_of(wp.get(OWNER))
+    if duet_write(os.environ.get("OPWORK_SESSION")):
+        owner = duet_identity(owner)
     return "#%s %s [%s]%s lock=%s%s %s - %s" % (wp["id"], wp["_links"]["type"]["title"], wp["_links"]["status"]["title"],
                                                 " parent=#%s" % parent if parent else "", wp["lockVersion"],
                                                 " owner=<%s>" % owner if owner else "", wp_url(wp["id"]), wp["subject"])
@@ -363,7 +366,8 @@ class Tracker:
     def by_source_key(self, key):
         return self.scan([{"status": {"operator": "*", "values": []}}], lambda w: text_of(w.get(SOURCE_KEY)) == key)
 
-    def patch(self, wp, fields=None, status=None, lock=None, assignee=None, allow_clear=(), priority=None):
+    def patch(self, wp, fields=None, status=None, lock=None, assignee=None, allow_clear=(), priority=None,
+              working_status_only=False, confirm_claim=False):
         """PATCH only the supplied fields, with lockVersion, then read back. Conflict re-reads and
         refuses; never overwrites, never retries. Formattable fields (MARKDOWN) go out as
         {"raw": text}, checked by formattable() before any request: an omitted field is not sent,
@@ -375,7 +379,8 @@ class Tracker:
         payload.update({k: ({"raw": texts[k]} if k in texts else v) for k, v in fields.items()})
         links = {}
         if status:
-            links["status"] = {"href": "/api/v3/statuses/%d" % self.resolve("statuses", status)}
+            status_id = self.working_status_id(status) if working_status_only else self.resolve("statuses", status)
+            links["status"] = {"href": "/api/v3/statuses/%d" % status_id}
         if assignee:
             links["assignee"] = {"href": "/api/v3/users/%d" % assignee}
         if priority:
@@ -393,6 +398,10 @@ class Tracker:
             raise Fail("PATCH #%d rejected HTTP %s: %s" % (wp["id"], code, data.get("message", data.get("raw", ""))))
         now = self.wp(wp["id"])  # tracker still down: the caller reports unavailable
         priority_title = ((now.get("_links") or {}).get("priority") or {}).get("title", "")
+        if confirm_claim and (code is None or not 200 <= code < 300
+                              or data.get("lockVersion") != payload["lockVersion"] + 1
+                              or now.get("lockVersion") != data.get("lockVersion")):
+            raise Fail("UNCERTAIN: no exact receipt for the claim on #%d. Read the item before retrying." % wp["id"], 6)
         ok = all(text_of(now.get(k)) == texts.get(k, v) for k, v in fields.items()) and (not status or now["_links"]["status"]["title"].lower() == status.lower()) \
             and (not assignee or (now["_links"].get("assignee") or {}).get("href") == "/api/v3/users/%d" % assignee) \
             and (not priority or priority_title.lower() == priority.lower())
@@ -402,7 +411,16 @@ class Tracker:
             raise Fail("UNCERTAIN: read back of #%d does not show the update: %s" % (wp["id"], line(now)), 6)
         return now
 
+    def working_status_id(self, name):
+        rows = self.get("/api/v3/statuses")["_embedded"]["elements"]
+        matches = [row for row in rows if row.get("name") == name]
+        if (len(matches) != 1 or matches[0].get("isClosed") is not False
+                or not positive_id(matches[0].get("id")) or name.casefold() in DUET_HOLDS):
+            raise Fail("REFUSED: the destination is not a working status. Nothing was sent.", 3)
+        return matches[0]["id"]
+
     def comment(self, wp_id, text, session):
+        check_duet_comment(text, session)
         token = uuid.uuid4().hex[:12]
         body = "**[%s]** %s\n\n(opwork:note=%s)" % (session, with_origin(text), token)
         return self.post_note(wp_id, body, token)
@@ -511,8 +529,13 @@ def activity_page(t, wp_id):
     return rows, total <= len(rows)
 
 
+def remote_checkpoint_candidate(activity):
+    comment = text_of(activity.get("comment"))
+    return not comment.startswith("**[claude-duet]** ") and CHECKIN_MARKER in comment
+
+
 def latest_checkpoint(acts):
-    candidates = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))]
+    candidates = [x for x in acts if remote_checkpoint_candidate(x)]
     if not candidates:
         return {}, None, None, "absent"
     try:
@@ -624,6 +647,7 @@ def scan_limited():
 
 
 HANDOFF_OWNER = re.compile(r"agent \| worktree ([a-z0-9][a-z0-9-]{0,79}) \| branch agent/\1", re.ASCII)
+DUET_SESSION_OWNER = re.compile(r"[a-z][a-z0-9-]{0,30} \| worktree ([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?) \| branch agent/\1")
 HANDOFF_PROJECT = re.compile(r"[a-z0-9][a-z0-9-]{0,99}", re.ASCII)
 HANDOFF_STATES = {"Ungroomed", "Proposed", "Ready", "In progress", "In review",
                   "Accepted", "Rejected", "Closed", "Cancelled", "Blocked", *HOLDS}
@@ -717,9 +741,21 @@ def show_handoff(t, a):
 
 
 def cmd_show(t, a, session):
+    if (a.comments or a.comments_json or a.edit_state or a.start_context or
+            any(value is not None for value in (a.output_limit, a.comment_id, a.comment_limit))) and not duet_write(session):
+        raise Fail("These show options are only available to Claude Duet.", 3)
     if a.handoff_json:
         return show_handoff(t, a)
     w = t.resolve_item(a.id)
+    if a.edit_state:
+        return duet_edit_state(t, w, a.start_context, a.output_limit)
+    if a.comment_id is not None or a.comments_json:
+        limit = min(max(a.comment_limit or 16384, 1), 16384)
+        if a.comment_id is not None:
+            return duet_read_comment(t, w, a.comment_id, limit)
+        return duet_comment_view(t, w, limit)
+    if a.comments:
+        return duet_show_comments(t, w, a.output_limit or 24000)
     out = [line(w), "  source-key: %s" % text_of(w.get(SOURCE_KEY)), "  repos: %s" % text_of(w.get(REPOS)),
            "  acceptance: %s" % text_of(w.get(ACCEPT)).replace("\n", "\n    "), "  constraints: %s" % text_of(w.get(CONSTRAINTS)).replace("\n", "\n    "),
            "  description: %s" % text_of(w.get("description")).replace("\n", "\n    ")]
@@ -734,13 +770,140 @@ def cmd_show(t, a, session):
     return "\n".join(out)
 
 
-def read_field(spec, label):
+DUET_CONTEXT_FIELDS = (("subject", "subject"), ("description", DESCRIPTION), ("acceptance", ACCEPT),
+                       ("constraints", CONSTRAINTS), ("repositories", REPOS))
+
+
+def duet_edit_state(t, w, start_context, output_limit):
+    link = w["_links"]["status"]
+    status_id = href_id(link)
+    if not positive_id(status_id):
+        raise Fail("Cannot verify the item's status.", 3)
+    status = t.get("/api/v3/statuses/%d" % status_id)
+    if status.get("id") != status_id or status.get("name") != link.get("title") or type(status.get("isClosed")) is not bool:
+        raise Fail("Cannot verify the item's status.", 3)
+    state = {"id": w["id"], "lockVersion": w["lockVersion"], "owner": text_of(w.get(OWNER)),
+             "status": status["name"], "hold": status["name"].casefold() in DUET_HOLDS, "closed": status["isClosed"],
+             "priority": w["_links"].get("priority", {}).get("title", "")}
+    if start_context:
+        context = {}
+        for name, field in DUET_CONTEXT_FIELDS:
+            context[name] = text_of(w.get(field))
+            if len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > (output_limit or 65536):
+                state["contextTooLarge"] = name
+                break
+        else:
+            state["context"] = context
+    return json.dumps(state, ensure_ascii=False)
+
+
+def duet_identity(value):
+    return re.sub("meatball", "[redacted]", value, flags=re.IGNORECASE)
+
+
+def duet_show_fields(w):
+    out = [line(w), "  source-key: " + duet_identity(text_of(w.get(SOURCE_KEY))),
+           "  repos: " + text_of(w.get(REPOS))]
+    out.extend("  %s: %s" % (name, text_of(w.get(field))) for name, field in DUET_CONTEXT_FIELDS[1:4])
+    return out
+
+
+def duet_activity_comment(activity, limit):
+    number = positive_id(activity.get("id"))
+    date = utc_time(activity.get("createdAt"))
+    text = text_of(activity.get("comment"))
+    if not number or not text:
+        return None
+    user = activity.get("_links", {}).get("user", {}).get("title") or "unknown"
+    user = duet_identity(user) if isinstance(user, str) and len(user.encode("utf-8")) <= 256 else "unknown"
+    over_limit = len(text.encode("utf-8")) > limit
+    return {"id": number, "createdAt": date.isoformat() if date else "", "author": user,
+            "text": "" if over_limit else text, "overLimit": over_limit}
+
+
+def duet_comment_view(t, w, limit):
+    activities, complete = activity_page(t, w["id"])
+    comments = [row for act in activities if (row := duet_activity_comment(act, limit)) is not None]
+    comments.sort(key=lambda row: (row["createdAt"], row["id"]), reverse=True)
+    return json.dumps({"lines": duet_show_fields(w), "comments": comments[:10], "more": not complete or len(comments) > 10},
+                      ensure_ascii=False)
+
+
+def duet_read_comment(t, w, number, limit):
+    missing = "No comment with that number belongs to this item."
+    if not positive_id(number):
+        raise Fail(missing, 3)
+    try:
+        act = t.get("/api/v3/activities/%d" % number)
+    except TrackerGetFail as err:
+        if err.status in (403, 404):
+            raise Fail(missing, 3) from err
+        raise
+    if act.get("id") != number or act.get("_links", {}).get("workPackage", {}).get("href") != "/api/v3/work_packages/%d" % w["id"]:
+        raise Fail(missing, 3)
+    row = duet_activity_comment(act, limit)
+    if row is None:
+        raise Fail(missing, 3)
+    if row["overLimit"]:
+        raise Fail("The full comment exceeds the size limit.", 3)
+    return json.dumps(row, ensure_ascii=False)
+
+
+def duet_show_comments(t, w, output_limit):
+    def quote(value, limit):
+        # Cutting an excerpt can expose the start of an unrecognized credential.
+        return json.dumps(value if len(value) <= limit else "[truncated]", ensure_ascii=False)
+
+    out = duet_show_fields(w)
+    more = "  [more activities or comments may exist]"
+    size = sum(len(row.encode("utf-8")) + 1 for row in (*out[:3], "  comments:", more))
+    if size > output_limit:
+        raise Fail("REFUSED: item metadata exceeds the output cap.", 3)
+    for row, label in zip(out[3:], ("scope (description)", "acceptance", "constraints")):
+        size += len(row.encode("utf-8")) + 1
+        if size > output_limit:
+            raise Fail("REFUSED: %s would be cut by the output cap. No partial field was returned." % label, 3)
+    out.append("  comments:")
+    activities, complete = activity_page(t, w["id"])
+    comments = [a for a in activities if text_of(a.get("comment"))]
+    comments.sort(key=lambda a: (str(a.get("createdAt", "")), positive_id(a.get("id")) or 0), reverse=True)
+    for act in comments[:10]:
+        who = duet_identity(act.get("_links", {}).get("user", {}).get("title") or "unknown")
+        text = text_of(act["comment"])
+        row = "  [%s %s] %s %s" % (act.get("id"), act.get("createdAt"), quote(who, 80), quote(text, 280))
+        size += len(row.encode("utf-8")) + 1
+        if size > output_limit:
+            complete = False
+            break
+        out.append(row)
+    if not complete or len(comments) > 10:
+        out.append(more)
+    return "\n".join(out)
+
+
+def duet_write(session):
+    return session == "claude-duet" and os.environ.get("OPWORK_WRITE_ORIGIN") == session
+
+
+def check_duet_comment(text, session):
+    if duet_write(session) and ("opwork:" in text.casefold() or text.lstrip().startswith("Structured checkpoint")):
+        raise Fail("REFUSED: comment contains a reserved tracker marker. Nothing was sent.", 3)
+
+
+def duet_locked_item(a):
+    """The front door already read, scoped and guarded this item at this lock."""
+    if not positive_id(a.id) or a.expect_lock is None or a.expect_lock < 0:
+        raise Fail("REFUSED: a checked item lock is required. Nothing was sent.", 3)
+    return {"id": a.id, "lockVersion": a.expect_lock}
+
+
+def read_field(spec, label, newline=None):
     """One groom field: a file path, or '-' for stdin. The text is never echoed in an error."""
     try:
         if spec == "-":
             data = sys.stdin.read(MAX_FIELD + 1)
         else:
-            with open(spec, "r", encoding="utf-8") as handle:
+            with open(spec, "r", encoding="utf-8", newline=newline) as handle:
                 data = handle.read(MAX_FIELD + 1)
     except (OSError, UnicodeError):
         raise Fail("REFUSED: could not read %s. Nothing was sent." % label, 3) from None
@@ -762,21 +925,29 @@ def cmd_groom(t, a, session):
         raise Fail("REFUSED: groom needs at least one of --description, --acceptance or --constraints. Nothing was sent.", 3)
     if sum(1 for _, _, spec in chosen if spec == "-") > 1:
         raise Fail("REFUSED: only one field can be read from stdin. Nothing was sent.", 3)
-    fields = {field: read_field(spec, label) for label, field, spec in chosen}
+    duet = duet_write(session)
+    fields = {field: read_field(spec, label, newline="" if duet else None) for label, field, spec in chosen}
     note = "Groomed %s." % ", ".join(label for label, _, _ in chosen)
     # Text, not the temp path the front door removes after this process exits.
     a.retained = {"fields": {label: fields[field] for label, field, _ in chosen}, "note": note}
-    w = t.resolve_item(a.id)
+    w = duet_locked_item(a) if duet else t.resolve_item(a.id)
     t.patch(w, fields, lock=a.expect_lock)
     t.comment(a.id, note, session)
     now = t.wp(a.id)
-    return "groomed (read back): " + line(now) + "\n" + field_block(now)
+    return "groomed (read back): " + line(now) + ("" if duet else "\n" + field_block(now))
 
 
 def cmd_order(t, a, session):
     if not isinstance(a.priority, str) or not a.priority.strip():
         raise Fail("REFUSED: --priority is required. Nothing was sent.", 3)
     a.retained = {"priority": a.priority, "note": "Priority -> %s." % a.priority.strip()}
+    if duet_write(session):
+        check_duet_comment(a.priority, session)
+        now = t.patch(duet_locked_item(a), priority=a.priority, lock=a.expect_lock)
+        title = now["_links"]["priority"]["title"]
+        a.retained["note"] = "Priority -> %s." % title
+        t.comment(a.id, a.retained["note"], session)
+        return "ordered (read back): " + line(now) + "\n  priority: " + title
     w = t.resolve_item(a.id)
     current = ((w.get("_links") or {}).get("priority") or {}).get("title", "")
     if current.lower() == a.priority.lower():
@@ -801,6 +972,13 @@ def guard(w, session, force):
 
 
 def cmd_claim(t, a, session):
+    if duet_write(session):
+        now = t.patch(duet_locked_item(a), {OWNER: session}, "In progress", a.expect_lock,
+                      working_status_only=True, confirm_claim=True)
+        if a.note:
+            t.comment(a.id, "Claimed. " + a.note, session)
+        return json.dumps({"id": now["id"], "lockVersion": now["lockVersion"], "owner": text_of(now.get(OWNER)),
+                           "status": now["_links"]["status"]["title"]})
     w = t.wp(a.id)
     if w["_links"]["status"].get("title") == "Accepted":
         raise Fail("REFUSED: #%d is already Accepted (closed)" % w["id"], 3)
@@ -816,7 +994,25 @@ def cmd_claim(t, a, session):
     return "claimed (read back): " + line(now)
 
 
+def cmd_restore_duet_claim(t, a, session):
+    if not duet_write(session):
+        raise Fail("REFUSED: this command is for Claude Duet.", 3)
+    duet_locked_item(a)
+    if a.owner not in ("", session) and not DUET_SESSION_OWNER.fullmatch(a.owner):
+        raise Fail("REFUSED: the previous execution owner is invalid.", 3)
+    w = t.resolve_item(a.id)
+    if w.get("lockVersion") != a.expect_lock:
+        raise Fail("CONFLICT: the item changed after the claim.", 3)
+    if text_of(w.get(OWNER)) != session or w["_links"]["status"]["title"] != "In progress":
+        raise Fail("REFUSED: the checked Claude Duet claim is no longer present.", 3)
+    t.patch(w, {OWNER: a.owner}, a.status, a.expect_lock, working_status_only=True)
+    return "previous owner and status restored (read back)"
+
+
 def cmd_comment(t, a, session):
+    if duet_write(session):
+        check_duet_comment(a.text, session)
+        t.resolve_item(a.id)
     try:
         found = t.comment(a.id, a.text, session)
     except Fail as error:
@@ -831,6 +1027,13 @@ def cmd_comment(t, a, session):
 
 
 def cmd_status(t, a, session):
+    if duet_write(session):
+        release = a.state == "Ungroomed"
+        fields = {OWNER: ""} if release else None
+        now = t.patch(duet_locked_item(a), fields, status=a.state, lock=a.expect_lock, working_status_only=True)
+        if release:
+            return "claim released (read back): " + line(now)
+        return "status set (read back): " + line(now)
     w = t.wp(a.id)
     guard(w, session, a.force)
     now = t.patch(w, status=a.state, lock=a.expect_lock)  # note only after the change took effect
@@ -1163,7 +1366,7 @@ def flush_note(t, path, rec):
             raise Fail("Incomplete history; cannot safely deduplicate %s" % ("checkpoint" if structured else "note"), 6)
         if structured:
             created = utc_time(rec.get("created"))
-            checkpoints = [x for x in acts if CHECKIN_MARKER in text_of(x.get("comment"))]
+            checkpoints = [x for x in acts if remote_checkpoint_candidate(x)]
             if not created or any(not utc_time(x.get("createdAt")) or utc_time(x.get("createdAt")) >= created for x in checkpoints):
                 raise Fail("Checkpoint may be superseded by newer or unordered history; retained for manual review", 6)
         body = rec.get("body") or ("**[%s]** %s\n\n(opwork:note=%s)" % (rec["session"], rec["text"], token) if structured else
@@ -1265,11 +1468,20 @@ def build_parser():
     add("checkpoint-update", cmd_checkpoint_update, wp, (("--next-action",), {"required": True}), (("--check-after",), {"required": True}), (("--evidence",), {"required": True}), (("--last-verified",), {}), (("--handoff",), {}), (("--ack",), {"action": "store_true", "default": None}), (("--missing-ack",), {"dest": "ack", "action": "store_false"}), (("--stale",), {"action": "store_true", "default": None}), (("--blocked",), {"action": "store_true", "default": None}), (("--deployed",), {"action": "store_true", "default": None}), help="post attributed structured checkpoint")
     add("show", cmd_show, wp, (("--history",), {"action": "store_true"}), (("--relations",), {"action": "store_true"}),
         (("--full",), {"action": "store_true", "help": "no truncation of history text"}),
+        (("--comments",), {"action": "store_true", "help": "include a bounded comment view"}),
+        (("--comments-json",), {"action": "store_true", "help": argparse.SUPPRESS}),
+        (("--comment-id",), {"type": int, "help": argparse.SUPPRESS}),
+        (("--comment-limit",), {"type": int, "help": argparse.SUPPRESS}),
+        (("--edit-state",), {"action": "store_true", "help": "machine-readable scoped item state and lock"}),
+        (("--start-context",), {"action": "store_true", "help": "include bounded context with --edit-state"}),
+        (("--output-limit",), {"type": int, "help": "byte budget for the comment view or start context"}),
         (("--handoff-json",), {"action": "store_true", "help": "bounded versioned handoff projection"}), help="read one item (read-only)")
     add("groom", cmd_groom, wp, (("--description",), {"help": "scope file path, or - for stdin"}), (("--acceptance",), {"help": "acceptance file path, or - for stdin"}),
         (("--constraints",), {"help": "constraints file path, or - for stdin"}), lock, help="edit scope, acceptance and constraints, then read the item back")
     add("order", cmd_order, wp, (("--priority",), {"required": True, "help": "priority name, for example High"}), lock, help="set what goes next, then read the item back")
     add("claim", cmd_claim, wp, (("--note",), {}), (("--assignee",), {"help": "also set the native assignee: me, or a user id available on the item"}), lock, force, help="set Execution owner to this session, In progress")
+    add("restore-duet-claim", cmd_restore_duet_claim, wp, (("--owner",), {"required": True}),
+        (("--status",), {"required": True}), lock, help="restore a checked Claude Duet claim after a refused start")
     add("comment", cmd_comment, wp, (("text",), {"help": "or - to read stdin"}), help="attributed progress note")
     add("status", cmd_status, wp, (("state",), {}), (("--note",), {}), lock, force, help="explicit status change")
     add("complete", cmd_complete, wp, (("--evidence",), {"required": True}), lock, force,
@@ -1352,7 +1564,7 @@ def run(argv, tracker, unavailable):
         return 1
     session = session_id()
     if getattr(args, "text", None) == "-":
-        args.text = sys.stdin.read().strip()
+        args.text = sys.stdin.read() if args.fn is cmd_comment and duet_write(session) else sys.stdin.read().strip()
     if args.fn in (cmd_checkpoint, cmd_pending):
         tracker = None
     try:

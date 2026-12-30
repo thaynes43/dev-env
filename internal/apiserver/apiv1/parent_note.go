@@ -3,9 +3,21 @@ package apiv1
 import (
 	"strconv"
 	"time"
+
+	"github.com/thaynes43/dev-env/api/coordination"
 )
 
 const ParentNotesPath = "/v1/parent-notes"
+
+const (
+	MeatballServiceAccount = coordination.MeatballServiceAccount
+	DuetServiceAccount     = coordination.DuetServiceAccount
+)
+
+// IsParentCallerAccount reports whether the account can be a parent-note party.
+func IsParentCallerAccount(account string) bool {
+	return coordination.IsParentCallerAccount(account)
+}
 
 // ParentNotesWaitAnyPath is the session's own held read for new notes.
 // It is not the per-note wait at /v1/parent-notes/{message}/wait.

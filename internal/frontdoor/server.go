@@ -1,6 +1,4 @@
-// Package frontdoor is Meatball's MCP server (DESIGN-060 section 6).
-// It serves streamable HTTP at /mcp, accepts one bearer token, and starts
-// coordinator sessions through the same operator calls as agent-run.
+// Package frontdoor serves streamable HTTP at /mcp for a single configured caller.
 package frontdoor
 
 import (
@@ -16,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thaynes43/dev-env/internal/agentrun"
@@ -52,8 +51,12 @@ var (
 // ServiceAccount's projected token for the operator. None of the three is logged.
 // AuthorityFile is the optional standing-authority text. It is not a credential.
 type Config struct {
+	Caller            string
 	Listen            string
 	BearerFile        string
+	OAuth             OAuthConfig
+	DuetAuthorityFile string
+	EnabledFile       string
 	TrackerFile       string
 	OperatorTokenFile string
 	APIURL            string
@@ -76,6 +79,10 @@ func Serve(ctx context.Context, cfg Config, logw io.Writer) error {
 		return err
 	}
 	defer op.Close()
+	if h.oauth != nil {
+		// The HTTP server's diagnostics are not the request audit trail.
+		logger = log.New(io.Discard, "", 0)
+	}
 	srv := newHTTPServer(cfg.Listen, h, logger)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -110,12 +117,19 @@ func newHTTPServer(addr string, h http.Handler, logger *log.Logger) *http.Server
 }
 
 type handler struct {
-	bearerFile    string
-	authorityFile string
-	op            *agentrun.Operator
-	work          opwork
-	log           *log.Logger
-	slots         chan struct{}
+	caller            callerConfig
+	bearerFile        string
+	authorityFile     string
+	enabledFile       string
+	oauth             *oauthVerifier
+	auditLog          *log.Logger
+	writes            writeLimit
+	starts            sync.Map // item ID to in-flight Duet start
+	op                *agentrun.Operator
+	operatorTokenFile string
+	work              opwork
+	log               *log.Logger
+	slots             chan struct{}
 }
 
 func listenAddr(listen string) string {
@@ -126,17 +140,47 @@ func listenAddr(listen string) string {
 }
 
 func newHandler(cfg Config, logger *log.Logger) (*handler, *agentrun.Operator, error) {
+	if cfg.Caller == "" {
+		cfg.Caller = meatball
+	}
+	caller, ok := callers[cfg.Caller]
+	if !ok {
+		return nil, nil, errors.New("unknown front-door caller")
+	}
 	if cfg.Opwork == "" {
 		cfg.Opwork = defaultOpwork
 	}
 	if cfg.Project == "" {
 		cfg.Project = defaultProject
 	}
-	if cfg.BearerFile == "" || cfg.TrackerFile == "" {
-		return nil, nil, errors.New("the bearer token file and the tracker credential file are required")
-	}
-	if _, err := readBearer(cfg.BearerFile); err != nil {
-		return nil, nil, errors.New("the bearer token file is unreadable or empty")
+	var oauth *oauthVerifier
+	if caller.name == duet {
+		if cfg.BearerFile != "" || cfg.AuthorityFile != "" {
+			return nil, nil, errors.New("claude-duet refuses a bearer token file or a standing authority file")
+		}
+		if cfg.EnabledFile == "" || cfg.TrackerFile == "" {
+			return nil, nil, errors.New("claude-duet requires the enabled file and the tracker credential file")
+		}
+		if cfg.Project != defaultProject {
+			return nil, nil, errors.New("claude-duet requires the haynes-engineering tracker project")
+		}
+		var err error
+		caller.tools = buildDuetTools()
+		cfg.AuthorityFile = cfg.DuetAuthorityFile
+		oauth, err = newOAuthVerifier(cfg.OAuth)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		if cfg.OAuth != (OAuthConfig{}) || cfg.EnabledFile != "" || cfg.DuetAuthorityFile != "" {
+			return nil, nil, errors.New("this caller refuses OAuth and enabled-file settings")
+		}
+		if cfg.BearerFile == "" || cfg.TrackerFile == "" {
+			return nil, nil, errors.New("the bearer token file and the tracker credential file are required")
+		}
+		if _, err := readBearer(cfg.BearerFile); err != nil {
+			return nil, nil, errors.New("the bearer token file is unreadable or empty")
+		}
 	}
 	info, err := os.Stat(cfg.TrackerFile)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > tokenfile.MaxBytes {
@@ -147,12 +191,17 @@ func newHandler(cfg Config, logger *log.Logger) (*handler, *agentrun.Operator, e
 		return nil, nil, err
 	}
 	h := &handler{
-		bearerFile:    cfg.BearerFile,
-		authorityFile: cfg.AuthorityFile,
-		op:            op,
-		work:          opwork{path: cfg.Opwork, tokenFile: cfg.TrackerFile, project: cfg.Project},
-		log:           logger,
-		slots:         make(chan struct{}, toolSlots),
+		caller:            caller,
+		bearerFile:        cfg.BearerFile,
+		authorityFile:     cfg.AuthorityFile,
+		enabledFile:       cfg.EnabledFile,
+		oauth:             oauth,
+		auditLog:          log.New(logger.Writer(), "", 0),
+		op:                op,
+		operatorTokenFile: cfg.OperatorTokenFile,
+		work:              opwork{path: cfg.Opwork, tokenFile: cfg.TrackerFile, project: cfg.Project, caller: caller},
+		log:               logger,
+		slots:             make(chan struct{}, toolSlots),
 	}
 	return h, op, nil
 }
@@ -212,6 +261,10 @@ func (h *handler) release() {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.oauth != nil {
+		h.serveDuet(w, r)
+		return
+	}
 	bearer, ok := h.authorized(r)
 	if !ok {
 		h.log.Printf("http %s %s 401", knownMethod(r.Method), knownPath(r.URL.Path))
@@ -274,8 +327,10 @@ func readBearer(path string) (string, error) {
 }
 
 func (h *handler) post(w http.ResponseWriter, r *http.Request, bearer string) {
+	ctx := r.Context()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil || len(body) > maxBody {
+		auditOutcome(ctx, "parse_error")
 		h.reply(w, r, mcpError(json.RawMessage("null"), -32700, "parse error"))
 		return
 	}
@@ -284,19 +339,37 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, bearer string) {
 		ID      *json.RawMessage `json:"id"`
 		Method  string           `json:"method"`
 		Params  json.RawMessage  `json:"params"`
+		Result  json.RawMessage  `json:"result"`
+		Error   json.RawMessage  `json:"error"`
 	}
-	if err := json.Unmarshal(body, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
+	err = json.Unmarshal(body, &req)
+	if h.oauth != nil && err == nil && req.JSONRPC == "2.0" && req.Method == "" &&
+		req.ID != nil && (len(req.Result) != 0) != (len(req.Error) != 0) {
+		auditOutcome(ctx, "accepted")
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if err != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		auditOutcome(ctx, "invalid_request")
 		h.reply(w, r, mcpError(json.RawMessage("null"), -32600, "invalid request"))
 		return
 	}
 	if req.ID == nil || string(*req.ID) == "null" {
+		auditOutcome(ctx, "accepted")
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	result, rpcErr, session := h.dispatch(r.Context(), req.Method, req.Params, bearer)
+	if h.oauth != nil && !safeDuetID(*req.ID, bearer) {
+		auditOutcome(ctx, "invalid_request")
+		h.reply(w, r, mcpError(json.RawMessage("null"), -32600, "invalid request ID"))
+		return
+	}
+	result, rpcErr, session := h.dispatch(ctx, req.Method, req.Params, bearer)
 	if rpcErr != nil {
-		if req.Method != "resources/read" {
+		if h.oauth == nil && req.Method != "resources/read" {
 			h.log.Printf("rpc %s %d", knownRPC(req.Method), rpcErr.Code)
+		} else if a := requestAudit(ctx); a != nil && a.Outcome == "internal_error" {
+			a.Outcome = "rpc_error"
 		}
 		h.reply(w, r, mcpError(*req.ID, rpcErr.Code, rpcErr.Message))
 		return
@@ -306,7 +379,11 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, bearer string) {
 		h.reply(w, r, mcpError(*req.ID, -32603, "internal error"))
 		return
 	}
-	if knownRPC(req.Method) == "tools/call" {
+	if h.oauth != nil {
+		if a := requestAudit(ctx); a != nil && a.Outcome == "internal_error" {
+			a.Outcome = "ok"
+		}
+	} else if knownRPC(req.Method) == "tools/call" {
 		var call struct {
 			Name string `json:"name"`
 		}
@@ -327,8 +404,17 @@ type rpcError struct {
 }
 
 func (h *handler) dispatch(ctx context.Context, method string, params json.RawMessage, bearer string) (any, *rpcError, string) {
+	caller := h.callerSettings()
 	switch method {
 	case "initialize":
+		if h.oauth != nil {
+			return map[string]any{
+				"protocolVersion": negotiateDuet(params),
+				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+				"serverInfo":      map[string]any{"name": "dev-env-frontdoor", "version": version.Get().Version},
+				"instructions":    caller.instructions,
+			}, nil, ""
+		}
 		return map[string]any{
 			"protocolVersion": negotiate(params),
 			"capabilities": map[string]any{
@@ -336,16 +422,22 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 				"resources": map[string]any{},
 			},
 			"serverInfo":   map[string]any{"name": "dev-env-frontdoor", "version": version.Get().Version},
-			"instructions": serverInstructions,
+			"instructions": caller.instructions,
 		}, nil, newSession()
 	case "ping":
 		return map[string]any{}, nil, ""
 	case "tools/list":
-		return map[string]any{"tools": frontDoorTools}, nil, ""
+		return map[string]any{"tools": caller.tools}, nil, ""
 	case "resources/list", "resources/templates/list":
+		if h.oauth != nil {
+			return nil, &rpcError{-32601, "method not found"}, ""
+		}
 		result, err := listResources(method, params)
 		return result, err, ""
 	case "resources/read":
+		if h.oauth != nil {
+			return nil, &rpcError{-32601, "method not found"}, ""
+		}
 		result, err := h.readResource(ctx, params, bearer)
 		return result, err, ""
 	case "tools/call":
@@ -357,32 +449,54 @@ func (h *handler) dispatch(ctx context.Context, method string, params json.RawMe
 			return nil, &rpcError{-32602, "invalid tool call"}, ""
 		}
 		known := false
-		for _, tool := range frontDoorTools {
+		for _, tool := range caller.tools {
 			if tool["name"] == call.Name {
 				known = true
 				break
 			}
 		}
 		if !known {
+			if a := requestAudit(ctx); a != nil {
+				a.Tool = "unknown"
+			}
+			auditOutcome(ctx, "unknown_tool")
 			return nil, &rpcError{-32602, "unknown tool"}, ""
 		}
-		if !h.admit() {
-			return toolError("busy, try again"), nil, ""
+		if a := requestAudit(ctx); a != nil {
+			a.Tool = call.Name
 		}
-		defer h.release()
+		stopping := h.oauth != nil && call.Name == "session_stop"
+		if !stopping {
+			if !h.admit() {
+				auditOutcome(ctx, "busy")
+				return toolError("busy, try again"), nil, ""
+			}
+			defer h.release()
+		}
 		// One deadline for the operator client and opwork. The parent is the
 		// request, so a disconnect cancels both. opwork does not extend it.
-		ctx, cancel := context.WithTimeout(ctx, toolDeadline)
-		defer cancel()
-		text, err := h.callTool(ctx, call.Name, call.Arguments)
+		if !stopping {
+			timed, cancel := context.WithTimeout(ctx, toolDeadline)
+			defer cancel()
+			ctx = timed
+		}
+		redact := func(text string) string { return scrub(text, bearer) }
+		if h.oauth != nil {
+			redact = func(text string) string { return scrubDuet(text, bearer) }
+			ctx = h.withDuetDiagnostics(ctx, bearer)
+		}
+		text, err := h.callTool(ctx, call.Name, call.Arguments, redact)
 		if err != nil {
-			msg := scrub(err.Error(), bearer)
+			if audit := requestAudit(ctx); audit == nil || audit.Outcome != "rate_limited" {
+				auditOutcome(ctx, "tool_error")
+			}
+			msg := redact(err.Error())
 			if text != "" {
-				msg = scrub(text, bearer) + "\n" + msg
+				msg = redact(text + "\n" + err.Error())
 			}
 			return toolError(msg), nil, ""
 		}
-		return toolOK(scrub(text, bearer)), nil, ""
+		return toolOK(redact(text)), nil, ""
 	default:
 		return nil, &rpcError{-32601, "method not found"}, ""
 	}
