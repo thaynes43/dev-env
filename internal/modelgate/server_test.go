@@ -231,6 +231,27 @@ func TestModelGateKeepsThinkingAndSignatureAcrossTheProxy(t *testing.T) {
 	}
 }
 
+// A plain reply too: only the gate's own secrets are replaced, never text that merely
+// looks like one. The odd spacing shows that the reply was not encoded again.
+func TestModelGateKeepsPlainSuccessByteForByte(t *testing.T) {
+	const reply = "{ \"type\":\"message\",  \"content\":[{\"type\":\"thinking\",\"thinking\":\"Bearer validation of sk-ant-api03-FAKE-PATTERN-SHAPE-NOT-A-KEY\",\"signature\":\"fixture-signature\"},{\"type\":\"text\",\"text\":\"ops_total\"}], \"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"service_tier\":\"standard\"} }"
+	g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+		if req.Operation == OpSettle {
+			return operatorReply{status: 204}
+		}
+		return fixtureReply(req, time.Now().Add(time.Minute))
+	}, smokeRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{
+			"Content-Type": {"application/json"}, "Anthropic-Workspace-Id": {testWorkspace},
+		}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	}))
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", testMessage))
+	if w.Code != 200 || w.Body.String() != reply {
+		t.Fatalf("gate rewrote a successful plain reply: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestModelGateRequestSizeRefusalAsksForCompaction(t *testing.T) {
 	g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
 		if req.Operation != OpAuthorize {

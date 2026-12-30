@@ -351,18 +351,54 @@ it has to review it.
 | Board text or an agent's reply tries to steer Duet | the tool list and limits hold whatever Duet is told; its text is data to agents |
 | Duet meddles with other lanes | own sessions only; ownership and hold checks on edits |
 | Duet's caller reaches Meatball's sessions or notes | account and policy UID bound on every read |
-| Runaway use | starts a day, hourly writes, four slots |
+| Runaway use | starts a day, hourly writes, four slots, dollar budgets |
 
 ## 9. The one question for Tom
 
-Asked once, after the private proof and the independent review pass, and before any
-identity, login, route or network change is applied. It shows the hostname, the tool list of
-section 5, the limits of section 6, what its coordinators can and cannot do, and the new
-identities and tokens, in plain words.
+Asked once, after the private proof and the independent reviews passed, and before any
+identity, login, route or network change is applied. This is the exact proposal.
+
+| | Proposed |
+| --- | --- |
+| Address | `https://dev-env-duet.haynesnetwork.com/mcp`, reachable from the internet. Only Tom's account, signed in through Authentik, gets past the sign-in |
+| Tools | the 16 in section 5 |
+| Models | Opus 5.6 and Sonnet 5.6. No Codex, no Fable |
+| Coordinators | 2 at once, 3 hours each, 6 starts in 24 hours, started between 07:00 and 23:00 Eastern |
+| Helpers | 2 at once for each coordinator, 12 starts in 24 hours for all |
+| Money | a Claude Console key of its own, billed on top of the plan: 40 dollars a day, 150 a week, and a hard limit of 400 a month at Anthropic |
+| Board writes and messages | 60 an hour. Stopping a coordinator is never limited |
+| Code | pull requests in dev-env only, on `duet/` branches, 6 an hour. It cannot merge |
+
+*Where the money figures come from.* Measured on 2026-12-29 at list prices: a coordinating
+Opus session used about 4.70 dollars an hour, and each of three long reviews 8 to 11 dollars.
+So a coordinator costs roughly 15 dollars for its three hours alone, and 35 to 40 with two
+helpers. A daily budget under 35 dollars could make parallel calls wait for each other.
+
+*New identities and tokens.* Created only after approval:
+
+1. An OpenProject user `claude-duet`, with a role that cannot close an item or touch a hold.
+2. An Authentik application `dev-env-duet`, for Tom's account only.
+3. The ServiceAccount and CallerPolicy of section 6, without Kubernetes rights.
+4. One more down-scoped GitHub token from the existing App, held by the operator alone.
+5. A Claude Console workspace with one API key and the monthly limit. Only the model gate
+   holds the key. Tom creates these, because they are billed to him.
+
+*What Tom is told beside the limits.*
+
+- Logging out of Authentik does not disconnect Duet. The off switch, disconnecting it in
+  Claude, or disabling the account does. A token issued before the account is disabled works
+  for at most 5 minutes; the off switch also stops that one.
+- A daily or weekly budget can be passed by what the open calls cost above their estimate.
+  The monthly limit is Anthropic's. Its documentation does not say how calls already open at
+  that limit are treated.
+- Duet's coordinators read text that others wrote and can be misled by it. What they can do
+  is limited by the platform and not by their instructions.
 
 After approval: provisioning by reviewed pull requests, then real denials from outside
 (no token, wrong account), then Tom signs in, then one controlled run of read, comment,
-start, message, reply and stop.
+start, message, reply and stop. The controlled run also withdraws the API key once, deletes
+the gate pod during an open call, checks the network tier from inside a session, and turns
+the switch off while a token is still valid.
 
 **Full stop and rollback**, in this order:
 
@@ -398,6 +434,7 @@ with a fresh count.
 | E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
 | F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
 | F2. Manifests: pod, policy, start ledger, network, route, blueprint, rescue claim and its shelf mount, profile | haynes-ops | held draft. The profile change lands only after the operator that can read it runs |
+| L, M and N. Fixes from the later reviews of the gate, the rescue and publishing | dev-env | after J. Review of the fixes, CI |
 | I. Tom's approval | | section 9 |
 | K. Install and live acceptance | haynes-ops | after I |
 
