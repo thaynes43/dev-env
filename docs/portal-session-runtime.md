@@ -756,7 +756,7 @@ The server exposes these routes for the disposable client.
 | --- | --- |
 | GET `/auth/bootstrap` | Sets a short browser cookie and returns its CSRF token |
 | POST `/auth/login`, GET `/auth/callback` | Starts a PKCE code flow with `offline_access` and fresh authentication. The start may include a JSON `return` with the exact list or Ask path. A verified callback goes to `/phone/setup` |
-| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`; a duplicate credential returns `already-set-up` |
+| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`. A duplicate credential returns `already-set-up` |
 | POST `/phone/open/begin`, POST `/phone/open/finish` | Starts and completes a discoverable passkey assertion with `challenge` and `credential`, then sets a new session cookie |
 | GET `/portal/projects/dev-env/environments/internal/asks[/<id>]` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
 | POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. An uncertain reply returns `unconfirmed` and only the identical decision can retry. A Deny for the same request and display while Approve is pending returns `approve-pending` |
@@ -841,8 +841,8 @@ when iterating locally. Chromium uses a virtual passkey and checks both the
 request count and operator writes on double tap. The browser fixture holds
 the script back, opens the same request in two tabs, advances the server clock
 past a challenge, and exercises the full phone list and 200 percent text.
-WebKit checks layout with a seeded session. For slice 4c, keep the private server and browser
-scenarios and point the fixture’s issuer configuration at patched Authentik
-with its matching trust root.
+WebKit checks layout with a seeded session. For slice 4c, keep the private
+server and browser scenarios and point the fixture’s issuer configuration
+at patched Authentik with its matching trust root.
 The source-only mode still restricts the issuer and operator to loopback
 test hosts.

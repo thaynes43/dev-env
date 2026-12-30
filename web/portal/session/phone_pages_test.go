@@ -288,6 +288,38 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	}
 }
 
+func TestPhonePagesRefusesDuplicateEnrollmentWithoutEndingSetup(t *testing.T) {
+	f := newPhoneDBFixture(t).fixture(t)
+	h := f.replica[0]
+	passkey := newSyntheticPasskey(t)
+	f.addPhone(t, passkey, h.now(), "synthetic-existing-phone-grant")
+	setup := phoneSession{Created: h.now(), Refresh: testPhoneRefresh, SetupAccess: testPhoneAccess, ReturnTarget: f.path}
+	text, err := h.newSession(t.Context(), setup, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := phoneTestSession{text: text}
+	status := phoneTestRequest(h, "GET", "/phone/setup", phoneSetupCookie, browser, testPhoneOrigin, nil)
+	var result map[string]string
+	if json.Unmarshal(status.Body.Bytes(), &result) != nil || result["csrf"] == "" {
+		t.Fatal("setup did not return a CSRF token")
+	}
+	browser.csrf = result["csrf"]
+	begin := phoneOptions(t, phoneTestRequest(h, "POST", "/phone/setup/begin", phoneSetupCookie, browser, testPhoneOrigin, nil))
+	duplicate := map[string]any{
+		"challenge": begin.ID, "phone": begin.Options.PublicKey.User.ID,
+		"credential": passkey.registration(t, begin.Options.PublicKey.Challenge, testPhoneOrigin),
+	}
+	w := phoneTestRequest(f.replica[1], "POST", "/phone/setup/finish", phoneSetupCookie, browser, testPhoneOrigin, duplicate)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "already-set-up") || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("duplicate credential was not refused, status %d", w.Code)
+	}
+	w = phoneTestRequest(f.replica[1], "GET", "/phone/setup", phoneSetupCookie, browser, testPhoneOrigin, nil)
+	if w.Code != http.StatusOK || f.provider.revoked[testPhoneRefresh] || f.operator.writes != 0 {
+		t.Fatal("duplicate enrollment ended setup or sent an answer")
+	}
+}
+
 func TestPhonePagesLoginStoresExactListOrRequestPostgres(t *testing.T) {
 	f := newPhoneDBFixture(t).fixture(t)
 	h := f.replica[0]

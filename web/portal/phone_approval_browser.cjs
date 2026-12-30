@@ -81,11 +81,13 @@ async function capture(page, browser, viewport, theme, state) {
       .filter((element) => element.getClientRects().length && !element.closest("[hidden]"))
       .some((element) => element.getBoundingClientRect().height < 44);
     const scripts = Array.from(document.scripts, (script) => [script.getAttribute("src"), script.textContent.trim()]);
-    return { wide, short, scripts };
+    const phoneDetection = document.querySelector('meta[name="format-detection"]')?.content;
+    return { wide, short, scripts, phoneDetection };
   });
   assert(!layout.wide, state + " has horizontal overflow");
   assert(!layout.short, state + " has a control under 44px");
   assert.deepEqual(layout.scripts, [["/phone/app.js", ""]]);
+  assert.equal(layout.phoneDetection, "telephone=no");
   await page.screenshot({ path: path.join(target, state + ".png"), animations: "disabled" });
 }
 
@@ -315,14 +317,25 @@ async function walkChromium(browser, viewport, theme) {
       requests++;
       await route.continue();
     });
-    await button(page, "Deny").evaluate((element) => {
-      element.click();
-      // Dispatch a second already-queued submit even after the UI disables
-      // the button. The JavaScript guard must refuse a second POST.
-      element.form.dispatchEvent(new SubmitEvent("submit", {
-        bubbles: true, cancelable: true, submitter: element,
-      }));
+    const dispatched = await button(page, "Deny").evaluate((element) => {
+      const fetch = window.fetch;
+      let dispatches = 0;
+      window.fetch = (url, options) => {
+        if (url === element.form.getAttribute("action") && options.method === "POST") dispatches++;
+        return fetch(url, options);
+      };
+      try {
+        element.click();
+        // This submit was queued before the first click disabled the button.
+        element.form.dispatchEvent(new SubmitEvent("submit", {
+          bubbles: true, cancelable: true, submitter: element,
+        }));
+      } finally {
+        window.fetch = fetch;
+      }
+      return dispatches;
     });
+    assert.equal(dispatched, 1, "double tap dispatched a second answer POST");
     await expectReceipt(page, denyReceipt);
     await page.unroute(answerPath);
     assert.equal(requests, 1, "double tap sent a second answer POST");
@@ -676,6 +689,9 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
   const { page, context, session, authenticatorId } = f;
   await context.clearCookies({ name: fixture.sessionCookie });
   await visit(page, "open");
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await altSnap(page, "58-unlock-200-percent-text");
+  await page.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
   const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
   await button(page, setupChoice).click();
   await heading(page, "Set up this phone");
@@ -695,6 +711,8 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
   await page.goto(fixture.origin + fixture.settings);
   await heading(page, "This phone");
   assert.equal(await page.locator(".device-list li").count(), 3);
+  const dates = (page) => page.locator(".device-list time").evaluateAll((times) => times.map((time) => time.dateTime));
+  const listedDates = await dates(page);
   await altSnap(page, "53-this-phone-three-devices");
   const fourth = await newPasskeyContext(browser, viewport, theme);
   const next = fourth.page;
@@ -705,6 +723,7 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
     assert.equal(await next.getByText("Set up", { exact: true }).count(), 3);
     assert.equal(await button(next, "Remove").count(), 3);
     assert.equal(await button(next, "Use Face ID on this phone").count(), 0);
+    assert.deepEqual(await dates(next), listedDates);
     await altSnap(next, "54-fourth-phone-cap");
     await button(next, "Remove").first().click();
     await heading(next, "Phone removed");
@@ -734,8 +753,12 @@ async function managePhones(browser, f, viewport, theme, altSnap) {
     await button(next, "Remove this phone").click();
     await heading(next, "Face ID is needed again");
     await altSnap(next, "57-unlock-again-for-removal");
+    const opened = next.waitForResponse((response) => response.url().endsWith("/phone/open/finish") && response.ok());
+    const reloaded = next.waitForEvent("framenavigated", (frame) => frame === next.mainFrame());
     await button(next, "Open with Face ID").click();
-    await next.getByRole("heading", { name: "This phone", exact: true }).waitFor();
+    await opened;
+    await reloaded;
+    await heading(next, "This phone");
     assert(await button(next, "Remove this phone").isVisible());
   } finally {
     await fourth.context.close();
@@ -816,7 +839,7 @@ async function layoutWebKit(browser, viewport, theme) {
     await link(page, "This phone").click();
     await heading(page, "This phone");
     await capture(page, "webkit", viewport, theme, "05-this-phone-layout");
-    await counts("open", 0, 0);
+    assert.equal((await counts("open", 0, 0)).totalWrites, 0);
     console.log("WebKit layout only", viewport, theme);
   } finally {
     await context.close();

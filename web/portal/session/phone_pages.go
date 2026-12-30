@@ -67,7 +67,7 @@ func (h *phoneHTTP) unlockPage(w http.ResponseWriter, target, message string) er
 		page.Title = "Open requests"
 	}
 	if target == phoneSettingsPath {
-		page.Title = "Open This phone"
+		page.Title = "Open your phone list"
 	}
 	return writePhonePage(w, http.StatusOK, page)
 }

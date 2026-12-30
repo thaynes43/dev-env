@@ -140,8 +140,8 @@ function requireActivePrompt(operation) {
   if (operation.signal.aborted) throw new DOMException("Canceled", "AbortError");
 }
 
-function waitAFewSeconds(message) {
-  show("Wait a few seconds", message);
+function waitAFewSeconds(message, options) {
+  show("Wait a few seconds", message, options);
 }
 
 function offerSignIn(title, message) {
@@ -372,6 +372,15 @@ function answerUnconfirmed(decision) {
     : "Reconnect to the internet, then send the same answer again.", { retry: true });
 }
 
+function waitToAnswer(decision) {
+  if (retryDecision) {
+    offerRetry(decision, 1500);
+    waitAFewSeconds("Then send the same answer again.", { retry: true });
+  } else {
+    waitAFewSeconds("Then try sending your answer again.");
+  }
+}
+
 function formatTime(value) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", day: "numeric", month: "short", year: "numeric",
@@ -407,7 +416,7 @@ async function checkCurrent(digest, decision, signal) {
     show(expired ? "Request expired" : "Request withdrawn",
       expired ? "Ask the agent for a new request if it still needs an answer." : "The agent took this request back.", { list: true });
   } else if (current?.status === 429) {
-    waitAFewSeconds("Then try sending your answer again.");
+    waitToAnswer(decision);
   } else if (current?.status === 403) {
     terminal = true;
     hideAnswerActions();
@@ -448,7 +457,7 @@ async function sendAnswer(decision) {
       const begin = await api(target + "/challenge", csrf, { digest }, signal);
       requireActivePrompt(operation);
       if (begin.status === 429) {
-        waitAFewSeconds("Then choose Approve again.");
+        waitToAnswer(decision);
         return;
       }
       if (!begin.ok) {
@@ -470,9 +479,9 @@ async function sendAnswer(decision) {
     } else if (result.data?.state === "approve-pending") {
       terminal = true;
       hideAnswerActions();
-      show("Couldn’t send Deny", "Your earlier Approve is still being confirmed. Deny can't be sent now.", { reopen: true });
+      show("Couldn’t send Deny", result.data.message, { reopen: true });
     } else if (result.status === 429) {
-      waitAFewSeconds("Then try sending your answer again.");
+      waitToAnswer(decision);
     } else if (result.status >= 500 || result.ok) {
       answerUnconfirmed(decision);
     } else {

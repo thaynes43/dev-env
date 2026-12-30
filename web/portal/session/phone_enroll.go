@@ -317,7 +317,7 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 		return errPhoneRefused
 	}
 	checked, _, err := h.gate.liveGrant(r.Context(), id)
-	if errors.Is(err, portal.ErrDenied) {
+	if errors.Is(err, portal.ErrDenied) && !checked.active(h.now()) {
 		return errPhoneRefused
 	}
 	if err != nil {
