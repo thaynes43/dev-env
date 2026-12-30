@@ -1,6 +1,7 @@
 (() => {
   const openRequests = document.getElementById("open-requests");
   let shownAt = document.visibilityState === "visible" ? Date.now() : null;
+  let firstPageShow = true;
 
   function returnWhenVisible() {
     if (document.visibilityState !== "visible") return;
@@ -14,6 +15,7 @@
 
   document.addEventListener("visibilitychange", returnWhenVisible);
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted) returnWhenVisible();
+    if (!firstPageShow || event.persisted) returnWhenVisible();
+    firstPageShow = false;
   });
 })();
