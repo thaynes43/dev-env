@@ -343,7 +343,9 @@ An ambiguous Apple response can produce a duplicate. If the keeper stops
 during an `own-first` Apple attempt, the next keeper sends Pushover once, after
 the normal five-minute spacing. A keeper restart uses the same group ledger and sealed slots. The reservation includes time for the
 bounded Apple work and the record retains its existing schema and meaning.
-Apple-only acceptance uses the existing Apple source label. In dual delivery
+A push that only
+Apple accepted has the new source label `ask-web-push`. On that record `sent`
+means that Apple returned HTTP 201, and the Pages view says so. In dual delivery
 the Pages entry records Pushover and the keeper logs Apple by status code.
 
 The finished page links to open requests. In a browser it keeps the existing
