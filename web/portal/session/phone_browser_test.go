@@ -526,7 +526,7 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "/advance-read-window":
-		c.readClock.Add(int64(phoneReadInterval))
+		c.readClock.Add(int64(phoneReadBurst * phoneReadInterval))
 	case "/freeze-read-window":
 		if r.URL.Query().Get("on") == "1" {
 			c.frozenReadClock.Store(time.Now().UnixNano())
