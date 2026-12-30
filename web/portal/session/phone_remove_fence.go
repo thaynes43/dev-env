@@ -131,12 +131,18 @@ func (f *phoneRemovalFence) unpin(ctx context.Context, id Handle, pending func(H
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if !pending(id) {
-		f.release(id, entry)
-		if entry.conn != nil {
-			_ = entry.conn.Close(ctx)
-			entry.conn = nil
-		}
+	// Keep the pending check and detachment in the same critical section
+	// as reserve. A concurrent promotion can retain this fence or reserve a
+	// replacement once the old entry is detached.
+	f.mu.Lock()
+	detached := f.owned[id] == entry && !pending(id)
+	if detached {
+		delete(f.owned, id)
+	}
+	f.mu.Unlock()
+	if detached && entry.conn != nil {
+		_ = entry.conn.Close(ctx)
+		entry.conn = nil
 	}
 }
 

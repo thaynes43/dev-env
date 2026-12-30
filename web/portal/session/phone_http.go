@@ -22,12 +22,14 @@ import (
 )
 
 const (
-	phoneBrowserCookie = "__Host-approval-browser"
-	phoneLoginCookie   = "__Host-approval-login"
-	phoneSetupCookie   = "__Host-approval-setup"
-	phoneAuthCookie    = "__Host-approval-session"
-	phoneCSRFHeader    = "X-CSRF-Token"
-	phoneMaxBody       = 64 << 10
+	phoneBrowserCookie      = "__Host-approval-browser"
+	phoneLoginCookie        = "__Host-approval-login"
+	phoneSetupCookie        = "__Host-approval-setup"
+	phoneAuthCookie         = "__Host-approval-session"
+	phoneCSRFHeader         = "X-CSRF-Token"
+	phoneMaxBody            = 64 << 10
+	phoneLoginExchangeLimit = 4
+	phoneLoginExchangeWait  = 200 * time.Millisecond
 )
 
 type phoneAskSource interface {
@@ -53,7 +55,8 @@ type phoneHTTP struct {
 	verifier       *TokenVerifier
 	asks           phoneAskSource
 	origin         string
-	loginExchanges *rate.Limiter
+	loginExchanges chan struct{}
+	openingUses    phoneOpeningUses
 	answers        *rate.Limiter
 }
 
@@ -71,7 +74,7 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 	return &phoneHTTP{
 		gate:     phoneGate{store: store, identity: provider, removals: newPhoneRemovals(), work: make(chan struct{}, phoneWorkConnections)},
 		passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
-		loginExchanges: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
+		loginExchanges: make(chan struct{}, phoneLoginExchangeLimit), answers: rate.NewLimiter(rate.Every(time.Second), 8),
 	}, nil
 }
 
@@ -269,12 +272,23 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || q.Get("state") != login.State || !bearerText(code) || len(code) > 4096 {
 		return portal.ErrDenied
 	}
-	if !h.loginExchanges.Allow() {
+	wait := time.NewTimer(phoneLoginExchangeWait)
+	defer wait.Stop()
+	select {
+	case h.loginExchanges <- struct{}{}:
+	case <-r.Context().Done():
+		return portal.ErrUnavailable
+	case <-wait.C:
 		w.WriteHeader(http.StatusTooManyRequests)
 		return nil
 	}
+	if !h.now().Before(proof.expiry) {
+		<-h.loginExchanges
+		return portal.ErrDenied
+	}
 	cookie(w, phoneLoginCookie, "", time.Unix(1, 0), -1)
 	tokens, err := h.provider.exchange(r.Context(), code, login.Verifier)
+	<-h.loginExchanges
 	kept := false
 	defer func() {
 		if !kept {
@@ -294,8 +308,6 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if err := h.gate.store.recordClientUse(r.Context(), "login-use", proof, Handle{}); err != nil {
-		// A duplicate callback should leave the winning exchange alone.
-		kept = errors.Is(err, errPhoneClientProofRepeated)
 		return err
 	}
 	maxAge := int(authenticated.Add(phoneSetupTTL).Sub(h.now()) / time.Second)

@@ -227,7 +227,7 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.gate.store.recordClientUse(r.Context(), "open-use", proof, id); err != nil {
+	if err := h.recordOpeningUse(r.Context(), proof, id); err != nil {
 		return err
 	}
 	checked, _, err := h.gate.liveGrant(r.Context(), id)
@@ -315,7 +315,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	opened, err := h.gate.remove(r.Context(), id)
+	opened, err := h.gate.remove(r.Context(), id, !setup)
 	if !opened {
 		phoneJSON(w, http.StatusServiceUnavailable, map[string]string{"state": "removal-unproven"})
 	} else if err != nil {
