@@ -6,7 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +30,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/pages"
 	"github.com/thaynes43/dev-env/internal/testsock"
+	"github.com/thaynes43/dev-env/web/portal/session"
 )
 
 type askNoticeReaderFake struct {
@@ -121,6 +129,15 @@ func (f *askNoticeFixture) add(i int, uid string) string {
 	return id
 }
 
+func (f *askNoticeFixture) addApproval(i int, uid string) string {
+	id := f.add(i, uid)
+	a := f.reader.asks[id]
+	a.Type = apiv1.AskTypeApproval
+	a.Scope = &apiv1.AskScope{Action: "Run one check", Target: "Offline fixture", ExpiresAt: a.ExpiresAt}
+	f.reader.asks[id] = a
+	return id
+}
+
 func (f *askNoticeFixture) ledger(t *testing.T) *askNotificationLedger {
 	t.Helper()
 	l, err := f.store.load(f.ctx)
@@ -128,6 +145,211 @@ func (f *askNoticeFixture) ledger(t *testing.T) *askNotificationLedger {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestAskNotificationPushPayloads(t *testing.T) {
+	const portalBody = "message=An+agent+needs+your+answer.+The+link+opens+on+your+home+network.&priority=0" +
+		"&title=An+agent+needs+your+answer&token=fixture-token" +
+		"&url=https%3A%2F%2Fportal.example%2Fportal%2Fprojects%2Fdev-env%2Fenvironments%2Finternal%2Fasks%3Fask%3Dask-0000000000000001" +
+		"&url_title=Open+Asks&user=fixture-user"
+	for _, tc := range []struct {
+		name     string
+		approval string
+		info     bool
+		want     string
+	}{
+		{name: "portal", want: portalBody},
+		{name: "info with approval origin", approval: "https://approval.example/", info: true, want: portalBody},
+		{
+			name:     "approval",
+			approval: "https://approval.example/",
+			want: "message=An+agent+needs+your+answer.+Tap+to+approve+or+deny.&priority=0" +
+				"&title=An+agent+needs+your+answer&token=fixture-token" +
+				"&url=https%3A%2F%2Fapproval.example%2Fportal%2Fprojects%2Fdev-env%2Fenvironments%2Finternal%2Fasks%2Fask-0000000000000001" +
+				"&url_title=Open+request&user=fixture-user",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAskNoticeFixture(t)
+			f.opts.ApprovalOrigin = tc.approval
+			f.restart(t)
+			add := f.addApproval
+			if tc.info {
+				add = f.add
+			}
+			id := add(1, "requester-private-uid")
+			malformed := f.reader.asks[id]
+			malformed.ID = id + "/answer?private=canary"
+			malformed.CreatedAt = malformed.CreatedAt.Add(-time.Second)
+			f.reader.asks[malformed.ID] = malformed
+
+			dir := t.TempDir()
+			token, user := filepath.Join(dir, "token"), filepath.Join(dir, "user")
+			for name, value := range map[string]string{token: "fixture-token", user: "fixture-user"} {
+				if err := os.WriteFile(name, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var bodies []string
+			f.n.sender = &PushoverSender{TokenFile: token, UserFile: user, URL: "https://push.example/", Client: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					defer func() { _ = r.Body.Close() }()
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					bodies = append(bodies, string(body))
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":1}`))}, nil
+				}),
+			}}
+			f.n.tick(f.ctx)
+			if len(bodies) != 1 || bodies[0] != tc.want {
+				t.Fatalf("expected exactly one push with body %q, got %q", tc.want, bodies)
+			}
+			l := f.ledger(t)
+			if len(l.State.Seen) != 1 || l.State.Seen[id] != id || len(l.Pages.Records) != 1 || l.Pages.Records[0].State != pages.StateSent {
+				t.Fatal("expected only the valid Ask to be recorded as sent")
+			}
+			if tc.approval != "" && !tc.info {
+				form, err := url.ParseQuery(bodies[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := strings.TrimSuffix(tc.approval, "/") + session.AsksPath + "/" + id
+				if got := form.Get("url"); got != want {
+					t.Fatalf("approval app expects %q, got %q", want, got)
+				}
+			}
+		})
+	}
+}
+
+func portalAskNotice(id string) Notice {
+	return Notice{Title: askNoticeTitle, Message: askNoticeBody, URLTitle: "Open Asks",
+		URL: "https://portal.example" + session.AsksPath + "?ask=" + id}
+}
+
+func phoneAskNotice(id string) Notice {
+	return Notice{Title: askNoticeTitle, Message: askApprovalNoticeBody, URLTitle: "Open request",
+		URL: "https://approval.example" + session.AsksPath + "/" + id}
+}
+
+func (f *askNoticeFixture) expectNotices(t *testing.T, want ...Notice) {
+	t.Helper()
+	if !slices.Equal(f.sender.notices, want) {
+		t.Fatalf("pushes = %+v, want %+v", f.sender.notices, want)
+	}
+}
+
+func TestAskNotificationsSeparateKindsAndPrioritizeApprovals(t *testing.T) {
+	for _, older := range []apiv1.AskType{apiv1.AskTypeInfo, apiv1.AskTypeApproval} {
+		t.Run(string(older)+" first", func(t *testing.T) {
+			f := newAskNoticeFixture(t)
+			f.opts.ApprovalOrigin = "https://approval.example"
+			f.restart(t)
+			first, second := f.add, f.addApproval
+			if older == apiv1.AskTypeApproval {
+				first, second = second, first
+			}
+			firstID := first(1, "requester")
+			f.clock.Step(time.Second)
+			secondID := second(2, "requester")
+			infoID, approvalID := firstID, secondID
+			if older == apiv1.AskTypeApproval {
+				infoID, approvalID = secondID, firstID
+			}
+
+			f.n.tick(f.ctx)
+			f.expectNotices(t, phoneAskNotice(approvalID))
+			if seen := f.ledger(t).State.Seen; len(seen) != 1 || seen[approvalID] != approvalID {
+				t.Fatalf("only the approval should have been recorded, got %v", seen)
+			}
+			f.restart(t)
+			f.clock.Step(askRequesterInterval + noticeStoreTimeout - time.Second)
+			f.n.tick(f.ctx)
+			f.expectNotices(t, phoneAskNotice(approvalID))
+			f.clock.Step(time.Second)
+			f.n.tick(f.ctx)
+			f.expectNotices(t, phoneAskNotice(approvalID), portalAskNotice(infoID))
+			if seen := f.ledger(t).State.Seen; len(seen) != 2 || seen[infoID] != infoID || seen[approvalID] != approvalID {
+				t.Fatalf("expected two groups, got %v", seen)
+			}
+		})
+	}
+}
+
+func TestAskNotificationsCoalesceGrantsWithApprovals(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	f.opts.ApprovalOrigin = "https://approval.example"
+	f.restart(t)
+	grantID := f.add(1, "requester")
+	grant := f.reader.asks[grantID]
+	grant.Type = apiv1.AskTypeGrant
+	f.reader.asks[grantID] = grant
+	f.clock.Step(time.Second)
+	approvalID := f.addApproval(2, "requester")
+	f.n.tick(f.ctx)
+	f.expectNotices(t, phoneAskNotice(grantID))
+	if seen := f.ledger(t).State.Seen; len(seen) != 2 || seen[approvalID] != grantID || seen[grantID] != grantID {
+		t.Fatalf("expected the grant and approval in one group, got %v", seen)
+	}
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, phoneAskNotice(grantID))
+}
+
+func TestAskNotificationsUsesFreshAskType(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	f.opts.ApprovalOrigin = "https://approval.example"
+	f.restart(t)
+	id := f.addApproval(1, "requester")
+	infoID := f.add(2, "requester")
+	f.reader.beforeGet = func(id string) {
+		a := f.reader.asks[id]
+		a.Type, a.Scope = apiv1.AskTypeInfo, nil
+		f.reader.asks[id] = a
+	}
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(id))
+	if seen := f.ledger(t).State.Seen; len(seen) != 2 || seen[id] != id || seen[infoID] != id {
+		t.Fatalf("expected the representative and info sibling in one group, got %v", seen)
+	}
+}
+
+func TestAskNotificationsApprovalOriginSwitchKeepsLedger(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	oldest := f.add(1, "requester")
+	f.clock.Step(time.Second)
+	approval := f.addApproval(2, "requester")
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest))
+	if l := f.ledger(t); l.State.Seen[oldest] != oldest || l.State.Seen[approval] != oldest || len(l.Pages.Records) != 1 {
+		t.Fatal("expected legacy mixed grouping before enabling the flag")
+	}
+
+	infoID := f.add(3, "requester")
+	approvalID := f.addApproval(4, "requester")
+	f.opts.ApprovalOrigin = "https://approval.example"
+	f.restart(t)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest))
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest), phoneAskNotice(approvalID))
+
+	f.opts.ApprovalOrigin = ""
+	f.restart(t)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest), phoneAskNotice(approvalID))
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest), phoneAskNotice(approvalID), portalAskNotice(infoID))
+	f.clock.Step(askRecipientInterval)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(oldest), phoneAskNotice(approvalID), portalAskNotice(infoID))
+	if seen := f.ledger(t).State.Seen; len(seen) != 4 || seen[approval] != oldest || seen[approvalID] != approvalID || seen[infoID] != infoID {
+		t.Fatalf("expected the old group and both new groups to survive flag changes, got %v", seen)
+	}
 }
 
 func TestAskNotificationsCoalescePrivacyAndRestart(t *testing.T) {
@@ -208,6 +430,97 @@ func TestAskNotificationsRecipientCapSurvivesRestart(t *testing.T) {
 	f.n.tick(f.ctx)
 	if len(f.sender.notices) != 7 {
 		t.Fatal("seventh Ask was not deferred to the next slot")
+	}
+}
+
+func TestAskNotificationsShareRecipientCapAcrossKinds(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	f.opts.ApprovalOrigin = "https://approval.example"
+	f.restart(t)
+	var want []Notice
+	for i := 1; i < askRecipientCap; i++ {
+		want = append(want, portalAskNotice(f.add(i, fmt.Sprintf("requester-%d", i))))
+	}
+	deferred := portalAskNotice(f.add(askRecipientCap, "deferred-requester"))
+	f.clock.Step(time.Second)
+	approval := f.addApproval(askRecipientCap+1, "approval-requester")
+	want = append([]Notice{phoneAskNotice(approval)}, want...)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, want...)
+	f.restart(t)
+	f.clock.Step(askRecipientInterval + noticeStoreTimeout - time.Second)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, want...)
+	f.clock.Step(time.Second)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, append(want, deferred)...)
+}
+
+func TestAskNotificationsRetryPreservesKindAndLink(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	f.opts.ApprovalOrigin = "https://approval.example"
+	f.restart(t)
+	info := f.add(1, "requester")
+	f.clock.Step(time.Second)
+	approval := f.addApproval(2, "requester")
+	f.sender.err = errPushoverCredentials
+	f.n.tick(f.ctx)
+	phone := phoneAskNotice(approval)
+	f.expectNotices(t, phone)
+
+	f.sender.err = nil
+	f.restart(t)
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout - time.Second)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, phone)
+	f.clock.Step(time.Second)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, phone, phone)
+	if l := f.ledger(t); len(l.State.Seen) != 1 || len(l.Pages.Records) != 1 || l.Pages.Records[0].Attempts != 2 || l.Pages.Records[0].State != pages.StateSent {
+		t.Fatal("expected only the retried approval to be recorded as sent")
+	}
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, phone, phone, portalAskNotice(info))
+}
+
+func TestAskNotificationsApprovalOriginSwitchWithPendingRetry(t *testing.T) {
+	const phoneOrigin = "https://approval.example"
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		first, retry  func(string) Notice
+	}{
+		{name: "enable", after: phoneOrigin, first: portalAskNotice, retry: phoneAskNotice},
+		{name: "disable", before: phoneOrigin, first: phoneAskNotice, retry: portalAskNotice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAskNoticeFixture(t)
+			f.opts.ApprovalOrigin = tc.before
+			f.restart(t)
+			approval := f.addApproval(1, "requester")
+			f.clock.Step(time.Second)
+			f.add(2, "requester")
+			f.sender.err = errPushoverCredentials
+			f.n.tick(f.ctx)
+			first := tc.first(approval)
+			f.expectNotices(t, first)
+			seen := f.ledger(t).State.Seen
+
+			f.sender.err = nil
+			f.opts.ApprovalOrigin = tc.after
+			f.restart(t)
+			f.clock.Step(askRequesterInterval + noticeStoreTimeout - time.Second)
+			f.n.tick(f.ctx)
+			f.expectNotices(t, first)
+			f.clock.Step(time.Second)
+			f.n.tick(f.ctx)
+			f.expectNotices(t, first, tc.retry(approval))
+			l := f.ledger(t)
+			if !maps.Equal(seen, l.State.Seen) || len(l.Pages.Records) != 1 || l.Pages.Records[0].Attempts != 2 || l.Pages.Records[0].State != pages.StateSent {
+				t.Fatal("flag change altered retry group membership or outcome")
+			}
+		})
 	}
 }
 
@@ -463,7 +776,10 @@ func TestAskNotificationsInvalidConfiguration(t *testing.T) {
 		leader  bool
 	}{
 		{name: "missing-origin", options: AskNotificationOptions{Enabled: true}, leader: true},
+		{name: "missing-portal-origin", options: AskNotificationOptions{Enabled: true, ApprovalOrigin: "https://approval.example"}, leader: true},
+		{name: "same-origin", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", ApprovalOrigin: "https://PORTAL.example:443/"}, leader: true},
 		{name: "invalid-origin", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://token@portal.example"}, leader: true},
+		{name: "invalid-approval-origin", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", ApprovalOrigin: "https://token@approval.example"}, leader: true},
 		{name: "bad-window", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", Window: "bad"}, leader: true},
 		{name: "non-https", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example"}, notices: NoticeOptions{URL: "http://push.example"}, leader: true},
 		{name: "shared-default-ledger", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", StateConfigMap: DefaultNoticeStateConfigMap}, leader: true},

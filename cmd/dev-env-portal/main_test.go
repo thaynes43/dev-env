@@ -137,6 +137,9 @@ func TestDBCheckCommandRefusesArgumentsBeforeWork(t *testing.T) {
 func TestPhoneApprovalModeRequiresItsExactCommand(t *testing.T) {
 	var out, stderr bytes.Buffer
 	uses := 0
+	publicUses := 0
+	t.Setenv("APPROVAL_PUBLIC", "true")
+	t.Setenv("PORTAL_CONFIG_ROOT", "/etc/elsewhere")
 	c := commands{
 		serve: func(_ context.Context, root string) error {
 			if root != session.ProductionRoot {
@@ -151,14 +154,30 @@ func TestPhoneApprovalModeRequiresItsExactCommand(t *testing.T) {
 			}
 			return nil
 		},
+		public: func(context.Context) error {
+			publicUses++
+			return nil
+		},
 	}
-	if runCommand(nil, &out, &stderr, c) != 0 || uses != 0 {
-		t.Fatal("normal startup invoked private mode")
+	if runCommand(nil, &out, &stderr, c) != 0 || uses != 0 || publicUses != 0 {
+		t.Fatal("normal startup invoked an approval mode")
 	}
 	if runCommand([]string{"approval-private"}, &out, &stderr, c) != 0 || uses != 1 {
 		t.Fatal("exact private command did not dispatch")
 	}
 	if runCommand([]string{"approval-private", "--listen=:443"}, &out, &stderr, c) != 2 || uses != 1 {
 		t.Fatal("private command accepted extra settings")
+	}
+	if runCommand([]string{"approval-public"}, &out, &stderr, c) != 0 || publicUses != 1 || uses != 1 {
+		t.Fatal("exact public command did not dispatch")
+	}
+	for _, arg := range []string{"--listen", "--origin", "--rp-id", "--issuer", "--operator", "--db-host",
+		"--db-port", "--db-name", "--db-user", "--sslmode", "--root", "--allow-root", "--help"} {
+		if runCommand([]string{"approval-public", arg + "=override"}, &out, &stderr, c) != 2 || publicUses != 1 {
+			t.Fatalf("public command accepted %s", arg)
+		}
+	}
+	if runCommand([]string{"--approval-public"}, &out, &stderr, c) != 2 || publicUses != 1 {
+		t.Fatal("an alternate spelling dispatched the public runtime")
 	}
 }

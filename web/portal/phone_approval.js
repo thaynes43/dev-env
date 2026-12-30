@@ -350,6 +350,10 @@ async function setupPhone() {
       location.reload();
     } else if (finish.data?.state === "already-set-up") {
       alreadySetUp();
+    } else if (finish.data?.state === "setup-notice-limit") {
+      show("Setup couldn’t finish", "Too many phones were set up today. Try again tomorrow.", { reopen: true });
+    } else if (finish.data?.state === "setup-notice-unavailable") {
+      show("Setup couldn’t finish", "Couldn't set up this phone. Nothing was added. Try again later.", { reopen: true });
     } else if (finish.status === 429) {
       waitAFewSeconds("Then choose Use Face ID on this phone.");
     } else {

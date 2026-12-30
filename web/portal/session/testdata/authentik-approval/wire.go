@@ -4,6 +4,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,6 +41,8 @@ func main() {
 		err = replica()
 	case "gateways":
 		err = gateways()
+	case "isolated":
+		err = isolated()
 	default:
 		err = errors.New("unexpected fixture command")
 	}
@@ -76,6 +81,7 @@ func replica() error {
 	cmd := exec.CommandContext(ctx, "/walk/bin/dev-env-portal", "approval-private")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 8 * time.Second
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
@@ -95,6 +101,96 @@ func relayTCP(conn net.Conn, target string) {
 	_, _ = io.Copy(conn, upstream)
 	_ = conn.Close()
 	<-done
+}
+
+// The stack has only an internal bridge. Check for an absent default route,
+// plus failed external DNS and TCP, before exercising the real DNS names.
+func isolated() error {
+	routes, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(routes), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 1 && fields[1] == "00000000" {
+			return errors.New("fixture has a default route")
+		}
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return err
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			return err
+		}
+		for _, address := range addresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || (ip.To4() == nil && !ip.IsLinkLocalUnicast()) {
+				return errors.New("fixture has unexpected external IPv6 connectivity")
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if addrs, err := net.DefaultResolver.LookupHost(ctx, "example.org"); err == nil || len(addrs) != 0 {
+		return errors.New("fixture resolved a public DNS name")
+	}
+	if conn, err := net.DialTimeout("tcp4", "1.1.1.1:443", time.Second); err == nil {
+		_ = conn.Close()
+		return errors.New("fixture reached a public address")
+	}
+	return nil
+}
+
+func approvalRelay(public bool) (http.Handler, func(http.ResponseWriter, *http.Request) bool, error) {
+	cert, err := os.ReadFile(wireFiles + "app.crt")
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(cert) {
+		return nil, nil, errors.New("missing disposable app certificate")
+	}
+	host, port := "app.approval.test", "9440"
+	if public {
+		host, port = "approve.haynesnetwork.com", "8443"
+	}
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: time.Second}).DialContext,
+		TLSClientConfig:       &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12},
+		ResponseHeaderTimeout: 25 * time.Second,
+	}
+	var selected atomic.Uint32
+	targets := []string{"replica-a", "replica-b"}
+	var relays []*httputil.ReverseProxy
+	for _, name := range targets {
+		proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "https", Host: net.JoinHostPort(name, port)})
+		proxy.Transport = transport
+		proxy.ErrorLog = log.New(io.Discard, "", 0)
+		proxy.ModifyResponse = func(response *http.Response) error {
+			response.Header.Set("X-Proof-Replica", name)
+			return nil
+		}
+		relays = append(relays, proxy)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relays[selected.Load()].ServeHTTP(w, r)
+	})
+	control := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost {
+			for i, name := range targets {
+				if r.URL.Path == "/select/"+name {
+					selected.Store(uint32(i))
+					w.WriteHeader(http.StatusNoContent)
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return handler, control, nil
 }
 
 func gateways() error {
@@ -140,10 +236,47 @@ func gateways() error {
 		return err
 	}
 	operator := newOperator(strings.TrimSpace(string(token)))
-	fail := make(chan error, 3)
-	go serve(fail, ":9444", identity, "identity")
-	go serve(fail, ":9445", http.HandlerFunc(operator.request), "operator")
+	public := os.Getenv("WALK_MODE") == "public"
+	app, selectReplica, err := approvalRelay(public)
+	if err != nil {
+		return err
+	}
+	fail := make(chan error, 4)
+	if public {
+		// The two public browser names resolve to the same disposable ingress.
+		var certs []tls.Certificate
+		for _, name := range []string{"app", "identity"} {
+			cert, err := tls.LoadX509KeyPair(wireFiles+name+".crt", wireFiles+name+".key")
+			if err != nil {
+				return err
+			}
+			certs = append(certs, cert)
+		}
+		browserTLS := &http.Server{
+			Addr: ":443", TLSConfig: &tls.Config{Certificates: certs, MinVersion: tls.VersionTLS12},
+			ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Host {
+				case "approve.haynesnetwork.com":
+					app.ServeHTTP(w, r)
+				case "authentik.haynesnetwork.com":
+					identity.ServeHTTP(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}),
+		}
+		go func() { fail <- browserTLS.ListenAndServeTLS("", "") }()
+		go serve(fail, ":8443", http.HandlerFunc(operator.request), "operator")
+	} else {
+		go serve(fail, ":9443", app, "app")
+		go serve(fail, ":9444", identity, "identity")
+		go serve(fail, ":9445", http.HandlerFunc(operator.request), "operator")
+	}
 	go serve(fail, ":9446", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selectReplica(w, r) {
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/auth-time" {
 			authTime.Lock()
 			defer authTime.Unlock()
@@ -195,16 +328,17 @@ func serve(fail chan<- error, addr string, handler http.Handler, key string) {
 }
 
 type fakeOperator struct {
-	mu     sync.Mutex
-	token  string
-	asks   map[string]apiv1.Ask
-	labels map[string]string
-	writes map[string]int
-	reads  int
+	mu      sync.Mutex
+	token   string
+	asks    map[string]apiv1.Ask
+	labels  map[string]string
+	writes  map[string]int
+	reads   int
+	notices map[string]bool
 }
 
 func newOperator(token string) *fakeOperator {
-	o := &fakeOperator{token: token, asks: map[string]apiv1.Ask{}, labels: map[string]string{}, writes: map[string]int{}}
+	o := &fakeOperator{token: token, asks: map[string]apiv1.Ask{}, labels: map[string]string{}, writes: map[string]int{}, notices: map[string]bool{}}
 	now := time.Now().UTC()
 	for i, label := range []string{"first", "approve", "deny", "other", "changed", "stale", "borrowed", "restricted", "remove", "outage", "expiry", "admin"} {
 		id := fmt.Sprintf("ask-%016x", i+1)
@@ -227,6 +361,24 @@ func (o *fakeOperator) request(w http.ResponseWriter, r *http.Request) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if r.Method == http.MethodPost && r.URL.Path == apiv1.PortalPhoneAddedPath {
+		var input apiv1.PhoneAddedRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
+			!apiv1.ValidPhoneNoticeID(input.ID) || o.notices[input.ID] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		addedAt, err := time.Parse(time.RFC3339Nano, input.AddedAt)
+		if err != nil || time.Since(addedAt) > time.Minute || time.Until(addedAt) > time.Minute {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		o.notices[input.ID] = true
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Method == http.MethodGet {
 		o.reads++
 	}
@@ -283,7 +435,7 @@ func (o *fakeOperator) control(w http.ResponseWriter, r *http.Request) {
 		for label, id := range o.labels {
 			writes[label] = o.writes[id]
 		}
-		reply(w, map[string]any{"writes": writes, "reads": o.reads})
+		reply(w, map[string]any{"writes": writes, "reads": o.reads, "notices": len(o.notices)})
 	case r.Method == http.MethodPost && r.URL.Path == "/change":
 		id := o.labels["changed"]
 		o.asks[id].Scope.Target = "Different made-up sample files"

@@ -120,7 +120,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	text, sessionKey, auth, err := h.preparePhoneSession(id)
+	text, sessionKey, auth, err := h.preparePhoneSession(phoneAuthCookie, id)
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,8 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var refusal phoneRefusalState
-	err = h.gate.store.enroll(context.WithoutCancel(r.Context()), id, func(ctx context.Context, tx pgx.Tx) error {
+	var noticeStatus int
+	err = h.gate.enroll(context.WithoutCancel(r.Context()), id, func(ctx context.Context, tx pgx.Tx) error {
 		// Consumption and enrollment commit together. The registration
 		// challenge was already consumed independently.
 		session, err := h.gate.store.session(ctx, tx, key, true, true)
@@ -164,7 +165,16 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 			return portal.ErrDenied
 		}
 		auth.Created = record.SetupAt
-		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
+		if err := h.gate.store.putSession(ctx, tx, sessionKey, auth, false); err != nil {
+			return err
+		}
+		// The row and session are staged. A refused notice rolls both back
+		// before the allow marker can be created.
+		noticeStatus = h.asks.phoneAdded(ctx, h.now())
+		if noticeStatus != http.StatusOK {
+			return portal.ErrUnavailable
+		}
+		return nil
 	})
 	if errors.Is(err, errPhoneEnrollmentUnconfirmed) {
 		// Resolve removal through this phone's sealed row. A rollback
@@ -175,10 +185,19 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if errors.Is(err, portal.ErrDenied) && refusal != "" {
 		return phoneRefusal(w, refusal)
 	}
+	if noticeStatus == http.StatusTooManyRequests {
+		phoneJSON(w, http.StatusTooManyRequests, map[string]string{"state": "setup-notice-limit"})
+		return nil
+	}
+	if noticeStatus != 0 && noticeStatus != http.StatusOK {
+		phoneJSON(w, http.StatusServiceUnavailable, map[string]string{"state": "setup-notice-unavailable"})
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
+	cookie(w, phoneSetupReceipt, phoneReturnPath(setup.ReturnTarget), h.now().Add(time.Minute), 60)
 	h.sendPhoneSession(w, text, auth, setup.ReturnTarget)
 	return nil
 }
@@ -366,7 +385,7 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	if !bytes.Equal(saved.Credential, checked.Credential) {
 		return portal.ErrDenied
 	}
-	text, key, auth, err := h.preparePhoneSession(id)
+	text, key, auth, err := h.preparePhoneSession(phoneAuthCookie, id)
 	if err != nil {
 		return err
 	}
@@ -391,8 +410,8 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (h *phoneHTTP) preparePhoneSession(id Handle) (string, Handle, phoneSession, error) {
-	text, key, err := randomHandle()
+func (h *phoneHTTP) preparePhoneSession(name string, id Handle) (string, Handle, phoneSession, error) {
+	text, key, err := h.gate.store.cookies.newHandle(name)
 	if err != nil {
 		return "", Handle{}, phoneSession{}, err
 	}
@@ -424,7 +443,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		}
 		cookieName = phoneSetupCookie
 	}
-	key, err := requestHandle(r, cookieName)
+	key, err := h.gate.store.cookies.requestHandle(r, cookieName)
 	if err != nil {
 		return err
 	}

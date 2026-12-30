@@ -1,0 +1,35 @@
+x-public-replica: &public-replica
+  image: dev-env-portal:approval-walk
+  entrypoint: [/usr/local/bin/dev-env-portal]
+  command: [approval-public]
+  group_add: ["${WALK_REPLICA_GID:?}"]
+  environment:
+    PORTAL_CONFIG_ROOT: /unused-approval-config
+    PORTAL_PHONE_ROOT: /unused-approval-phones
+    PGSSLNEGOTIATION: direct
+    PGOPTIONS: -c search_path=wrong_schema
+    PGCHANNELBINDING: disable
+  volumes: !override
+    - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
+    - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval:ro
+    - ${WALK_SCRATCH:?}/phones:/etc/dev-env-approval-phones
+
+services:
+  approval-db:
+    networks:
+      default:
+        aliases: [postgres16-rw.database.svc.cluster.local]
+
+  wire:
+    networks:
+      default:
+        aliases: !override
+          - approve.haynesnetwork.com
+          - authentik.haynesnetwork.com
+          - dev-env-operator.dev-env-system.svc.cluster.local
+
+  replica-a:
+    <<: *public-replica
+
+  replica-b:
+    <<: *public-replica

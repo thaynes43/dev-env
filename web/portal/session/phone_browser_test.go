@@ -159,12 +159,13 @@ func (p *phoneBrowserIdentity) token(w http.ResponseWriter, r *http.Request) {
 }
 
 type phoneBrowserOperator struct {
-	mu     sync.Mutex
-	asks   map[string]apiv1.Ask
-	writes map[string]int
-	fail   map[string]bool
-	reads  int
-	token  string
+	mu           sync.Mutex
+	asks         map[string]apiv1.Ask
+	writes       map[string]int
+	fail         map[string]bool
+	reads        int
+	token        string
+	noticeStatus int
 }
 
 func (o *phoneBrowserOperator) serve(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +173,14 @@ func (o *phoneBrowserOperator) serve(w http.ResponseWriter, r *http.Request) {
 	defer o.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+o.token {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == apiv1.PortalPhoneAddedPath {
+		status := o.noticeStatus
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -296,7 +305,7 @@ func TestPhoneBrowser(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(filepath.Dir(root), phoneAllowMount), 0700); err != nil {
 		t.Fatal("create disposable browser allow directory")
 	}
-	runtime, err := loadPhoneRuntime(context.Background(), root, filepath.Join(t.TempDir(), "no-installed-portal"))
+	runtime, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, filepath.Join(t.TempDir(), "no-installed-portal"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,6 +476,7 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		o.asks, o.writes, o.fail, o.reads = make(map[string]apiv1.Ask), make(map[string]int), make(map[string]bool), 0
+		o.noticeStatus = 0
 		p.nonces, p.revoked, p.down, p.logins = make(map[string]string), make(map[string]bool), false, 0
 		p.failExchange, p.refuseLogin = false, false
 		for name, item := range c.cases {
@@ -506,6 +516,13 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+	case "/phone-notice-status":
+		status, err := strconv.Atoi(r.URL.Query().Get("status"))
+		if err != nil || (status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		o.noticeStatus = status
 	case "/fail-write":
 		o.fail[id] = true
 	case "/changed":
@@ -595,7 +612,7 @@ func (c *phoneBrowserControl) expirePhone(ctx context.Context) error {
 // WebKit checks layout with a disposable session seeded on the server.
 // Chromium separately proves the actual registration and assertion flow.
 func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json.RawMessage, age time.Duration) (string, error) {
-	text, sessionKey, err := randomHandle()
+	text, sessionKey, err := c.store.cookies.newHandle(phoneAuthCookie)
 	if err != nil {
 		return "", err
 	}
@@ -608,7 +625,7 @@ func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json
 		return "", err
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	err = c.store.enroll(ctx, phone, func(ctx context.Context, tx pgx.Tx) error {
+	err = (phoneGate{store: c.store, work: make(chan struct{}, phoneWorkConnections)}).enroll(ctx, phone, func(ctx context.Context, tx pgx.Tx) error {
 		record := phoneRecord{
 			Credential: credential, Refresh: "refresh-synthetic-code-layout-" + phoneHandleText(phone), SetupAt: now.Add(-age),
 		}

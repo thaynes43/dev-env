@@ -27,6 +27,7 @@ const (
 	phoneLoginCookie        = "__Host-approval-login"
 	phoneSetupCookie        = "__Host-approval-setup"
 	phoneAuthCookie         = "__Host-approval-session"
+	phoneSetupReceipt       = "__Host-approval-setup-finished"
 	phoneCSRFHeader         = "X-CSRF-Token"
 	phoneMaxBody            = 64 << 10
 	phoneLoginExchangeLimit = 4
@@ -40,16 +41,7 @@ type phoneAskSource interface {
 	open(context.Context, string) (apiv1.AskList, error)
 	readAsk(context.Context, string) (apiv1.Ask, error)
 	answer(context.Context, string, apiv1.AskAnswerRequest) (*apiv1.Ask, error)
-}
-
-type phoneAsks struct{ *AsksSource }
-
-func (s phoneAsks) open(ctx context.Context, cursor string) (apiv1.AskList, error) {
-	token, err := s.credential()
-	if err != nil {
-		return apiv1.AskList{}, err
-	}
-	return s.readPage(ctx, apiv1.AskStateFilterOpen, cursor, token)
+	phoneAdded(context.Context, time.Time) int
 }
 
 type phoneHTTP struct {
@@ -62,12 +54,11 @@ type phoneHTTP struct {
 	loginExchanges chan struct{}
 	openingUses    phoneOpeningUses
 	answers        phoneAnswerAdmission
-	setupNotice    func(context.Context, phoneSetupNotice)
 }
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
 	u, err := configuredURL(origin)
-	if err != nil || u.Path != "" || store.removalPool == nil || store.allow == nil || provider == nil || verifier == nil || asks == nil ||
+	if err != nil || u.Path != "" || store.removalPool == nil || store.allow == nil || store.cookies == nil || provider == nil || verifier == nil || asks == nil ||
 		provider.subject != store.person.Subject || verifier.issuer != store.person.Issuer ||
 		verifier.clientID != provider.oauth.ClientID || provider.oauth.RedirectURL != origin+phoneLoginCallback {
 		return nil, portal.ErrUnavailable
@@ -85,6 +76,55 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 
 func (h *phoneHTTP) now() time.Time { return h.gate.store.db.now().UTC().Truncate(time.Microsecond) }
 
+type phoneRoute struct {
+	method, path string
+	handle       func(*phoneHTTP, http.ResponseWriter, *http.Request) error
+	ask          func(*phoneHTTP, http.ResponseWriter, *http.Request, string) error
+}
+
+func phoneAsset(_ *phoneHTTP, w http.ResponseWriter, r *http.Request) error {
+	return servePhoneAsset(w, r)
+}
+
+// Both approval modes serve this list. The installed host gate handles the
+// two probes before passing other requests to the approval router.
+var phoneRoutes = [...]phoneRoute{
+	{method: http.MethodGet, path: "/healthz"},
+	{method: http.MethodGet, path: "/readyz"},
+	{method: http.MethodGet, path: "/auth/bootstrap", handle: (*phoneHTTP).bootstrap},
+	{method: http.MethodPost, path: "/auth/login", handle: (*phoneHTTP).startLogin},
+	{method: http.MethodGet, path: phoneLoginCallback, handle: (*phoneHTTP).finishPhoneLoginPage},
+	{method: http.MethodPost, path: "/auth/logout", handle: (*phoneHTTP).logout},
+	{method: http.MethodGet, path: "/phone/setup", handle: (*phoneHTTP).setupPhonePage},
+	{method: http.MethodPost, path: "/phone/setup/begin", handle: (*phoneHTTP).beginSetup},
+	{method: http.MethodPost, path: "/phone/setup/finish", handle: (*phoneHTTP).finishSetup},
+	{method: http.MethodPost, path: "/phone/open/begin", handle: (*phoneHTTP).beginOpen},
+	{method: http.MethodPost, path: "/phone/open/finish", handle: (*phoneHTTP).finishOpen},
+	{method: http.MethodGet, path: phoneSettingsPath, handle: (*phoneHTTP).thisPhonePage},
+	{method: http.MethodGet, path: portal.PhoneScript, handle: phoneAsset},
+	{method: http.MethodGet, path: portal.PhoneManifest, handle: phoneAsset},
+	{method: http.MethodGet, path: portal.PhoneIcon, handle: phoneAsset},
+	{method: http.MethodGet, path: portal.PhoneLargeIcon, handle: phoneAsset},
+	{method: http.MethodPost, path: "/phone/remove", handle: (*phoneHTTP).removePhone},
+	{method: http.MethodGet, path: AsksPath, handle: (*phoneHTTP).listPhonePage},
+	{method: http.MethodGet, path: AsksPath + "/<id>", ask: (*phoneHTTP).readPhonePage},
+	{method: http.MethodPost, path: AsksPath + "/<id>/challenge", ask: (*phoneHTTP).approveChallenge},
+	{method: http.MethodPost, path: AsksPath + "/<id>" + apiv1.AskAnswerSuffix, ask: (*phoneHTTP).answerPhonePage},
+}
+
+func (route phoneRoute) match(path string) (string, bool) {
+	if route.ask == nil {
+		return "", path == route.path
+	}
+	prefix, suffix, _ := strings.Cut(route.path, "<id>")
+	tail, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(tail, suffix)
+	return id, ok && apiv1.ValidAskID(id)
+}
+
 func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authHeaders(w)
 	w.Header().Set("Vary", "Accept")
@@ -93,69 +133,34 @@ func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var get, post func(http.ResponseWriter, *http.Request) error
-	switch r.URL.Path {
-	case "/auth/bootstrap":
-		get = h.bootstrap
-	case "/auth/login":
-		post = h.startLogin
-	case phoneLoginCallback:
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		get = h.finishPhoneLoginPage
-	case "/auth/logout":
-		post = h.logout
-	case "/phone/setup":
-		get = h.setupPhonePage
-	case "/phone/setup/begin":
-		post = h.beginSetup
-	case "/phone/setup/finish":
-		post = h.finishSetupWithNotice
-	case "/phone/open/begin":
-		post = h.beginOpen
-	case "/phone/open/finish":
-		post = h.finishOpen
-	case phoneSettingsPath:
-		get = h.thisPhonePage
-	case portal.PhoneScript, portal.PhoneManifest, portal.PhoneIcon, portal.PhoneLargeIcon:
-		get = servePhoneAsset
-	case "/phone/remove":
-		post = h.removePhone
-	case AsksPath:
-		get = h.listPhonePage
-	default:
-		if id := askDecisionID(r.URL, false); id != "" {
-			get = func(w http.ResponseWriter, r *http.Request) error { return h.readPhonePage(w, r, id) }
-		} else if id := askDecisionID(r.URL, true); id != "" {
-			post = func(w http.ResponseWriter, r *http.Request) error { return h.answerPhonePage(w, r, id) }
-		} else if prefix, ok := strings.CutSuffix(r.URL.Path, "/challenge"); ok {
-			id, ok := strings.CutPrefix(prefix, AsksPath+"/")
-			if ok && apiv1.ValidAskID(id) {
-				post = func(w http.ResponseWriter, r *http.Request) error { return h.approveChallenge(w, r, id) }
-			}
+	for _, route := range phoneRoutes {
+		id, matches := route.match(r.URL.Path)
+		if !matches || (route.handle == nil && route.ask == nil) {
+			continue
 		}
-	}
-	if get == nil && post == nil {
-		http.NotFound(w, r)
+		if route.path == phoneLoginCallback {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
+		if r.Method != route.method {
+			methodFailure(w, route.method)
+			return
+		}
+		if r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != h.origin) {
+			authFailure(w, portal.ErrDenied)
+			return
+		}
+		var err error
+		if route.ask != nil {
+			err = route.ask(h, w, r, id)
+		} else {
+			err = route.handle(h, w, r)
+		}
+		if err != nil {
+			authFailure(w, err)
+		}
 		return
 	}
-	var err error
-	switch {
-	case r.Method == http.MethodGet && get != nil:
-		err = get(w, r)
-	case r.Method == http.MethodPost && post != nil:
-		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != h.origin {
-			err = portal.ErrDenied
-		} else {
-			err = post(w, r)
-		}
-	case get != nil:
-		methodFailure(w, http.MethodGet)
-	default:
-		methodFailure(w, http.MethodPost)
-	}
-	if err != nil {
-		authFailure(w, err)
-	}
+	http.NotFound(w, r)
 }
 
 func phoneCSRF(r *http.Request) *string {
@@ -343,9 +348,9 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	if maxAge < 1 {
 		return portal.ErrDenied
 	}
-	text, err := h.newSession(r.Context(), phoneSession{
+	text, err := h.newSetupSession(r.Context(), phoneSession{
 		Created: authenticated, Refresh: tokens.refresh, SetupAccess: tokens.access, ReturnTarget: login.ReturnTarget,
-	}, true)
+	})
 	if err != nil {
 		return err
 	}
@@ -381,22 +386,19 @@ func (h *phoneHTTP) verifyPhoneLogin(ctx context.Context, tokens phoneTokens, no
 	return authTime, nil
 }
 
-func (h *phoneHTTP) newSession(ctx context.Context, session phoneSession, setup bool) (string, error) {
-	text, key, err := randomHandle()
+func (h *phoneHTTP) newSetupSession(ctx context.Context, session phoneSession) (string, error) {
+	text, key, prepared, err := h.preparePhoneSession(phoneSetupCookie, Handle{})
 	if err != nil {
 		return "", err
 	}
-	session.CSRF, _, err = randomHandle()
-	if err != nil {
-		return "", err
-	}
+	session.CSRF = prepared.CSRF
 	return text, h.gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return h.gate.store.putSession(ctx, tx, key, session, setup)
+		return h.gate.store.putSession(ctx, tx, key, session, true)
 	})
 }
 
 func (h *phoneHTTP) setupSession(r *http.Request, csrf bool) (Handle, phoneSession, error) {
-	key, err := requestHandle(r, phoneSetupCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneSetupCookie)
 	if err != nil {
 		return key, phoneSession{}, err
 	}
@@ -422,7 +424,7 @@ func (h *phoneHTTP) setupStatus(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *phoneHTTP) logout(w http.ResponseWriter, r *http.Request) error {
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
 	}
