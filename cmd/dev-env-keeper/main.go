@@ -282,6 +282,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.phoneNotices.Link, "phone-notice-removal-url", "", "HTTPS link for managing approval phones; required with --enable-phone-notices")
 	fs.BoolVar(&o.askNotifications.Enabled, "enable-ask-notifications", false, "send coalesced new-Ask pushes; source only, activation awaits Q-255-02 and GitOps RBAC")
 	fs.StringVar(&o.askNotifications.PortalOrigin, "ask-notify-portal-origin", "", "HTTPS portal origin for authenticated Ask board GET links")
+	fs.StringVar(&o.askNotifications.ApprovalOrigin, "ask-notify-approval-origin", "", "optional HTTPS phone app origin for approval and grant Ask links; must differ from --ask-notify-portal-origin")
 	fs.StringVar(&o.askNotifications.Window, "ask-notify-window", "", "optional ALLOWED local delivery window HH:MM-HH:MM; empty permits all hours within caps")
 	fs.StringVar(&o.askNotifications.Timezone, "ask-notify-timezone", keeper.DefaultNoticeZone, "IANA timezone for the Ask delivery window; independent of login notices")
 	fs.StringVar(&o.askNotifications.StateConfigMap, "ask-notify-state-configmap", keeper.DefaultAskNotificationConfigMap, "precreated keeper-owned ConfigMap for Ask dedupe, rate timestamps and content-free page records")

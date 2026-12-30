@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +25,9 @@ func TestPhonePagesPrivateHeadersAndExactRoutes(t *testing.T) {
 	f, provider := newPhoneProviderFixture(t, fixtureStore(t).now)
 	ask := decisionApproval(provider.now())
 	ops := &phoneOperatorFixture{asks: map[string]apiv1.Ask{ask.ID: ask}}
-	h, err := newPhoneHTTP(phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{}, allow: newPhoneAllowFiles(t.TempDir(), "synthetic", "")}, provider,
+	store := phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{},
+		allow: newPhoneAllowFiles(t.TempDir(), "synthetic", ""), cookies: newPhoneSessionCookies("synthetic", "", privatePhoneMode)}
+	h, err := newPhoneHTTP(store, provider,
 		&TokenVerifier{issuer: testPhoneIssuer, clientID: provider.oauth.ClientID}, ops, testPhoneOrigin)
 	if err != nil {
 		t.Fatal(err)
@@ -208,13 +210,13 @@ func TestPhonePagesDenyWithoutScriptPostgres(t *testing.T) {
 	}
 }
 
-func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
+func TestPhonePagesNoticeBeforeCommittedSetupPostgres(t *testing.T) {
 	f := newPhoneDBFixture(t).fixture(t)
 	h := f.replica[0]
 	created := h.now()
-	setupText, err := h.newSession(t.Context(), phoneSession{
+	setupText, err := h.newSetupSession(t.Context(), phoneSession{
 		Created: created, Refresh: testPhoneRefresh, ReturnTarget: f.path,
-	}, true)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,28 +232,26 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	if !ok {
 		t.Fatal("setup did not return a phone handle")
 	}
-	notices := make(chan struct{}, 2)
-	release := make(chan struct{})
-	finished := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(unblock)
-	h.setupNotice = func(ctx context.Context, notice phoneSetupNotice) {
-		if notice.Person != testPhonePerson || !notice.At.Equal(created) {
-			t.Error("setup notice has the wrong account or time")
+	notices := 0
+	f.operator.onNotice = func(ctx context.Context, at time.Time) int {
+		notices++
+		if !at.Equal(created) {
+			t.Error("setup notice has the wrong time")
 		}
-		err := f.replica[1].gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			phone, err := f.replica[1].gate.store.getPhone(ctx, tx, id, false)
-			if err == nil && (!phone.active(f.db.now()) || phone.Label != "iPhone, Safari") {
-				t.Error("the committed phone was inactive or its sealed label was incorrect")
+		store := f.replica[1].gate.store
+		if err := store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.getPhone(ctx, tx, id, false)
+			if !errors.Is(err, errPhoneUnknown) {
+				t.Error("notice ran after the phone was visible to the other replica")
 			}
-			return err
-		})
-		if err != nil {
-			t.Error("notice arrived before a separate replica could read the committed phone")
+			return nil
+		}); err != nil {
+			t.Error("could not check the other replica")
 		}
-		notices <- struct{}{}
-		<-release
-		close(finished)
+		if store.allow.check(ctx, id) == nil {
+			t.Error("notice ran after the allow file existed")
+		}
+		return http.StatusOK
 	}
 	body := map[string]any{
 		"challenge": ready.ID, "phone": ready.Options.PublicKey.User.ID,
@@ -263,29 +263,16 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	}
 	bad := setup
 	bad.csrf = strings.Repeat("x", 43)
-	if w := post(bad); w.Code != http.StatusForbidden || len(notices) != 0 {
+	if w := post(bad); w.Code != http.StatusForbidden || notices != 0 {
 		t.Fatal("refused setup emitted a notice")
 	}
-	reply := make(chan *httptest.ResponseRecorder, 1)
-	go func() { reply <- post(setup) }()
-	select {
-	case w := <-reply:
-		if w.Code != http.StatusOK {
-			t.Fatalf("committed setup returned %d", w.Code)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the setup notice held up the response")
+	if w := post(setup); w.Code != http.StatusOK || notices != 1 {
+		t.Fatalf("setup returned %d with %d notices", w.Code, notices)
 	}
-	select {
-	case <-notices:
-	case <-time.After(3 * time.Second):
-		t.Fatal("committed setup did not emit a notice")
-	}
-	unblock()
-	<-finished
-	if w := post(setup); w.Code != http.StatusForbidden || len(notices) != 0 {
+	if w := post(setup); w.Code != http.StatusForbidden || notices != 1 {
 		t.Fatal("replayed setup emitted a second notice")
 	}
+
 }
 
 func TestCleanPhoneLabel(t *testing.T) {
@@ -307,7 +294,7 @@ func TestPhonePagesRefusesDuplicateEnrollmentWithoutEndingSetup(t *testing.T) {
 	passkey := newSyntheticPasskey(t)
 	f.addPhone(t, passkey, h.now(), "synthetic-existing-phone-grant")
 	setup := phoneSession{Created: h.now(), Refresh: testPhoneRefresh, SetupAccess: testPhoneAccess, ReturnTarget: f.path}
-	text, err := h.newSession(t.Context(), setup, true)
+	text, err := h.newSetupSession(t.Context(), setup)
 	if err != nil {
 		t.Fatal(err)
 	}

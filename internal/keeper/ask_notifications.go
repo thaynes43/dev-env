@@ -1,11 +1,14 @@
 package keeper
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,14 +24,18 @@ const (
 	DefaultAskNotificationConfigMap = "dev-env-keeper-ask-notifications"
 	askNoticeTitle                  = "An agent needs your answer"
 	askNoticeBody                   = "An agent needs your answer. The link opens on your home network."
+	askApprovalNoticeBody           = "An agent needs your answer. Tap to approve or deny."
 	askNoticeKind                   = "ask-new"
-	askNoticePath                   = "/portal/projects/dev-env/environments/internal/asks"
 	askNotifyEvery                  = 30 * time.Second
 	askRequesterInterval            = 5 * time.Minute
 	askRecipientInterval            = time.Hour
 	askRecipientCap                 = 6
 	askNotifyMaxIDs                 = 4096
 )
+
+// The agent image builds keeper without the portal sources. A test ties
+// this path to session.AsksPath, which is used by the approval app.
+const askNoticePath = "/portal/projects/dev-env/environments/internal/asks"
 
 var errAskNotifications = errors.New("ask notifications unavailable")
 
@@ -37,6 +44,7 @@ var errAskNotifications = errors.New("ask notifications unavailable")
 type AskNotificationOptions struct {
 	Enabled        bool
 	PortalOrigin   string
+	ApprovalOrigin string
 	Window         string // e.g. 09:00-21:00, empty by default
 	Timezone       string // America/New_York by default
 	StateConfigMap string
@@ -46,15 +54,32 @@ func (o AskNotificationOptions) Validate() error {
 	if !o.Enabled {
 		return nil
 	}
-	u, err := url.Parse(o.PortalOrigin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		(o.PortalOrigin != "https://"+u.Host && o.PortalOrigin != "https://"+u.Host+"/") || len(o.PortalOrigin) > 300 {
+	if !httpsOrigin(o.PortalOrigin) {
 		return errors.New("ask notifications require a configured HTTPS portal origin without credentials, path, query or fragment")
+	}
+	if o.ApprovalOrigin != "" {
+		if !httpsOrigin(o.ApprovalOrigin) {
+			return errors.New("ask notification approval origin must be HTTPS without credentials, path, query or fragment")
+		}
+		portalHost, portalPort := askOriginHostPort(o.PortalOrigin)
+		approvalHost, approvalPort := askOriginHostPort(o.ApprovalOrigin)
+		if strings.EqualFold(portalHost, approvalHost) && portalPort == approvalPort {
+			return errors.New("ask notification approval origin must differ from the portal origin")
+		}
 	}
 	if _, err := o.window(); err != nil {
 		return err
 	}
 	return nil
+}
+
+func askOriginHostPort(origin string) (string, string) {
+	u, _ := url.Parse(origin) // validated HTTPS origin
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
+	return host, strings.TrimLeft(cmp.Or(u.Port(), "443"), "0")
 }
 
 // DisableInvalid keeps optional notification configuration from stopping the
@@ -150,13 +175,14 @@ type askNotificationReader interface {
 // No send occurs without a confirmed write-ahead CAS of dedupe, rate and page
 // records. A recorded attempt with no outcome is Unknown and never replayed.
 type askNotifier struct {
-	reader askNotificationReader
-	store  askNotificationStore
-	sender NoticeSender
-	clock  clock.Clock
-	log    logr.Logger
-	origin string
-	window askNoticeWindow
+	reader         askNotificationReader
+	store          askNotificationStore
+	sender         NoticeSender
+	clock          clock.Clock
+	log            logr.Logger
+	portalOrigin   string
+	approvalOrigin string
+	window         askNoticeWindow
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -176,7 +202,11 @@ func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, stor
 	if log.GetSink() == nil {
 		log = logr.Discard()
 	}
-	return &askNotifier{reader: reader, store: store, sender: sender, clock: clk, log: log, origin: strings.TrimSuffix(o.PortalOrigin, "/"), window: w}, nil
+	return &askNotifier{
+		reader: reader, store: store, sender: sender, clock: clk, log: log, window: w,
+		portalOrigin:   strings.TrimSuffix(o.PortalOrigin, "/"),
+		approvalOrigin: strings.TrimSuffix(o.ApprovalOrigin, "/"),
+	}, nil
 }
 
 func (*askNotifier) NeedLeaderElection() bool { return true }
@@ -197,6 +227,10 @@ func askRequesterID(a apiv1.Ask) string {
 	return hex.EncodeToString(d[:])
 }
 
+func (n *askNotifier) usesApprovalOrigin(typ apiv1.AskType) bool {
+	return n.approvalOrigin != "" && (typ == apiv1.AskTypeApproval || typ == apiv1.AskTypeGrant)
+}
+
 func (n *askNotifier) tick(ctx context.Context) {
 	now := n.clock.Now()
 	if !n.window.allows(now) {
@@ -212,7 +246,15 @@ func (n *askNotifier) tick(ctx context.Context) {
 		n.log.Error(nil, "ask notification scan unavailable")
 		return
 	}
+	count := len(asks)
+	asks = slices.DeleteFunc(asks, func(a apiv1.Ask) bool { return !apiv1.ValidAskID(a.ID) })
+	// Treat a malformed record as unreadable, like a skipped record from the store.
+	incomplete = incomplete || len(asks) != count
 	sort.Slice(asks, func(i, j int) bool {
+		iApproval, jApproval := n.usesApprovalOrigin(asks[i].Type), n.usesApprovalOrigin(asks[j].Type)
+		if iApproval != jApproval {
+			return iApproval
+		}
 		if !asks[i].CreatedAt.Equal(asks[j].CreatedAt) {
 			return asks[i].CreatedAt.Before(asks[j].CreatedAt)
 		}
@@ -250,11 +292,16 @@ func (n *askNotifier) tick(ctx context.Context) {
 		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.State.room(requester, now) {
 			continue
 		}
+		approvalLink := n.usesApprovalOrigin(fresh.Type)
 		if !seen {
-			// One push links the oldest pending Ask and coalesces all pending
-			// open Asks from the same original requester in this snapshot.
-			var batch []string
+			// Only coalesce open Asks from this requester that use the same
+			// destination. The phone page only shows approvals and grants,
+			// so its push must leave info Asks pending for the home portal.
+			batch := []string{a.ID}
 			for _, pending := range asks {
+				if pending.ID == a.ID || n.usesApprovalOrigin(pending.Type) != approvalLink {
+					continue
+				}
 				if _, exists := ledger.State.Seen[pending.ID]; !exists && askRequesterID(pending) == requester && pending.EffectiveState(now) == apiv1.AskStateOpen {
 					batch = append(batch, pending.ID)
 				}
@@ -287,7 +334,7 @@ func (n *askNotifier) tick(ctx context.Context) {
 		}
 		outcome, status, retry := pages.OutcomeFailed, 0, true
 		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
-			outcome, status, retry = n.send(ctx, a.ID)
+			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
 		if retry && len(g.Times) == 1 {
@@ -310,9 +357,14 @@ func askNotificationSecond(t time.Time) int64 {
 	return second
 }
 
-func (n *askNotifier) send(ctx context.Context, id string) (pages.Outcome, int, bool) {
+func (n *askNotifier) send(ctx context.Context, id string, approvalLink bool) (pages.Outcome, int, bool) {
 	notice := Notice{Title: askNoticeTitle, Message: askNoticeBody, Priority: 0,
-		URL: n.origin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+		URL: n.portalOrigin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+	if approvalLink {
+		notice.Message = askApprovalNoticeBody
+		notice.URL = n.approvalOrigin + askNoticePath + "/" + id
+		notice.URLTitle = "Open request"
+	}
 	var rc Receipt
 	var err error
 	if sender, ok := n.sender.(ReceiptSender); ok {

@@ -15,7 +15,7 @@ func TestPhoneUnopenedRemovalCapacityPreservesSelfAndKnownPhones(t *testing.T) {
 	f := db.fixture(t)
 	ctx := context.Background()
 	gate := f.replica[0].gate
-	text, key, setup, err := f.replica[0].preparePhoneSession(Handle{})
+	text, key, setup, err := f.replica[0].preparePhoneSession(phoneSetupCookie, Handle{})
 	if err != nil {
 		t.Fatal("prepare the disposable setup session")
 	}

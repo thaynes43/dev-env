@@ -91,12 +91,12 @@ export async function browserStep(label, run) {
   }
 }
 
-export async function withFixture(scratch, upstream, project, run, { appOrigin } = {}) {
+export async function withFixture(scratch, upstream, project, run, { appOrigin, identityOrigin = 'https://identity.approval.test:9444', approvalSlug, walkFiles = [] } = {}) {
   requireProof(isIPv4(upstream) && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(upstream),
     'expected a private Docker bridge address');
   const cert = readFileSync(join(scratch, appOrigin ? 'wire/identity.crt' : 'tls.crt'));
   let server;
-  let origin = 'https://identity.approval.test:9444';
+  let origin = identityOrigin;
   if (!appOrigin) {
     const key = readFileSync(join(scratch, 'tls.key'));
     server = createServer({ key, cert }, (incoming, outgoing) => relay(upstream, incoming, outgoing));
@@ -119,7 +119,7 @@ export async function withFixture(scratch, upstream, project, run, { appOrigin }
     }
     if (bearer) headers.Authorization = `Bearer ${bearer}`;
     const options = appOrigin ? {
-      hostname: upstream, servername: 'identity.approval.test',
+      hostname: upstream, servername: new URL(origin).hostname,
     } : {};
     if (appOrigin) headers.Host = new URL(origin).host;
     return await new Promise((resolve, reject) => {
@@ -150,7 +150,7 @@ export async function withFixture(scratch, upstream, project, run, { appOrigin }
   async function fixture(op, args = {}) {
     const argv = [
       'compose', '--env-file', '/dev/null', '--file', 'compose.yaml',
-      ...(appOrigin ? ['--file', 'compose.walk.yaml'] : []),
+      ...walkFiles,
       '--project-name', project,
       'exec', '-T', '-e', 'APPROVAL_FIXTURE_REQUEST', 'worker',
       'ak', 'shell', '-c', "exec(open('/proof/fixture.py').read())",
@@ -183,7 +183,7 @@ export async function withFixture(scratch, upstream, project, run, { appOrigin }
       }
     }, 'Authentik HTTP readiness', 140_000, 2_000);
     const setup = await waitFor(async () => {
-      const result = await fixture('setup', { origin, app_origin: appOrigin });
+      const result = await fixture('setup', { origin, app_origin: appOrigin, approval_slug: approvalSlug });
       return result.waiting ? null : result;
     }, 'the upstream default flows and scopes', 140_000, 4_000);
     console.log('PASS synthetic fixture initialized with default browser-duration sign-in');
