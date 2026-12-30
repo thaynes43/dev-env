@@ -75,7 +75,7 @@ starts.
 | Send | the composer under a selected session, for example `sessions?session=fixture-uid-coordinator` | answers Delivered; the receipt shows under `session-messages/<request ID>` |
 | Launch | `sessions#launch`, repositories `dev-env` and `fixture-repo` | creates one Pending session per request ID (`fixture-launch-1`, …) that joins the list; the same request again returns the same session |
 | History | "Load this session's conversation" for `fixture-coordinator` or `fixture-terminal` | returns a three-turn fixture conversation |
-| Asks answer | `asks?ask=ask-0000000000000001` (info) and `asks?ask=ask-0000000000000002` (approval) | records one answer, then the ask is Answered |
+| Asks answer | the info and approval forms on `asks` | records one answer, then opens the page for that request with its recorded answer |
 
 State lives only in the running instance. Restart it to start over from the
 fixtures.

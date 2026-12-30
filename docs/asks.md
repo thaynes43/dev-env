@@ -279,8 +279,8 @@ or write runs. Answer-time expiry checks still apply independently.
 
 Open `/portal/projects/dev-env/environments/internal/asks/<ask-id>` to see one
 request. If the portal needs a sign-in, it returns to that exact request after
-sign-in and checks current group membership before showing it. The Asks board
-and its `?ask=<ask-id>` links still work.
+sign-in and checks current group membership before showing it. A link to the
+Asks board with `?ask=<ask-id>` forwards to the page for that request.
 
 The page labels each request by type and attributes the agent’s words. It
 shows the requester, task, and scope. Approve and Deny move into the page
@@ -342,9 +342,9 @@ scan preserves all dedupe entries because it cannot prove any Ask absent.
 The title is `An agent needs your answer` and the priority is 0. For a
 home portal push, the body is `An agent needs your answer. The link opens on
 your home network.` The `Open Asks` link is the portal origin plus
-`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
-needed, the portal returns to the same Ask link after a successful sign-in and
-checks the signed-in person's current access before showing it. If the callback
+`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. The portal
+forwards it to the page for that request. If sign-in is needed, the portal
+returns to that page after sign-in and checks the person's current access. If the callback
 fails, its retry link returns to the original Ask when the portal can recover
 the validated link from the login cookie and state. Otherwise it opens the Asks
 page.

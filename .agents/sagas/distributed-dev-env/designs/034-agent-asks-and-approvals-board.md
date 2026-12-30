@@ -213,7 +213,7 @@ message identity handling remains separate.
 | `GET /v1/asks/{id}` | Owner Session only; answer read has no ACK or consumption side effect. |
 | `POST /v1/asks/{id}/withdraw` | Owner Session, open only; `409` when not open. No portal withdraw route. Amended 2026-11-10 (ADR-021): `type=grant` is refused here. The session releases the grant; the broker withdraws the Ask. A new portal route `POST /v1/portal/asks/{id}/dismiss` withdraws a grant Ask after the session has ended and does not call `Decide`. |
 | `GET /v1/portal/asks?state=open\|all&limit=...&cursor=...` | Portal reader, bounded list. |
-| `GET /v1/portal/asks/{id}` | Portal reader, any state; supports push links and `?ask=` selection. |
+| `GET /v1/portal/asks/{id}` | Portal reader, any state; supports the one-request page and push links. |
 | `POST /v1/portal/asks/{id}/answer` | Portal reader with BFF-derived actor, set-once CAS. Open/unexpired Ask; approval scope still future. `200` for a confirmed answer, also returning the stored Ask on an identical answer retry by the same issuer and subject; otherwise `409` for answered/withdrawn and `410` for expired. Amended 2026-11-10 (ADR-021): a grant Ask has no expiry, so it is not `410` for a clock. The portal does not call `Decide`. The broker does, once, as ADR-021 section 2. |
 
 Another Session's Ask returns `404`, the same as an unknown ID. A caller
@@ -455,11 +455,11 @@ budget ledger and native-decision enforcement remain authoritative.
 ## 8. Portal board and Needs attention
 
 Add **Asks** to the shared mobile/desktop shell. Default to open Asks with
-an all-state view. Use the portal resource route
-`/portal/projects/dev-env/environments/internal/asks?ask=<id>` for selection
-and same-origin `POST .../asks/{id}/answer` for the form. The BFF uses the
-portal detail API to read a selected Ask in any state, including push
-links to an already answered Ask. No portal withdrawal control or route.
+an all-state view. The portal forwards `.../asks?ask=<id>` to the one-request
+page at `/portal/projects/dev-env/environments/internal/asks/<id>`. That page
+uses the portal detail API to read an Ask in any state, including an already
+answered Ask, and submits its form to same-origin `POST .../asks/{id}/answer`.
+No portal withdrawal control or route.
 Amended 2026-11-10 (ADR-021): Dismiss is the one portal control that closes
 a `grant` Ask, and only after the asking session has ended. It is not a
 withdraw of a live question.

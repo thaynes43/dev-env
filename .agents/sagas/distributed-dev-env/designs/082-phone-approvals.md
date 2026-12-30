@@ -247,4 +247,6 @@ The first build had two database locks, and only one went. **The one that stays*
 - **Sign-in links.** Someone else can start a sign-in and send Tom the link. If Tom signs in through it, the unused code stands in the address of the callback for up to a minute, and whoever can read that address in a log can set up a passkey. So no log may keep that address, and Tom starts a sign-in only from the page or from a real push.
 - **Whoever can use his passkey,** as said above.
 
-**Which requests it covers.** Approvals and access grants. A plain question from an agent is not shown on the phone page. Its push keeps today's link to the home portal, which opens only on the home network. The keeper sends the two kinds as separate pushes, approvals first, so that a question never stands in front of an approval (in review, dev-env #1452).
+**Which requests it covers.** Approvals and access grants. A plain question from an agent is not shown on the phone page. Its push keeps today's link to the home portal, which opens only on the home network. The keeper sends the two kinds as separate pushes, approvals first, so that a question never stands in front of an approval (merged, dev-env #1452).
+
+The home portal forwards a push link with `?ask=<id>` to the page for that request. If sign-in is needed, the person returns to that same request.
