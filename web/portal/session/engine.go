@@ -164,6 +164,10 @@ func (e *Engine) current(r *http.Request) (Handle, Record, error) {
 // ServeHTTP serves authentication routes only. The assembly routes portal reads
 // separately and supplies buffering/panic containment before runtime wiring.
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	e.serveHTTP(w, r, false)
+}
+
+func (e *Engine) serveHTTP(w http.ResponseWriter, r *http.Request, approvalApp bool) {
 	authHeaders(w)
 	if e == nil || r.TLS == nil || r.Host != e.host || r.URL.RawPath != "" {
 		authFailure(w, portal.ErrUnavailable)
@@ -175,13 +179,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			methodFailure(w, "GET")
 			return
 		}
-		e.begin(w, r)
+		e.begin(w, r, approvalApp)
 	case "/auth/callback":
 		if r.Method != "GET" {
 			methodFailure(w, "GET")
 			return
 		}
-		e.callback(w, r)
+		e.callback(w, r, approvalApp)
 	case "/auth/logout":
 		if r.Method != "GET" && r.Method != "POST" {
 			methodFailure(w, "GET, POST")
@@ -220,14 +224,14 @@ func validLoginReturn(target string) bool {
 		}
 		_, _, ok := asksQuery(u, http.MethodGet)
 		return ok
-	case SessionsPath:
-		return target == SessionsPath
+	case SessionsPath, OpenRequestsPath:
+		return target == u.Path
 	default:
 		return askDecisionID(u, false) != ""
 	}
 }
 
-func (e *Engine) begin(w http.ResponseWriter, r *http.Request) {
+func (e *Engine) begin(w http.ResponseWriter, r *http.Request, approvalApp bool) {
 	loginQuery, err := url.ParseQuery(r.URL.RawQuery)
 	returns := loginQuery[loginReturnParam]
 	if err != nil || r.URL.ForceQuery || (r.URL.RawQuery != "" && (len(loginQuery) != 1 || len(returns) == 0)) {
@@ -235,7 +239,7 @@ func (e *Engine) begin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var returnTarget string
-	if len(returns) == 1 && validLoginReturn(returns[0]) {
+	if len(returns) == 1 && (approvalApp || returns[0] != OpenRequestsPath) && validLoginReturn(returns[0]) {
 		returnTarget = returns[0]
 	}
 	// The process limiter bounds database traffic. Production also consumes the
@@ -301,7 +305,7 @@ func (e *Engine) begin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusSeeOther)
 }
 
-func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
+func (e *Engine) callback(w http.ResponseWriter, r *http.Request, approvalApp bool) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	state := q.Get("state")
 	if err != nil || len(q["state"]) != 1 || len(state) != 43 {
@@ -315,6 +319,9 @@ func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	now := e.config.Now()
 	login, err := e.config.Store.TakeLogin(r.Context(), key, state, now)
+	if !approvalApp && login.ReturnTarget == OpenRequestsPath {
+		login.ReturnTarget = ""
+	}
 	if err == nil && subtle.ConstantTimeCompare([]byte(login.State), []byte(state)) != 1 {
 		callbackFailure(w, portal.ErrDenied, "")
 		return

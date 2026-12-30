@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -48,6 +49,7 @@ type AskNotificationOptions struct {
 	Window         string // e.g. 09:00-21:00, empty by default
 	Timezone       string // America/New_York by default
 	StateConfigMap string
+	ApprovalPush   ApprovalPushOptions
 }
 
 func (o AskNotificationOptions) Validate() error {
@@ -183,6 +185,7 @@ type askNotifier struct {
 	portalOrigin   string
 	approvalOrigin string
 	window         askNoticeWindow
+	push           *askApprovalPush
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -293,6 +296,11 @@ func (n *askNotifier) tick(ctx context.Context) {
 			continue
 		}
 		approvalLink := n.usesApprovalOrigin(fresh.Type)
+		apple := n.push != nil && !seen
+		appleAfter := apple && (n.push.both || approvalLink)
+		appleFirst := apple && !appleAfter
+		deadline := fresh.ExpiresAt
+		multiple := false
 		if !seen {
 			// Only coalesce open Asks from this requester that use the same
 			// destination. The phone page only shows approvals and grants,
@@ -304,8 +312,12 @@ func (n *askNotifier) tick(ctx context.Context) {
 				}
 				if _, exists := ledger.State.Seen[pending.ID]; !exists && askRequesterID(pending) == requester && pending.EffectiveState(now) == apiv1.AskStateOpen {
 					batch = append(batch, pending.ID)
+					if apple && (pending.ExpiresAt.IsZero() || !deadline.IsZero() && pending.ExpiresAt.After(deadline)) {
+						deadline = pending.ExpiresAt
+					}
 				}
 			}
+			multiple = len(batch) > 1
 			if len(ledger.State.Seen)+len(batch) > askNotifyMaxIDs {
 				n.log.Error(nil, "ask notification dedupe capacity reached")
 				return
@@ -321,8 +333,22 @@ func (n *askNotifier) tick(ctx context.Context) {
 		// Counting this conservative horizon keeps actual dispatches at least
 		// five minutes apart even when the ConfigMap write is slow.
 		dispatchBy := now.Add(noticeStoreTimeout)
-		g.Times = append(g.Times, askNotificationSecond(dispatchBy))
+		reservedBy := dispatchBy
+		if apple {
+			// The same rate cap must also cover the final Apple request
+			// and any Pushover fallback after the bounded Apple dispatch.
+			reservedBy = reservedBy.Add(approvalPushHorizon)
+		}
+		if appleAfter {
+			reservedBy = reservedBy.Add(noticeHTTPTimeout + noticeStoreTimeout)
+		}
+		g.Times = append(g.Times, askNotificationSecond(reservedBy))
 		g.RetryAt = 0 // write ahead: an interrupted attempt is never replayed
+		if appleFirst {
+			// Apple goes first here, so an interruption could cost both pushes.
+			// The next keeper then sends Pushover. One duplicate is possible.
+			g.RetryAt = g.Times[0] + int64(askRequesterInterval/time.Second)
+		}
 		ledger.State.Groups[groupID] = g
 		key := askNoticeKind + ":" + groupID
 		if _, err := ledger.Pages.Begin(pages.Page{Key: key, Correlation: a.ID, Sender: "dev-env-keeper", Source: askNoticeKind}, now); err != nil {
@@ -337,7 +363,14 @@ func (n *askNotifier) tick(ctx context.Context) {
 		// reservation was being saved. Check again at dispatch.
 		ready, retry := n.askDispatchReady(ctx, fresh, dispatchBy)
 		if ready {
-			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
+			if appleFirst && n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline) {
+				outcome, status, retry = pages.OutcomeSent, http.StatusCreated, false
+				if record := ledger.Pages.Find(key); record != nil {
+					record.Source = pages.SourceAskWebPush
+				}
+			} else {
+				outcome, status, retry = n.send(ctx, a.ID, approvalLink)
+			}
 		} else if !retry {
 			// The selected Ask closed before dispatch. Let other Asks
 			// in its batch be considered for their own notification.
@@ -348,11 +381,21 @@ func (n *askNotifier) tick(ctx context.Context) {
 			}
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
+		g.RetryAt = 0
+		ledger.State.Groups[groupID] = g
 		if retry && (!ready || len(g.Times) == 1) {
 			ledger.State.Groups[groupID] = ledger.deferDispatch(g, n.clock.Now())
 		}
-		if err := n.store.save(ctx, ledger); err != nil {
+		err = n.store.save(ctx, ledger)
+		if err != nil {
 			n.log.Error(nil, "ask notification outcome unconfirmed", "id", a.ID)
+		}
+		if ready && appleAfter {
+			// Try to record Pushover's outcome before starting Apple work.
+			// The confirmed reservation already covers both attempts.
+			n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline)
+		}
+		if err != nil {
 			return
 		}
 	}

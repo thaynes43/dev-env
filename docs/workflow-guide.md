@@ -1908,6 +1908,23 @@ The keeper owns rotating login refresh; session pods receive access-only
 projections. Account login is different from computer pairing. Fresh v2 login
 must not create a second refresher for v1’s credential.
 
+### Home approval app
+
+The home portal's optional Home Screen app opens **Open requests**. Tap a
+request to answer it, or use **All requests and history** for the full board.
+On a supported phone, **Turn on notifications** registers that app
+installation. Each new notification can open the request directly. The same
+phone's enrollment is checked when the app opens and can be sent again at
+most once an hour.
+
+The app and its push sender default to off. When first enabled, the keeper
+sends Pushover before trying the app. In `own-first`, a confirmed app push
+can replace Pushover for a home-portal group. Groups routed to the separate
+approval origin still receive Pushover. The [installation design](../.agents/sagas/distributed-dev-env/designs/082-phone-approvals.md#12-the-home-apps-own-push)
+has the GitOps steps, public key fingerprint checks and rollback. If the
+keeper seed is lost, each phone must turn notifications on again with the
+new public key.
+
 ### Tokens the keeper mints
 
 The keeper writes each GitHub installation token it is configured to mint

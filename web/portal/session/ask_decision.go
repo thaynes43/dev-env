@@ -286,6 +286,10 @@ func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 		return
 	}
 	page.Now = c.Now()
+	page.ApprovalApp = c.ApprovalApp != nil
+	if page.ApprovalApp {
+		page.OpenHref = OpenRequestsPath
+	}
 	if page.Ask != nil {
 		page.AnsweredByViewer = askAnsweredByViewer(page.Ask, record)
 	}

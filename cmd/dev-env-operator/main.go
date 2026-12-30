@@ -52,6 +52,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/allowancecollector"
 	"github.com/thaynes43/dev-env/internal/apiserver"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/internal/asks"
 	"github.com/thaynes43/dev-env/internal/broker"
 	"github.com/thaynes43/dev-env/internal/codexhostpool"
@@ -173,6 +174,9 @@ type options struct {
 	coordinatorEnabled           bool
 	portalReaderEnabled          bool
 	portalApprovalsIssuer        string
+	approvalPushKeyFile          string
+	approvalPushPrincipal        approvalpush.Principal
+	approvalPush                 *apiserver.PortalApprovalPush
 	portalConversationUsage      bool
 	portalMessageTargets         map[string]string
 	portalLaunchRepos            map[string]struct{}
@@ -338,6 +342,9 @@ func parseFlags(args []string) (options, error) {
 	fs.BoolVar(&o.portalReaderEnabled, "enable-portal-reader", false, "accept the dev-agents/dev-env-v2-portal ServiceAccount for paginated dev-env session summaries only")
 	portalApprovalsEnabled := fs.Bool("enable-portal-approvals", false, "accept the "+apiserver.PortalApprovalsServiceAccount+" ServiceAccount for open Ask listing, individual reads and answers, and new phone notices")
 	fs.StringVar(&o.portalApprovalsIssuer, "portal-approvals-issuer", "", "exact HTTPS issuer reserved for answers from the approval app; requires --enable-portal-approvals")
+	fs.StringVar(&o.approvalPushKeyFile, "approval-push-sealing-key-file", "", "public X25519 key file that enables the home portal approval push subscription route")
+	fs.StringVar(&o.approvalPushPrincipal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
+	fs.StringVar(&o.approvalPushPrincipal.SubjectSHA256, "approval-push-subject-sha256", "", "SHA-256 (lower-case hex) of the home portal identity subject for approval notifications")
 	fs.Func("portal-send-target", "explicit send target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalMessageTargets, v, false) })
 	fs.Func("portal-launch-repo", "repository the portal may launch a constrained claude session in; repeat for each repository", func(v string) error { return addPortalLaunchRepo(&o.portalLaunchRepos, v) })
 	fs.StringVar(&o.portalLaunchProfile, "portal-launch-profile", "", "templates profile every portal-launched session runs on; required with --portal-launch-repo")
@@ -517,6 +524,18 @@ func parseFlags(args []string) (options, error) {
 			utf8.RuneCountInString(raw) > apiv1.AskActorIssuerMaxRunes {
 			return o, errors.New("--portal-approvals-issuer must be an HTTPS URL with a host and no user information, query or fragment")
 		}
+	}
+	if o.approvalPushKeyFile != "" || o.approvalPushPrincipal != (approvalpush.Principal{}) {
+		if o.approvalPushKeyFile == "" || !o.asksEnabled || !o.portalReaderEnabled ||
+			!o.approvalPushPrincipal.Valid() ||
+			o.approvalPushPrincipal.Issuer == o.portalApprovalsIssuer {
+			return o, errors.New("approval push requires enabled home portal Asks, a sealing public key, and a distinct home portal issuer and subject digest")
+		}
+		key, err := approvalpush.LoadSealingKey(o.approvalPushKeyFile)
+		if err != nil {
+			return o, errors.New("approval push sealing public key unavailable")
+		}
+		o.approvalPush = &apiserver.PortalApprovalPush{Namespace: ownNamespace, Key: key, Principal: o.approvalPushPrincipal}
 	}
 	if o.portalConversationUsage && !o.portalReaderEnabled {
 		return o, errors.New("--portal-conversation-usage requires --enable-portal-reader")
@@ -1014,6 +1033,10 @@ func run(args []string) error {
 		"sessionNamespace", o.sessionNamespace, "templates", o.templatesNamespace+"/"+o.templatesName,
 		"summonCreateKinds", summonCreateKindsValue(o.summonCreateKinds), "summonedLanes", o.summonedLanes)
 
+	if o.approvalPush != nil {
+		log.Info("approval push sealing key", "fingerprint", approvalpush.Fingerprint(o.approvalPush.Key.Bytes()))
+	}
+
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return err
@@ -1361,6 +1384,7 @@ func run(args []string) error {
 			PolicyNamespace:            o.policyNamespace,
 			Asks:                       askStore,
 			PhoneNoticeNamespace:       o.ownNamespace,
+			ApprovalPush:               o.approvalPush,
 			ProviderSourceReports:      sourceReports,
 			AggregateAllowanceReports:  aggregateReports,
 			SummonCreateKinds:          o.summonCreateKinds,

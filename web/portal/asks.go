@@ -56,7 +56,7 @@ var asksPolicy = strings.Replace(policy(viewsStyle+asksStyle), "form-action 'non
 var asksTemplate = parseAsksTemplate()
 
 func parseAsksTemplate() *template.Template {
-	return template.Must(template.New("asks").Parse(strings.Replace(asksSource, "/*PORTAL_STYLE*/", viewsStyle+asksStyle, 1)))
+	return template.Must(template.New("asks").Parse(strings.ReplaceAll(asksSource, "/*PORTAL_STYLE*/", viewsStyle+asksStyle)))
 }
 
 func init() {
@@ -125,7 +125,7 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 		Selected     *askCard
 		Open, Closed []askCard
 		OpenCount    int
-	}{AsksPage: page, Policy: strings.TrimSuffix(asksPolicy, "; frame-ancestors 'none'")}
+	}{AsksPage: page, Policy: strings.Replace(asksPolicy, "; frame-ancestors 'none'", "", 1)}
 	if page.Connected {
 		asks := append([]apiv1.Ask(nil), page.Asks...)
 		sort.SliceStable(asks, func(i, j int) bool {

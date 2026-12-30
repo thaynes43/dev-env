@@ -29,8 +29,17 @@ var askDecisionFinishedPolicy = func() string {
 	return strings.Replace(askDecisionPolicy, "; base-uri", "; script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'; base-uri", 1)
 }()
 
+//go:embed ask_decision_app.js
+var askDecisionStandaloneResumeScript string
+
+var askDecisionAppResumeScript = `if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) {
+` + askDecisionStandaloneResumeScript + `} else {
+` + askDecisionResumeScript + "}"
+var askDecisionAppFinishedPolicy = strings.Replace(askDecisionFinishedPolicy,
+	approvalScriptHash(askDecisionResumeScript), approvalScriptHash(askDecisionAppResumeScript), 1)
+
 var askDecisionTemplate = func() *template.Template {
-	source := strings.NewReplacer("/*PORTAL_STYLE*/", askDecisionStyle, "/*PORTAL_RESUME*/", askDecisionResumeScript).Replace(askDecisionHTML)
+	source := strings.NewReplacer("/*PORTAL_STYLE*/", askDecisionStyle, "/*PORTAL_RESUME*/", askDecisionResumeScript, "/*APP_RESUME*/", askDecisionAppResumeScript).Replace(askDecisionHTML)
 	t := template.Must(template.New("ask-decision").Parse(source))
 	template.Must(t.AddParseTree("ask-pod-exec-safety", asksTemplate.Lookup("ask-pod-exec-safety").Tree.Copy()))
 	return t
@@ -38,6 +47,7 @@ var askDecisionTemplate = func() *template.Template {
 
 // AskDecisionPage contains one authorized Ask and any current form state.
 type AskDecisionPage struct {
+	ApprovalApp                                       bool
 	Ask                                               *apiv1.Ask
 	Now                                               time.Time
 	OpenHref, DetailHref, AnswerHref, NextHref        string
@@ -121,7 +131,13 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	if view.Resume {
 		csp = askDecisionFinishedPolicy
 	}
-	view.Policy = strings.TrimSuffix(csp, "; frame-ancestors 'none'")
+	if page.ApprovalApp {
+		if view.Resume {
+			csp = askDecisionAppFinishedPolicy
+		}
+		csp = approvalAppPolicy(csp)
+	}
+	view.Policy = strings.Replace(csp, "; frame-ancestors 'none'", "", 1)
 	view.CanAnswer = page.CanAnswer && view.State == "open" && !page.ReadOnly &&
 		(page.Preview || (page.CSRF != "" && page.Digest != ""))
 	if view.CanAnswer && !view.Preview {

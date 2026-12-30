@@ -2,6 +2,7 @@ package pages
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -51,6 +52,10 @@ func Coverage(d *Document) []string {
 	}
 	if d != nil && d.ResetAt != nil {
 		lines = append(lines, fmt.Sprintf("The record was damaged and reset at %s; %d earlier records were lost (best-effort count). Pages before that are Unknown.", FormatTime(*d.ResetAt), d.LostRecords))
+	}
+	if d != nil && slices.ContainsFunc(d.Records, func(r Record) bool { return r.Source == SourceAskWebPush }) {
+		lines[0] = "KEEPER PAGES ONLY. A push accepted by its service can still be unread or undelivered."
+		return append(lines, "For ask-web-push, sent means Apple returned HTTP 201. For Pushover pages, sent means HTTP 200 with status 1. Recorded means no outcome is stored, failed means definite refusal, and ambiguous means the push may have arrived.")
 	}
 	lines = append(lines,
 		"States: recorded = written before the send, outcome not stored; sent = Pushover accepted it (HTTP 200, status 1), not proof the phone received it; failed = a definite 4xx, or no request made; ambiguous = timeout, transport error, 5xx or unconfirmed 2xx, it may have reached Tom.")

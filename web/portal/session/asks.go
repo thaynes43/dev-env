@@ -391,8 +391,10 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	decisionID := askDecisionID(r.URL, r.Method == http.MethodPost)
 	boardRoute := r.URL.RawPath == "" && queryOK &&
 		(r.Method == http.MethodGet && r.URL.Path == AsksPath || r.Method == http.MethodPost && r.URL.Path == AsksPath+"/answer")
+	openRoute := c.ApprovalApp != nil && r.Method == http.MethodGet &&
+		r.URL.Path == OpenRequestsPath && r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery
 	decisionRoute := decisionID != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost)
-	if c.Now == nil || (!boardRoute && !decisionRoute) {
+	if c.Now == nil || (!boardRoute && !decisionRoute && !openRoute) {
 		authFailure(w, portal.ErrDenied)
 		return
 	}
@@ -415,6 +417,10 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	}
 	if decisionRoute {
 		serveAskDecision(w, r, c, key, record, username, decisionID)
+		return
+	}
+	if openRoute {
+		serveOpenRequests(w, r, c, key, record)
 		return
 	}
 	page := portal.AsksPage{Notice: "Asks are not connected"}
@@ -716,12 +722,20 @@ func sameAskAnswer(answer *apiv1.AskAnswer, request apiv1.AskAnswerRequest) bool
 		answer.AnsweredBy.Subject == request.Actor.Subject && answer.AnsweredBy.Username == request.Actor.Username
 }
 
-func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record, decisionPage bool) error {
+func validAskFormOrigin(r *http.Request, engine *Engine) bool {
 	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != engine.config.Origin {
-		return portal.ErrDenied
+		return false
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/x-www-form-urlencoded" {
+	return err == nil && media == "application/x-www-form-urlencoded"
+}
+
+func validAskCSRF(record Record, token string) bool {
+	return subtle.ConstantTimeCompare([]byte(token), []byte(record.CSRF)) == 1
+}
+
+func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record, decisionPage bool) error {
+	if !validAskFormOrigin(r, engine) {
 		return portal.ErrDenied
 	}
 	// Up to four UTF-8 bytes per rune, each URL-encoded as three bytes.
@@ -753,7 +767,7 @@ func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record
 		}
 	}
 	if !launchRequestID.MatchString(r.PostForm.Get("requestID")) ||
-		subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(record.CSRF)) != 1 {
+		!validAskCSRF(record, r.PostForm.Get("csrf")) {
 		return portal.ErrDenied
 	}
 	return nil
