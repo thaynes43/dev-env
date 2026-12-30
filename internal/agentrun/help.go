@@ -176,10 +176,11 @@ A raise gives a running session a profile or the right to start sessions, on Tom
 
 Record a new role title on a session that already exists, or clear it.
 agent-run reads the current title and sends it as expect, so a stale read is
-refused (title_changed) and nothing is written. The session's own agentd types
-the provider rename when the session is idle with an empty input line; until
-then show says the rename is held. A second recorded change within a minute
-is refused.
+refused (title_changed) and nothing is written. By default only the platform
+record changes. A live Claude rename requires the operator to enable it for
+that session and agentd to pass its input checks. Check agent-run show for
+the launch title and any provider observation. A second recorded change
+within a minute is refused.
 `,
 	"coordinator": `Usage: agent-run coordinator start|status|stop|brief|wait
 

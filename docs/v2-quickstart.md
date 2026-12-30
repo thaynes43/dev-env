@@ -54,8 +54,10 @@ Dates are UTC.
 
 **One is always waiting.** The operator keeps a standby session on your phone:
 Opus 5.5 (`claude-opus-5-5`) on haynes-ops, in the workbench profile (below).
-Open it in the Claude app and type. It is named like `haynes-ops-1020-002115`;
-`agent-run show <name>` gives its parent as
+A fresh standby on an updated operator appears as `Opus | Remote standby`
+with a UTC timestamp. Earlier entries can still show the stable session
+name, such as `haynes-ops-1020-002115`. Use that stable name with
+`agent-run show <name>` to check its parent is
 `dev-env-system/dev-env-operator-standby`.
 
 - There is one standby at a time. A suspended standby still counts: resume it.

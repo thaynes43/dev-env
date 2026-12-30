@@ -583,4 +583,8 @@ func TestClaudeLaunchTitleIsNotProviderConfirmation(t *testing.T) {
 	if got != "registered; recorded title Build review; launch title Opus | Original; provider title unobserved; not enabled for this session" {
 		t.Errorf("unexpected title report %q", got)
 	}
+	rc.Title, rc.ProviderTitle = "launch\nline", "provider\x1b[2J"
+	if got := claudeRegisteredLine(s, rc, testNow); strings.ContainsAny(got, "\n\x1b") {
+		t.Fatal("raw control character reached the terminal")
+	}
 }
