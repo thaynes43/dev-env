@@ -205,9 +205,19 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           test -n "${DIGEST}"
-          cosign verify "${IMAGE}@${DIGEST}" \
-            --certificate-identity "${IDENTITY}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          # The registry can show a new signature some seconds late. cosign then ends with
+          # exit code 10 (no signatures found). Only that code is tried again, for about
+          # 50 seconds. Any other error fails the step at once, and so does the last try.
+          for pause in 5 10 15 20 0; do
+            code=0
+            cosign verify "${IMAGE}@${DIGEST}" \
+              --certificate-identity "${IDENTITY}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null || code=$?
+            if [ "${code}" -ne 10 ] || [ "${pause}" -eq 0 ]; then break; fi
+            echo "No signature in the registry yet. Next try in ${pause} seconds."
+            sleep "${pause}"
+          done
+          if [ "${code}" -ne 0 ]; then exit "${code}"; fi
           echo "Verified ${IMAGE}@${DIGEST} signed by ${IDENTITY}"
           echo "Pin: \`${IMAGE}:${TAG}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
