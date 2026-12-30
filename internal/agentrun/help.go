@@ -993,7 +993,7 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   A host with AGENTD_ENABLE_CODEX_DEFAULT_TITLES=true instead sets
                   MODEL-LABEL | REPO NAME, where NAME is the tmux --name and the label
                   is Astra, Sol or GPT, and refuses that title if another thread has it.
-                  Hosts from 2.121.0 up to this switch always did.
+                  Images 2.121.0 and 2.122.0 have no switch and always do that.
                   Explicit titles through the API require --enable-thread-titles
                   on the operator.
                   Supply 1 to 80 Unicode characters after trimming. Control characters,

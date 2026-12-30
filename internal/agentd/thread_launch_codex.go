@@ -173,11 +173,10 @@ func startCodexThread(ctx context.Context, s Settings, sess protocol.Session, re
 	if wait <= 0 || wait > 10*time.Minute {
 		return rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
 	}
-	options := threadlaunch.Options{Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep}
-	if a.titled() {
-		options.VisibilityAtDeadline = a.visibleAtBindingDeadline
-	}
-	return threadlaunch.Run(ctx, a, rec, options)
+	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{
+		Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep,
+		VisibilityAtDeadline: a.visibleAtBindingDeadline,
+	})
 }
 
 // CodexThreadStatusRequest names one existing thread on this host. Repo is the
