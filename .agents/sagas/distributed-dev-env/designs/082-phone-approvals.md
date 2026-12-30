@@ -222,9 +222,11 @@ Installation needs the `dev-env-approvals` namespace and permission for the oper
 
 **A list of allowed phones outside the database.** Two risks in section 9 have one cause: the only lasting record of a removal is in the database, and an agent can write there. So each phone also gets one small file, named with a keyed hash, on a volume that only this app mounts, in the closed namespace of section 10.
 
+- The hash covers the phone's random ID and the generation of the database records. Its key comes from the app's sealing key, which is in the Secret and not in the database. Each setup makes a new ID with its own passkey, and no path replaces the passkey of an existing ID. So an older record of the same ID holds the same passkey, and a removed or replaced phone has no file.
 - Setup writes the file before it stores the phone. A phone without its file is refused.
 - Removing a phone deletes the file first. Both copies of the server share the volume, so both refuse from then on. A restored database row, a restart or an unreadable record does not bring the phone back.
-- The file is checked wherever the removed mark is checked, last under the phone's row lock. If the volume is missing, empty, slow or broken, every phone is refused. A check has a short time limit.
+- If the file cannot be deleted, the server still tries to mark the record, so the other copy refuses too, and it tries again until the file is gone. Until then the page says the removal is not finished.
+- The file is checked wherever the removed mark is checked, last under the phone's row lock. If the volume is missing, empty, slow or broken, every phone is refused for that request, and works again when the volume does. A check has a short time limit.
 - Files hold nothing secret, and go away after 31 days. The volume is not backed up, because an old copy would bring removed phones back. If it is lost, Tom sets his phones up again.
 - The volume is CephFS, `ReadWriteMany`, storage class `ceph-filesystem`. CephFS takes back what other clients have cached before it finishes a delete, where NFS may keep showing a deleted file for a while. The server opens the file for each check and keeps no answer. Tests with one shared directory do not prove this across nodes. So before the page is public, two pods on two nodes must show it on this storage class: delete on one, refused on the other at the next check.
 
