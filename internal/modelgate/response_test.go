@@ -108,4 +108,13 @@ func TestModelGateResponseCapDependsOnOutput(t *testing.T) {
 	if responseLimit(64_000) > 32<<20 || responseLimit(1_000_000) != 32<<20 {
 		t.Fatal("the response bound can exceed 32 MiB")
 	}
+	stream := smokeStream(testModel, "end_turn", map[string]any{"type": "text", "text": sample[:(1<<20)+(256<<10)]})
+	for _, output := range []int64{1, 64_000} {
+		w := httptest.NewRecorder()
+		res := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+		streamResponse(t.Context(), w, res, requestOptions{maxOutput: output}, nil)
+		if strings.Contains(w.Body.String(), "message_stop") != (output == 64_000) {
+			t.Fatal("stream frame size did not follow the requested output limit")
+		}
+	}
 }

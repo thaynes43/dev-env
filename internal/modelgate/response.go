@@ -18,8 +18,6 @@ import (
 	"github.com/thaynes43/dev-env/internal/credentialredact"
 )
 
-const maxEvent = 1 << 20
-
 func responseLimit(maxOutput int64) int64 {
 	return min(32<<20, (1<<20)+maxOutput*512)
 }
@@ -234,8 +232,9 @@ func setWriteDeadline(ctx context.Context, w http.ResponseWriter) {
 
 func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (measured *Usage) {
 	left := &io.LimitedReader{R: res.Body, N: responseLimit(opts.maxOutput)}
+	eventLimit := int(min(left.N, 4<<20))
 	scan := bufio.NewScanner(left)
-	scan.Buffer(make([]byte, 16<<10), maxEvent)
+	scan.Buffer(make([]byte, 16<<10), eventLimit)
 	var data bytes.Buffer
 	var event string
 	var usage Usage
@@ -260,7 +259,7 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 		case bytes.HasPrefix(line, []byte("event:")):
 			event = string(bytes.TrimSpace(line[len("event:"):]))
 		case bytes.HasPrefix(line, []byte("data:")):
-			if data.Len()+len(line) > maxEvent {
+			if data.Len()+len(line) > eventLimit {
 				return nil
 			}
 			_, _ = data.Write(bytes.TrimSpace(line[len("data:"):]))
