@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,52 @@ var errPhoneClientProofRepeated = fmt.Errorf("client proof already recorded: %w"
 type phoneClientChallenge struct {
 	id     Handle
 	expiry time.Time
+}
+
+type phoneOpeningUse struct {
+	phone  Handle
+	expiry time.Time
+}
+
+type phoneOpeningUses struct {
+	mu     sync.Mutex
+	proofs map[Handle]phoneOpeningUse
+}
+
+// Retain verified openings through expiry even if storage fails or loses a
+// use row. A signed assertion for one phone cannot fill another phone's share.
+func (u *phoneOpeningUses) remember(now time.Time, proof phoneClientChallenge, phone Handle) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !now.Before(proof.expiry) {
+		return portal.ErrDenied
+	}
+	count := 0
+	for id, use := range u.proofs {
+		if !now.Before(use.expiry) {
+			delete(u.proofs, id)
+		} else if use.phone == phone {
+			count++
+		}
+	}
+	if _, used := u.proofs[proof.id]; used {
+		return errPhoneClientProofRepeated
+	}
+	if count >= phoneChallengeCap || len(u.proofs) >= phoneEnrollmentCap*phoneChallengeCap {
+		return portal.ErrUnavailable
+	}
+	if u.proofs == nil {
+		u.proofs = make(map[Handle]phoneOpeningUse)
+	}
+	u.proofs[proof.id] = phoneOpeningUse{phone: phone, expiry: proof.expiry}
+	return nil
+}
+
+func (h *phoneHTTP) recordOpeningUse(ctx context.Context, proof phoneClientChallenge, phone Handle) error {
+	if err := h.openingUses.remember(h.now(), proof, phone); err != nil {
+		return err
+	}
+	return h.gate.store.recordClientUse(ctx, "open-use", proof, phone)
 }
 
 func (s phoneStore) sealClientChallenge(kind string, browser Handle, expiry time.Time, payload any) (string, error) {

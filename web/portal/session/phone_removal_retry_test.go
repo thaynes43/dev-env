@@ -6,8 +6,71 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	f := db.fixture(t)
+	ctx := context.Background()
+	gate := f.replica[0].gate
+	text, key, setup, err := f.replica[0].preparePhoneSession(Handle{})
+	if err != nil {
+		t.Fatal("prepare the disposable setup session")
+	}
+	setup.Created, setup.Refresh, setup.SetupAccess = db.now(), "synthetic-setup-grant", testPhoneAccess
+	if err := gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return gate.store.putSession(ctx, tx, key, setup, true)
+	}); err != nil {
+		t.Fatal("store the disposable setup session")
+	}
+	auth := phoneTestSession{text: text, csrf: setup.CSRF}
+	remove := func(id Handle) {
+		t.Helper()
+		w := phoneTestRequest(f.replica[0], "POST", "/phone/remove", phoneSetupCookie, auth, testPhoneOrigin,
+			map[string]string{"phone": phoneHandleText(id)})
+		assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
+	}
+	countFences := func() int {
+		gate.removals.fence.mu.Lock()
+		defer gate.removals.fence.mu.Unlock()
+		return len(gate.removals.fence.owned)
+	}
+	for range 20 {
+		_, id, err := randomHandle()
+		if err != nil {
+			t.Fatal("generate an absent phone ID")
+		}
+		remove(id)
+	}
+	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 4 || fenced != 4 {
+		t.Errorf("absent phones held %d pending entries and %d fences, want four each", pending, fenced)
+	}
+
+	known := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
+	f.provider.mode = "down"
+	w := f.removePhone(known)
+	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
+	gate.removals.fence.mu.Lock()
+	held := gate.removals.fence.owned[known.phone] != nil
+	gate.removals.fence.mu.Unlock()
+	if !held {
+		t.Error("absent phones prevented fencing an opened record")
+	}
+
+	attempts := make(map[Handle]phoneRemovalAttempt)
+	db.clock.Add(phoneLifetime.Microseconds() - 1)
+	gate.retryPhoneRemovals(ctx, Handle{}, attempts)
+	if pending := len(gate.removals.ids()); pending != 5 {
+		t.Errorf("before expiry, retained %d pending entries, want five", pending)
+	}
+	db.clock.Add(1)
+	gate.retryPhoneRemovals(ctx, Handle{}, attempts)
+	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 1 || fenced != 1 || !gate.removals.contains(known.phone) {
+		t.Errorf("at expiry, retained %d pending entries and %d fences, want only the opened record", pending, fenced)
+	}
+}
 
 func TestPhoneRemovalRetriesAnUnreadableRecord(t *testing.T) {
 	db := newPhoneDBFixture(t)
