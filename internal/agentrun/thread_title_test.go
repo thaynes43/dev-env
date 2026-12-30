@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -181,5 +183,48 @@ func TestThreadStatusTitleAndOldAgentd(t *testing.T) {
 	h.mustRun(ExitOK, statusArgs()...)
 	if c.calls != 2 || !bytes.Equal(h.stdout.Bytes(), without) {
 		t.Fatalf("old host status changed, calls %d, result %q", c.calls, h.stdout.String())
+	}
+}
+
+// A host with default titles off answers as v2.119.1 did, without any title.
+// This client relays that result and exit unchanged on both routes, and never
+// treats the missing title as an error.
+func TestThreadStartUntitledHostResults(t *testing.T) {
+	raw, err := os.ReadFile("../agentd/testdata/codex-untitled-launch-2.119.1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]struct{ Result json.RawMessage }
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	for name, tc := range cases {
+		if !strings.HasPrefix(name, "ordinary/") {
+			continue
+		}
+		ran++
+		for _, route := range []string{"exec", "api"} {
+			t.Run(route+"/"+name, func(t *testing.T) {
+				var want apiv1.ThreadLaunchResult
+				if err := json.Unmarshal(tc.Result, &want); err != nil {
+					t.Fatal(err)
+				}
+				exit := apiv1.ThreadLaunchExit(want.Outcome)
+				var h *harness
+				if route == "exec" {
+					h, _ = threadHarness(t, runningOn(codexHostView(""), "talosw02"), exit, append(slices.Clone([]byte(tc.Result)), '\n'))
+				} else {
+					h, _ = threadAPIHarness(t, serveThread(http.StatusOK, tc.Result))
+				}
+				h.mustRun(exit, codexThreadArgs(h)...)
+				if got := threadResult(t, h); !reflect.DeepEqual(got, want) || got.Title != "" {
+					t.Fatalf("relayed %+v, host said %+v", got, want)
+				}
+			})
+		}
+	}
+	if ran == 0 {
+		t.Fatal("no recorded launches")
 	}
 }

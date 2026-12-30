@@ -352,8 +352,10 @@ pair a phone with it once.
    ask the thread to make a worktree first. An agent in the v1 pod or a
    workbench session can start one for you on the paired host with
    `agent-run thread start --agent codex --host <name> --model <id> --effort
-   <e> --handoff <file> --title "Astra | HaynesNetwork Goodreads"`. Omit
-   `--title` for a default based on the model, repository and tmux name.
+   <e> --handoff <file> --title "Astra | HaynesNetwork Goodreads"`. Without
+   `--title` the platform sets no title. A host that has default titles on
+   sets one from the model, repository and tmux name
+   ([the switch](workflow-guide.md#default-titles-for-codex-threads)).
    `agent-run thread status --agent codex --host <name> --thread <id>` checks
    for the reply and shows the provider's native name as `title`.
 5. To rename an existing chat on an updated host, run

@@ -65,7 +65,7 @@ func (a *app) printResourceResizeSteps(name, flag, target string) {
 	a.outf("Suspending ends everything running in this session, including every thread on a Codex host.\n")
 	a.outf("Suspend the session and wait for show to confirm suspension before resizing.\n")
 	a.outf("  agent-run suspend %s\n", name)
-	a.outf("  agent-run show %s -o text\n", name)
+	a.outf("  agent-run show %s\n", name)
 	a.outf("  agent-run resize %s %s %s\n", name, flag, target)
 	if flag == "--home" {
 		a.outf("Wait for any pending HOME claim write before resuming.\n")

@@ -200,12 +200,60 @@ leaves a label the next pass can repair. An incorrect label on an open Ask
 is also repaired. With the flag off, no sweeper is registered and no Ask scan
 or write runs. Answer-time expiry checks still apply independently.
 
+## Standalone decision page prototype
+
+Open `/portal/projects/dev-env/environments/internal/asks/<ask-id>` to see one
+request. If the portal needs a sign-in, it returns to that exact request after
+sign-in and checks current group membership before showing it. The Asks board
+and its `?ask=<ask-id>` links still work.
+
+The page labels each request by type and attributes the agent’s words. It
+shows the requester, task, and scope. Approve and Deny move into the page
+flow when the footer would take up too much space. Approve opens a
+confirmation that tells the person to check the details and find the button
+at the end. The submit button follows the target, access, duration or expiry,
+and any pod-exec safety text. The footer holds Cancel. The final
+grant button names the duration. Deny saves that decision directly.
+Questions offer listed options and free text where the requester allows it.
+The form binds to the displayed request. The portal reads it again before
+sending the answer. A changed request needs a fresh review.
+
+The receipt shows the recorded decision and time. The immediate receipt
+confirms the save. If access ends after a confirmed save, the portal confirms
+the save without showing request details. Opening the receipt address
+returns to the same request, with sign-in if needed. Later visits show when
+the request was answered. Times use New York’s local time and a relative
+phrase based on when the page was built, with hours and minutes for times
+under a day. If a read confirms another request is open, the receipt links to it.
+
+If sign-in ended, the page links to sign in again and return to this request.
+If access was removed, the page gives no recovery link. A refused form,
+conflict, or unavailable answer links back to the request, including when
+the identity provider is unavailable or a reservation conflicts during a
+live sign-in. A reservation conflict says the first answer may have been saved.
+
+After an unclear result, the retry names the answer and checks the earlier
+reservation. Reusing a reservation reads the request again without sending
+an answer. The page shows a receipt if the same answer is already recorded
+for this person. If the request still matches and is open, the first send
+may still land. The page offers only a resend of the same answer, bound to
+the first attempt. Other fresh records are shown read-only. A send that
+loses to an existing answer shows the current record when available.
+The operator keeps one final answer per request.
+
+Generate offline board and decision previews with
+`go run ./web/portal/preview --asks /path/to/new-preview-directory`. The
+`ask-decision-*.html` files use synthetic data and follow the browser's light
+or dark appearance. The prototype is tested with fake sign-in. Installation,
+the keeper link switch, and acceptance on a phone are separate steps.
+
 ## Keeper notifications
 
 The keeper adds `--enable-ask-notifications` (default false). It requires
 leader election, `--ask-notify-portal-origin=https://<portal-host>` and the
 existing Pushover credential files/endpoint flags. It runs independently of
-login notices. **Q-255-02 is unanswered; live Ask pushes remain held.**
+login notices. Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved
+the daily window from 07:00 to midnight America/New_York.
 Invalid Ask notification settings log one fixed diagnostic and disable only
 Ask notifications; the credential keeper continues minting tokens.
 
@@ -213,12 +261,15 @@ Every 30 seconds, the keeper reads a bounded Ask list from the API server and
 rechecks the selected Ask with GET. Only effectively open Asks can notify.
 An unreadable Ask does not block pushes for readable records. An incomplete
 scan preserves all dedupe entries because it cannot prove any Ask absent.
-The title and body are both `An agent needs your answer`, priority 0. The
-link is the configured HTTPS origin plus
+The title is `An agent needs your answer`. The body is
+`An agent needs your answer. The link opens on your home network.` The push
+has priority 0. Its link is the configured HTTPS origin plus
 `/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
 needed, the portal returns to the same Ask link after a successful sign-in and
-checks the signed-in person's current access before showing it. The push carries
-no question, PR title, principal, token or approval material.
+checks the signed-in person's current access before showing it. If the callback
+fails, its retry link returns to the original Ask when the portal can recover
+the validated link from the login cookie and state. Otherwise it opens the Asks
+page. The push carries no question, PR title, principal, token or approval material.
 
 Pending Asks from the same original requester coalesce into one push linking
 the oldest pending Ask. All those IDs are marked done for notification

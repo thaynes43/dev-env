@@ -1004,15 +1004,21 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback.
 
---title           native Codex display title. Defaults to MODEL-LABEL | REPO NAME,
-                  where NAME is the tmux --name and the label is Astra, Sol or GPT.
+--title           native Codex display title. Without it the platform sets no title,
+                  except the fixed GPT | Dev-env coordinator 2 with --coordinator.
+                  A host with AGENTD_ENABLE_CODEX_DEFAULT_TITLES=true instead sets
+                  MODEL-LABEL | REPO NAME, where NAME is the tmux --name and the label
+                  is Astra, Sol or GPT, and refuses that title if another thread has it.
+                  Images 2.121.0 and 2.122.0 have no switch and always do that.
                   Explicit titles through the API require --enable-thread-titles
                   on the operator.
                   Supply 1 to 80 Unicode characters after trimming. Control characters,
                   line breaks and characters above U+FFFF are refused. A supplied title
                   that case-insensitively matches another thread is refused before launch.
-                  Both launch paths set the title once after an exact full handoff preview
-                  binds the new ID. A partial or empty preview gives title_binding_unconfirmed.
+                  Both launch paths set a title once after an exact full handoff preview
+                  binds the new ID. If a title is due, a partial or empty preview gives
+                  title_binding_unconfirmed. An ordinary launch without --title gets no title
+                  on a host without default titles, so it never gives that code.
                   A lost ACK or a mismatched read-back gives title_unconfirmed. Inspect the
                   reported thread ID. Never start the thread again to repair its title.
 

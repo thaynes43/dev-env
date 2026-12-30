@@ -23,6 +23,10 @@ import (
 
 const sessionCookie = "__Host-portal"
 const loginCookie = "__Host-portal-login"
+
+// Keep the handle available after LoginTTL so a slow sign-in can recover its retry target.
+const loginCookieTTL = 10 * time.Minute
+
 const LandingPath = "/portal/projects/dev-env/environments/internal/attention"
 const SessionsPath = "/portal/projects/dev-env/environments/internal/sessions"
 const TasksPath = "/portal/projects/dev-env/environments/internal/tasks"
@@ -100,14 +104,6 @@ func requestHandle(r *http.Request, name string) (Handle, error) {
 
 func cookie(w http.ResponseWriter, name, value string, expires time.Time, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: maxAge})
-}
-
-func cookieAge(ttl time.Duration) int {
-	seconds := ttl / time.Second
-	if ttl%time.Second != 0 {
-		seconds++
-	}
-	return int(seconds)
 }
 
 func (e *Engine) Authenticate(r *http.Request) (portal.Principal, error) {
@@ -227,7 +223,7 @@ func validLoginReturn(target string) bool {
 	case SessionsPath:
 		return target == SessionsPath
 	default:
-		return false
+		return askDecisionID(u, false) != ""
 	}
 }
 
@@ -294,61 +290,74 @@ func (e *Engine) begin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	expires := e.config.Now().Add(e.config.LoginTTL)
+	now := e.config.Now()
+	expires := now.Add(e.config.LoginTTL)
 	if err = e.config.Store.PutLogin(r.Context(), key, Login{State: state, Nonce: nonce, Verifier: verifier, ExpiresAt: expires, ReturnTarget: returnTarget}); err != nil {
 		authFailure(w, normalize(err))
 		return
 	}
-	cookie(w, loginCookie, handle, expires, cookieAge(e.config.LoginTTL))
+	cookie(w, loginCookie, handle, now.Add(loginCookieTTL), int(loginCookieTTL/time.Second))
 	w.Header().Set("Location", destination)
 	w.WriteHeader(http.StatusSeeOther)
 }
 
 func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q) != 2 || len(q["code"]) != 1 || len(q["state"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 4096 || len(q.Get("state")) != 43 {
-		authFailure(w, portal.ErrDenied)
+	state := q.Get("state")
+	if err != nil || len(q["state"]) != 1 || len(state) != 43 {
+		callbackFailure(w, portal.ErrDenied, "")
 		return
 	}
 	key, err := requestHandle(r, loginCookie)
 	if err != nil {
-		authFailure(w, portal.ErrDenied)
+		callbackFailure(w, portal.ErrDenied, "")
 		return
 	}
 	now := e.config.Now()
-	login, err := e.config.Store.TakeLogin(r.Context(), key, q.Get("state"), now)
-	if err != nil {
-		authFailure(w, normalize(err))
+	login, err := e.config.Store.TakeLogin(r.Context(), key, state, now)
+	if err == nil && subtle.ConstantTimeCompare([]byte(login.State), []byte(state)) != 1 {
+		callbackFailure(w, portal.ErrDenied, "")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(login.State), []byte(q.Get("state"))) != 1 || !now.Before(login.ExpiresAt) || len(login.Nonce) != 43 || len(login.Verifier) != 43 {
-		authFailure(w, portal.ErrDenied)
+	// A denied or malformed response with a bound cookie and state can still
+	// recover its return target. Only the exact success shape can reach exchange.
+	code := q.Get("code")
+	if len(q) != 2 || len(q["code"]) != 1 || code == "" || len(code) > 4096 {
+		callbackFailure(w, portal.ErrDenied, login.ReturnTarget)
+		return
+	}
+	if err != nil {
+		callbackFailure(w, err, login.ReturnTarget)
+		return
+	}
+	if !now.Before(login.ExpiresAt) || len(login.Nonce) != 43 || len(login.Verifier) != 43 {
+		callbackFailure(w, portal.ErrDenied, login.ReturnTarget)
 		return
 	}
 	// Consume before exchange. An interrupted/failed exchange needs a new login,
 	// never a blind replay of this authorization code or transaction.
-	raw, err := e.config.Codes.Exchange(r.Context(), q.Get("code"), login.Verifier)
+	raw, err := e.config.Codes.Exchange(r.Context(), code, login.Verifier)
 	if err != nil {
-		authFailure(w, normalize(err))
+		callbackFailure(w, err, login.ReturnTarget)
 		return
 	}
 	principal, tokenExpiry, err := e.config.Verifier.verifyExchange(r.Context(), raw, login.Nonce)
 	if err != nil {
-		authFailure(w, normalize(err))
+		callbackFailure(w, err, login.ReturnTarget)
 		return
 	}
 	if !e.config.Now().Before(login.ExpiresAt) {
-		authFailure(w, portal.ErrDenied)
+		callbackFailure(w, portal.ErrDenied, login.ReturnTarget)
 		return
 	}
 	handle, sessionKey, err := randomHandle()
 	if err != nil {
-		authFailure(w, err)
+		callbackFailure(w, err, login.ReturnTarget)
 		return
 	}
 	csrf, _, err := randomHandle()
 	if err != nil {
-		authFailure(w, err)
+		callbackFailure(w, err, login.ReturnTarget)
 		return
 	}
 	now = e.config.Now()
@@ -363,12 +372,12 @@ func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
 	// fractional remaining second never extends the token's cookie deadline.
 	maxAge := int(expires.Sub(now) / time.Second)
 	if maxAge <= 0 {
-		authFailure(w, portal.ErrDenied)
+		callbackFailure(w, portal.ErrDenied, login.ReturnTarget)
 		return
 	}
 	record := Record{Principal: principal, CSRF: csrf, CreatedAt: now, IdleExpiresAt: expires, ExpiresAt: expires, accessToken: raw.accessToken, tokenExpiresAt: tokenExpiry}
 	if err = e.config.Store.PutSession(r.Context(), sessionKey, record); err != nil {
-		authFailure(w, normalize(err))
+		callbackFailure(w, err, login.ReturnTarget)
 		return
 	}
 	cookie(w, loginCookie, "", time.Unix(1, 0), -1)
@@ -379,6 +388,96 @@ func (e *Engine) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", destination)
 	w.WriteHeader(http.StatusSeeOther)
+}
+
+const callbackRetryStyle = `
+:root {
+  color-scheme: dark;
+  --bg: #111214;
+  --surface: #191a1d;
+  --ink: #e8e8ed;
+  --muted: #adaeb8;
+  --line: #3c3d44;
+  --accent: #c5b1e9;
+  --on-accent: #2f233f;
+  --focus: #dfcef8;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f2f2f4;
+    --surface: #fcfcfd;
+    --ink: #242429;
+    --muted: #606069;
+    --line: #d4d4dc;
+    --accent: #68528f;
+    --on-accent: #fff;
+    --focus: #7652a4;
+  }
+}
+body {
+  margin: 0;
+  padding: clamp(24px, 7vw, 72px) 16px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+main {
+  box-sizing: border-box;
+  max-width: 28rem;
+  margin-inline: auto;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+h1 { margin: 0; font-size: 1.5rem; line-height: 1.25; }
+p { margin: 12px 0 0; color: var(--muted); }
+a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 20px;
+  padding: 0 16px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+`
+
+var callbackRetryPolicy = func() string {
+	digest := sha256.Sum256([]byte(callbackRetryStyle))
+	return authPolicy + "; style-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+}()
+
+var callbackRetryPage = template.Must(template.New("callback retry").Parse(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in did not finish</title>
+  <style>` + callbackRetryStyle + `</style>
+</head>
+<body>
+  <main>
+    <h1>Sign-in did not finish</h1>
+    <p>Nothing was approved or changed.</p>
+    <a href="{{.}}" rel="noreferrer">Start again</a>
+  </main>
+</body>
+</html>`))
+
+func callbackFailure(w http.ResponseWriter, err error, target string) {
+	if !validLoginReturn(target) {
+		target = AsksPath
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", callbackRetryPolicy)
+	w.WriteHeader(authStatus(err))
+	_ = callbackRetryPage.Execute(w, target)
 }
 
 func validRecord(r Record, now time.Time) bool {
@@ -428,12 +527,14 @@ func normalize(err error) error {
 }
 func authFailure(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	status := http.StatusServiceUnavailable
-	if errors.Is(err, portal.ErrDenied) {
-		status = http.StatusForbidden
-	}
-	w.WriteHeader(status)
+	w.WriteHeader(authStatus(err))
 	_, _ = io.WriteString(w, "Portal authentication unavailable or denied.\n")
+}
+func authStatus(err error) int {
+	if errors.Is(err, portal.ErrDenied) {
+		return http.StatusForbidden
+	}
+	return http.StatusServiceUnavailable
 }
 func methodFailure(w http.ResponseWriter, allow string) {
 	w.Header().Set("Allow", allow)
@@ -441,12 +542,15 @@ func methodFailure(w http.ResponseWriter, allow string) {
 	w.WriteHeader(http.StatusMethodNotAllowed)
 	_, _ = io.WriteString(w, "Portal authentication unavailable or denied.\n")
 }
+
+const authPolicy = "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
 func authHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", authPolicy)
 }
 
 // Compile-time interface proof; request headers never select the principal.

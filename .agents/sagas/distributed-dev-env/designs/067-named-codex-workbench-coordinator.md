@@ -540,7 +540,8 @@ proof. The pinned handler is the version evidence.
 [OpenAI app-server, API overview][official-app-server])
 
 [Slice d](#slice-d-task-titles-for-native-threads) supersedes the fixed title
-and coordinator-only scope of the original slice (b) below.
+and coordinator-only scope of the original slice (b) below for explicit titles
+and where default titles are on.
 
 Add a bounded setter to the existing peer-verified daemon RPC client in slice (b),
 after the fresh thread ID is unambiguously bound. Set `GPT | Dev-env coordinator 2`
@@ -557,7 +558,17 @@ The daemon RPC transport already checks its Unix peer PID and UID.
 
 ### Slice d: task titles for native threads
 
-OP1502 applies a native title to each new Codex thread on ordinary and named
+**Amended 2026-12-30 (OP1583): default titles are behind a switch that is off.**
+A launch without `--title` sets a default title only where the host's pod has
+`AGENTD_ENABLE_CODEX_DEFAULT_TITLES=true`. Otherwise it is the launch of image
+2.119.1: no title, name listing, duplicate check, title lock or binding lock,
+no title binding window, and the fixed title of the original slice (b) for a
+coordinator. Explicit titles and renames do not depend on the switch. Every
+statement below about a default title or a flagless launch describes the switch
+on. The wider rollout waits for Tom's approval.
+[Switch and table](../../../../docs/workflow-guide.md#default-titles-for-codex-threads)
+
+OP1502 can apply a native title to each new Codex thread on ordinary and named
 coordinator hosts. The display title is separate from the tmux `--name`,
 the stable native thread ID, the host's `spec.title` and the paired computer
 name. OP858 notes 12049 and 12050 record the prior coordinator title in the
@@ -602,9 +613,9 @@ independently.
 `thread start --title "Astra | HaynesNetwork Goodreads"` supplies the title.
 The operator requires `--enable-thread-titles` for explicit titles on thread
 start and for the rename route. It defaults to off.
-An omitted title defaults to the model label, repository and one-use tmux
-name, for example `Astra | haynesnetwork goodreads-op1500`. The labels are
-Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
+With the switch on, an omitted title defaults to the model label, repository
+and one-use tmux name, for example `Astra | haynesnetwork goodreads-op1500`.
+The labels are Astra for `gpt-6.3-astra`, Sol for `gpt-6.2-sol` and GPT otherwise. If needed
 the repository component is shortened while preserving the whole tmux name.
 Both routes require an exact full normalized handoff-preview match to the new
 ID before attempting the setter. The pinned daemon returns the full first
@@ -645,7 +656,8 @@ status clients and strict `show --json --once` session views keep their wire sha
 
 The client omits the launch field when no title was given, and recognizes an
 old operator's unknown-field refusal for the explicit field. Old clients can
-launch through a new operator and receive the default on an updated host.
+launch through a new operator and receive the default on an updated host
+with the switch on.
 An old agentd refuses the new launch flag and the rename verb with
 `route_unsupported`. A flagless launch against an old host uses its existing
 behavior. The busy coordinator on 2.116.1 gains these operations on its next

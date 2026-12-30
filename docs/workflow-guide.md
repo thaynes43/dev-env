@@ -1239,15 +1239,18 @@ on existing Kubernetes rights. This metadata is not a credential: a workbench
 process can forge its own environment, and a flag change cannot revoke a live
 pod. Installation must use consistent reviewed replicas and stop-before-removal.
 
-Both coordinator and ordinary launches support `--title`. After binding the
-exact new thread, agentd reads its ID and cwd, sets the native name and reads
-it back through the peer-verified daemon RPC. An ordinary launch gives an
-incomplete preview one recheck, then can continue polling for a response
+Both coordinator and ordinary launches support `--title`. Without it a
+coordinator thread gets the fixed title `GPT | Dev-env coordinator 2` and an
+ordinary thread gets none, unless the host has
+[default titles](#default-titles-for-codex-threads) on. For a titled launch,
+after binding the exact new thread, agentd reads its ID and cwd, sets the
+native name and reads it back through the peer-verified daemon RPC. An ordinary
+titled launch gives an incomplete preview one recheck, then can continue polling for a response
 with `title_binding_unconfirmed` on the thread-created phase. A coordinator
 launch ends with that reason if the preview stays incomplete at the
-deadline. A flagless launch can set its default title when the host-wide
-duplicate check is unavailable. An explicit title requires a complete
-listing. A lost ACK or mismatched read-back gives
+deadline. With default titles on, a flagless launch can set its default title
+when the host-wide duplicate check is unavailable. An explicit title requires a
+complete listing. A lost ACK or mismatched read-back gives
 `title_unconfirmed` with the observed thread ID. Use status to read the
 current title for that ID. Never relaunch to repair a title. Phone rendering,
 owner visibility, pairing and served-model evidence require live proof.
@@ -1264,6 +1267,46 @@ unavailable profile yields no pool capacity unless a matching nonreserved live
 ordinary pod proves its account; actual construction still requires valid
 template admission. Keep the visible hands-off GitOps entry as a second
 protection.
+
+### Default titles for Codex threads
+
+A Codex thread started without `--title` gets no title from the platform. That
+is what agent image 2.119.1 did. Agentd has a switch for a default title, and it
+is off unless the host's pod has this environment variable:
+
+```yaml
+- { name: AGENTD_ENABLE_CODEX_DEFAULT_TITLES, value: "true" }
+```
+
+| Launch | Switch off (default) | Switch on |
+| --- | --- | --- |
+| Ordinary, no `--title` | No title, no duplicate check, no title or binding lock. Two launches with the same handoff can run at the same time. | `Astra \| haynesnetwork goodreads-op1500`: model label, repository and tmux name. A chat with that title on the host refuses the launch (`title_duplicate`). |
+| `--coordinator`, no `--title` | The fixed title `GPT \| Dev-env coordinator 2`, with no duplicate check or lock. If the thread's first listing has only a partial or empty preview, the launch ends `title_binding_unconfirmed`. | The same default and checks as an ordinary launch. The preview has until the end of `--wait` to match. |
+| With `--title` | The given title, with its locks and duplicate check. | The same. |
+
+`agent-run thread title` and the title in `thread status` do not depend on the
+switch. Threads that already have a title keep it when the switch goes off.
+Images 2.121.0 and 2.122.0 have no switch and always set default titles.
+
+To turn it on, add the variable to the shared `env` of the templates in
+haynes-ops, or to the `env` of a profile. It needs no operator or image change.
+Only the exact value `true` turns it on.
+
+- **Not in both places.** The operator refuses templates in which a profile
+  repeats a variable of the shared `env` (`is set twice`). Two profiles may each
+  have it.
+- **Every session's pod revision changes**, whichever place you use: the
+  revision covers the shared `env` and all profiles. Every running session shows
+  as `outdated`, and the
+  [usual rules](v2-quickstart.md#5-upgrades-and-restarts) decide which idle ones
+  move to a new pod.
+- **A running host keeps its old setting** until it gets a new pod, because a pod
+  reads its environment when it is built. A Codex host never moves by itself:
+  suspend and resume it.
+
+With the switch off, a launch without `--title` holds no binding lock. If it runs
+at the same time as a titled launch with the same handoff in the same
+repository, the titled launch can bind the other new thread and title it.
 
 ### Start an owner-interactive Codex task on a paired v2 host
 
@@ -1326,8 +1369,9 @@ Use this when Tom must see and drive the thread on his phone.
      --model gpt-6-astra --effort xhigh --handoff task.md [--repo dev-env] [--title "GPT | Dev-env task"]
    ```
 
-   `--title` is the native display name. When omitted it uses the model label,
-   repository and tmux name, such as `Astra | haynesnetwork goodreads-op1500`.
+   `--title` is the native display name. When omitted the platform sets no
+   title, unless the host has
+   [default titles](#default-titles-for-codex-threads) on.
    Supply 1 to 80 Unicode characters after trimming, with no control characters,
    line breaks or characters above U+FFFF. An explicit title must differ
    case-insensitively from every other title listed on that host.
