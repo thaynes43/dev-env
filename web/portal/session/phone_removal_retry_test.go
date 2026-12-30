@@ -61,7 +61,16 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 		}
 	}
 	deleteSelf()
+	busy := gate.removals.ids()
+	for _, id := range busy {
+		if !gate.removals.begin(id) {
+			t.Fatal("reserve an unopened setup removal as in flight")
+		}
+	}
 	w := f.removePhone(self)
+	for _, id := range busy {
+		gate.removals.end(id)
+	}
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
 	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 4 || fenced != 4 || !gate.removals.contains(self.phone) {
 		t.Errorf("self-removal held %d pending entries and %d fences, want four each including the authenticated phone", pending, fenced)

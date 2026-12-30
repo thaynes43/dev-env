@@ -90,7 +90,7 @@ func (p *phoneRemovals) request(id Handle, now time.Time, self bool) (Handle, bo
 		// A sealed approval session identifies its phone even when the
 		// row is absent. Setup requests supply arbitrary IDs.
 		for candidate, entry := range p.unopened {
-			if !entry.self && !p.busy[candidate] {
+			if !entry.self {
 				dropped, evicted = candidate, true
 				break
 			}
@@ -120,19 +120,21 @@ func (p *phoneRemovals) expireUnopened(now time.Time) []Handle {
 	return expired
 }
 
-func (p *phoneRemovals) remember(id Handle, token string) {
+func (p *phoneRemovals) remember(id Handle, token string) (newlyPending bool) {
 	if token == "" {
-		return
+		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	grants, pending := p.items[id]
 	delete(p.unopened, id)
-	for _, grant := range p.items[id] {
+	for _, grant := range grants {
 		if grant.token == token {
-			return
+			return false
 		}
 	}
-	p.items[id] = append(p.items[id], pendingPhoneGrant{token: token})
+	p.items[id] = append(grants, pendingPhoneGrant{token: token})
+	return !pending
 }
 
 func (p *phoneRemovals) grants(id Handle) []pendingPhoneGrant {
@@ -307,8 +309,9 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 		if !requested && !pending && !record.Removed {
 			return nil, portal.ErrDenied
 		}
-		g.removals.remember(id, record.Refresh)
-		if !pending && !record.Revoked {
+		if g.removals.remember(id, record.Refresh) {
+			// This read may have started while a setup request held a
+			// provisional fence that self-removal has since displaced.
 			fence = g.pinRemovalFence(ctx, id)
 		}
 		if record.Revoked {
