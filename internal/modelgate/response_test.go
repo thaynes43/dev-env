@@ -87,6 +87,16 @@ data: {"type":"content_block_delta", "delta":{"type":"thinking_delta","thinking"
 	}
 }
 
+func TestModelGateCompleteStreamErrorBeforeStartCostsZero(t *testing.T) {
+	raw := "event: error\ndata: " + `{"type":"error","error":{"type":"overloaded_error","message":"fixture ops_only"}}` + "\n\n"
+	res := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(raw))}
+	w := httptest.NewRecorder()
+	usage := streamResponse(t.Context(), w, res, requestOptions{maxOutput: 64_000}, []string{testKey})
+	if usage == nil || *usage != (Usage{}) || strings.Contains(w.Body.String(), "ops_only") {
+		t.Fatal("the complete pre-start error did not settle at zero with a scrubbed message")
+	}
+}
+
 func TestModelGateResponseCapDependsOnOutput(t *testing.T) {
 	sample := strings.Repeat("x", 9<<20)
 	if _, err := readBounded(strings.NewReader(sample), responseLimit(1)); err == nil {

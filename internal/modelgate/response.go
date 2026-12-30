@@ -38,6 +38,11 @@ func decodeObject(raw []byte) (map[string]any, bool) {
 	return obj, err == nil && len(strict) == 0 && obj != nil
 }
 
+func isProviderError(obj map[string]any) bool {
+	_, ok := obj["error"].(map[string]any)
+	return obj["type"] == "error" && ok
+}
+
 // scrubValue works on decoded JSON, so a provider error cannot bypass the
 // scrubber by using JSON escapes. Rebuild objects so keys are scrubbed as well.
 func scrubValue(value any, scrub func(string) string) any {
@@ -180,7 +185,8 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 		return code, nil
 	}
 	var usage *Usage
-	success := res.StatusCode == http.StatusOK
+	providerError := isProviderError(obj)
+	success := res.StatusCode == http.StatusOK && !providerError
 	if success {
 		if opts.count {
 			if n, ok := obj["input_tokens"].(int64); ok && n >= 0 && n <= MaxInputTokens {
@@ -189,7 +195,7 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 		} else if u, ok := readUsage(obj["usage"], Usage{}, true, true, opts.estimate.Hour); ok {
 			usage = &u
 		}
-	} else if _, ok := obj["error"].(map[string]any); obj["type"] == "error" && ok {
+	} else if providerError {
 		// The caller verified the workspace and read the complete error.
 		usage = &Usage{}
 	}
@@ -291,6 +297,10 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 					partial = &latest
 				}
 				delta = true
+			case "error":
+				if !started && isProviderError(obj) {
+					measured = &Usage{}
+				}
 			}
 			if event == "message_stop" && started && delta && usageOK {
 				measured = &usage
@@ -305,7 +315,7 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 			}
 			switch event {
 			case "error":
-				return nil
+				return measured
 			case "message_stop":
 				return measured
 			}

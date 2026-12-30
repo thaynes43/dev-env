@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
-	"github.com/thaynes43/dev-env/internal/modelgate"
 )
 
 func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
@@ -43,7 +42,7 @@ func TestDuetStartAndResumeUseTheSelectedModelsTypicalCost(t *testing.T) {
 	f := readyDuetFixture(t, policy)
 	opus := createDuet(t, f, duetRequest()).Name
 	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(opus), tokDuet, nil), 202)
-	sonnetPrice, _ := modelgate.TypicalCost(sonnet)
+	const sonnetPrice = 820_000_000
 	spend := f.srv.ModelGate.Daily - sonnetPrice
 	spendDuetBudget(t, f, spend, spend)
 	before, _ := currentDuetLedger(t, f)

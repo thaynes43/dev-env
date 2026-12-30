@@ -482,7 +482,10 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 		t.Fatal("a complete provider error charged the model budget")
 	}
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], strings.Replace(goodModelBody, "fixture", "redirect-fixture", 1), nil, 502)
-	p.waitSettled(t, 3)
+	unknown := p.waitSettled(t, 3)
+	if *unknown.Spend.Daily != *afterError.Spend.Daily+unknown.Calls[2].Reserved {
+		t.Fatal("a call with unknown usage lost its estimate")
+	}
 	startAfter, _ := currentDuetLedger(t, f)
 	if startBefore.ResourceVersion != startAfter.ResourceVersion {
 		t.Fatal("model calls wrote the start ledger")
