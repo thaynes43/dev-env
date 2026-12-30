@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	modelLedgerName  = "dev-env-duet-models"
-	modelLedgerKey   = "claude-duet"
-	modelLedgerBytes = 256 << 10
+	modelLedgerName = "dev-env-duet-models"
+	modelLedgerKey  = "claude-duet"
+	// Leaves room for 1,024 calls and their pod bindings below the ConfigMap's 1 MiB limit.
+	modelLedgerBytes = 896 << 10
 	modelLedgerMax   = 1024
 	modelHoldTime    = modelgate.CallTimeout + time.Minute
 	maxLedgerSpend   = 1_001_000_000_000_000_000
@@ -38,12 +39,12 @@ func (c ModelGateConfig) enabled() bool {
 }
 
 type modelLedger struct {
-	Schema   string                `json:"schema"`
-	Clock    time.Time             `json:"clock"`
-	Spend    *modelSpend           `json:"spend"`
-	Calls    []modelCall           `json:"calls"`
-	Last     map[string]modelInput `json:"last,omitempty"`
-	Released map[string]time.Time  `json:"released,omitempty"`
+	Schema     string               `json:"schema"`
+	Clock      time.Time            `json:"clock"`
+	Spend      *modelSpend          `json:"spend"`
+	Calls      []modelCall          `json:"calls"`
+	LegacyLast json.RawMessage      `json:"last,omitempty"` // Accepted from older ledgers and cleared on the next write.
+	Released   map[string]time.Time `json:"released,omitempty"`
 	// A workspace mismatch stops all replicas until an operator reviews it.
 	Tripped bool `json:"tripped,omitempty"`
 }
@@ -76,11 +77,6 @@ func (c modelCall) openFor(gate modelGatePod) bool {
 	return c.Ended.IsZero() && c.Gate != nil && *c.Gate == gate
 }
 
-type modelInput struct {
-	Tokens   int64     `json:"tokens"`
-	Deadline time.Time `json:"deadline"`
-}
-
 func modelLedgerUnavailable() *apiError {
 	return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet model ledger is unavailable")
 }
@@ -110,7 +106,7 @@ func decodeModelLedger(cm *corev1.ConfigMap) (modelLedger, error) {
 	if err != nil || len(strict) != 0 || l.Schema != "dev-env.duet-models.v1" || l.Clock.IsZero() ||
 		l.Spend == nil || l.Spend.Daily == nil || l.Spend.Weekly == nil || *l.Spend.Daily < 0 ||
 		*l.Spend.Weekly < *l.Spend.Daily || *l.Spend.Weekly > maxLedgerSpend ||
-		l.Calls == nil || len(l.Calls) > modelLedgerMax || len(l.Last) > modelLedgerMax || len(l.Released) > modelLedgerMax {
+		l.Calls == nil || len(l.Calls) > modelLedgerMax || len(l.Released) > modelLedgerMax {
 		return l, modelLedgerUnavailable()
 	}
 	seen := make(map[string]bool, len(l.Calls))
@@ -126,11 +122,6 @@ func decodeModelLedger(cm *corev1.ConfigMap) (modelLedger, error) {
 			return l, modelLedgerUnavailable()
 		}
 		seen[c.ID] = true
-	}
-	for session, input := range l.Last {
-		if session == "" || input.Tokens <= 0 || input.Tokens > modelgate.MaxInputTokens || !input.Deadline.After(l.Clock) {
-			return l, modelLedgerUnavailable()
-		}
 	}
 	for id, at := range l.Released {
 		if !modelgate.ValidReservation(id) || at.IsZero() || at.After(l.Clock) {
@@ -162,11 +153,6 @@ func (l *modelLedger) advance(now time.Time) {
 		l.charge(c.Reserved)
 		return true
 	})
-	for uid, input := range l.Last {
-		if !now.Before(input.Deadline) {
-			delete(l.Last, uid)
-		}
-	}
 	for id, at := range l.Released {
 		if now.Sub(at) >= time.Minute {
 			delete(l.Released, id)
@@ -260,6 +246,7 @@ func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger
 		if err != nil || !changed {
 			return err
 		}
+		l.LegacyLast = nil
 		raw, err := json.Marshal(l)
 		if err != nil || len(raw) > modelLedgerBytes {
 			return modelLedgerUnavailable()
@@ -288,7 +275,7 @@ func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorizat
 		if !l.Clock.Before(auth.Deadline) {
 			return false, forbidden("the Claude Duet session has ended")
 		}
-		input := req.Estimate.Tokens(l.Last[auth.SessionUID].Tokens)
+		input := req.Estimate.Tokens()
 		cost, ok := req.Estimate.Cost(req.Model, input, req.MaxOutput)
 		if !ok {
 			return false, forbidden("Claude Duet model reservation is not priced")
@@ -335,15 +322,15 @@ func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorizat
 	})
 }
 
-func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequest, drainingGate *modelGatePod) error {
+func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequest, owner *modelGatePod) error {
 	return s.updateModelLedger(ctx, func(l *modelLedger) (bool, error) {
 		for i := range l.Calls {
 			c := &l.Calls[i]
 			if c.ID != req.Reservation {
 				continue
 			}
-			if drainingGate != nil && !c.openFor(*drainingGate) {
-				return false, forbidden("a draining model gate may only settle its own open calls")
+			if owner != nil && !c.openFor(*owner) {
+				return false, forbidden("this settlement requires an open call owned by the gate pod")
 			}
 			if !c.Ended.IsZero() {
 				return false, nil
@@ -354,21 +341,18 @@ func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequ
 				if actual, ok := modelgate.ActualCost(c.Model, c.MaxOutput, *req.Usage); ok {
 					cost = actual
 					c.Tokens = req.Usage.RateTokens()
-					if input := req.Usage.TotalInput(); input > 0 && c.Deadline.After(l.Clock) {
-						if l.Last == nil {
-							l.Last = make(map[string]modelInput)
-						}
-						l.Last[c.Session] = modelInput{Tokens: input, Deadline: c.Deadline}
-					}
 				}
 			}
 			l.charge(cost)
+			if req.TripWorkspace {
+				l.Tripped = true
+			}
 			return true, nil
 		}
 		// A cancellation before upstream dispatch can race the reserve write.
 		// Record it under the same resourceVersion to fence a delayed reserve.
-		if drainingGate != nil {
-			return false, forbidden("a draining model gate may only settle its own open calls")
+		if owner != nil {
+			return false, forbidden("this settlement requires an open call owned by the gate pod")
 		}
 		if !req.CancelReserve {
 			return false, nil

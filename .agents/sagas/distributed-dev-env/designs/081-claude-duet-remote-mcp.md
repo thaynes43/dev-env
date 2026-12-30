@@ -213,7 +213,12 @@ gate**, runs outside the session, in `dev-env-system`. The session sends its mod
 with its pod token for the model gate audience. The operator uses that token only as the
 subject of a gate check. The gate adds the real credential and forwards Messages and
 token-count calls for allowed models. A call ends by the earlier of the session deadline
-and 15 minutes. A stop cuts an open stream within 15 seconds. This is the pattern in
+and 20 minutes. A stop cuts an open stream within 15 seconds. The gate retries a failed
+operator check while the current lease holds. A terminating gate gives existing calls up
+to three minutes to finish and can recheck or settle only its own open reservations.
+Transient refusals to new calls are retryable. The ledger charges the day and week of
+settlement. Input estimates reuse prior usage only for the same conversation in the same
+session. This is the pattern in
 [Anthropic's deployment guide](https://code.claude.com/docs/en/agent-sdk/secure-deployment).
 
 The gate's credential is a Claude Console API key in a workspace of its own, never the fleet's
@@ -260,8 +265,10 @@ be an indirect power. A repository joins the list after its workflows are checke
 A session can publish 12 times in a run, and all of Duet 6 times an hour, because the write
 token shares its GitHub request limit with every other session's. The request and the
 GitHub base tree must pass read-only checks before the publish takes a fence and spends
-a charge. On each operator replica, a confined pod can make a burst of six publish
-requests and gets one additional attempt every ten seconds.
+a charge. It checks the remaining charge budget before contacting GitHub. The ledger
+allows 30 GitHub attempts per hour across Duet and 10 per session. On each operator
+replica, a confined pod can make a burst of six publish requests and gets one additional
+attempt every ten seconds.
 
 No new GitHub App and no change to a `main` rule is needed. The write token is down-scoped from
 the existing App. Creating it is an access change and waits for the gate.
@@ -275,9 +282,10 @@ The container's 150-second limit starts after image pull and volume attach.
 The hold keeps its lock in its private runtime directory and runs no agent stop.
 If the hold or its exec ends without a report, including after an operator restart,
 the operator tries again in a fresh pod, for at most three attempts. Each attempt
-has its own stamp. A failed rescue keeps the volume. A partial rescue publishes any safe bundles with an
-incomplete manifest that names missing work. Four HOMEs still held after a failed rescue
-pause Duet starts.
+has its own stamp. A blobless session clone can fetch missing objects from its trusted
+origin into the private Git directory before bundling. A failed rescue keeps the volume.
+A partial rescue publishes any safe bundles with an incomplete manifest that names
+missing work. Four HOMEs still held after a failed rescue pause Duet starts.
 
 **What remains.** A confined session can waste its
 budget, write poor code or tell Duet untrue things. Code on a `duet/` branch is to be read, not

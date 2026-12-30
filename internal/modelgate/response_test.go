@@ -16,7 +16,13 @@ func TestEstimateCountsInlineImagesAndCacheTTL(t *testing.T) {
 		t.Fatal("estimate did not count a top-level and a nested image or the highest TTL")
 	}
 	want := int64(200_000 + 2*4784 + 5000)
-	if opts.estimate.Tokens(200_000) != want || opts.estimate.Tokens(1_000_000) != 1_000_000 {
+	opts.estimate.Floor = 200_000
+	if opts.estimate.Tokens() != want {
+		t.Fatal("estimate did not apply the conversation's last measured input")
+	}
+	ceiling := opts.estimate
+	ceiling.Floor = 1_000_000
+	if ceiling.Tokens() != 1_000_000 {
 		t.Fatal("estimate did not apply last input tokens or the context cap")
 	}
 	cost, ok := opts.estimate.Cost(opts.model, want, opts.maxOutput)

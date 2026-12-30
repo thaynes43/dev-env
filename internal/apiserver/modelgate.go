@@ -67,7 +67,7 @@ func (s *Server) modelGateRequest(ctx context.Context, w http.ResponseWriter, r 
 		if !modelgate.ValidReservation(req.Reservation) {
 			return 0, nil, forbidden("invalid model reservation")
 		}
-		if draining {
+		if draining || req.TripWorkspace {
 			return http.StatusNoContent, nil, s.settleModelCall(ctx, req, &gate)
 		}
 		return http.StatusNoContent, nil, s.settleModelCall(ctx, req, nil)

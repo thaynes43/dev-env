@@ -2,12 +2,16 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/internal/modelgate"
@@ -32,9 +36,10 @@ func TestModelLedgerInFlightAndRateIgnoreCacheReads(t *testing.T) {
 	f := readyDuetFixture(t, duetPolicy())
 	auth := modelgate.Authorization{SessionUID: "fixture-a", Deadline: f.now.Add(time.Hour)}
 	other := modelgate.Authorization{SessionUID: "fixture-b", Deadline: auth.Deadline}
-	reserve := func(auth modelgate.Authorization, body int64) string {
+	reserve := func(auth modelgate.Authorization, body, floor int64) string {
 		t.Helper()
 		req := modelLedgerRequest(proofModel, 32_000, body)
+		req.Estimate.Floor = floor
 		if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 			t.Fatal(err)
 		}
@@ -48,30 +53,31 @@ func TestModelLedgerInFlightAndRateIgnoreCacheReads(t *testing.T) {
 	}
 	var ids []string
 	for range 4 {
-		ids = append(ids, reserve(auth, 195_000))
+		ids = append(ids, reserve(auth, 195_000, 0))
 	}
 	req := modelLedgerRequest(proofModel, 32_000, 1)
 	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusTooManyRequests, "")
-	settle(reserve(other, 195_000), &modelgate.Usage{Input: 5, Output: 10})
+	settle(reserve(other, 195_000, 0), &modelgate.Usage{Input: 5, Output: 10})
 	for _, id := range ids {
 		settle(id, &modelgate.Usage{Input: 10_000, CacheRead: 190_000, Output: 1000})
 	}
 	// Each new reservation uses the previous 200K measurement. Several
 	// successive tool turns fit because the 190K cached reads are excluded.
 	for range 12 {
-		settle(reserve(auth, 1), &modelgate.Usage{Input: 10_000, CacheRead: 190_000, Output: 1000})
+		settle(reserve(auth, 1, 200_000), &modelgate.Usage{Input: 10_000, CacheRead: 190_000, Output: 1000})
 	}
 	_, l, err := f.srv.readModelLedger(t.Context())
-	if err != nil || l.Last[auth.SessionUID].Tokens != 200_000 || l.Calls[len(l.Calls)-1].Tokens != 11_000 {
+	if err != nil || len(l.LegacyLast) != 0 || l.Calls[len(l.Calls)-1].Tokens != 11_000 {
 		t.Fatal("usage was lost or cache reads counted toward the token rate")
 	}
 	for i := 16; i < modelgate.RequestsPerMin; i++ {
-		settle(reserve(auth, 1), &modelgate.Usage{})
+		settle(reserve(auth, 1, 0), &modelgate.Usage{})
 	}
 	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusTooManyRequests, "")
 	f.now = f.now.Add(time.Minute)
 	req = modelLedgerRequest(proofModel, 32_000, 1)
 	req.Estimate.Images, req.Estimate.Hour = 2, true
+	req.Estimate.Floor = 200_000
 	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +145,53 @@ func TestModelLedgerChargesExpiredReservationsAfterRollover(t *testing.T) {
 	l.advance(sunday.Add(modelHoldTime))
 	if len(l.Calls) != 0 || daily != 30 || weekly != 30 {
 		t.Fatal("rollover lost the estimate on an expired reservation")
+	}
+}
+
+func TestModelLedgerByteLimitHoldsAllCallsAndCancellations(t *testing.T) {
+	now := time.Date(2026, 10, 4, 23, 59, 59, 999999999, time.UTC)
+	var daily, weekly int64
+	l := modelLedger{Schema: "dev-env.duet-models.v1", Clock: now, Spend: &modelSpend{Daily: &daily, Weekly: &weekly},
+		Calls: make([]modelCall, 1024), Released: make(map[string]time.Time, 1024)}
+	gate := &modelGatePod{Name: strings.Repeat("x.", 126) + "x", UID: uuid.NewString()}
+	price, _ := (modelgate.InputEstimate{Cache: true, Hour: true}).Cost(proofModel, modelgate.MaxInputTokens, modelgate.MaxOutputTokens)
+	for i := range l.Calls {
+		l.Calls[i] = modelCall{ID: uuid.NewString(), Session: uuid.NewString(), At: now, Deadline: now.Add(time.Hour), Ended: now,
+			Model: proofModel, MaxOutput: modelgate.MaxOutputTokens, Reserved: price, Tokens: modelgate.MaxInputTokens,
+			Gate: gate, ExecutorUID: uuid.NewString()}
+		l.Released[uuid.NewString()] = now
+	}
+	raw, err := json.Marshal(l)
+	if err != nil || len(raw) >= 1<<20 {
+		t.Fatalf("ledger exceeded the ConfigMap limit at %d bytes: %v", len(raw), err)
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "1"}, Data: map[string]string{modelLedgerKey: string(raw)}}
+	if _, err := decodeModelLedger(cm); err != nil {
+		t.Fatalf("ledger refused its full call count at %d bytes: %v", len(raw), err)
+	}
+}
+
+func TestModelLedgerIgnoresLegacySessionInputFloor(t *testing.T) {
+	f := readyDuetFixture(t, duetPolicy())
+	cm, l, err := f.srv.readModelLedger(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.LegacyLast = json.RawMessage(`{"fixture-a":{"tokens":1000000,"deadline":"2099-01-01T00:00:00Z"}}`)
+	data, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[modelLedgerKey] = string(data)
+	f.mustUpdate(cm)
+	auth := modelgate.Authorization{SessionUID: "fixture-a", Deadline: f.now.Add(time.Hour)}
+	req := modelLedgerRequest(proofModel, 32, 20)
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
+		t.Fatal(err)
+	}
+	_, l, err = f.srv.readModelLedger(t.Context())
+	if err != nil || len(l.LegacyLast) != 0 || l.Calls[0].Tokens != 5052 {
+		t.Fatal("the legacy session-wide floor affected the reservation or survived the update")
 	}
 }
 

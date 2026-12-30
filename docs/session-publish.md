@@ -30,9 +30,10 @@ enabled. The operator checks the head around PR writes and reports an
 unconfirmed result as unknown. [GitHub ref updates](https://docs.github.com/en/rest/git/refs#update-a-reference)
 
 The start ledger allows 30 publish attempts that reach GitHub in any hour
-across Duet. A local refusal uses no slot. After the GitHub checks pass,
-the ledger allows six publish charges per hour across Duet and twelve per
-session run. GitHub receives text as inline tree content and binary data as
+across Duet and 10 per session. A local refusal uses no slot. The ledger checks
+for an available publish charge before any GitHub request and charges after the
+GitHub checks pass. It allows six publish charges per hour across Duet and
+twelve per session run. GitHub receives text as inline tree content and binary data as
 blobs. The operator
 adds the first line of the pull request body. It identifies the Claude Duet
 session and tells reviewers to read the change and run it only in CI.

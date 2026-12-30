@@ -395,6 +395,88 @@ type timedExtraCloneRunner struct {
 	primaryBundle, slow string
 }
 
+type confinedLocalOrigin struct {
+	Runner
+	t          *testing.T
+	clone, url string
+	fetched    bool
+}
+
+func (r *confinedLocalOrigin) Run(ctx context.Context, cmd Cmd) (Result, error) {
+	if i := slices.Index(cmd.Args, "fetch"); i >= 0 {
+		if !cmd.ReplaceEnv || !slices.Contains(cmd.Args, r.clone) || !slices.Contains(cmd.Args, "protocol.https.allow=always") {
+			r.t.Fatal("rescue tried to fetch outside its bound primary clone")
+		}
+		j := slices.Index(cmd.Args[i:], "origin")
+		if j < 0 {
+			r.t.Fatal("rescue fetch was not bound to origin")
+		}
+		args := slices.Clone(cmd.Args)
+		args[i+j] = r.url
+		cmd.Args = slices.Insert(args, i, "-c", "protocol.file.allow=always")
+		r.fetched = true
+	}
+	return r.Runner.Run(ctx, cmd)
+}
+
+func TestConfinedRescueBundlesCleanPrimaryBeforeAnExtraClone(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		name := "full"
+		if partial {
+			name = "blobless"
+		}
+		t.Run(name, func(t *testing.T) {
+			const session = "duet-00000000000040008000000000000085"
+			g := newGitFixture(t, "demo")
+			writeFile(t, filepath.Join(g.seed, "history.txt"), "historical blob")
+			gitRun(t, g.env, g.seed, "add", "history.txt")
+			gitRun(t, g.env, g.seed, "commit", "-qm", "historical blob")
+			history := gitRun(t, g.env, g.seed, "rev-parse", "HEAD")
+			gitRun(t, g.env, g.seed, "rm", "-q", "history.txt")
+			gitRun(t, g.env, g.seed, "commit", "-qm", "remove historical file")
+			gitRun(t, g.env, g.seed, "push", "-q", "origin", "HEAD:main")
+			s, runner := g.settings(t)
+			s = confinedFixtureSession(t, s, session, "demo")
+			rescueRig{s: s}.sharedVolume(t)
+			primary, extra := s.ClonePath("demo"), s.ClonePath("extra")
+			clone := []string{"clone", "-q"}
+			if partial {
+				clone = append(clone, "--filter=blob:none", "--no-checkout")
+			}
+			origin := "file://" + g.remote
+			gitRun(t, g.env, g.root, append(clone, origin, primary)...)
+			if partial {
+				gitRun(t, g.env, primary, "reset", "--hard", "HEAD")
+			}
+			gitRun(t, g.env, primary, "remote", "set-url", "origin", "https://example.invalid/untrusted-origin")
+			missing := gitRun(t, g.env, primary, "rev-list", "--objects", "--all", "--missing=print")
+			if strings.Contains(missing, "\n?") != partial || gitRun(t, g.env, primary, "status", "--porcelain") != "" {
+				t.Fatal("primary fixture did not have the expected object coverage and clean worktree")
+			}
+			gitRun(t, g.env, g.root, "clone", "-q", origin, extra)
+			writeFile(t, filepath.Join(extra, "extra.txt"), "extra work")
+			local := &confinedLocalOrigin{Runner: runner, t: t, clone: primary, url: origin}
+			rep, err := Rescue(t.Context(), local, s, session, rescueNow, RescueOptions{})
+			if err != nil || !rep.OK || !local.fetched || len(rep.Repos) != 2 || !rep.Repos[0].FullBundle ||
+				rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified || rep.Repos[0].Bundle.Base != "" ||
+				rep.Repos[1].Bundle == nil || !rep.Repos[1].Bundle.Verified {
+				t.Fatalf("clean primary and extra did not both get verified bundles: %+v, %v", rep, err)
+			}
+			out := t.TempDir()
+			gitRun(t, g.env, g.root, "init", "-q", out)
+			bundle := filepath.Join(s.SharedDir, rep.Repos[0].Bundle.File)
+			gitRun(t, g.env, out, "bundle", "verify", bundle)
+			gitRun(t, g.env, out, "fetch", "-q", bundle, "refs/heads/main")
+			if got := gitRun(t, g.env, out, "show", history+":history.txt"); got != "historical blob" {
+				t.Fatal("restoring the primary bundle did not recover the historical blob")
+			}
+			if got := gitRun(t, g.env, primary, "rev-list", "--objects", "--all", "--missing=print"); got != missing {
+				t.Fatal("rescue changed the original clone's objects or refs")
+			}
+		})
+	}
+}
+
 func (r timedExtraCloneRunner) Run(ctx context.Context, cmd Cmd) (Result, error) {
 	if slices.Contains(cmd.Args, "remote.origin.url") {
 		if info, err := os.Stat(r.primaryBundle); err != nil || info.Size() == 0 {

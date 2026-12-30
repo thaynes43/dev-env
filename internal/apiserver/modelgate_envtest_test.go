@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -638,9 +639,19 @@ func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing
 	if err := f.srv.reserveModelCall(ctx, auth, foreign, modelGatePod{Name: p.gatePod.Name, UID: "different-gate-uid"}); err != nil {
 		t.Fatal(err)
 	}
+	liveAuth, err := f.srv.modelGateIdentity(ctx, p.tokens[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, mismatch, normal := modelLedgerRequest(proofModel, 32, 20), modelLedgerRequest(proofModel, 32, 20), modelLedgerRequest(proofModel, 32, 20)
+	for _, req := range []modelgate.OperatorRequest{closed, mismatch, normal} {
+		if err := f.srv.reserveModelCall(ctx, liveAuth, req, modelGatePod{Name: p.gatePod.Name, UID: string(p.gatePod.UID)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	terminating.Store(true)
 	check := modelgate.OperatorRequest{Operation: modelgate.OpAuthorize, Reservation: call.ID, PodToken: p.tokens[0], Model: proofModel}
-	endpoint := func(req modelgate.OperatorRequest, status int) {
+	endpoint := func(req modelgate.OperatorRequest, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(req)
 		if err != nil {
@@ -652,8 +663,12 @@ func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing
 		w := httptest.NewRecorder()
 		f.srv.Handler().ServeHTTP(w, r)
 		wantStatus(t, w, status)
+		return w
 	}
-	endpoint(check, 200)
+	var refreshed modelgate.Authorization
+	if err := json.Unmarshal(endpoint(check, 200).Body.Bytes(), &refreshed); err != nil || !refreshed.Deadline.Equal(call.At.Add(modelgate.CallTimeout)) {
+		t.Fatal("recheck changed the call's deadline")
+	}
 	foreign.Operation, foreign.PodToken = modelgate.OpReserve, p.tokens[0]
 	endpoint(foreign, 503)
 	wrong := check
@@ -661,7 +676,12 @@ func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing
 	endpoint(wrong, 503)
 	wrong.Reservation = foreign.Reservation
 	endpoint(wrong, 403)
-	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: foreign.Reservation}, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: foreign.Reservation, TripWorkspace: true}, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: closed.Reservation}, 204)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: closed.Reservation, TripWorkspace: true}, 403)
+	closedCheck := check
+	closedCheck.Reservation, closedCheck.PodToken = closed.Reservation, p.tokens[1]
+	endpoint(closedCheck, 403)
 	wrong = check
 	wrong.PodToken = p.tokens[1]
 	endpoint(wrong, 403)
@@ -694,6 +714,11 @@ func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing
 	}
 	endpoint(check, 403)
 	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: call.ID}, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: mismatch.Reservation, TripWorkspace: true}, 204)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: normal.Reservation}, 204)
+	if _, ledger, err := f.srv.readModelLedger(ctx); err != nil || !ledger.Tripped {
+		t.Fatal("a draining gate could not latch a mismatch durably or a later settlement cleared it")
+	}
 }
 
 func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
@@ -852,6 +877,8 @@ func TestModelGateEnvtestKubernetesClockFencesFastReplica(t *testing.T) {
 	f.srv.Now = time.Now
 	fast := secondDuetReplica(f)
 	fast.srv.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	var clockLog bytes.Buffer
+	fast.srv.Log = funcr.New(func(_, args string) { clockLog.WriteString(args) }, funcr.Options{})
 	before, _, err := f.srv.readModelLedger(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -859,6 +886,10 @@ func TestModelGateEnvtestKubernetesClockFencesFastReplica(t *testing.T) {
 	auth := modelgate.Authorization{SessionUID: "clock-fixture", Deadline: time.Now().Add(26 * time.Hour)}
 	req := modelLedgerRequest(proofModel, 32, 20)
 	modelLedgerRefusal(t, fast.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusServiceUnavailable, "")
+	if !strings.Contains(clockLog.String(), "Claude Duet model ledger paused by clock check") ||
+		!strings.Contains(clockLog.String(), "kubernetesClock") {
+		t.Fatal("ledger did not log why the fast replica was refused")
+	}
 	after, _, err := f.srv.readModelLedger(t.Context())
 	if err != nil || before.ResourceVersion != after.ResourceVersion {
 		t.Fatal("fast replica wrote the shared ledger")

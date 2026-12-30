@@ -52,8 +52,9 @@ func (s *Server) publishSession(ctx context.Context, w http.ResponseWriter, r *h
 		admitted = true
 		return s.chargePublish(ctx, c, fence)
 	}
+	beforeGitHub := func(ctx context.Context) error { return s.recordPublishAttempt(ctx, c.session) }
 	result, err := s.SessionPublisher.Publish(ctx, snapshot.Selected().GitHub, c.session.Name, string(c.session.UID), req,
-		s.recordPublishAttempt, admit, func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
+		beforeGitHub, admit, func(ctx context.Context) error { return s.authorizePublishWrite(ctx, c, fence) })
 	if admitted && !errors.Is(err, sessionpublish.ErrUnknown) {
 		s.releasePublishFence(ctx, c, fence)
 	}

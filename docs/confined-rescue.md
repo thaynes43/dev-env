@@ -69,6 +69,9 @@ HOMEs held after failed rescue pause new Duet starts.
    Confined rescue uses a private Git directory for each repository. It
    verifies and saves the session repository's bundle before rescuing up to
    four extra clones in `~/repos`. The extra clones share the remaining time.
+   A clean and pushed session repository gets a full bundle when an extra
+   clone needs rescue. If the session repository is blobless, the hold fetches
+   historical objects from its trusted origin into the private Git directory.
    The manifest names any extra clone that exceeds its share. It fetches an extra
    clone only when its sole origin is
    `https://github.com/thaynes43/<name>`, with an optional `.git` suffix or

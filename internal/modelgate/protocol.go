@@ -30,7 +30,7 @@ const (
 	ReasonSpent    = "model_budget_spent"
 
 	AnthropicBaseURL = "ANTHROPIC_BASE_URL"
-	CallTimeout      = 15 * time.Minute
+	CallTimeout      = 20 * time.Minute
 	ReadTimeout      = 15 * time.Second
 	WriteTimeout     = 3 * time.Second
 	RetryAfter       = "5"
@@ -55,6 +55,7 @@ type OperatorRequest struct {
 	Estimate      InputEstimate `json:"estimate,omitzero"`
 	Usage         *Usage        `json:"usage,omitempty"`
 	CancelReserve bool          `json:"cancelReserve,omitempty"`
+	TripWorkspace bool          `json:"tripWorkspace,omitempty"`
 }
 
 func ValidReservation(id string) bool {
@@ -101,20 +102,22 @@ func ModelPrice(model string) (Price, bool) {
 	}
 }
 
-// InputEstimate describes the request, independently of the session's last use.
+// InputEstimate combines the request's size and a gate-local conversation floor.
 type InputEstimate struct {
 	BodyTokens int64 `json:"bodyTokens"`
+	Floor      int64 `json:"floor,omitempty"`
 	Images     int64 `json:"images"`
 	Cache      bool  `json:"cache,omitempty"`
 	Hour       bool  `json:"hour,omitempty"`
 }
 
-func (e InputEstimate) Tokens(lastInput int64) int64 {
-	return min(MaxInputTokens, max(e.BodyTokens, lastInput)+4784*e.Images+5000)
+func (e InputEstimate) Tokens() int64 {
+	return min(MaxInputTokens, max(e.BodyTokens, e.Floor)+4784*e.Images+5000)
 }
 
 func (e InputEstimate) Valid() bool {
 	return e.BodyTokens > 0 && e.BodyTokens <= (maxBody+2)/3 &&
+		e.Floor >= 0 && e.Floor <= MaxInputTokens &&
 		e.Images >= 0 && e.Images <= maxBody && (!e.Hour || e.Cache)
 }
 

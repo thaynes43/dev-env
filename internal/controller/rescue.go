@@ -388,7 +388,7 @@ func verdict(s *v1alpha1.AgentSession, pod *corev1.Pod, rep protocol.RescueRepor
 		add("private rescue cannot use shared preparation proof")
 	}
 	switch {
-	case rep.Agent == nil && !(s.Spec.Confined && isHoldPod(pod)):
+	case rep.Agent == nil && (!s.Spec.Confined || !isHoldPod(pod)):
 		setReason("AgentNotStopped")
 		add("the report does not say the agent was stopped")
 	case rep.Agent != nil && rep.Agent.Running:

@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -38,7 +39,7 @@ func (s *Server) modelLedgerTime(l modelLedger, apiTime time.Time) (time.Time, e
 		apiTime = now // Fixtures using a fake Kubernetes client.
 	}
 	if apiTime.IsZero() || now.Sub(apiTime).Abs() > modelClockTolerance || l.Clock.Sub(apiTime) > modelClockTolerance {
-		s.Log.Info("refused Claude Duet ledger write or admission due to clock skew",
+		s.Log.Error(errors.New("missing or inconsistent Kubernetes API time"), "Claude Duet model ledger paused by clock check",
 			"replicaClock", now, "kubernetesClock", apiTime, "ledgerClock", l.Clock)
 		return time.Time{}, modelLedgerUnavailable()
 	}

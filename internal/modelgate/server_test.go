@@ -140,6 +140,111 @@ func TestModelGateUnverifiedSourceUsesNoSharedSlot(t *testing.T) {
 	}
 }
 
+func TestModelGateRateLimitsUnverifiedSourceAddresses(t *testing.T) {
+	var checks int
+	g := fixtureGate(t, func(_ context.Context, _ OperatorRequest) operatorReply {
+		checks++
+		return operatorReply{status: 403}
+	}, nil)
+	limited := 0
+	for i := range 40 {
+		r := fixtureMessage(t.Context(), "198.51.100.1:"+strconv.Itoa(5000+i), "fixture.invalid."+strconv.Itoa(i), testMessage)
+		r.Header.Set("X-Forwarded-For", "198.51.100."+strconv.Itoa(i+3))
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		switch w.Code {
+		case 403:
+		case 429:
+			limited++
+			if w.Header().Get("X-Should-Retry") != "true" || w.Header().Get("Retry-After") == "" {
+				t.Fatal("source rate refusal was not retryable")
+			}
+		default:
+			t.Fatalf("unexpected status %d", w.Code)
+		}
+	}
+	if checks < sourceCheckBurst || checks > sourceCheckBurst+4 || limited != 40-checks {
+		t.Fatalf("one source made %d checks with %d refusals", checks, limited)
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.2:1", "fixture.invalid", testMessage))
+	if w.Code != 403 {
+		t.Fatal("a second source did not get its own authorization rate limit")
+	}
+}
+
+func TestModelGateInputFloorFollowsTheConversationAndSession(t *testing.T) {
+	var floors []int64
+	g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+		if req.Operation == OpSettle {
+			return operatorReply{status: 204}
+		}
+		if req.Operation == OpReserve {
+			floors = append(floors, req.Estimate.Floor)
+		}
+		reply := fixtureReply(req, time.Now().Add(time.Minute))
+		reply.auth.SessionUID = req.PodToken
+		return reply
+	}, smokeRoundTrip(func(*http.Request) (*http.Response, error) {
+		res := fixtureUpstream()
+		res.Body = io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":10000,"cache_read_input_tokens":190000,"output_tokens":1}}`))
+		return res, nil
+	}))
+	base := strings.Replace(testMessage, "{", `{"system":"fixture system",`, 1)
+	next := strings.Replace(base, `"fixture"}]`, `"fixture"},{"role":"assistant","content":"second turn"}]`, 1)
+	for _, tc := range []struct {
+		body, token string
+		floor       int64
+	}{
+		{base, "fixture.session-a", 0},
+		{next, "fixture.session-a", 200_000},
+		{strings.Replace(base, `"fixture"`, `"another message"`, 1), "fixture.session-a", 0},
+		{strings.Replace(base, "fixture system", "other system", 1), "fixture.session-a", 0},
+		{base, "fixture.session-b", 0},
+	} {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", tc.token, tc.body))
+		if w.Code != 200 || len(floors) == 0 || floors[len(floors)-1] != tc.floor {
+			t.Fatalf("unexpected reserve floors for %s: %v, wanted %d with status %d", tc.token, floors, tc.floor, w.Code)
+		}
+	}
+}
+
+func TestModelGateKeepsThinkingAndSignatureAcrossTheProxy(t *testing.T) {
+	const thinking = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"sk-ant-api03-FAKE-PATTERN-SHAPE-NOT-A-KEY\"}}\n\n"
+	const signature = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"fixture-signature\"}}\n\n"
+	g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+		if req.Operation == OpSettle {
+			return operatorReply{status: 204}
+		}
+		return fixtureReply(req, time.Now().Add(time.Minute))
+	}, smokeRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{
+			"Content-Type": {"text/event-stream"}, "Anthropic-Workspace-Id": {testWorkspace},
+		}, Body: io.NopCloser(strings.NewReader(thinking + signature))}, nil
+	}))
+	w := httptest.NewRecorder()
+	body := strings.Replace(testMessage, "{", `{"stream":true,`, 1)
+	g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", body))
+	if w.Code != 200 || w.Body.String() != thinking+signature {
+		t.Fatal("gate rewrote bytes in a successful thinking or signature frame")
+	}
+}
+
+func TestModelGateRequestSizeRefusalAsksForCompaction(t *testing.T) {
+	g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+		if req.Operation != OpAuthorize {
+			t.Error("oversized request got beyond the body check")
+		}
+		return fixtureReply(req, time.Now().Add(time.Minute))
+	}, nil)
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", strings.Repeat("x", (4<<20)+1)))
+	if w.Code != 413 || !strings.Contains(w.Body.String(), "Compact the conversation") {
+		t.Fatal("the gate did not explain how to recover from the 4 MiB request limit")
+	}
+}
+
 func TestModelGateRefusalTellsTheClientWhetherToRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, retry string
@@ -169,6 +274,31 @@ func TestModelGateRefusalTellsTheClientWhetherToRetry(t *testing.T) {
 			if w.Code != tc.status || w.Header().Get("X-Should-Retry") != tc.retry ||
 				(w.Header().Get("Retry-After") == RetryAfter) != (tc.retry == "true") {
 				t.Fatal("refusal status or retry instructions did not reach Claude Code")
+			}
+		})
+	}
+}
+
+func TestModelGateCapacityRefusalsAreRetryableServiceUnavailable(t *testing.T) {
+	for _, name := range []string{"incoming", "settling"} {
+		t.Run(name, func(t *testing.T) {
+			g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+				if req.Operation != OpAuthorize {
+					t.Error("a request beyond capacity tried to reserve a call")
+				}
+				return fixtureReply(req, time.Now().Add(time.Minute))
+			}, nil)
+			queue := g.incoming
+			if name == "settling" {
+				queue = g.settling
+			}
+			for range cap(queue) {
+				queue <- struct{}{}
+			}
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", testMessage))
+			if w.Code != 503 || w.Header().Get("X-Should-Retry") != "true" || w.Header().Get("Retry-After") != RetryAfter {
+				t.Fatal("a local capacity refusal was not a retryable 503")
 			}
 		})
 	}
@@ -231,10 +361,12 @@ func TestModelGateRetriesRechecksWithoutExtendingAnUnconfirmedLease(t *testing.T
 	for _, tc := range []struct {
 		name     string
 		statuses []int
+		want     int
+		retry    string
 	}{
-		{"recovery then refusal", []int{503, 200, 403}},
-		{"unavailable until expiry", []int{503, 503}},
-		{"switch disabled", []int{503}},
+		{"recovery then refusal", []int{503, 200, 403}, 403, "false"},
+		{"unavailable until expiry", []int{503, 503}, 503, "true"},
+		{"switch disabled", []int{503}, 503, "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var checks atomic.Int32
@@ -264,9 +396,13 @@ func TestModelGateRetriesRechecksWithoutExtendingAnUnconfirmedLease(t *testing.T
 			g.poll = 125 * time.Millisecond
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			g.ServeHTTP(httptest.NewRecorder(), fixtureMessage(ctx, "198.51.100.1:2", "fixture.valid", testMessage))
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, fixtureMessage(ctx, "198.51.100.1:2", "fixture.valid", testMessage))
 			if ctx.Err() != nil || int(checks.Load()) != len(tc.statuses) {
 				t.Fatalf("stream ended after %d rechecks, want %d", checks.Load(), len(tc.statuses))
+			}
+			if w.Code != tc.want || w.Header().Get("X-Should-Retry") != tc.retry {
+				t.Fatalf("wrong refusal after the lease ended: status %d, headers %v", w.Code, w.Header())
 			}
 		})
 	}
@@ -440,9 +576,9 @@ func TestModelGateUsesTheShorterSessionOrCallDeadline(t *testing.T) {
 			return fixtureReply(req, deadline)
 		}, smokeRoundTrip(func(r *http.Request) (*http.Response, error) {
 			got, ok := r.Context().Deadline()
-			if !ok || got.After(deadline) || time.Until(got) > 15*time.Minute ||
+			if !ok || got.After(deadline) || time.Until(got) > 20*time.Minute ||
 				duration < time.Second && !got.Equal(deadline) ||
-				duration > time.Minute && time.Until(got) < 14*time.Minute {
+				duration > time.Minute && time.Until(got) < 19*time.Minute {
 				t.Error("the upstream did not receive the correct call deadline")
 			}
 			if duration < time.Second {

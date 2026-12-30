@@ -489,6 +489,93 @@ func TestConfinedHoldRescueContinuesAfterReconcilerRestart(t *testing.T) {
 	}
 }
 
+func TestConfinedSecondStopRescuesAfterResume(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Finalizers = []string{Finalizer}
+	doc := strings.Replace(exampleDoc, "profiles:\n", "profiles:\n  duet:\n    kubernetesAccess: none\n", 1)
+	templatesCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: templatesKey.Name, Namespace: templatesKey.Namespace},
+		Data: map[string]string{templates.Key: doc}}
+	c := privateHistoryClient(root, templatesCM)
+	now := root.CreationTimestamp.Add(time.Minute)
+	key := client.ObjectKeyFromObject(root)
+	rescueCalls := 0
+	r := &Reconciler{Client: c, APIReader: c, Templates: templatesKey, Now: func() time.Time { return now },
+		Rescuer: confinedStopRescuer(func(_ context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
+			if !isHoldPod(pod) {
+				t.Error("confined rescue ran in an executor")
+			}
+			rescueCalls++
+			return cleanRescue(root.Name, fmt.Sprintf("20261229-2001-%d", rescueCalls)), nil
+		}),
+	}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := func() *v1alpha1.AgentSession {
+		t.Helper()
+		var s v1alpha1.AgentSession
+		if err := c.Get(t.Context(), key, &s); err != nil {
+			t.Fatal(err)
+		}
+		return &s
+	}
+	mode := func(want v1alpha1.OperatingMode) {
+		t.Helper()
+		s := current()
+		s.Spec.OperatingMode = want
+		s.Generation++
+		if err := c.Update(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runPod := func(uid types.UID, hold bool) {
+		t.Helper()
+		var pod corev1.Pod
+		if err := c.Get(t.Context(), key, &pod); err != nil || isHoldPod(&pod) != hold {
+			t.Fatalf("expected pod %s with hold=%t: %v", uid, hold, err)
+		}
+		pod.UID, pod.Spec.NodeName = uid, "fixture-node"
+		if err := c.Update(t.Context(), &pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Status.Phase = corev1.PodRunning
+		if err := c.Status().Update(t.Context(), &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	for i := 1; i <= 2; i++ {
+		runPod(types.UID(fmt.Sprintf("executor-%d", i)), false)
+		mode(v1alpha1.OperatingModeSuspended)
+		reconcile() // Remove the executor before creating a hold.
+		if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("executor still exists after stop %d: %v", i, err)
+		}
+		reconcile()
+		holdUID := types.UID(fmt.Sprintf("hold-%d", i))
+		runPod(holdUID, true)
+		reconcile()
+		rec := current().Status.Rescue
+		if rec == nil || rec.Superseded || rec.PodUID != string(holdUID) || rec.Result != v1alpha1.RescueCleanAndPushed {
+			t.Fatalf("stop %d did not record a fresh rescue: %+v", i, rec)
+		}
+		if i == 1 {
+			mode(v1alpha1.OperatingModeRunning)
+			reconcile()
+			if !current().Status.Rescue.Superseded {
+				t.Fatal("resume did not supersede the first rescue")
+			}
+			reconcile()
+		}
+	}
+	if rescueCalls != 2 {
+		t.Fatalf("expected one rescue per stop, got %d", rescueCalls)
+	}
+}
+
 func TestConfinedAutomaticHoldRetriesStopAfterTwoSpacedAttempts(t *testing.T) {
 	root, _ := confinedTreeFixture(t)
 	now := root.CreationTimestamp.Time

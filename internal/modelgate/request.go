@@ -1,6 +1,7 @@
 package modelgate
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,12 +17,13 @@ const maxBody = 4 << 20
 var errInvalidRequest = errors.New("invalid or unsupported Claude Messages request")
 
 type requestOptions struct {
-	model     string
-	maxOutput int64
-	stream    bool
-	count     bool
-	betas     string
-	estimate  InputEstimate
+	model        string
+	maxOutput    int64
+	stream       bool
+	count        bool
+	betas        string
+	estimate     InputEstimate
+	conversation [sha256.Size]byte
 }
 
 func modelPath(r *http.Request) (string, bool) {
@@ -115,6 +117,13 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	}
 	if !opts.count && opts.maxOutput == 0 || obj["messages"] == nil {
 		return requestOptions{}, errInvalidRequest
+	}
+	if messages, _ := obj["messages"].([]any); !opts.count && len(messages) > 0 {
+		prompt, err := json.Marshal([2]any{obj["system"], messages[0]})
+		if err != nil {
+			return requestOptions{}, errInvalidRequest
+		}
+		opts.conversation = sha256.Sum256(prompt)
 	}
 	opts.betas, err = compatibleBetas(header.Values("Anthropic-Beta"))
 	if err != nil {

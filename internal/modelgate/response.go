@@ -176,18 +176,19 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 	body, err := readBounded(res.Body, responseLimit(opts.maxOutput))
 	obj, ok := decodeObject(body)
 	if err != nil || !ok {
-		code := http.StatusBadGateway
-		if ctx.Err() == nil {
-			proxyError(w, code, "invalid model provider response")
+		if ctx.Err() != nil {
+			return proxyCanceled(w, ctx), nil
 		}
-		return code, nil
+		proxyError(w, http.StatusBadGateway, "invalid model provider response")
+		return http.StatusBadGateway, nil
 	}
 	var usage *Usage
 	providerError := isProviderError(obj)
 	if res.StatusCode >= http.StatusBadRequest && !providerError {
-		if ctx.Err() == nil {
-			proxyError(w, http.StatusBadGateway, "invalid model provider error")
+		if ctx.Err() != nil {
+			return proxyCanceled(w, ctx), nil
 		}
+		proxyError(w, http.StatusBadGateway, "invalid model provider error")
 		return http.StatusBadGateway, nil
 	}
 	success := res.StatusCode == http.StatusOK && !providerError
@@ -204,7 +205,7 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 		usage = &Usage{}
 	}
 	if ctx.Err() != nil {
-		return http.StatusServiceUnavailable, usage
+		return proxyCanceled(w, ctx), usage
 	}
 	data, err := cleanResponse(body, obj, secrets, !success)
 	if err != nil {

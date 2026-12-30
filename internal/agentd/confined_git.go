@@ -72,6 +72,7 @@ type confinedRescueRepo struct {
 	worktrees []string
 	refused   []protocol.WorktreeRescue
 	offline   bool
+	refetch   bool
 	err       error
 }
 
@@ -140,9 +141,11 @@ func (g *confinedRescueGit) prepare(ctx context.Context, repo string, primary bo
 		}
 	}
 	objects := filepath.Join(original, "objects")
-	if err := verifyConfinedObjectStore(ctx, objects, plan.offline); err != nil {
+	partial, err := verifyConfinedObjectStore(ctx, objects, plan.offline)
+	if err != nil {
 		return err
 	}
+	plan.refetch = primary && partial
 	if err := os.WriteFile(filepath.Join(common, "objects/info/alternates"), []byte(objects+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -502,18 +505,20 @@ func copyConfinedRefs(ctx context.Context, src, dst, subtree string) error {
 	})
 }
 
-func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) error {
+func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) (bool, error) {
 	if noSymlinkComponents(root) != nil || strings.ContainsAny(root, "\r\n") {
-		return errConfinedGit
+		return false, errConfinedGit
 	}
 	if offline {
 		if err := checkOfflineConfinedPacks(root); err != nil {
-			return err
+			return false, err
 		}
 	}
 	count := 0
 	var size int64
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	partial := false
+	packDir := filepath.Join(root, "pack")
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		count++
 		if err != nil || count > confinedObjectCount || ctx.Err() != nil {
 			return errConfinedGit
@@ -529,9 +534,13 @@ func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) e
 				}
 				size += info.Size()
 			}
+			if filepath.Dir(path) == packDir && strings.HasSuffix(entry.Name(), ".promisor") {
+				partial = true
+			}
 		}
 		return nil
 	})
+	return partial, err
 }
 
 func checkOfflineConfinedPacks(root string) error {
@@ -578,6 +587,12 @@ func (g *confinedRescueGit) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	if args[0] == "submodule" {
 		return Result{}, errConfinedGit
+	}
+	if args[0] == "fetch" && g.repos[wt].refetch {
+		// Git would otherwise negotiate away old blobs because the alternate
+		// already has their commits. Refill only from the trusted origin into
+		// the private Git directory. Never import a promisor configuration.
+		args = append([]string{"fetch", "--refetch", "--no-filter"}, args[1:]...)
 	}
 	index := ""
 	for _, e := range c.Env {

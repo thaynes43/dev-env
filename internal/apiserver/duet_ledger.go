@@ -67,14 +67,15 @@ type duetResume struct {
 }
 
 type duetLedger struct {
-	Schema          string              `json:"schema"`
-	Clock           time.Time           `json:"clock"`
-	Charges         []duetCharge        `json:"charges"`
-	Resumes         []duetResume        `json:"resumes"`
-	WorkerCharges   []duetWorkerCharge  `json:"workerCharges,omitempty"`
-	Workers         []duetWorkerHold    `json:"workers,omitempty"`
-	Publishes       []duetPublishCharge `json:"publishes,omitempty"`
-	PublishAttempts []time.Time         `json:"publishAttempts,omitempty"`
+	Schema                 string               `json:"schema"`
+	Clock                  time.Time            `json:"clock"`
+	Charges                []duetCharge         `json:"charges"`
+	Resumes                []duetResume         `json:"resumes"`
+	WorkerCharges          []duetWorkerCharge   `json:"workerCharges,omitempty"`
+	Workers                []duetWorkerHold     `json:"workers,omitempty"`
+	Publishes              []duetPublishCharge  `json:"publishes,omitempty"`
+	PublishAttempts        []time.Time          `json:"publishAttempts,omitempty"` // Legacy attempts retain their Duet-wide charge.
+	SessionPublishAttempts []duetPublishAttempt `json:"sessionPublishAttempts,omitempty"`
 }
 
 var duetRequestHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -141,11 +142,16 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 			return entry, malformed
 		}
 	}
-	if len(entry.PublishAttempts) > duetPublishAttemptLimit {
+	if len(entry.PublishAttempts)+len(entry.SessionPublishAttempts) > duetPublishAttemptLimit {
 		return entry, malformed
 	}
 	for _, at := range entry.PublishAttempts {
 		if at.IsZero() || at.After(entry.Clock) {
+			return entry, malformed
+		}
+	}
+	for _, attempt := range entry.SessionPublishAttempts {
+		if !duetRequestHash.MatchString(attempt.Session) || attempt.At.IsZero() || attempt.At.After(entry.Clock) {
 			return entry, malformed
 		}
 	}
