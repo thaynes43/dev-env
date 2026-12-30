@@ -33,7 +33,6 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/time/rate"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/web/portal"
@@ -232,7 +231,6 @@ func (db *phoneDBFixture) fixture(t *testing.T) phoneHTTPFixture {
 			t.Fatal("construct phone server replica")
 		}
 		t.Cleanup(f.replica[i].gate.removals.fence.close)
-		f.replica[i].answers = rate.NewLimiter(rate.Inf, 1)
 	}
 	return f
 }
