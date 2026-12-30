@@ -82,7 +82,7 @@ registration. One pre-registered confidential client exists for this server alon
 | Subject | `user_uuid` |
 | Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh. A disabled account cannot refresh at all, and its last access token ends within 5 minutes |
 | Lifetimes | code 1 minute, access token 5 minutes, refresh 30 days, rotated on every use |
-| Signing | the existing RS256 key |
+| Signing | RS256 with a key of its own, `dev-env-duet-signing`, which cert-manager makes and only Authentik's worker mounts. No app is created while that key is missing |
 
 **The server checks every request, and any failure is the same 401.** RS256 only. A key
 from a JWKS file mounted from git, so the pod makes no call to Authentik and cannot be
@@ -98,9 +98,10 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
 Disabling the account deletes its sessions, open sign-in codes and refresh tokens. Authentik
 writes a refused code or refresh token to its log. By then it is used, expired or unknown.
-Authentik must log at `info`: at `debug` it also logs every fresh sign-in code. The disposable proof showed that both Authentik browser logout and administrator deletion
-of the login session leave the refresh token usable. The rotated token's new access token
-still works at the front door.
+Authentik must log at `info`: at `debug` it also logs every fresh sign-in code.
+The disposable proof showed that both Authentik browser logout and administrator deletion of
+the login session leave the refresh token usable. The rotated token's new access token still
+works at the front door.
 
 ## 5. Tools
 
@@ -215,6 +216,7 @@ the board. A stop is never refused by them.
 | Board text or an agent's reply tries to steer Duet, or someone gets into Tom's Claude account | the tool list and limits hold whatever Duet is told. **What remains:** a coordinator it starts can merge code and change home systems. Tom accepted this for the full match. The audit log, the off switch and stopping by name limit it |
 | Duet meddles with other lanes | own sessions only; a claim before each start; an edit names the item's owner |
 | Duet's caller reaches Meatball's sessions or notes | account and policy UID bound on every read |
+| Someone copies the signing key out of Authentik's database | they could sign tokens that pass every check here, from outside and after their own access ended, and the audit could not tell. OP1602 and OP1603 close the two known ways to that database. Duet is not public before both are live and the database password is changed, and its key is made after that. The switch stops such a token; a new key ends it |
 | Runaway use | two coordinators, their hours and helpers, four slots, the fuses of section 6 |
 
 ## 9. Decision, install and rollback
@@ -235,8 +237,10 @@ branch stays for a later caller that must not merge.
 2. The CRD copy, then the operator and front-door images, and the agent image that carries the
    new `agent-run`. An older one in a coordinator cannot read Duet's notes.
 3. The front door with the switch off, its policy, network rules, account and board token.
-   Nothing routes to it yet.
-4. The Authentik application, then the public route, a Kustomization of its own. Then prove from outside: no token, a wrong
+   Nothing routes to it yet. It pins a placeholder key that nobody holds.
+4. OP1602 and OP1603 live, and the postgres16 superuser password changed (independent review,
+   2026-12-30). Then the Authentik application with its new key, the pin of that key's public
+   half, and the public route, a Kustomization of its own. Then prove from outside: no token, a wrong
    token, a wrong account and the closed switch are all refused.
 5. The switch on. Tom adds the connector and signs in.
 6. One controlled run as `claude-duet`: read, comment, start, message, reply, stop. Then the

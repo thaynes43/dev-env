@@ -780,6 +780,7 @@ def main():
             return None if setup.get("waiting") else setup
 
         setup = wait_for(seed_when_ready, "Authentik default flows and scopes")
+        print("PASS Authentik imported the mounted signing key, and the blueprint needs it", flush=True)
         print("PASS applied pinned blueprint with synthetic owner hash", flush=True)
         issuer = origin + ISSUER_PATH
         discovery = discovery_document(browser, issuer)

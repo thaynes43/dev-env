@@ -40,6 +40,7 @@ services:
     command: worker
     volumes:
       - ./:/proof:ro
+      - ${PROOF_SIGNING_DIR:?}:/certs/dev-env-duet-signing:ro
 
 networks:
   default:

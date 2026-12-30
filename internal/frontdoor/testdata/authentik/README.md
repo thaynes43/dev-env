@@ -9,10 +9,10 @@ disposable. The job prints case names and outcomes and removes the stack.
 
 The vendored blueprint comes from
 `thaynes43/haynes-ops` branch `agent/op1582-duet-signin` at
-`c185ba21d0cb31a9e6be11076905cb076ab04e97`, PR #5690, path
+`ad8a8c2b1433155e02457541a6690c256410f38f`, PR #5690, path
 `kubernetes/main/apps/network/authentik/app/blueprints/100-dev-env-duet-oidc.yaml`.
 It differs only in the owner hash, which is zeros here in both places.
-Its SHA-256 is `ba42dc1093d01d45e8c79b9dabfefd01403a45dd6258a281439abe7b0728640e`.
+Its SHA-256 is `01118eb2572fa9306c55a6f92d3e1a45d938d60eba5bdc519643b159cc0eb435`.
 The job checks those bytes and substitutes the synthetic owner's hash in the
 two marked places before applying the file with Authentik's importer. It
 creates the named RSA key and two users in the disposable instance. The
@@ -29,6 +29,10 @@ refresh token refused. The front door still accepts the signed access token
 issued before the disable. The proof checks that its signed lifetime is at
 most five minutes and that the front door refuses it after expiry and the
 configured 30 seconds of clock leeway.
+
+The worker imports Duet's signing key from a mounted key pair, laid out as
+Kubernetes mounts a Secret. The proof checks that the blueprint creates nothing
+while that key is missing, and that the app signs with it.
 
 An administrator is refused as itself. It then impersonates the owner, and
 Authentik reports the owner as the current user. The sign-in is still refused.

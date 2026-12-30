@@ -7,11 +7,14 @@ from pathlib import Path
 
 from authentik.blueprints.v1.importer import Importer
 from authentik.core.models import AuthenticatedSession, Group, Token, TokenIntents, User
-from authentik.crypto.builder import CertificateBuilder, PrivateKeyAlg
+from authentik.crypto.models import CertificateKeyPair
 from authentik.events.models import Event, EventAction
 from authentik.flows.models import Flow
 from authentik.providers.oauth2.models import OAuth2Provider, ScopeMapping
 from authentik.tenants.models import Tenant
+
+
+SIGNING_KEY = "dev-env-duet-signing"
 
 
 def emit(**data):
@@ -29,17 +32,14 @@ def seed():
         return {"waiting": True}
     if not ScopeMapping.objects.filter(scope_name="offline_access").exists():
         return {"waiting": True}
+    # Authentik itself imports the mounted key pair, as it does in the cluster.
+    if not CertificateKeyPair.objects.exclude(key_data="").filter(name=SIGNING_KEY).exists():
+        return {"waiting": True}
 
     for username in ("duet-proof-owner", "duet-proof-second"):
         user = User(username=username, name=username, is_active=True)
         user.set_password("synthetic-browser-password")
         user.save()
-
-    # The infrastructure supplies this named signing key in the source blueprint.
-    cert = CertificateBuilder("jwt-signing-key-rsa-longterm")
-    cert.alg = PrivateKeyAlg.RSA
-    cert.build()
-    cert.save()
 
     subject = str(User.objects.get(username="duet-proof-owner").uuid)
     source = Path("/proof/100-dev-env-duet-oidc.yaml").read_text()
@@ -47,9 +47,14 @@ def seed():
     if source.count(placeholder) != 2:
         return {"failure": "expected two owner hash placeholders"}
     owner_hash = sha256(subject.encode()).hexdigest()
-    importer = Importer.from_string(
-        source.replace(placeholder, f'OWNER_SHA256 = "{owner_hash}"')
-    )
+    source = source.replace(placeholder, f'OWNER_SHA256 = "{owner_hash}"')
+    if source.count("name: " + SIGNING_KEY) != 1:
+        return {"failure": "expected one signing key name"}
+    # Before the key is imported, the blueprint must create nothing.
+    missing = Importer.from_string(source.replace("name: " + SIGNING_KEY, "name: not-imported-yet"))
+    if missing.validate()[0] or missing.apply() or OAuth2Provider.objects.filter(client_id="dev-env-duet").exists():
+        return {"failure": "the blueprint was accepted without its signing key"}
+    importer = Importer.from_string(source)
     valid, logs = importer.validate()
     if not valid:
         # Report only fixed event names. Attributes can contain provider data.
@@ -57,6 +62,8 @@ def seed():
     if not importer.apply():
         return {"failure": "blueprint application failed"}
     provider = OAuth2Provider.objects.get(client_id="dev-env-duet")
+    if provider.signing_key is None or provider.signing_key.name != SIGNING_KEY:
+        return {"failure": "the app does not sign with its own key"}
     return {"subject": subject, "client_secret": provider.client_secret}
 
 
