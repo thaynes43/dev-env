@@ -31,6 +31,13 @@
 <a class="link" id="feedback-list" href="{{.OpenHref}}" hidden>Open requests</a>
 <a class="link" id="end-grant" href="{{.AuthentikHref}}" hidden>Open Authentik</a>
 </section>
+{{if and .CanAnswer .RetryDecision}}
+<section id="pending-answer" class="outcome" aria-labelledby="retry-title">
+<h2 id="retry-title">Answer not confirmed</h2>
+<p>The operator hasn’t confirmed your answer. Wait a moment, then send the same answer again.</p>
+{{template "phone-answer-form" .}}
+</section>
+{{end}}
 <p id="activity" class="assistive" role="status"></p>
 {{if eq .Screen "unlock"}}
 <p>{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}An agent needs your answer. Use Face ID to see the request.{{end}}</p>
@@ -85,28 +92,9 @@
 {{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
 {{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
 <ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
-{{if .CanAnswer}}
-{{if .RetryDecision}}
-<section class="outcome" aria-labelledby="retry-title">
-<h2 id="retry-title">Answer not confirmed</h2>
-<p>The operator hasn’t confirmed your answer. Wait a moment, then send the same answer again.</p>
-</section>
-{{end}}
-<form id="answer" method="post" action="{{.ReturnTo}}/answer">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<input type="hidden" name="digest" value="{{.Digest}}">
-{{if eq .RetryDecision "deny"}}
-<input type="hidden" name="retry" value="yes">
-<button class="button flow-submit" type="submit" name="decision" value="deny" id="deny">Send Deny again</button>
-{{else if eq .RetryDecision "approve"}}
-<button class="button flow-submit" type="button" id="approve" hidden>Send Approve again</button>
-{{end}}
-</form>
-{{if eq .RetryDecision "approve"}}
-<noscript><p>Turn on JavaScript to send Approve again with Face ID.</p></noscript>
-{{else if not .RetryDecision}}
+{{if and .CanAnswer (not .RetryDecision)}}
+{{template "phone-answer-form" .}}
 <noscript><p>Turn on JavaScript to approve with Face ID. You can deny here.</p></noscript>
-{{end}}
 {{end}}
 {{end}}
 {{end}}
@@ -132,3 +120,20 @@
 </div>
 </body>
 </html>
+
+
+{{define "phone-answer-form"}}
+<form id="answer" method="post" action="{{.ReturnTo}}/answer">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="digest" value="{{.Digest}}">
+{{if eq .RetryDecision "deny"}}
+<input type="hidden" name="retry" value="yes">
+<button class="button flow-submit" type="submit" name="decision" value="deny" id="deny">Send Deny again</button>
+{{else if eq .RetryDecision "approve"}}
+<button class="button flow-submit" type="button" id="approve" hidden>Send Approve again</button>
+{{end}}
+</form>
+{{if eq .RetryDecision "approve"}}
+<noscript><p>Turn on JavaScript to send Approve again with Face ID.</p></noscript>
+{{end}}
+{{end}}

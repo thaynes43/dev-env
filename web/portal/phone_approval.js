@@ -358,6 +358,8 @@ async function sendAnswer(decision) {
   }
   busy = true;
   lockAnswerActions(true);
+  const pending = byID("pending-answer");
+  if (pending) pending.hidden = true;
   const fields = new FormData(answer);
   const csrf = fields.get("csrf");
   const digest = fields.get("digest");

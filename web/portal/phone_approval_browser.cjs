@@ -267,6 +267,9 @@ async function walkChromium(browser, viewport, theme) {
     await counts("retry", 1);
     await page.reload();
     await heading(page, "Answer not confirmed");
+    const retryStatus = page.getByRole("heading", { name: "Answer not confirmed", exact: true });
+    assert(await retryStatus.evaluate((el) => el.getBoundingClientRect().bottom <= window.innerHeight));
+    assert(await button(page, "Send Approve again").evaluate((el) => el.getBoundingClientRect().bottom <= window.innerHeight));
     assert.equal(await button(page, "Deny").count(), 0);
     assert.equal(await button(page, "Send Deny again").count(), 0);
     await snap("17b-unconfirmed-after-reload");
