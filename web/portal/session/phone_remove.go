@@ -41,12 +41,17 @@ type pendingPhoneGrant struct {
 func (pendingPhoneGrant) String() string     { return "[pending phone grant]" }
 func (p pendingPhoneGrant) GoString() string { return p.String() }
 
+type unopenedPhoneRemoval struct {
+	expiry time.Time
+	self   bool
+}
+
 // Keep only unfinished removals in memory. An empty grant list is still a
 // pending removal when a verified session requested it before the row opened.
 type phoneRemovals struct {
 	mu       sync.Mutex
 	items    map[Handle][]pendingPhoneGrant
-	unopened map[Handle]time.Time
+	unopened map[Handle]unopenedPhoneRemoval
 	busy     map[Handle]bool
 	fence    phoneRemovalFence
 }
@@ -55,7 +60,7 @@ func (*phoneRemovals) String() string { return "[pending phone removals]" }
 
 func newPhoneRemovals() *phoneRemovals {
 	return &phoneRemovals{
-		items: make(map[Handle][]pendingPhoneGrant), unopened: make(map[Handle]time.Time), busy: make(map[Handle]bool),
+		items: make(map[Handle][]pendingPhoneGrant), unopened: make(map[Handle]unopenedPhoneRemoval), busy: make(map[Handle]bool),
 	}
 }
 
@@ -66,21 +71,47 @@ func (p *phoneRemovals) contains(id Handle) bool {
 	return pending
 }
 
-func (p *phoneRemovals) request(id Handle, now time.Time) {
+func (p *phoneRemovals) request(id Handle, now time.Time, self bool) (Handle, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, pending := p.items[id]; !pending && len(p.unopened) < maxUnopenedRemovals {
-		p.items[id] = nil
-		p.unopened[id] = now.Add(phoneLifetime)
+	if _, pending := p.items[id]; pending {
+		if entry, ok := p.unopened[id]; ok && self {
+			entry.self = true
+			p.unopened[id] = entry
+		}
+		return Handle{}, false
 	}
+	var dropped Handle
+	var evicted bool
+	if len(p.unopened) >= maxUnopenedRemovals {
+		if !self {
+			return Handle{}, false
+		}
+		// A sealed approval session identifies its phone even when the
+		// row is absent. Setup requests supply arbitrary IDs.
+		for candidate, entry := range p.unopened {
+			if !entry.self && !p.busy[candidate] {
+				dropped, evicted = candidate, true
+				break
+			}
+		}
+		if !evicted {
+			return Handle{}, false
+		}
+		delete(p.unopened, dropped)
+		delete(p.items, dropped)
+	}
+	p.items[id] = nil
+	p.unopened[id] = unopenedPhoneRemoval{expiry: now.Add(phoneLifetime), self: self}
+	return dropped, evicted
 }
 
 func (p *phoneRemovals) expireUnopened(now time.Time) []Handle {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var expired []Handle
-	for id, expiry := range p.unopened {
-		if !now.Before(expiry) && !p.busy[id] {
+	for id, entry := range p.unopened {
+		if !now.Before(entry.expiry) && !p.busy[id] {
 			delete(p.unopened, id)
 			delete(p.items, id)
 			expired = append(expired, id)
@@ -159,8 +190,10 @@ func (p *phoneRemovals) ids() []Handle {
 	return ids
 }
 
-func (g phoneGate) remove(ctx context.Context, id Handle) (bool, error) {
-	g.removals.request(id, g.store.db.now())
+func (g phoneGate) remove(ctx context.Context, id Handle, self bool) (bool, error) {
+	if dropped, ok := g.removals.request(id, g.store.db.now(), self); ok {
+		g.releaseRemovalFence(ctx, dropped)
+	}
 	_, err := g.proveRemoval(context.WithoutCancel(ctx), id, true)
 	return err == nil || len(g.removals.grants(id)) != 0, err
 }

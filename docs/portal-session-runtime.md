@@ -689,9 +689,11 @@ available. Removal uses a separate pool after session proof.
 
 Removal verifies the session and CSRF on the main pool. Each replica
 retains and fences up to four IDs whose records it has yet to open.
-Those entries expire 30 days after the first request. If the four places
-are taken, a new removal still tries to open the record and uses the
-remaining fence capacity once it opens the grant. The fence, record
+Those entries expire 30 days after the first request. An approval
+session removing its own phone can reclaim a place held for an unverified
+ID from a setup session. If the four places are taken, a new removal still
+tries to open the record and uses the remaining fence capacity once it
+opens the grant. The fence, record
 read, mark and token lock each have their own 250 ms database wait.
 Once the grant opens, the server retains it in memory. If
 PostgreSQL cannot provide a lock or store the mark, the server still calls

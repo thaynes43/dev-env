@@ -48,9 +48,35 @@ func TestPhoneUnopenedRemovalsKeepFenceCapacityForOpenedRecords(t *testing.T) {
 		t.Errorf("absent phones held %d pending entries and %d fences, want four each", pending, fenced)
 	}
 
+	self := f.addPhone(t, newSyntheticPasskey(t), db.now(), "synthetic-self-removal-grant")
+	snapshot := f.snapshotPhone(t, self.phone)
+	var expiry time.Time
+	if err := db.admin.QueryRow(ctx, "SELECT expires_at FROM portal.approval_phones WHERE phone_id=$1", self.phone[:]).Scan(&expiry); err != nil {
+		t.Fatal("read the self-removal record expiry")
+	}
+	deleteSelf := func() {
+		t.Helper()
+		if _, err := db.admin.Exec(ctx, "DELETE FROM portal.approval_phones WHERE phone_id=$1", self.phone[:]); err != nil {
+			t.Fatal("delete the disposable self-removal record")
+		}
+	}
+	deleteSelf()
+	w := f.removePhone(self)
+	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
+	if pending, fenced := len(gate.removals.ids()), countFences(); pending != 4 || fenced != 4 || !gate.removals.contains(self.phone) {
+		t.Errorf("self-removal held %d pending entries and %d fences, want four each including the authenticated phone", pending, fenced)
+	}
+	if _, err := db.admin.Exec(ctx, "INSERT INTO portal.approval_phones (phone_id,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
+		self.phone[:], gate.store.db.generation, expiry, snapshot); err != nil {
+		t.Fatal("restore the disposable self-removal record")
+	}
+	assertPhoneRefusedByBoth(t, f, self)
+	deleteSelf()
+
 	known := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
 	f.provider.mode = "down"
-	w := f.removePhone(known)
+	w = phoneTestRequest(f.replica[0], "POST", "/phone/remove", phoneSetupCookie, auth, testPhoneOrigin,
+		map[string]string{"phone": phoneHandleText(known.phone)})
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 	gate.removals.fence.mu.Lock()
 	held := gate.removals.fence.owned[known.phone] != nil
@@ -234,7 +260,7 @@ func TestPhoneRemovalMarkAndTokenLockHaveSeparateDeadlines(t *testing.T) {
 			released <- ctx.Err()
 		}
 	}()
-	opened, removeErr := f.replica[0].gate.remove(ctx, auth.phone)
+	opened, removeErr := f.replica[0].gate.remove(ctx, auth.phone, true)
 	if err := <-released; err != nil {
 		t.Fatalf("release the disposable token lock: %v", err)
 	}

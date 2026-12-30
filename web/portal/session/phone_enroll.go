@@ -315,7 +315,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	opened, err := h.gate.remove(r.Context(), id)
+	opened, err := h.gate.remove(r.Context(), id, !setup)
 	if !opened {
 		phoneJSON(w, http.StatusServiceUnavailable, map[string]string{"state": "removal-unproven"})
 	} else if err != nil {
