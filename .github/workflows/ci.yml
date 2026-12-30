@@ -122,7 +122,7 @@ jobs:
     # TestAnonymousBootstrapExecutesExactVerifiedELFAndRejectsDigestMismatch
     # (internal/allowancecollector) began to fail on every head. Move it back when both
     # pass on the newer image.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Typical runs take 16-20 minutes (go test -p 2), close to the old 20-minute cap.
     timeout-minutes: 30
     steps:
@@ -218,7 +218,7 @@ jobs:
     name: Memory guard (isolated cgroup v2)
     needs: changes
     if: needs.changes.outputs.memory_guard == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - name: Checkout code
@@ -676,7 +676,7 @@ jobs:
     name: Front door with Authentik 2026.8.5
     needs: changes
     if: needs.changes.outputs.frontdoor_authentik == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Checkout exact source head
