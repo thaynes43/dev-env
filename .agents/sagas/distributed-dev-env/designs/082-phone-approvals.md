@@ -174,7 +174,7 @@ Meatball asked on 2026-12-29 (OP219 notes 15609 and 15620) for the source and it
 
 **Approve** needs a new passkey signature. The server makes a random challenge, bound to the request, its digest, the decision, the session and the phone. It works once, on either copy of the server, for two minutes. The four checks run again after the signature and before the answer is sent.
 
-**Removing a phone** marks the record first, so every copy refuses it at once. Then the token is revoked and tried, again and again until Authentik refuses it. Until then the page says the removal is not finished, and that Tom can also end it in Authentik himself.
+**Removing a phone** marks the record first, so every copy refuses it at once. Then the token is revoked and tried until Authentik refuses it. The wait between tries doubles, up to five minutes. Each try holds that phone's database lock, so two copies of the server never try the same phone at once. Until then the page says the removal is not finished, and that Tom can also end it in Authentik himself.
 
 While Authentik is down, no phone gets in at all, because checks 3 and 4 fail. The unfinished removal is kept in the database and also in the memory of the server that took it. So deleting it from the database does not stop the retry.
 
