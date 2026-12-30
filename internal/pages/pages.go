@@ -73,7 +73,7 @@ func (s State) Valid() bool {
 type Outcome int
 
 const (
-	// OutcomeSent: HTTP 200 with status 1.
+	// OutcomeSent: accepted by the selected push service.
 	OutcomeSent Outcome = iota
 	// OutcomeFailed: a definite refusal, or no request made.
 	OutcomeFailed
@@ -158,6 +158,9 @@ func (d *Document) Find(key string) *Record {
 	}
 	return nil
 }
+
+// SourceAskWebPush marks an Ask for which only the home app sender ran.
+const SourceAskWebPush = "ask-web-push"
 
 // Page is what a sender hands over before it sends.
 type Page struct {

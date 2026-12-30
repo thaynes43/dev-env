@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -48,6 +49,7 @@ type AskNotificationOptions struct {
 	Window         string // e.g. 09:00-21:00, empty by default
 	Timezone       string // America/New_York by default
 	StateConfigMap string
+	ApprovalPush   ApprovalPushOptions
 }
 
 func (o AskNotificationOptions) Validate() error {
@@ -183,6 +185,7 @@ type askNotifier struct {
 	portalOrigin   string
 	approvalOrigin string
 	window         askNoticeWindow
+	push           *askApprovalPush
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -321,7 +324,13 @@ func (n *askNotifier) tick(ctx context.Context) {
 		// Counting this conservative horizon keeps actual dispatches at least
 		// five minutes apart even when the ConfigMap write is slow.
 		dispatchBy := now.Add(noticeStoreTimeout)
-		g.Times = append(g.Times, askNotificationSecond(dispatchBy))
+		reservedBy := dispatchBy
+		if n.push != nil && !seen {
+			// The same rate cap must also cover the final Apple request
+			// and any Pushover fallback after the bounded Apple dispatch.
+			reservedBy = reservedBy.Add(approvalPushHorizon)
+		}
+		g.Times = append(g.Times, askNotificationSecond(reservedBy))
 		g.RetryAt = 0 // write ahead: an interrupted attempt is never replayed
 		ledger.State.Groups[groupID] = g
 		key := askNoticeKind + ":" + groupID
@@ -334,7 +343,13 @@ func (n *askNotifier) tick(ctx context.Context) {
 		}
 		outcome, status, retry := pages.OutcomeFailed, 0, true
 		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
-			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
+			var webPushOnly bool
+			outcome, status, retry, webPushOnly = n.dispatch(ctx, a.ID, approvalLink, ledger.State.Seen, seen, reservedBy)
+			if webPushOnly {
+				if record := ledger.Pages.Find(key); record != nil {
+					record.Source = pages.SourceAskWebPush
+				}
+			}
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
 		if retry && len(g.Times) == 1 {
@@ -355,6 +370,33 @@ func askNotificationSecond(t time.Time) int64 {
 		second++
 	}
 	return second
+}
+
+// dispatch uses the existing write-ahead group reservation. A scheduled
+// group retry was caused by Pushover, so it must not repeat Apple delivery.
+func (n *askNotifier) dispatch(ctx context.Context, id string, approvalLink bool, seen map[string]string, retry bool, reservedBy time.Time) (outcome pages.Outcome, status int, again, appleOnly bool) {
+	if n.push != nil && !retry {
+		multiple := false
+		for member, group := range seen {
+			if group == id && member != id {
+				multiple = true
+				break
+			}
+		}
+		delivery := n.push.deliver(ctx, id, multiple, approvalLink)
+		if !n.push.both && delivery.accepted {
+			return pages.OutcomeSent, http.StatusCreated, false, true
+		}
+		if !n.push.both && delivery.ambiguous {
+			return pages.OutcomeAmbiguous, delivery.status, false, true
+		}
+		if n.clock.Now().After(reservedBy) {
+			// Pushover was never called. Use its normal scheduled retry.
+			return pages.OutcomeFailed, 0, true, false
+		}
+	}
+	outcome, status, again = n.send(ctx, id, approvalLink)
+	return outcome, status, again, false
 }
 
 func (n *askNotifier) send(ctx context.Context, id string, approvalLink bool) (pages.Outcome, int, bool) {

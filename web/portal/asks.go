@@ -53,10 +53,14 @@ const asksStyle = `
 `
 
 var asksPolicy = strings.Replace(policy(viewsStyle+asksStyle), "form-action 'none'", "form-action 'self'", 1)
+var asksApprovalAppPolicy = approvalAppPolicy(asksPolicy)
+var asksApprovalPushPolicy = strings.Replace(asksApprovalAppPolicy,
+	approvalScriptHash(viewsStyle+asksStyle), approvalScriptHash(viewsStyle+asksStyle+approvalPushStyle), 1) +
+	"; connect-src 'self'; script-src " + approvalScriptHash(approvalPushScript)
 var asksTemplate = parseAsksTemplate()
 
 func parseAsksTemplate() *template.Template {
-	return template.Must(template.New("asks").Parse(strings.Replace(asksSource, "/*PORTAL_STYLE*/", viewsStyle+asksStyle, 1)))
+	return template.Must(template.New("asks").Parse(strings.NewReplacer("/*PORTAL_STYLE*/", viewsStyle+asksStyle, "/*APPROVAL_PUSH_STYLE*/", approvalPushStyle, "/*APPROVAL_PUSH*/", approvalPushScript).Replace(asksSource)))
 }
 
 func init() {
@@ -70,6 +74,8 @@ func init() {
 // describes the independent history page. Preview disables every answer control.
 // ClaimsNav links Claims in the navigation; set it only when Claims is served.
 type AsksPage struct {
+	ApprovalApp                                                               bool
+	ApprovalPushKey, ApprovalPushAction                                       string
 	ClaimsNav                                                                 bool
 	Asks                                                                      []apiv1.Ask
 	Connected, Complete, CanAnswer, CanAnswerGrant, Preview, Retry, ReadOnly  bool
@@ -119,13 +125,20 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 	if page.SelectedID != "" {
 		page.RetryHref += "?" + url.Values{"ask": {page.SelectedID}}.Encode()
 	}
+	csp := asksPolicy
+	if page.ApprovalApp {
+		csp = asksApprovalAppPolicy
+		if page.ApprovalPushKey != "" {
+			csp = asksApprovalPushPolicy
+		}
+	}
 	view := struct {
 		AsksPage
 		Policy       string
 		Selected     *askCard
 		Open, Closed []askCard
 		OpenCount    int
-	}{AsksPage: page, Policy: strings.TrimSuffix(asksPolicy, "; frame-ancestors 'none'")}
+	}{AsksPage: page, Policy: strings.Replace(csp, "; frame-ancestors 'none'", "", 1)}
 	if page.Connected {
 		asks := append([]apiv1.Ask(nil), page.Asks...)
 		sort.SliceStable(asks, func(i, j int) bool {
@@ -214,7 +227,7 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 			return nil, "", ErrUnavailable
 		}
 	}
-	return buffer.Bytes(), asksPolicy, nil
+	return buffer.Bytes(), csp, nil
 }
 
 func newAskRequestID() (string, error) {

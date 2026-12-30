@@ -283,6 +283,8 @@ type Server struct {
 	// PhoneNoticeNamespace is the operator's pod namespace. The approval app
 	// may write notices here only while its caller and the Ask routes are on.
 	PhoneNoticeNamespace string
+	// ApprovalPush is the home portal subscription route. Nil leaves it absent.
+	ApprovalPush *PortalApprovalPush
 	// ProviderSourceReports is one fixed current-source slot.
 	// Nil, or RouteEnabled false, leaves both methods unregistered.
 	// Selection.MaxAge does not register the route.
@@ -372,6 +374,9 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	s.registerReminders(mux)
 	s.registerScheduledWork(mux)
 	s.registerAsks(mux)
+	if s.ApprovalPush != nil && s.Asks != nil {
+		mux.Handle(apiv1.PortalApprovalPushPath, s.serve(route{methods: map[string]handler{http.MethodPost: s.setPortalApprovalPush}}))
+	}
 	if s.Policy.PortalApprovalsIssuer != "" && s.Asks != nil {
 		mux.Handle(apiv1.PortalPhoneAddedPath, s.serve(route{methods: map[string]handler{http.MethodPost: s.portalPhoneAdded}}))
 	}
@@ -581,6 +586,7 @@ func (s *Server) serve(rt route) http.Handler {
 				case len(s.PortalLaunchRepos) > 0 && r.Method == http.MethodPost && r.URL.Path == apiv1.PortalLaunchPath:
 				case len(s.PortalConversationTargets) > 0 && r.Method == http.MethodGet && r.URL.Path == apiv1.PortalConversationPrefix+r.PathValue("uid")+"/conversation":
 				case s.portalAskRoute(r):
+				case s.portalApprovalPushRoute(r):
 				case PortalProviderSourceGET(s.ProviderSourceReports.RouteEnabled(), r.Method, r.URL.Path):
 				case PortalAggregateAllowanceGET(s.AggregateAllowanceReports.RouteEnabled(), r.Method, r.URL.Path):
 				case s.portalQuestionAuditEnabled() && r.Method == http.MethodGet && r.URL.Path == apiv1.PortalQuestionAuditPath:

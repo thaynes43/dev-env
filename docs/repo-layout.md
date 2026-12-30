@@ -137,6 +137,7 @@ internal/commonrules/testutil/  synthetic common-source fixtures for tests
 internal/taskclaim/      the TaskClaim store: immutable explicit ownership, Create only, uncached reads; also the bounds
                          that all three coordination stores apply and their record-count metrics (DESIGN-010)
 internal/inbox/          the inbox store: immutable API messages and explicit read acknowledgements, Create only, uncached reads
+internal/approvalpush/   sealed approval-push subscription slots and keeper Web Push delivery
 internal/asks/           the Ask store: create, list, withdraw, a set-once answer and the operator's leader-only CAS expiry sweeper behind --enable-asks; no inbox delivery in v1 (OpenProject Epic #254)
 internal/contextpublication/  the PublishedContext store: immutable published excerpts, Create only, uncached reads
 internal/delegatedresult/  pure delegated-result codec: strict bounded request and receipt decoding, frozen attempt identity and digest; Admission and Store have only the refusing Disabled implementation; no route, storage, provider or caller

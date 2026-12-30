@@ -530,6 +530,11 @@ func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Ha
 	_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
 	page.CanAnswerGrant = apiv1.ValidAskUsername(username)
 	page.ClaimsNav = c.Claims != nil
+	page.ApprovalApp = c.ApprovalApp != nil
+	if r.Method == http.MethodGet && r.URL.RawQuery == "" && c.ApprovalApp.canSubscribe(record.Principal) {
+		page.ApprovalPushKey = c.ApprovalApp.VAPIDPublicKey
+		page.ApprovalPushAction = approvalPushAction
+	}
 	body, policy, err := portal.RenderAsks(page, maximumResponse*7/8)
 	if err != nil {
 		authFailure(w, portal.ErrUnavailable)
@@ -708,12 +713,20 @@ func sameAskAnswer(answer *apiv1.AskAnswer, request apiv1.AskAnswerRequest) bool
 		answer.AnsweredBy.Subject == request.Actor.Subject && answer.AnsweredBy.Username == request.Actor.Username
 }
 
-func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record, decisionPage bool) error {
+func validAskFormOrigin(r *http.Request, engine *Engine) bool {
 	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != engine.config.Origin {
-		return portal.ErrDenied
+		return false
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/x-www-form-urlencoded" {
+	return err == nil && media == "application/x-www-form-urlencoded"
+}
+
+func validAskCSRF(record Record, token string) bool {
+	return subtle.ConstantTimeCompare([]byte(token), []byte(record.CSRF)) == 1
+}
+
+func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record Record, decisionPage bool) error {
+	if !validAskFormOrigin(r, engine) {
 		return portal.ErrDenied
 	}
 	// Up to four UTF-8 bytes per rune, each URL-encoded as three bytes.
@@ -745,7 +758,7 @@ func parseAskForm(w http.ResponseWriter, r *http.Request, engine *Engine, record
 		}
 	}
 	if !launchRequestID.MatchString(r.PostForm.Get("requestID")) ||
-		subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(record.CSRF)) != 1 {
+		!validAskCSRF(record, r.PostForm.Get("csrf")) {
 		return portal.ErrDenied
 	}
 	return nil

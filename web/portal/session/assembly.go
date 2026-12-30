@@ -11,17 +11,18 @@ import (
 )
 
 type AssemblyConfig struct {
-	Session    *Engine
-	Authorizer portal.Authorizer
-	Reader     portal.MetadataReader
-	Sessions   *SessionSource
-	Tasks      *TaskSource
-	Pages      *pagesSource
-	Asks       *AsksSource
-	Send       SendForms
-	Launch     LaunchForms
-	FreshFor   time.Duration
-	Now        func() time.Time
+	Session     *Engine
+	Authorizer  portal.Authorizer
+	Reader      portal.MetadataReader
+	Sessions    *SessionSource
+	Tasks       *TaskSource
+	Pages       *pagesSource
+	Asks        *AsksSource
+	ApprovalApp *ApprovalAppConfig
+	Send        SendForms
+	Launch      LaunchForms
+	FreshFor    time.Duration
+	Now         func() time.Time
 
 	// Claims is the read-only Claims page (DESIGN-045). Nil serves no Claims
 	// route and links no Claims page.
@@ -38,6 +39,16 @@ func NewAssembly(c AssemblyConfig) http.Handler {
 	}
 	reads := portal.NewHandler(portal.Dependencies{Authenticator: c.Session, Authorizer: c.Authorizer, Reader: c.Reader, FreshFor: c.FreshFor, Now: c.Now})
 	return contained(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.ApprovalApp != nil {
+			if body, media := portal.ApprovalAppAsset(r.URL.Path); body != nil {
+				serveApprovalAsset(w, r, body, media)
+				return
+			}
+			if c.ApprovalApp.VAPIDPublicKey != "" && r.URL.Path == approvalPushAction {
+				serveApprovalPush(w, r, c)
+				return
+			}
+		}
 		if c.Claims != nil && (r.URL.Path == ClaimsPath || strings.HasPrefix(r.URL.Path, ClaimsPath+"/")) {
 			serveClaims(w, c.Session.bind(r), c)
 			return

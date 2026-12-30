@@ -128,6 +128,7 @@ func routeRegistrationSites(t *testing.T) int {
 func enableOptionalApprovalTestRoutes(s *Server) {
 	// Enable every conditional registration, including both provider slots
 	// and the aggregate publisher method, with stand-ins for dependencies.
+	s.ApprovalPush = &PortalApprovalPush{}
 	s.PortalConversationTargets = map[string]string{"session-uid": "session"}
 	s.PortalMessageTargets = map[string]string{"session": "session-uid"}
 	s.PortalLaunchRepos = map[string]struct{}{"dev-env": {}}
@@ -232,7 +233,7 @@ func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 	// Pin the reviewed registrations, including verbs. Even a newly denied
 	// route needs review before the inventory expectation can change.
 	slices.Sort(inventory)
-	const reviewedInventory = "27066f3eb2b9c0ae1f8b891c366993929c31cd57df1387a2fef2c70df3ac0e2a"
+	const reviewedInventory = "5fb2c1351217f32f768f87653cf2946b9c4d25e640c324db0fa7d5a8c9cdac45"
 	if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(inventory, "\n")))); sum != reviewedInventory {
 		t.Fatalf("reviewed inventory changed (%d routes, digest %s):\n%s", len(inventory), sum, strings.Join(inventory, "\n"))
 	}

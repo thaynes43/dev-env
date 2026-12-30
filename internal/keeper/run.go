@@ -24,6 +24,7 @@ import (
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/internal/asks"
 	"github.com/thaynes43/dev-env/internal/reminders"
 )
@@ -281,6 +282,7 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 		if err != nil {
 			return err
 		}
+		nf.push = a.ApprovalPush.setup(a.PortalOrigin, approvalpush.Store{Reader: c, Writer: c, Namespace: o.Namespace}, o.Log.WithName("approval-push"))
 		if err := mgr.Add(nf); err != nil {
 			return err
 		}

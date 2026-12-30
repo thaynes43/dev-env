@@ -1,0 +1,67 @@
+package portal
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+)
+
+func TestApprovalAppOffKeepsLegacyPageBytes(t *testing.T) {
+	// Record independently from main 46a2dd55 using these fixed inputs.
+	// The closed fixture includes the existing resume script and its CSP.
+	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
+	ask := apiv1.Ask{
+		ID: "ask-0000000000000001", Type: apiv1.AskTypeInfo, Question: "Which fixture should run?",
+		Context:   apiv1.AskContext{SessionName: "test-session", SessionUID: "test-uid"},
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), State: apiv1.AskStateOpen, AllowFreeText: true,
+	}
+	closed := ask
+	closed.State = apiv1.AskStateWithdrawn
+	const list = "/portal/projects/dev-env/environments/internal/asks"
+	const limit = 1 << 20
+	for _, fixture := range []struct {
+		name, htmlHash, cspHash string
+		ask                     *apiv1.Ask
+	}{
+		{"list", "87b6343731344220a174dd617d3b22fa9fd9b640f785c1e1d460199a3aca03ad", "86a15ad6fef7ac3012125bee7df1703d85c3da162f346acd4047d9d21245096b", nil},
+		{"open", "8fae34a21c208ef1f50c24d5cc74e210c4c846d48d357e44c93ba40629d5e5c6", "ddfe052e2b66cf092adc6c48ba50555320a4eb54b5b5c18112740046c5225c8b", &ask},
+		{"closed", "bbbae076aa039119fb65d5b5d30c5d3db53e55e051a6cd8ea7159330e84c278a", "efba5ce4f3f9b8bc43d91a424f2bf4fcdca7b1222f9050195e69cb11622f9e6d", &closed},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var body []byte
+			var csp string
+			var err error
+			if fixture.ask == nil {
+				body, csp, err = RenderAsks(AsksPage{Now: now, Connected: true, Complete: true, Asks: []apiv1.Ask{ask}}, limit)
+			} else {
+				body, csp, err = RenderAskDecision(AskDecisionPage{Now: now, OpenHref: list, DetailHref: list + "/" + ask.ID, Ask: fixture.ask}, limit)
+			}
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != fixture.htmlHash ||
+				fmt.Sprintf("%x", sha256.Sum256([]byte(csp))) != fixture.cspHash {
+				t.Fatal("disabled app changed the legacy page or response CSP")
+			}
+		})
+	}
+}
+
+func TestApprovalAppPolicyHashesRenderedBytes(t *testing.T) {
+	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
+	board, csp, err := RenderAsks(AsksPage{
+		Now: now, ApprovalApp: true, ApprovalPushKey: "fixture-public-key", ApprovalPushAction: "/fixture-action",
+	}, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"script", "style"} {
+		_, after, found := strings.Cut(string(board), "<"+resource+">")
+		raw, _, closed := strings.Cut(after, "</"+resource+">")
+		if !found || !closed || !strings.Contains(csp, resource+"-src "+approvalScriptHash(raw)) ||
+			strings.Contains(csp, "unsafe-inline") {
+			t.Fatalf("CSP does not allow the exact rendered %s", resource)
+		}
+	}
+}

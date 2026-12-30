@@ -1,0 +1,14 @@
+{
+  "name": "dev-env Approvals",
+  "short_name": "Approvals",
+  "id": "/approval-app/manifest.webmanifest",
+  "start_url": "/portal/projects/dev-env/environments/internal/asks",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#214ea0",
+  "icons": [
+    { "src": "/approval-app/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/approval-app/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -286,6 +286,11 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.askNotifications.Window, "ask-notify-window", "", "optional ALLOWED local delivery window HH:MM-HH:MM; empty permits all hours within caps")
 	fs.StringVar(&o.askNotifications.Timezone, "ask-notify-timezone", keeper.DefaultNoticeZone, "IANA timezone for the Ask delivery window; independent of login notices")
 	fs.StringVar(&o.askNotifications.StateConfigMap, "ask-notify-state-configmap", keeper.DefaultAskNotificationConfigMap, "precreated keeper-owned ConfigMap for Ask dedupe, rate timestamps and content-free page records")
+	fs.StringVar(&o.askNotifications.ApprovalPush.Mode, "approval-push-mode", "", "home approval app delivery: both, own-first, or empty to disable")
+	fs.StringVar(&o.askNotifications.ApprovalPush.OpeningKeyFile, "approval-push-opening-key-file", "", "keeper-only X25519 private key file for approval push subscriptions")
+	fs.StringVar(&o.askNotifications.ApprovalPush.VAPIDKeyFile, "approval-push-vapid-key-file", "", "keeper-only PKCS#8 P-256 signing key (PEM) for Web Push")
+	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
+	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Subject, "approval-push-subject", "", "exact home portal identity subject for approval notifications")
 	var summonPagesMalformed bool
 	fs.Var(summonPagesBool{on: &o.summonPages.Enabled, malformed: &summonPagesMalformed}, "enable-summon-pages", "page Tom once per failed, lost or escalated summoned session and once per recorded lifecycle event (DESIGN-064 6.8), at most 6 pages in any 60 minutes; needs leader election, the precreated ledger ConfigMap, list on agentsessions in --session-namespace and the Pushover files above; a malformed pager flag disables only the pager")
 	fs.StringVar(&o.summonPages.PortalOrigin, "summon-pages-portal-origin", "", "HTTPS console origin: a page whose session has no verified Remote Control link links the console's sessions list here")

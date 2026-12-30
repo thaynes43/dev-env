@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
-<title>{{if .Finished}}{{.Title}}{{else}}Request{{end}} · dev-env</title>
+{{if .ApprovalApp}}<link rel="manifest" href="/approval-app/manifest.webmanifest"><link rel="apple-touch-icon" href="/approval-app/icon-192.png">{{end}}<title>{{if .Finished}}{{.Title}}{{else}}Request{{end}} · dev-env</title>
 <style>/*PORTAL_STYLE*/</style>
 </head>
 <body>
@@ -98,7 +98,7 @@
 {{end}}
 </div>
 </div>
-{{if .Resume}}<script>/*PORTAL_RESUME*/</script>{{end}}
+{{if .Resume}}{{if .ApprovalApp}}<script>/*APP_RESUME*/</script>{{else}}<script>/*PORTAL_RESUME*/</script>{{end}}{{end}}
 </body>
 </html>
 

@@ -206,7 +206,7 @@ Not shown: a real iPhone, Face ID, a real push, and the notice Tom gets when a p
 
 The approval app and its pods use `dev-env-approvals/dev-env-v2-approvals`. The operator reads the pod directly from the Kubernetes API. The token must name a live pod with the same UID and ServiceAccount. The operator refuses an unreadable pod or a pod being deleted.
 
-The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access; section 11 proposes one more route, to report a new phone, and section 12 another, to sign a phone up for push. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
+The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. Section 11 adds the route to report a new phone. The section 12 home trial gives push signup to the home portal account. Giving this approval app its own signup route is later work. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
 
 Each answer from the approval app must carry its configured HTTPS issuer, exactly as set. The home portal cannot send an answer with that issuer. These rules keep the two services from answering in each other's name.
 
@@ -253,41 +253,143 @@ The home portal forwards a push link with `?ask=<id>` to the page for that reque
 
 On 2026-12-30 Tom decided that Approve should save the home portal request or grant in one tap. The scope, duration and shell safety text appear on the same page as the button. The server still checks Origin, CSRF, the displayed request digest, the single-use request ID and current access before sending an answer to the operator. A finished page names the outcome first and shows the date and clock time. When it becomes visible again after more than five seconds, it opens the current list of open requests.
 
-## 12. The app's own push
+## 12. The home app's own push
 
-**Status** Proposed, 2026-12-30. This is stage 4, brought forward by Tom's test on his iPhone. Nothing in this section exists: no key, no network opening, no push.
+**Status** Source and disposable tests for OP219 slice 9, 2026-12-30. Installation and iPhone acceptance are held.
 
-**What the test showed.** The first push opened the right request and he approved it. The second push brought Pushover to the front with the old finished page still over it. He had to close that page to reach the new request, although he had closed it before. His words on 2026-12-30:
+Tom's third phone test saved the approval with one tap and kept him signed in.
+The next push still brought Pushover to the front. The home portal will offer
+a standalone Home Screen app that opens the exact request from its own push.
 
-> "Approve should close it and I shouldn't have to confirm it should behave like Claude code"
+The app starts at open requests. Its public manifest and icons carry no request
+or identity. The notification controls appear on the open list only, in
+standalone mode when the browser exposes `window.pushManager`. A tap requests
+permission. The portal checks the exact Origin, session CSRF and current access
+twice, as for an answer. The operator accepts only the bound home portal
+ServiceAccount and the configured person's exact issuer and subject.
 
-One tap is done (dev-env #1462). Closing is not possible from the page: Pushover opens the browser window over itself, and only Pushover can close it. Developer reports say so, and no Apple document was found. So the push has to come from our own app on the Home Screen.
+The three phone slots live in one precreated ConfigMap. A random ID saved in this
+app installation identifies a slot through re-signup and removal. Each value
+is sealed to the keeper with RFC 9180 HPKE, with the slot ID bound to the
+envelope. A reader gets opaque slot IDs and ciphertext. Named ConfigMap
+get/update and an admission rule avoid a new operator permission on Secrets.
+The keeper verifies the person and the Apple address again when opening a record.
 
-**What changes for him.** The push carries the app's own name and icon. A tap opens the app on that request. Approve saves it, and the app shows that nothing else waits, or the next request. A later push shows the new request in the same app, so there is no old window to close.
+The existing Ask group reservation selects the push and preserves ordering and
+rate limits. Each declarative notification uses fixed text and an HTTPS target
+on the home origin. One request opens its detail page and a group opens the
+list. A push can replace an open app page. An unsent note may be lost when the
+notification opens a new request. The finished page still returns to the list.
 
-**How it works.**
+The first enabled sender mode is `both`. Later, `own-first` uses Pushover if
+there is no registered phone or every Apple delivery is refused. The app uses
+[WebKit's declarative Web Push API](https://webkit.org/blog/16535/) without a
+service worker. A local WebKit browser can show the sign-in redirect to another
+origin and the return to the request. Real iPhone acceptance must check Home
+Screen installation, the OS permission prompt, Apple delivery, navigation when
+the app is closed or already open, and Authentik cookie behavior after closing
+and reopening the app. No sign-in lifetime changes are part of this slice.
 
-| Part | Proposal |
-| --- | --- |
-| Turning it on | Tom adds the page to the Home Screen, opens it, signs in and taps "Turn on notifications". iOS allows the question only after a tap, and only in an app on the Home Screen |
-| Format | Declarative web push, iOS 18.4 and later. The push itself names the page to open (`navigate`), and no service worker is needed. The older way, where a script opens the page, opened the start page instead for some people on iOS 17. Two people could not repeat it on iOS 26 and 27, and the report is still open ([263687](https://bugs.webkit.org/show_bug.cgi?id=263687)) |
-| Content | A fixed text and the link with the random Ask ID, as in the Pushover message. No question, target or agent name, because it can show on a locked screen |
-| Sender | The keeper, which already decides when an Ask push goes out. The same limits and order apply |
-| Key | One new signing key for web push, in a Secret that only the keeper mounts. Only its holder can send to a phone that signed up with it |
-| Sign-up record | The portal passes the sign-up to the operator with Tom's identity, as section 11 does for a new phone. It has three fields: the push address, the phone's public key (`p256dh`) and a shared secret (`auth`), which encrypt each push. This is one new operator route, for the home portal's account first. The approval account of section 10 gets it only with the phone page. The operator checks that the address is on `web.push.apple.com`, so the record can never make the keeper call another host. At most three; a fourth is refused until he removes one. An address that Apple reports as gone (404 or 410) is deleted |
-| Network | The keeper may also reach `web.push.apple.com`, port 443. Nothing else opens |
-| Fallback | Pushover sends too until Tom says the app works. After that, Pushover sends only if no phone is signed up or Apple refused the push |
+### Delivery and stored state
 
-**What it does not change.** A push never approves anything. The page, its checks and the sign-in stay the same. Whoever got hold of a phone's push address could not send to it without the key.
+The operator seals each slot with Go's `crypto/hpke` using X25519,
+HKDF-SHA256 and AES-256-GCM. The ConfigMap contains up to three
+`v1-<random-app-installation-id>` entries. The value is base64url HPKE output
+with the subscription, issuer and subject inside. The opaque ID binds the
+envelope to its slot. Resource versions prevent lost concurrent updates.
+Signing up again from the same app replaces its entry. Turning off on that
+phone removes the stored entry before unsubscribing in the browser. Clearing
+the app's website data also clears its local ID. If that leaves an orphan
+behind, Apple expiry clears it, or a later approved maintenance action can
+clear the whole ConfigMap. The keeper's expiry removal compares the ciphertext
+that led to the 404 or 410, so a concurrent replacement survives.
 
-**Home first, then away.** The sender and the sign-up are the same code for the home portal and for the phone page of section 9. The trial runs on the home portal, because that needs no public address. On the home network it answers the open questions below. The phone page brings Face ID and use away from home later. It has another address, so Tom would add its icon and turn on notifications once more.
+The keeper sends one encrypted RFC 8030 message per subscription in each
+reserved Ask group. It uses RFC 8188 and 8291 for the encrypted body, and
+the existing Go JOSE dependency for RFC 8292 ES256 signing. It sets a five-minute
+TTL and one-hour VAPID expiry for the Apple HTTPS origin. The VAPID signing key
+and each message's ephemeral ECDH key are separate. It uses a direct HTTPS
+client, with no proxy or redirects. Subscription data and notification contents
+are excluded from logs. A 201 is acceptance by the push service. A 404 or 410
+removes that entry. For a 429 or 5xx the keeper makes one further attempt
+inside the same group reservation, after a one-second default delay or a
+`Retry-After` of up to two seconds. A longer delay ends the attempt. Each HTTP
+request has a two-second deadline. Other refusals log the status code only.
+A request with no definitive response is ambiguous. It is not replayed.
+A Pushover credential failure still takes the existing scheduled retry
+within the existing ledger caps. That retry sends Pushover alone.
 
-**Only a real iPhone can show:**
+`both` still calls Pushover when Apple delivery fails or is ambiguous.
+`own-first` uses it only for an empty registration store or when all phones
+return explicit refusals. A store read failure, a record that cannot be opened
+or a timeout gives no such evidence. That is a reason to keep `both` during
+the trial. A keeper restart uses the same group ledger and sealed slots. The group
+reservation allows up to 20 extra seconds when Apple is enabled, so any
+Pushover fallback still counts against the original interval and caps. Its
+Apple work has an 18-second deadline. The Pages ledger identifies Apple-only
+results separately. In dual mode, the Pages entry continues to record Pushover
+and the keeper logs Apple by status code.
 
-- that a tap opens the exact request when the app is closed, in the background, or showing an old page;
-- how long the sign-in lasts in the app. It has its own cookies, apart from Safari and Pushover, and Authentik's session ends with the browser. If iOS closes the app, he may have to sign in again. Face ID in the phone page removes that; a longer sign-in at home would be a separate question to him;
-- that pushes keep arriving after days without use.
+The finished page keeps its open-requests link. In a regular browser it still
+returns automatically after the existing five-second resume delay. The Home
+Screen version leaves automatic navigation to the notification itself, so the
+receipt's visibility event cannot redirect away from a newer request. The
+approval form stays local to the current document.
 
-**To settle in the build:** where the sign-up record is kept. Agents can read ConfigMaps, so all three fields would be visible to them there. Without the signing key they cannot send to the phone. They also cannot read a captured push, because that needs the phone's own private key, which never leaves it. But the address identifies the phone, and `auth` is meant to stay secret. A Secret needs a new right for the operator. The build proposes one, with its admission rule, and gets an independent review.
+### Later installation, after approval
 
-**Order.** Source and tests, off by default. Then one question to Tom with the exact key, network opening and rollback. Then the trial with harmless requests. Undo: turn the sender off; Pushover goes on as today.
+1. After install approval, use a private directory and `umask 077` on the
+   owner's trusted machine. Generate the dedicated VAPID key with
+   `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out vapid.pem`.
+   Generate the separate X25519 key with
+   `openssl genpkey -algorithm X25519 -out opening.pem`. Keep private output
+   off the repository and transfer it directly into the managed keeper Secret `dev-env-approval-push-keys` in
+   `dev-env-system`. Mount it read-only in the keeper container only, at
+   `/etc/dev-env-keeper/approval-push`. The VAPID file `vapid.pem` is PKCS#8 PEM.
+   Export the 32 raw X25519 private bytes from OpenSSL's PKCS#8 DER as unpadded
+   base64url in the Secret's `opening.key`. Export the 32 raw X25519 public bytes
+   from SPKI DER as unpadded base64url in the operator's public `sealing.pub`
+   mount. Export the 65-byte uncompressed X9.62 P-256 public point from SPKI DER
+   as an unpadded base64url string for the portal. For these OpenSSL key formats,
+   the respective raw values are the last 32, 32 and 65 bytes of the DER output.
+   No new Secret API grant is needed.
+2. Have GitOps precreate `dev-env-system/dev-env-approval-push` with empty
+   `data`. Use named `get` and `update` rights for the operator and keeper
+   ServiceAccounts. Deny writes from other identities, including all session
+   ServiceAccounts. The admission rule must cover the exact namespace and name,
+   including on deletion. Allow only the GitOps controller to create or delete.
+   Allow operator updates of the slot data with unchanged object metadata.
+   Allow keeper updates to remove existing slots without changing the surviving
+   entries. Limit the data to three `v1-` slot keys with canonical 16-byte
+   base64url IDs, each sealed value at most 8192 characters, and empty
+   `binaryData`. Configure GitOps to preserve runtime-owned `data` during
+   reconciliation. Check that reconciliation, a conflicting writer and an
+   unauthorized writer cannot change a registered slot.
+3. Allow keeper egress to `web.push.apple.com:443` only, using the existing DNS
+   path. The operator and portal need no new egress. Keep the portal on its
+   existing home origin, and retain its existing sign-in application and
+   lifetimes.
+4. Ship the three images with the feature off. Enable the operator on the
+   existing `--enable-portal-reader` and `--enable-asks` configuration with
+   `--approval-push-sealing-key-file` pointing to `sealing.pub`, and
+   `--approval-push-issuer` and `--approval-push-subject` set to the exact home
+   portal Authentik identity. Start the keeper on its existing Ask notification
+   settings plus `--approval-push-mode=both`, the same issuer and subject flags,
+   `--approval-push-opening-key-file=/etc/dev-env-keeper/approval-push/opening.key`
+   and `--approval-push-vapid-key-file=/etc/dev-env-keeper/approval-push/vapid.pem`.
+   Mount `config/approval-app.json` in the home portal configuration last, with
+   `enabled: true` and the `vapidPublicKey`, `issuer` and `subject` values.
+   `{"enabled":true}` enables the manifest and icons alone. The config file's
+   absence or `{"enabled":false}` disables the app routes and markup.
+5. Test one harmless request on an actual iPhone, on the home network. Confirm
+   the separate-origin Authentik flow, a tap while the app is closed and a tap
+   while a finished receipt is open. Test removal and later delivery. Record
+   handset acceptance before asking Tom whether to switch from `both` to
+   `own-first`.
+6. Roll back by emptying the keeper mode first, which restores the original Ask
+   handler's Pushover delivery. Remove or disable the portal config before
+   removing the operator's three flags. Remove the egress rule and keeper key
+   mount. Keep or discard the sealed subscription data only by an explicit
+   install ruling. Changing the opening key makes old slots unreadable.
+   Changing VAPID requires each phone to unsubscribe and sign up again with
+   the new public key.
