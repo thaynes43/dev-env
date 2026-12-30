@@ -205,6 +205,7 @@ func (s *AsksSource) get(ctx context.Context, path, token string) ([]byte, error
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", mediaJSON)
+	req.Header.Set(apiv1.AskClosureHeader, "1")
 	response, err := s.client.Do(req)
 	if err != nil {
 		return nil, sessionTransportFailure(ctx, err)
@@ -449,7 +450,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			authFailure(w, err)
 			return
 		}
-		_, err = postAskAnswer(r, c, key, record, username, ask, askAnswerBinding{})
+		result, err := postAskAnswer(r, c, key, record, username, ask, askAnswerBinding{})
 		if err == nil {
 			w.Header().Set("Location", AsksPath+"/"+id)
 			w.WriteHeader(http.StatusSeeOther)
@@ -460,11 +461,18 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			authFailure(w, err)
 			return
 		}
+		if result.dispatched && errors.Is(err, apiv1.ErrAskNotOpen) {
+			if fresh, readErr := c.Asks.readAsk(r.Context(), id); readErr == nil && fresh.Closure != nil {
+				ask = fresh
+			}
+		}
 		page.Connected, page.SelectedID, page.Asks = true, id, []apiv1.Ask{ask}
 		page.Retry = errors.Is(err, errAskUnconfirmed)
 		// A lifecycle refusal must not offer the stale, pre-POST open form.
 		page.ReadOnly = errors.Is(err, apiv1.ErrAskNotOpen) || errors.Is(err, apiv1.ErrAskExpired)
-		page.AnswerErrorID, page.AnswerError = id, page.Notice
+		if ask.Closure == nil {
+			page.AnswerErrorID, page.AnswerError = id, page.Notice
+		}
 		page.AnswerText, page.AnswerOption = apiv1.NormalizeAskText(r.PostForm.Get("text")), r.PostForm.Get("optionId")
 		page.Notice = ""
 	} else if c.Asks != nil {
@@ -782,7 +790,7 @@ func askObject(raw []byte, required []string, optional ...string) (map[string]js
 }
 
 func strictAskJSON(raw []byte) bool {
-	fields, ok := askObject(raw, []string{"id", "type", "question", "recommended", "allowFreeText", "context", "createdAt", "state"}, "expiresAt", "options", "scope", "grant", "answer", "delivery")
+	fields, ok := askObject(raw, []string{"id", "type", "question", "recommended", "allowFreeText", "context", "createdAt", "state"}, "expiresAt", "options", "scope", "grant", "answer", "delivery", "closure")
 	if !ok {
 		return false
 	}
@@ -829,6 +837,11 @@ func strictAskJSON(raw []byte) bool {
 	}
 	if delivery, present := fields["delivery"]; present {
 		if _, ok := askObject(delivery, []string{"inboxMessage", "deliveredAt"}); !ok {
+			return false
+		}
+	}
+	if closure, present := fields["closure"]; present {
+		if _, ok := askObject(closure, []string{"reason", "at"}); !ok {
 			return false
 		}
 	}

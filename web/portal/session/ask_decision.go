@@ -180,7 +180,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 			} else {
 				page.Ask, page.FailureTitle, page.Notice = nil, notice, ""
 			}
-		} else if page.Ask.Answer != nil {
+		} else if page.Ask.Answer != nil || page.Ask.Closure != nil {
 			page.Notice = ""
 		}
 	}

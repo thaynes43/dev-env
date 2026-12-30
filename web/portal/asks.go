@@ -86,7 +86,7 @@ type askCard struct {
 	CreatedAt, CreatedLabel, ExpiresAt, ExpiresLabel                                     string
 	ScopeExpiresAt, ScopeExpiresLabel, AnsweredAt, AnsweredLabel, AnswerOption, Answerer string
 	AnswerError, AnswerText, SelectedOption                                              string
-	GrantDuration                                                                        string
+	GrantDuration, ClosureText, ClosedAt, ClosedLabel                                    string
 	Links                                                                                []askLink
 	Approval, Decision, Approved, ApprovalValid, CanAnswer, Preview                      bool
 }
@@ -140,6 +140,10 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 			}
 			card := askCard{Ask: ask, State: string(ask.EffectiveState(page.Now)), SessionHref: productSessionsHref + "?session=" + url.QueryEscape(ask.Context.SessionUID), AnswerHref: "/portal/projects/dev-env/environments/internal/asks/answer", CSRF: page.CSRF, Approval: ask.Type == apiv1.AskTypeApproval, Preview: page.Preview}
 			card.StateLabel = map[string]string{"open": "Open", "answered": "Answered", "withdrawn": "Withdrawn", "expired": "Expired"}[card.State]
+			if ask.Closure != nil {
+				card.StateLabel, card.ClosureText = "Closed", askRequesterEndedText
+				card.ClosedAt, card.ClosedLabel = askTime(ask.Closure.At)
+			}
 			card.CreatedAt, card.CreatedLabel = askTime(ask.CreatedAt)
 			card.ExpiresAt, card.ExpiresLabel = askTime(ask.ExpiresAt)
 			if ask.Context.WorkPackage > 0 {

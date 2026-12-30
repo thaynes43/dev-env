@@ -253,6 +253,45 @@ func TestApprovalPushUsesConfirmedReservationWhenOutcomeWriteFails(t *testing.T)
 	}
 }
 
+func TestApprovalPushOwnFirstCrashStillSendsPushover(t *testing.T) {
+	for name, crash := range map[string]bool{"crash during Apple": true, "accepted by Apple": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newAskNoticeFixture(t)
+			f.add(1, "requester")
+			p, store, sender, public := installApprovalPushFixture(t, f, false, 201)
+			saveApprovalPushFixture(t, store, public, p.principal, 1)
+			if crash {
+				sender.before = func() { panic("fixture keeper stopped") }
+			}
+			func() {
+				defer func() {
+					if stopped := recover() != nil; stopped != crash {
+						t.Errorf("keeper stopped = %t, want %t", stopped, crash)
+					}
+				}()
+				f.n.tick(f.ctx)
+			}()
+			want := 0
+			if crash {
+				want = 1
+			}
+			for range 3 {
+				f.restart(t)
+				sender.before = nil
+				f.n.push = p
+				f.clock.Step(2 * askRequesterInterval)
+				f.n.tick(f.ctx)
+				if len(f.sender.notices) != want {
+					t.Fatalf("Pushover sends = %d, want %d", len(f.sender.notices), want)
+				}
+			}
+			if crash == (len(sender.payloads) == 1) {
+				t.Fatal("Apple delivery was repeated or missing")
+			}
+		})
+	}
+}
+
 func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	f := newAskNoticeFixture(t)
 	f.opts.ApprovalOrigin = "https://separate-phone.example"

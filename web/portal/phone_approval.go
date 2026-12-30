@@ -97,10 +97,10 @@ type phoneDeviceView struct {
 func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, error) {
 	view := struct {
 		PhoneApprovalPage
-		State, Kind, Decision, GrantDuration, Receipt string
-		AskExpiry, ScopeExpiry, AnsweredAt            askDecisionTime
-		Grant, PodExec, Approval, FocusResult         bool
-		Devices                                       []phoneDeviceView
+		State, Kind, Decision, GrantDuration, Receipt, ClosureText string
+		AskExpiry, ScopeExpiry, AnsweredAt                         askDecisionTime
+		Grant, PodExec, Approval, FocusResult                      bool
+		Devices                                                    []phoneDeviceView
 	}{PhoneApprovalPage: page}
 	view.FocusResult = page.Screen == "problem" || page.Screen == "missing" || page.Screen == "sign-in" ||
 		page.Screen == "login-retry" || page.PhoneLimit || page.RetryDecision != ""
@@ -110,6 +110,9 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 		}
 		view.Title = ask.Question
 		view.State = string(ask.EffectiveState(page.Now))
+		if ask.Closure != nil {
+			view.ClosureText = askRequesterEndedText
+		}
 		view.Grant, view.Approval = ask.Grant != nil, ask.Scope != nil
 		if view.Grant {
 			view.Kind = "Access request"

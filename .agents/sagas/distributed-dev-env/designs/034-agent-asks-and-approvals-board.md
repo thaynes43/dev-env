@@ -154,7 +154,7 @@ principal labels.
 |---|---|
 | `open` | Request stored, no final answer. |
 | `answered` | The set-once human answer is durably stored. |
-| `withdrawn` | The requester withdrew the open question. |
+| `withdrawn` | The requester withdrew the open question, or the operator recorded requester closure under the 2026-12-30 amendment in §9. |
 | `expired` | The answer window ended before an answer won. |
 
 Only `open` can transition, to one of the other three states. Answer,
@@ -637,17 +637,119 @@ crosses midnight and so ends at 00:00 (`internal/keeper/ask_notifications.go`,
 `allows`), and `--ask-notify-timezone=America/New_York`. The proposal before
 it was 09:00–21:00. Default-off source/tests settle none of Q-255-01/03/04.
 
-The operator reuses default-off `--enable-asks` for its leader-only expiry
+The operator reuses default-off `--enable-asks` for its leader-only Ask
 sweeper, requiring leader election. Once per minute it lists at most nine
-pages of 500 Asks without a state-label selector, then rereads each mutation
-authoritatively. The list snapshot skips answered/withdrawn records and records
-whose effective state and label already match; only candidates for a status or
-label change require a GET. `EffectiveState` governs Ask/scope expiry; absent state is
-open. Amended 2026-11-10 (ADR-021): the sweeper does not expire a `grant`
-Ask. A missing `expiresAt` on that kind is not a lapsed clock. Info and
-approval Asks are unchanged. Status updates and label repairs use resourceVersion CAS, rereading on
-conflict. Answered/withdrawn Asks are untouched. A crash between expiry and
-label update is repaired on the next scan. Off means no runnable/Ask I/O.
+pages of 500 Asks without a state-label selector. `EffectiveState` governs
+Ask and scope expiry, and absent state is open. The sweeper rereads expiry
+mutations authoritatively and uses resourceVersion CAS for status updates
+and label repairs. The next scan repairs interrupted label writes. ADR-021
+governs grant Ask lifecycle. The sweeper repairs open grant state labels.
+Expiry and label repair still process pages already read if a later page
+fails or the scan hits its bound. Requester closure needs a complete scan.
+With the flag off the sweeper performs no Ask I/O.
+
+### Amendment 2026-12-30 · Ended requesters (OP1612)
+
+An effectively open info or approval Ask also becomes `withdrawn` when
+the leader's existing Ask sweeper proves that its requester has ended.
+The sweeper reads the live AgentSession by the Ask's stored session name
+in `dev-agents` and verifies its UID. It accepts two proofs:
+
+1. The exact session is in task mode and has a final `status.taskResult`.
+   `Succeeded`, `Failed`, `TimedOut` and `Unknown` are final. The
+   reconciler derives them from a recorded task exit. `Unknown` means the
+   process exited without evidence of provider success. `TimedOut` means
+   the task finished by timeout. The last reported `status.agent.status`
+   must be `exited`. The recorded `status.agent.task.finishedAt` must be
+   present, no later than the sweep time, and after the Ask's creation.
+   Both times have whole-second precision. An Ask stamped in the finish
+   second may have come after the finish, so it keeps its deadline.
+   The sweeper must also prove the conversation cannot continue using
+   the current executor and the operator's boot settings.
+2. The live API reports the named AgentSession object missing, or returns
+   that name with a different nonempty UID. The same Ask must see this
+   absence on two sweeps at least one minute apart. A failed list or
+   ambiguous read clears that evidence. The operator holds it only in
+   memory, so a restart or leadership change starts a fresh observation.
+
+An empty UID, a generic 404, a missing kind, a partial response and other
+read errors leave the Ask open. Pod presence, phases, heartbeats and tracker
+status alone supply no end proof. A task without a final result keeps its
+Ask open. Local and remote sessions with the exact UID keep their Ask open
+in every phase. Grant Ask status follows ADR-021. The existing expiry rule
+still applies to info and approval Asks.
+
+Summoned tasks and Cursor tasks have no conversation resume path. Ordinary
+Claude and Codex tasks qualify only when the controller would put the private
+history retention latch into their next provider pod. The sweeper uses that
+same predicate and the operator's current flags. A shared task or a private
+task eligible to boot without the latch keeps its Ask until expiry or UID
+absence. This includes a private task whose latch flag has since been disabled.
+Agentd can retain its original result across a TUI resume, even while the
+task is suspended or its pod is gone.
+
+The sweeper reads the pod by Session name with existing pod read access. For
+a running pod, it requires a ready heartbeat from that pod's UID, newer than
+the start of its current agent container and at most two minutes old. For an
+ordinary private task it also verifies the latch in that pod's bound session
+input. A pod started before the latch was enabled may still resume in the
+same container and keeps its Ask. Codex child-decision restarts need a shared
+workspace and go through `BuildResume` before starting the provider. A confirmed
+terminal pod or an exact pod NotFound cannot host a continuation at that
+observation. Reclaimed private tasks can still qualify when the latch would
+apply at the next boot. Once an archived Session's UID is gone, the
+two-observation rule applies.
+
+Retained private tasks block automatic provider resume. Supervised explicit
+Claude continuation can start on the same pod before the heartbeat shows
+it. Its intent is recorded on disk. For a running pod that could host this
+path, the sweeper requires the continuation's Remote Control report of an
+offline or login-required session alongside `exited`. Before that report,
+the original exit leaves the Ask open while the pod is running. The Ask
+and any saved answer stay readable by the same Session UID. A request made
+after the original task finish keeps its deadline even after the continued
+executor exits.
+
+After the session read, the sweeper rereads the Ask live. It checks the
+same Ask UID and requester, and that the Ask is still effectively open.
+It repeats the live Session check immediately before the write and checks
+the current pod for the task-exit proof. A continuation can still start
+after those reads and before the Ask write, or before the kubelet reports
+a container restart. The Ask CAS guards concurrent Ask writes to the Ask
+itself. One status update with that resourceVersion stores `withdrawn` and
+`closure: {reason: requester-ended, at: <RFC 3339 time>}`. The
+first committed status write wins. An answer committed before the CAS
+stays recorded. A later answer gets the usual `409 conflict` with
+`ask is not open`. An approval withdrawn this way has no approval authority.
+The spec and original times are retained. The state label follows the status
+and can be repaired after an interrupted write. Each successful closure logs
+the Ask ID and reason and adds one to
+`dev_env_asks_closed_total{reason="requester-ended"}`.
+The write is an update of `asks/status`, the only status verb in the
+operator's Role. The operator then reads the Ask back. If the stored Ask
+lacks the closure (a stale CRD), it logs that failure once without request content, skips the counter and disables further
+requester closures until restart. Expiry and label repair still run.
+
+Portal Ask GETs opt into the optional `closure` object with
+`X-Dev-Env-Ask-Closure: 1`. The default response and session API keep
+their existing wire shape. An older operator ignores this header and the
+new portal accepts a response without `closure`. The portal shows
+“The agent has finished. This request no longer needs an answer.” on the
+request and in history, including after a late answer. The keeper reads
+the selected Ask again after saving its push reservation, immediately
+before dispatch, within the time left in the reservation. A withdrawn Ask skips
+dispatch even if the scan and reservation saw it open. When a late save or failed
+recheck prevents dispatch, the keeper can reserve again while the Ask stays
+open, within the same window and rate caps. Each reservation still occupies
+its rate slot. A send with an unknown outcome keeps its existing no-replay behavior.
+
+For a separately authorized installation, first copy the generated Ask
+CRD into haynes-ops and wait for it to be established. Install the portal
+and keeper, then the operator. The CRD must precede the operator so the
+API server preserves the closure reason and time. Either mixed portal
+and operator pair can still read the board. An older portal renders the
+ordinary withdrawn state with its existing copy. The change uses existing
+operator and keeper rights.
 
 ## 10. T4: transcripts for compatible Sessions (not v1)
 

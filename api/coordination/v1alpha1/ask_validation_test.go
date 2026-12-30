@@ -197,6 +197,45 @@ func TestAskSchemaAcceptsAndRefusesStatusRules(t *testing.T) {
 	}
 }
 
+func TestAskSchemaRequesterClosure(t *testing.T) {
+	ctx := t.Context()
+	ask := newSchemaAsk(t, ctx, "ask-8888888888888888", "request-closure")
+	closure := coord.AskClosure{Reason: "requester-ended", At: metav1.NewTime(ask.Spec.CreatedAt.Add(time.Minute))}
+	ask.Status.State = "open"
+	if err := kube.Status().Update(ctx, ask); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		state, reason string
+	}{
+		{"open", closure.Reason},
+		{"withdrawn", "some-other"},
+	} {
+		bad := ask.DeepCopy()
+		bad.Status.State = tc.state
+		bad.Status.Closure = closure.DeepCopy()
+		bad.Status.Closure.Reason = tc.reason
+		if err := kube.Status().Update(ctx, bad); !apierrors.IsInvalid(err) {
+			t.Fatalf("accepted state %q and reason %q: %v", tc.state, tc.reason, err)
+		}
+	}
+	ask.Status.State, ask.Status.Closure = "withdrawn", &closure
+	if err := kube.Status().Update(ctx, ask); err != nil {
+		t.Fatal(err)
+	}
+	var got coord.Ask
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(ask), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Status.Closure, &closure) {
+		t.Fatalf("closure was lost or changed: %#v", got.Status.Closure)
+	}
+	got.Status.Closure = nil
+	if err := kube.Status().Update(ctx, &got); !apierrors.IsInvalid(err) {
+		t.Fatal("closure was cleared", err)
+	}
+}
+
 func newSchemaAsk(t *testing.T, ctx context.Context, name, requestID string) *coord.Ask {
 	t.Helper()
 	ask := schemaAsk(name, "")

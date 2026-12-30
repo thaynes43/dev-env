@@ -3,12 +3,13 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/asks"
 )
 
-func (s *Server) listPortalAsks(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+func (s *Server) listPortalAsks(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	if err := portalAskCaller(c); err != nil {
 		return 0, nil, err
 	}
@@ -35,10 +36,17 @@ func (s *Server) listPortalAsks(ctx context.Context, _ http.ResponseWriter, r *h
 	if err != nil {
 		return 0, nil, mapAskError(err)
 	}
+	w.Header().Add("Vary", apiv1.AskClosureHeader)
+	if r.Header.Get(apiv1.AskClosureHeader) != "1" {
+		items = slices.Clone(items)
+		for i := range items {
+			items[i].Closure = nil
+		}
+	}
 	return askPage(items, kind, limit, cursor, now, false, incomplete)
 }
 
-func (s *Server) getPortalAsk(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+func (s *Server) getPortalAsk(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	if r.URL.RawQuery != "" {
 		return 0, nil, badRequest("this route takes no query")
 	}
@@ -52,6 +60,10 @@ func (s *Server) getPortalAsk(ctx context.Context, _ http.ResponseWriter, r *htt
 	ask, err := s.Asks.Get(ctx, id)
 	if err != nil {
 		return 0, nil, mapAskError(err)
+	}
+	w.Header().Add("Vary", apiv1.AskClosureHeader)
+	if r.Header.Get(apiv1.AskClosureHeader) != "1" {
+		ask.Closure = nil
 	}
 	return http.StatusOK, presentAsk(ask, s.askNow(), false), nil
 }

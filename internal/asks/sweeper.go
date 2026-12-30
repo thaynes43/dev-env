@@ -6,20 +6,30 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
-// Sweeper expires unanswered Asks in the operator leader. Enabled is the
+// Sweeper closes unanswered Asks in the operator leader. Enabled is the
 // operator's --enable-asks flag; disabled means no reads or writes at all.
 type Sweeper struct {
 	Enabled bool
 	Store   KubeStore
 	Clock   clock.Clock
 	Every   time.Duration
+
+	// PrivateTaskResumeLatched is the controller's boot decision for a new
+	// provider pod under the current flags.
+	PrivateTaskResumeLatched func(*v1alpha1.AgentSession) bool
+
+	// Only the leader's sweep loop owns these observations.
+	absentSince     map[types.UID]time.Time
+	closureDisabled bool
 }
 
 func (*Sweeper) NeedLeaderElection() bool { return true }
@@ -46,41 +56,78 @@ func (s *Sweeper) Start(ctx context.Context) error {
 	}
 }
 
-// Sweep scans at most nine pages of 500 records (namespace capacity is 4096).
-// It selects no state label: a crash between status and label writes must not
-// hide an Ask from repair. Each mutation rereads live and uses resourceVersion.
+// Sweep runs on the leader loop. Each status mutation rereads the Ask live
+// and uses its resourceVersion.
 func (s *Sweeper) Sweep(ctx context.Context) {
 	if !s.Enabled || s.Store.ready() != nil {
 		return
 	}
-	now := time.Now()
-	if s.Clock != nil {
-		now = s.Clock.Now()
+	now := s.now()
+	previous := s.absentSince
+	s.absentSince = make(map[types.UID]time.Time)
+	candidates, err := s.sweepPages(ctx, now)
+	if err != nil {
+		s.Store.log().Error(nil, "ask sweep scan failed", "reason", expiryErrorReason(err))
+		return
 	}
+	sessions := make(map[string]sessionObservation)
+	for _, obj := range candidates {
+		if s.closureDisabled {
+			break
+		}
+		if err := s.closeIfEnded(ctx, obj, sessions, previous[obj.UID]); err != nil {
+			s.Store.log().Error(nil, "ask requester closure failed", "id", obj.Name, "reason", expiryErrorReason(err))
+		}
+	}
+}
+
+func (s *Sweeper) sweepAsk(ctx context.Context, obj *coord.Ask, now time.Time) error {
+	state, wanted := expiryStates(obj, now)
+	switch {
+	case state == apiv1.AskStateWithdrawn && obj.Status.Closure != nil:
+		return s.repairClosureLabel(ctx, obj)
+	case state == apiv1.AskStateAnswered || state == apiv1.AskStateWithdrawn:
+		return nil
+	case state != wanted || obj.Labels[StateLabel] != string(wanted):
+		return s.expire(ctx, obj.Name, now)
+	}
+	return nil
+}
+
+func (s *Sweeper) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock.Now()
+	}
+	return time.Now()
+}
+
+// Sweep at most nine pages of 500 records (namespace capacity is 4096).
+// Ignore the state label so records remain visible after a partial write.
+// Expire and repair each page as it arrives. Closure needs a complete scan.
+func (s *Sweeper) sweepPages(ctx context.Context, now time.Time) ([]*coord.Ask, error) {
+	var candidates []*coord.Ask
 	cursor := ""
 	for page := 0; page < 9; page++ {
 		var list coord.AskList
 		if err := s.Store.Live.List(ctx, &list, client.InNamespace(Namespace), client.Limit(500), client.Continue(cursor)); err != nil {
-			s.Store.log().Error(nil, "ask expiry scan failed", "reason", expiryErrorReason(err))
-			return
+			return nil, err
 		}
 		for i := range list.Items {
 			obj := &list.Items[i]
-			state, wanted := expiryStates(obj, now)
-			if state == apiv1.AskStateAnswered || state == apiv1.AskStateWithdrawn ||
-				(state == wanted && obj.Labels[StateLabel] == string(wanted)) {
+			if err := s.sweepAsk(ctx, obj, now); err != nil {
+				s.Store.log().Error(nil, "ask expiry or label repair failed", "id", obj.Name, "reason", expiryErrorReason(err))
 				continue
 			}
-			if err := s.expire(ctx, obj.Name, now); err != nil {
-				s.Store.log().Error(nil, "ask expiry failed", "id", obj.Name, "reason", expiryErrorReason(err))
+			if !s.closureDisabled && canCloseForRequester(obj, now) {
+				candidates = append(candidates, obj)
 			}
 		}
 		cursor = list.Continue
 		if cursor == "" {
-			return
+			return candidates, nil
 		}
 	}
-	s.Store.log().Error(nil, "ask expiry scan exceeded page bound")
+	return nil, ErrUnavailable
 }
 
 func expiryErrorReason(err error) string {

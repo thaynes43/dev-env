@@ -339,8 +339,9 @@ still covers both attempts. A lost outcome remains unknown in the ledger. In
 other `own-first` groups, store and record read errors, identity mismatches,
 missing phones, explicit refusals and transport failures all fall back to
 Pushover unless at least one phone gets HTTP 201.
-An ambiguous Apple response can produce a duplicate. A keeper restart uses
-the same group ledger and sealed slots. The reservation includes time for the
+An ambiguous Apple response can produce a duplicate. If the keeper stops
+during an `own-first` Apple attempt, the next keeper sends Pushover once, after
+the normal five-minute spacing. A keeper restart uses the same group ledger and sealed slots. The reservation includes time for the
 bounded Apple work and the record retains its existing schema and meaning.
 Apple-only acceptance uses the existing Apple source label. In dual delivery
 the Pages entry records Pushover and the keeper logs Apple by status code.

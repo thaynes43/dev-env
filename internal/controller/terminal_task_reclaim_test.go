@@ -591,6 +591,9 @@ func TestTerminalTaskRetentionLatchFollowsReclaimFlags(t *testing.T) {
 		if err != nil || got.PrivateHistoryRetained != test.want {
 			t.Fatalf("flags %+v: retention latch=%t want %t error=%v", test, got.PrivateHistoryRetained, test.want, err)
 		}
+		if r.PrivateTaskResumeLatched(s) != test.want || PodPrivateTaskResumeLatched(s, pod) != test.want {
+			t.Fatalf("flags %+v: resume proof disagrees with the operator-owned input", test)
+		}
 		hold, err := buildHoldPod(s, exampleTemplates(t))
 		if err != nil {
 			t.Fatal(err)

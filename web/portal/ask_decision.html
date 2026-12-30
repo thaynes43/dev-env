@@ -20,6 +20,7 @@
 </header>
 {{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}
 {{if .Finished}}
+{{if .ClosureText}}<p>{{.ClosureText}}</p>{{end}}
 {{if .FinishedAt.UTC}}<p><time datetime="{{.FinishedAt.UTC}}">{{.FinishedAt.Local}}</time></p>{{end}}
 <section aria-labelledby="finished-request">
 <h2 class="kind" id="finished-request">Request</h2>

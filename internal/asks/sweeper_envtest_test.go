@@ -166,7 +166,9 @@ type countAskReader struct {
 
 func (r *countAskReader) Get(ctx context.Context, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
 	r.reads++
-	r.gets++
+	if _, ok := o.(*coord.Ask); ok {
+		r.gets++
+	}
 	return r.Reader.Get(ctx, k, o, opts...)
 }
 func (r *countAskReader) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {

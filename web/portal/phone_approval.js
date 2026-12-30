@@ -451,6 +451,10 @@ async function checkCurrent(digest, decision, signal) {
     show("Request changed", "Open it again and review the new details before you answer.", { reopen: true });
   } else if (current?.data?.state === "answered" && current.data.ask?.answer) {
     showRecorded(current.data.ask, false);
+  } else if (current?.data?.state === "withdrawn" && current.data.ask?.closure?.reason === "requester-ended") {
+    terminal = true;
+    hideAnswerActions();
+    show("Request closed", "The agent has finished. This request no longer needs an answer.", { list: true });
   } else if (["expired", "withdrawn"].includes(current?.data?.state)) {
     terminal = true;
     hideAnswerActions();
