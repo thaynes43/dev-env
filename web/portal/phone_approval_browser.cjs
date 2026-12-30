@@ -362,7 +362,7 @@ async function walkChromium(browser, viewport, theme) {
     await snap("33-removed-phone-refused");
     await counts("open", 0, 2);
 
-    await control("fail-exchange");
+    await control(theme === "light" ? "fail-exchange" : "refuse-authorization");
     await button(page, "Sign in to set up this phone").click();
     await heading(page, "Couldn’t finish sign-in");
     assert.equal(await link(page, "Try again").getAttribute("href"), fixture.cases.open.Path);
@@ -371,14 +371,6 @@ async function walkChromium(browser, viewport, theme) {
     await heading(page, "Open your request");
     assert.equal(page.url(), fixture.origin + fixture.cases.open.Path);
     await counts("open", 0, 3);
-
-    await withoutPasskey(page, presence);
-    await control("refuse-authorization");
-    await button(page, "Sign in to set up this phone").click();
-    await heading(page, "Couldn’t finish sign-in");
-    assert.equal(await link(page, "Try again").getAttribute("href"), fixture.cases.open.Path);
-    await snap("35-sign-in-refused");
-    await counts("open", 0, 4);
 
     assert.deepEqual(errors, []);
     const store = await page.evaluate(async () => ({

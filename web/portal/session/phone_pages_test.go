@@ -334,3 +334,39 @@ func TestPhonePagesReloadKeepsPendingAnswerPostgres(t *testing.T) {
 		})
 	}
 }
+
+func TestPhonePagesOAuthErrorUsesOnlyVerifiedReturnPostgres(t *testing.T) {
+	f := newPhoneDBFixture(t).fixture(t)
+	h := f.replica[0]
+	for _, match := range []bool{false, true} {
+		text, id, err := randomHandle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		login := Login{
+			State: strings.Repeat("s", 43), ExpiresAt: f.db.now().Add(phoneSetupTTL), ReturnTarget: f.path,
+		}
+		if err := h.gate.store.putChallenge(t.Context(), "login", id, Handle{}, login, login.ExpiresAt); err != nil {
+			t.Fatal(err)
+		}
+		state := strings.Repeat("x", 43)
+		if match {
+			state = login.State
+		}
+		query := url.Values{"error": {"access_denied"}, "error_description": {"synthetic callback error"}, "state": {state}}
+		r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+phoneLoginCallback+"?"+query.Encode(), nil)
+		r.Header.Set("Accept", "text/html")
+		r.AddCookie(&http.Cookie{Name: phoneLoginCookie, Value: text})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != http.StatusForbidden || w.Header().Get("Referrer-Policy") != "no-referrer" ||
+			strings.Contains(body, "synthetic callback error") ||
+			strings.Contains(body, `href="`+f.path+`">Try again</a>`) != match {
+			t.Fatalf("OAuth failure handled incorrectly for matching state=%t, status=%d", match, w.Code)
+		}
+	}
+	if len(f.provider.calls) != 0 || f.operator.reads != 0 || f.operator.writes != 0 {
+		t.Fatal("an OAuth error contacted the identity provider or operator")
+	}
+}

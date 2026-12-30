@@ -728,9 +728,9 @@ passkey setup. An installed web app starts at the open request list.
 Browser pages have a same-origin script and connection policy and a hash for
 their stylesheet. They use `Cache-Control: no-store` and only send a referrer
 on same-origin requests. Callbacks send no referrer. The app writes no browser
-storage and registers no service worker. With
-JavaScript disabled, a live session can read a request and submit a Deny form
-through the same origin, CSRF, digest and answer checks as the JSON endpoint.
+storage and registers no service worker. With JavaScript disabled, a live
+session can read a request and submit a Deny form through the same origin,
+CSRF, digest and answer checks as the JSON endpoint.
 An unconfirmed answer offers only the original decision for retry, including
 after the request page reloads. A confirmed receipt says the operator
 recorded it.
@@ -758,9 +758,9 @@ The fixture uses the same `PORTAL_PLAYWRIGHT_MODULE` and `CHROME_PATH`
 settings as the portal attention browser check. Set `PHONE_BROWSER_ENGINE`
 to `chromium` or `webkit` to run one engine. The default runs both.
 `PHONE_BROWSER_WIDTH` and `PHONE_BROWSER_THEME` select one viewport or theme
-when iterating locally. Chromium
-uses a virtual passkey. WebKit checks layout with a seeded session. For slice
-4c, keep the private server and browser scenarios and point the fixture’s
-issuer configuration at patched Authentik with its matching trust root.
+when iterating locally. Chromium uses a virtual passkey. WebKit checks layout
+with a seeded session. For slice 4c, keep the private server and browser
+scenarios and point the fixture’s issuer configuration at patched Authentik
+with its matching trust root.
 The source-only mode still restricts the issuer and operator to loopback
 test hosts.
