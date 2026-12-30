@@ -278,7 +278,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		report, err := refreshPrivateProjects(ctx, d.R, d.S, d.ProjectCatalog, progress)
 		// The first note is the code summary status.agent.problems carries;
 		// the codes themselves go to status.agent.projectBootstrap.
-		steps = append(steps, newStep("project-bootstrap", []string{report.summary()}, err))
+		steps = append(steps, newStep(protocol.StepProjectBootstrap, []string{report.summary()}, err))
 		rec.ProjectBootstrap = report.published()
 	}
 	progress("preparing repo")

@@ -268,13 +268,109 @@ func TestPrepareRepoLeavesAStrangerDirectory(t *testing.T) {
 	g := newGitFixture(t, "demo")
 	s, r := g.settings(t)
 	sess := cloneSession("demo-1006-140000")
-	writeFile(t, filepath.Join(s.WorktreePath(sess.Name), "keep.txt"), "mine")
+	worktree := s.WorktreePath(sess.Name)
+	writeFile(t, filepath.Join(worktree, "keep.txt"), "mine")
 	_, step := PrepareRepo(context.Background(), r, s, sess)
-	if step.State != StepFail || !strings.Contains(strings.Join(step.Notes, "\n"), "not a git worktree") {
-		t.Fatalf("%s %q", step.State, step.Notes)
+	want := worktree + " was made before this task's first start (not a git worktree). Agentd left it as is and started nothing. Copy files after agent-run show lists its branch at a commit"
+	if step.State != StepFail || len(step.Notes) == 0 || step.Notes[len(step.Notes)-1] != want {
+		t.Fatalf("%s %q, want failure with %q", step.State, step.Notes, want)
 	}
-	if data, _ := os.ReadFile(filepath.Join(s.WorktreePath(sess.Name), "keep.txt")); string(data) != "mine" {
+	if data := mustRead(t, filepath.Join(worktree, "keep.txt")); string(data) != "mine" {
 		t.Error("the directory was touched")
+	}
+}
+
+func TestEnsureWorktreeGenericRefusal(t *testing.T) {
+	for _, guard := range []string{"launch record", "session branch", "git file", "git symlink", "local mode", "remote mode"} {
+		t.Run(guard, func(t *testing.T) {
+			ctx := context.Background()
+			g := newGitFixture(t, "demo")
+			s, r := g.settings(t)
+			sess := cloneSession("demo-1006-140000")
+			ws := protocol.Workspace{
+				Clone:    s.ClonePath(sess.Repo),
+				Worktree: s.WorktreePath(sess.Name),
+				Branch:   "agent/" + sess.Name,
+			}
+			if _, err := cloneRepo(ctx, r, s, sess.Repo, ws.Clone); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(ws.Worktree, "keep.txt"), "mine\n")
+			writeFile(t, filepath.Join(ws.Worktree, "sample.bin"), "\x00\xff\x05")
+			gitPath := filepath.Join(ws.Worktree, ".git")
+			switch guard {
+			case "launch record":
+				writeFile(t, s.statePath(launchFile), "{}\n")
+			case "session branch":
+				gitRun(t, g.env, ws.Clone, "branch", ws.Branch, "origin/main")
+			case "git file":
+				writeFile(t, gitPath, "gitdir: missing\n")
+			case "git symlink":
+				if err := os.Symlink("missing", gitPath); err != nil {
+					t.Fatal(err)
+				}
+			case "local mode":
+				sess.Mode = protocol.ModeLocal
+			case "remote mode":
+				sess.Mode = protocol.ModeRemote
+			}
+
+			entries, err := os.ReadDir(ws.Worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{ws.Worktree}
+			for _, entry := range entries {
+				paths = append(paths, filepath.Join(ws.Worktree, entry.Name()))
+			}
+			contents := func(path string, mode os.FileMode) string {
+				t.Helper()
+				if mode&os.ModeSymlink != 0 {
+					target, err := os.Readlink(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return target
+				}
+				if mode.IsRegular() {
+					return string(mustRead(t, path))
+				}
+				return ""
+			}
+			type entryState struct {
+				info os.FileInfo
+				data string
+			}
+			before := make(map[string]entryState, len(paths))
+			for _, path := range paths {
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[path] = entryState{info, contents(path, info.Mode())}
+			}
+
+			_, err = ensureWorktree(ctx, r, s, ws, sess, nil)
+			want := ws.Worktree + " exists and is not a git worktree; left as it is"
+			if err == nil || err.Error() != want {
+				t.Errorf("ensureWorktree: %v, want %q", err, want)
+			}
+			if after, err := os.ReadDir(ws.Worktree); err != nil || len(after) != len(entries) {
+				t.Fatalf("worktree entries after refusal: %v, error: %v", after, err)
+			}
+			for path, old := range before {
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !os.SameFile(old.info, info) || old.info.Mode() != info.Mode() {
+					t.Errorf("%s was replaced or changed mode from %s to %s", path, old.info.Mode(), info.Mode())
+				}
+				if got := contents(path, info.Mode()); got != old.data {
+					t.Errorf("%s changed from %q to %q", path, old.data, got)
+				}
+			}
+		})
 	}
 }
 
@@ -417,7 +513,7 @@ func TestPrepareRepoRejectsMismatchedWorktrees(t *testing.T) {
 			if step.State != StepOK {
 				t.Fatal(step.Notes)
 			}
-			want := "not on the session branch"
+			var want string
 			switch mismatch {
 			case "other clone":
 				if err := os.RemoveAll(ws.Worktree); err != nil {
@@ -425,13 +521,13 @@ func TestPrepareRepoRejectsMismatchedWorktrees(t *testing.T) {
 				}
 				gitRun(t, g.env, g.root, "clone", "-q", g.remote, ws.Worktree)
 				gitRun(t, g.env, ws.Worktree, "checkout", "-q", "-b", ws.Branch)
-				want = "does not belong to the session's clone"
+				want = ws.Worktree + " does not belong to the session's clone; left as it is"
 			case "broken git file":
 				writeFile(t, filepath.Join(ws.Worktree, ".git"), "gitdir: /missing-fixture-git\n")
-				want = "not a git worktree"
+				want = ws.Worktree + " exists and is not a git worktree; left as it is"
 			case "missing branch ref":
 				gitRun(t, g.env, ws.Clone, "update-ref", "-d", "refs/heads/"+ws.Branch)
-				want = "verify the workspace HEAD"
+				want = "verify the workspace HEAD: git rev-parse: exit status 128: fatal: Needed a single revision"
 			case "symlink":
 				if err := os.RemoveAll(ws.Worktree); err != nil {
 					t.Fatal(err)
@@ -439,12 +535,12 @@ func TestPrepareRepoRejectsMismatchedWorktrees(t *testing.T) {
 				if err := os.Symlink(ws.Clone, ws.Worktree); err != nil {
 					t.Fatal(err)
 				}
-				want = "not a directory"
+				want = ws.Worktree + " exists and is not a directory; left as it is"
 			}
 			writeFile(t, filepath.Join(ws.Worktree, "keep.txt"), "untouched\n")
 			_, step = PrepareRepo(context.Background(), failOriginFetch(r), s, sess)
-			if step.State != StepFail || !strings.Contains(strings.Join(step.Notes, "\n"), want) {
-				t.Fatalf("%s %q, want %s", step.State, step.Notes, want)
+			if step.State != StepFail || len(step.Notes) == 0 || step.Notes[len(step.Notes)-1] != want {
+				t.Fatalf("%s %q, want failure with %q", step.State, step.Notes, want)
 			}
 			if data, err := os.ReadFile(filepath.Join(ws.Worktree, "keep.txt")); err != nil || string(data) != "untouched\n" {
 				t.Errorf("worktree content changed: %q, %v", data, err)

@@ -657,7 +657,7 @@ func ensureWorktree(ctx context.Context, r Runner, s Settings, ws protocol.Works
 		top, err := s.git(ctx, r, ws.Worktree, "rev-parse", "--show-toplevel")
 		if err != nil || !sameDirectory(top, ws.Worktree) {
 			if sess.Mode == protocol.ModeTask && preMadeTaskFolder(ctx, r, s, ws) {
-				return notes, fmt.Errorf("%s was made before this task's first start (not a git worktree). Agentd left it as is and started nothing. Copy files once agent-run show lists its branch at a commit", ws.Worktree)
+				return notes, fmt.Errorf("%s was made before this task's first start (not a git worktree). Agentd left it as is and started nothing. Copy files after agent-run show lists its branch at a commit", ws.Worktree)
 			}
 			return notes, fmt.Errorf("%s exists and is not a git worktree; left as it is", ws.Worktree)
 		}

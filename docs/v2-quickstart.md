@@ -403,9 +403,15 @@ agent-run --project dev-env --agent codex --model gpt-6-luna -p "Summarize the o
 ```
 
 - Follow it with `agent-run show <name>` and `agent-run log <name> --tail 40`.
-- Copy files into a task's `~/work/<session>` only after `agent-run show <session>`
-  lists its branch at a commit and shows the agent as `busy`. PodReady can come
-  before the task's worktree exists.
+- Before starting the task, put any files it needs on its first turn outside
+  `~/work/<session>` and name their paths in the prompt. Use `~/.shared/orders/`
+  for shared inputs (see [Where notes live](#7-where-notes-live)). Every v2 session
+  can read `~/.shared`. Keep private files elsewhere.
+- If files will follow, say so in the prompt. Copy them into `~/work/<session>`
+  only after `agent-run show` lists its branch at a commit.
+- A plain folder at `~/work/<session>` before first start blocks the task.
+  Agentd leaves it as it is and starts nothing. Leave the refused task as it is
+  and start one fresh task with a new idempotency key.
 - Cap it with `--timeout 40m` or `--max-turns 20`.
 - Its prompt never runs twice. A finished task suspends itself after an hour,
   but its pod keeps running; reap it when you have read the result (section 4).

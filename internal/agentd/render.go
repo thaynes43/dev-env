@@ -21,10 +21,10 @@ type Step = protocol.Step
 
 // Step states.
 const (
-	StepOK   = "ok"
-	StepWarn = "warn"
-	StepSkip = "skip"
-	StepFail = "fail"
+	StepOK   = protocol.StepOK
+	StepWarn = protocol.StepWarn
+	StepSkip = protocol.StepSkip
+	StepFail = protocol.StepFail
 )
 
 // newStep builds a Step from its notes and error: a note that starts with
