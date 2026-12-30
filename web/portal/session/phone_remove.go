@@ -309,7 +309,8 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 		if !requested && !pending && !record.Removed {
 			return nil, portal.ErrDenied
 		}
-		if g.removals.remember(id, record.Refresh) {
+		newlyPending := g.removals.remember(id, record.Refresh)
+		if (newlyPending || !pending) && !record.Revoked {
 			// This read may have started while a setup request held a
 			// provisional fence that self-removal has since displaced.
 			fence = g.pinRemovalFence(ctx, id)
