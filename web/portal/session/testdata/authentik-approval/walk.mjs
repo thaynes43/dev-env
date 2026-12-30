@@ -160,6 +160,13 @@ async function newPhone(browser, savedCredential) {
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     ignoreHTTPSErrors: true, serviceWorkers: 'block',
   });
+  // The explicit tap makes the mobile challenge deterministic. The separate
+  // portal browser fixture also covers the automatic opening path.
+  await context.addInitScript(() => {
+    if (window.PublicKeyCredential) {
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => false;
+    }
+  });
   const hits = { identity: 0, authorize: 0 };
   context.on('request', req => {
     const url = new URL(req.url());
@@ -184,7 +191,7 @@ async function attachPage(phone, savedCredential) {
   await cdp.send('WebAuthn.enable');
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
-      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+      protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
       isUserVerified: true, automaticPresenceSimulation: true,
     },
   });
@@ -387,6 +394,7 @@ async function withWalk(browser, stack, router, wire) {
       'operator writes were not exactly one Approve and one Deny');
   }
 
+  let step = '1';
   try {
     // 1 and 2. Transfer only the virtual platform credential to a new browser.
     const defaults = await fixture('default-flow');
@@ -399,6 +407,7 @@ async function withWalk(browser, stack, router, wire) {
     await enroll(first, 'first');
     await shot(first, '01-back-to-the-same-request');
     pass(1, 'The exact request link offered Set it up, used the default Authentik sign-in and a verified virtual passkey, and returned to the same URL.');
+    step = '2 and 9';
     const beforeOpens = await loginSessions();
     check(beforeOpens.length === 1, 'the setup browser did not create one Authentik session');
     const trial = await phone(await credentialOf(first));
@@ -424,6 +433,7 @@ async function withWalk(browser, stack, router, wire) {
     pass(2, 'A cookie-free cold open used the passkey and a warm open reused the app session across both copies. Zero browser requests to Authentik. Approve and Deny each made one operator write.');
     pass(9, 'Copy A restarted between cold Approve and warm Deny. Both the restarted copy and copy B served the warm request using the existing app session.');
 
+    step = '3';
     // 3. Measure Authentik's session table before and after independent app use.
     for (const replica of [0, 1, 0]) await cold(trial, 'other', replica);
     check(trial.hits.identity === 0, 'repeat opens contacted Authentik from the browser');
@@ -447,6 +457,7 @@ async function withWalk(browser, stack, router, wire) {
     check(matchingSessions(defaults, await fixture('default-flow')), 'the default Authentik flows changed');
     pass(3, 'Setup left an ordinary browser-session cookie and other-app SSO worked in that browser until the Authentik session was deleted. The unsigned browser and the signed-out setup browser both saw the other app’s sign-in. Several approval opens kept session IDs and expiries unchanged and created zero sessions after deletion.');
 
+    step = '4';
     // 4. Capture genuine browser submissions, then exercise refusal paths.
     // The repeat of a sent request carries the original browser session.
     await trial.page.goto(absolute(path('stale')));
@@ -475,6 +486,7 @@ async function withWalk(browser, stack, router, wire) {
     await tally();
     pass(4, 'Used approval, changed request, a challenge held beyond two minutes, another phone’s assertion, and a repeated send made zero extra operator writes.');
 
+    step = '5';
     // 5. Keep a valid app cookie and an unmodified answer across each change.
     const gate = await preRemoval(second, 'restricted');
     check((await fixture('remove-group', { user })).removed, 'could not remove the fixture group');
@@ -496,6 +508,7 @@ async function withWalk(browser, stack, router, wire) {
       await heading(old.page, 'Phone removed');
     }
 
+    step = '6';
     // 6. Use a fresh enrolled phone and directly check its original grant.
     let previousGrants = await grants();
     const up = await phone();
@@ -513,6 +526,7 @@ async function withWalk(browser, stack, router, wire) {
     await revoked('remove', up, upSaved);
     pass(6, 'With Authentik up, the UI said Phone removed, the original refresh returned invalid_grant, and both copies refused the phone’s read and answer. The passkey could not reopen the exact link.');
 
+    step = '7';
     // 7. Stop the actual Authentik HTTP service while keeping its data and worker.
     previousGrants = await grants();
     const away = await phone();
@@ -550,6 +564,7 @@ async function withWalk(browser, stack, router, wire) {
     await revoked('outage', away, awaySaved);
     pass(7, 'With Authentik stopped, both copies refused reads and answers and the page said Removal isn’t finished yet. After the page closed and Authentik restarted, the background retry revoked the grant. Restoring the old sealed row did not restore phone access.');
 
+    step = '8';
     // 8. Expire only the phone record. Authentik still accepts its actual grant.
     previousGrants = await grants();
     const expiry = await phone();
@@ -574,6 +589,7 @@ async function withWalk(browser, stack, router, wire) {
     await shot(expiry, '08-original-request-after-sign-in');
     pass(8, 'The fixture resealed the real enrolled row with a setup time just over 30 days old. Its Authentik grant still refreshed, both copies refused, and one sign-in with passkey setup returned to the same request.');
 
+    step = '10';
     // 10. Follow the UI labels and delete from Authentik itself.
     const renewedGrant = await newGrant([...previousGrants, expiryGrant]);
     const admin = await phone();
@@ -583,6 +599,10 @@ async function withWalk(browser, stack, router, wire) {
     await revoked('expiry', expiry, renewSaved);
     await tally();
     pass(10, 'Authentik showed Directory → Users → the account → Credentials / Tokens → OAuth Refresh Tokens. Deleting the Approvals row there refused its refresh and cut off both copies. The removal page names the same menus.');
+  } catch (error) {
+    const reason = error instanceof ProofFailure ? error.message :
+      error.name === 'TimeoutError' ? 'browser wait timed out' : 'unexpected operation error';
+    throw new ProofFailure(`step ${step}: ${reason}`);
   } finally {
     await Promise.allSettled(phones.map(p => p.context.close()));
   }

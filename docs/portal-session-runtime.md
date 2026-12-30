@@ -853,8 +853,24 @@ when iterating locally. Chromium uses a virtual passkey and checks both the
 request count and operator writes on double tap. The browser fixture holds
 the script back, opens the same request in two tabs, advances the server clock
 past a challenge, and exercises the full phone list and 200 percent text.
-WebKit checks layout with a seeded session. For slice 4c, keep the private
-server and browser scenarios and point the fixture’s issuer configuration
-at patched Authentik with its matching trust root.
-The source-only mode still restricts the issuer and operator to loopback
-test hosts.
+WebKit checks layout with a seeded session.
+
+The optional **Portal approval sign-in proof** workflow also walks the app
+with the digest-pinned patched Authentik 2026.8.5. It starts two real
+`approval-private` processes with one disposable PostgreSQL database. Chromium
+uses a virtual passkey at 390 × 844 and sends requests through both processes
+under one browser origin. The fixture checks the exact link, Authentik session
+isolation, the operator write count, refusals, and removal with and without
+Authentik. It reseals an enrolled phone with an older setup timestamp to test
+the app's 30-day cutoff while its Authentik grant is still valid. The job
+uploads screenshots of made-up requests only.
+
+Full Authentik sign-in at setup can leave an ordinary browser session that
+other applications on the same Authentik instance can reuse. Later approval
+opens use the server's grant. The walk checks session IDs and expiry before
+and after those opens. A real iPhone is needed to see the native Face ID
+prompt and the push opening the exact request outside the home network.
+
+To remove access through the Authentik admin interface, go to **Directory**,
+**Users**, open the account, select **Credentials / Tokens**, then open
+**OAuth Refresh Tokens**. Delete the tokens for **Approvals**.

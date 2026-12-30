@@ -53,7 +53,6 @@ jobs:
     timeout-minutes: 19
     env:
       APPROVAL_AUTHENTIK_IMAGE: ghcr.io/thaynes43/authentik-userinfo-redaction:2026.8.5@sha256:c99f42e656549a8f36020eb6d2237124216540066db9e119d91804dea9fad8a5
-      WALK_SHOTS: ${{ runner.temp }}/approval-walk-shots
     defaults:
       run:
         working-directory: web/portal/session/testdata/authentik-approval
@@ -68,13 +67,15 @@ jobs:
       - name: Install the locked browser driver
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run the two-replica approval walk
+        env:
+          WALK_SHOTS: ${{ runner.temp }}/approval-walk-shots
         run: nice -n 19 bash walk.sh
       - name: Upload made-up request screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: approval-app-walk-screenshots
-          path: ${{ env.WALK_SHOTS }}/*.png
+          path: ${{ runner.temp }}/approval-walk-shots/*.png
           if-no-files-found: ignore
       - name: Remove the disposable stack and private files
         if: always()
