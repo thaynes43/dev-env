@@ -52,7 +52,9 @@ func newPhoneNoticeFixture(t *testing.T) *phoneNoticeFixture {
 		clk:  clocktesting.NewFakeClock(time.Date(2026, time.December, 30, 7, 25, 14, 0, time.UTC)),
 		push: newPushoverFake(t),
 	}
+	f.push.mu.Lock()
 	f.push.okBody = `{"status":1,"request":"test-receipt"}`
+	f.push.mu.Unlock()
 	dir := t.TempDir()
 	token := filepath.Join(dir, "token")
 	user := filepath.Join(dir, "user")
@@ -205,6 +207,33 @@ func TestPhoneNotifierBacksOffUntilPushoverConfirms(t *testing.T) {
 	}
 }
 
+func TestPhoneNotifierRetryBackoffStaysBounded(t *testing.T) {
+	f := newPhoneNoticeFixture(t)
+	f.append(1)
+	f.push.setStatus(http.StatusTooManyRequests)
+	delays := []time.Duration{
+		10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		160 * time.Second, 5 * time.Minute, 5 * time.Minute,
+	}
+	for i, delay := range delays {
+		f.worker.tick(t.Context())
+		if f.push.count() != i+1 {
+			t.Fatalf("attempt %d was not made when due", i+1)
+		}
+		f.clk.Step(delay - time.Nanosecond)
+		f.worker.tick(t.Context())
+		if f.push.count() != i+1 {
+			t.Fatalf("attempt %d was retried before %v", i+1, delay)
+		}
+		f.clk.Step(time.Nanosecond)
+	}
+	f.push.setStatus(http.StatusOK)
+	f.worker.tick(t.Context())
+	if f.push.count() != len(delays)+1 || !f.sent(1) {
+		t.Fatal("the next due attempt did not succeed after repeated refusals")
+	}
+}
+
 func TestPhoneNotifierReceiptConflictPreservesConcurrentEnrollment(t *testing.T) {
 	f := newPhoneNoticeFixture(t)
 	f.append(1)
@@ -249,6 +278,43 @@ func TestPhoneNotifierRestartAfterPushBeforeReceipt(t *testing.T) {
 	f.newWorker(f.kube).tick(t.Context())
 	if f.push.count() != 2 || !f.sent(1) {
 		t.Fatal("restarting must send again until a durable receipt exists")
+	}
+}
+
+func TestPhoneNotifierReceiptIsScopedToConfigMapUID(t *testing.T) {
+	f := newPhoneNoticeFixture(t)
+	f.append(1)
+	cm, _ := f.load()
+	writer := interceptor.NewClient(f.kube, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if obj.GetUID() == cm.UID {
+				return errors.New("synthetic receipt write failure")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	worker := f.newWorker(writer)
+	worker.tick(t.Context())
+	if f.push.count() != 1 || f.sent(1) {
+		t.Fatal("expected an accepted push with the receipt still in memory")
+	}
+	if err := f.kube.Delete(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: cm.Namespace, Name: cm.Name, UID: "replacement"},
+		Data:       cm.Data,
+	}
+	if err := f.kube.Create(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	worker.tick(t.Context())
+	if f.sent(1) || f.push.count() != 1 {
+		t.Fatal("the old receipt must not mark a notice in a different ConfigMap")
+	}
+	worker.tick(t.Context())
+	if !f.sent(1) || f.push.count() != 2 {
+		t.Fatal("the replacement's notice was not delivered")
 	}
 }
 
