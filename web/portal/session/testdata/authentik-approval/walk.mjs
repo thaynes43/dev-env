@@ -305,6 +305,12 @@ async function withWalk(browser, stack, router, wire) {
     // The server sets the setup deadline to the verified auth_time plus five minutes.
     return setup.expires - 300;
   }
+  async function setupAuthTime(p) {
+    const { unix } = await control('auth-time');
+    check(unix > 0 && Math.abs(await setupTime(p) - unix) < 2,
+      'the setup deadline did not match the reported authentication timestamp');
+    return unix;
+  }
   async function enroll(p, label) {
     await button(p.page, 'Use Face ID on this phone').click();
     await onRequest(p, label);
@@ -312,9 +318,7 @@ async function withWalk(browser, stack, router, wire) {
   async function signUp(p, label) {
     await visit(p, label, 0);
     await login(p);
-    const authenticatedAt = await setupTime(p);
     await enroll(p, label);
-    return authenticatedAt;
   }
   async function cold(p, label, replica) {
     await p.context.clearCookies({ name: approvalCookie });
@@ -563,7 +567,10 @@ async function withWalk(browser, stack, router, wire) {
     // 6. Use a fresh enrolled phone and directly check its original grant.
     let previousGrants = await grants();
     const up = await phone();
-    const upAuthTime = await signUp(up, 'remove');
+    await visit(up, 'remove', 0);
+    await login(up);
+    const upAuthTime = await setupAuthTime(up);
+    await enroll(up, 'remove');
     const upGrant = await newGrant(previousGrants);
     await refresh(upGrant, 'working');
     check(await database('backup', 'up') === 'saved', 'could not copy the original phone row');
@@ -683,7 +690,7 @@ async function withWalk(browser, stack, router, wire) {
     await login(delayed, { label: 'signed out with a 10-second callback delay' });
     check(callbacks === 1, 'the callback was not delayed');
     const firstSetup = (await delayed.context.cookies(appOrigin)).find(item => item.name === setupCookie);
-    const browserBAuthTime = await setupTime(delayed);
+    const browserBAuthTime = await setupAuthTime(delayed);
     // A regenerated authentication timestamp would move the setup deadline.
     await sleep(5000);
     check(Date.now() - began < 120_000, 'the Authentik session already aged out before the warm case');

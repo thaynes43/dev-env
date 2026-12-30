@@ -114,6 +114,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install playwright-core install --with-deps chromium webkit
       - name: Require TestPhoneBrowser in both engines
+        shell: bash
         env:
           DB_CONTAINER: ${{ job.services.postgres.id }}
           GOMAXPROCS: '2'
@@ -143,8 +144,8 @@ jobs:
           export CHROME_PATH="$(node -p 'require(process.env.PORTAL_PLAYWRIGHT_MODULE).chromium.executablePath()')"
           nice -n 19 go test -p 2 -count=1 -v -run '^TestPhoneBrowser$' -timeout 5m ./web/portal/session | tee "$scratch/test.log"
           grep -q '^--- PASS: TestPhoneBrowser (' "$scratch/test.log"
-          grep -q '^ *Chromium virtual passkey ' "$scratch/test.log"
-          grep -q '^ *WebKit layout ' "$scratch/test.log"
+          grep -q 'Chromium virtual passkey .*operator write counts verified' "$scratch/test.log"
+          grep -q 'WebKit layout only ' "$scratch/test.log"
 
   installed-portal:
     name: Installed portal on migration 001

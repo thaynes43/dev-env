@@ -18,8 +18,9 @@ authenticator, then switches `approval` to its own WebAuthn sign-in flow. The
 Authentik release and PostgreSQL images are digest-pinned. The runner supplies
 Chrome and the lockfile pins its driver.
 
-The job outputs case names and fails when a result differs. It keeps credentials, browser
-state and HTTP or container logs out of the output and publishes no artifacts.
+The job outputs case names and fails when a result differs. It keeps
+credentials, browser state and HTTP or container logs out of the output
+and publishes no artifacts.
 The script removes the containers, network, database volume and temporary
 files on exit. An always-run step repeats cleanup if needed.
 
@@ -86,5 +87,5 @@ The **Installed portal on migration 001** job builds the base and draft portal
 images and starts each default entrypoint on an isolated Docker network.
 It checks readiness, a real login start that writes to PostgreSQL, matching
 responses on portal and private-app paths, and a passing `db-check`. The
-runner loads migration 001 from its main checkout for both images. It reports both image and binary sizes and
-the added or removed image paths.
+runner loads migration 001 from its main checkout for both images. It
+reports both image and binary sizes and the added or removed image paths.

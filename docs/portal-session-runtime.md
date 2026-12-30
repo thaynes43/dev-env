@@ -893,8 +893,9 @@ opens use the server's grant. The walk checks session IDs and expiry before
 and after those opens. It also signs the same person into a separate browser
 while the original browser has an older Authentik session. The original
 browser must enter its own password or be refused setup. The job records the
-authentication timestamp without logging the token. A real iPhone is needed to see the native Face ID
-prompt and the push opening the exact request outside the home network.
+authentication timestamp without logging the token. A real iPhone is needed
+to see the native Face ID prompt and the push opening the exact request
+outside the home network.
 
 The installed entrypoint still uses migration 001 and the existing production
 assembly. Its `db-check` runs a read-only `SELECT 1`. The private routes and
@@ -910,8 +911,8 @@ Before exposing the private app, put a per-visitor limit at the edge, keyed
 on the verified client address supplied by the trusted ingress. The proposed
 starting limit is four requests per second per visitor with a burst of 16.
 
-- A repeated sign-in callback can still take an exchange slot. Authentik
-  rejects an authorization code after use.
+- A sign-in callback with a valid browser-bound challenge can still take an
+  exchange slot. Authentik rejects invalid and previously used codes.
 - `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
 - Removal uses a best-effort `NOWAIT` mark. If marking is delayed, the
   removal fence and Authentik revocation proof still protect the grant.
