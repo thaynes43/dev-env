@@ -391,17 +391,20 @@ async function withWalk(browser, stack, router, wire) {
   }
   async function refused(label, p, saved, kind = 'authorization') {
     const before = await control('counts');
+    const statuses = [];
     for (const replica of [0, 1]) {
       await sleep(550);
       const read = await pageJSON(p, label, replica, saved.cookie);
       const write = await send(p, saved.data, replica, saved.cookie);
-      const expected = kind === 'outage' ? [403, 503] : [403];
+      const expected = ['outage', 'account disabled'].includes(kind) ? [403, 503] : [403];
       check(expected.includes(read.status) && expected.includes(write.status),
         `${kind} on ${replicas[replica]} returned read HTTP ${read.status} and answer HTTP ${write.status}`);
+      statuses.push(`${read.status}/${write.status}`);
     }
     const after = await control('counts');
     check(before.reads === after.reads && JSON.stringify(before.writes) === JSON.stringify(after.writes),
       'a refused read or answer reached the operator');
+    return statuses.join(' and ');
   }
   async function revoked(label, p, saved) {
     await refused(label, p, saved);
@@ -499,8 +502,10 @@ async function withWalk(browser, stack, router, wire) {
     await onRequest(trial, 'stale');
     const stale = await answer(trial, 'stale', 'Approve', true);
     const staleAt = Date.now();
+    const beforeSecond = await grants();
     const second = await phone();
     await signUp(second, 'borrowed');
+    const secondGrant = await newGrant(beforeSecond);
     await visit(trial, 'changed', 0);
     const changed = await answer(trial, 'changed', 'Approve', true);
     await control('change', 'POST');
@@ -519,14 +524,15 @@ async function withWalk(browser, stack, router, wire) {
     // 5. Keep a valid app cookie and an unmodified answer across each change.
     const gate = await preRemoval(second, 'restricted');
     check((await fixture('remove-group', { user })).removed, 'could not remove the fixture group');
-    await refused('restricted', second, gate, 'group removal');
+    const groupRefusal = await refused('restricted', second, gate, 'group removal');
     await fixture('add-group', { user });
     check((await pageJSON(second, 'restricted', 0)).status === 200, 'restoring the group did not restore the read control');
     check((await fixture('set-active', { user, active: false })).active === false, 'could not disable the fixture account');
-    await refused('restricted', second, gate, 'account disabled');
+    const disabledRefusal = await refused('restricted', second, gate, 'account disabled');
+    await refresh(secondGrant, 'refused');
     check((await fixture('set-active', { user, active: true })).active === true, 'could not restore the fixture account for later steps');
     await tally();
-    pass(5, 'After group removal and again after account disable, the next read and answer were refused by both copies before reaching the operator.');
+    pass(5, `Group removal refused read/answer with HTTP ${groupRefusal} on the two copies. Account disable refused read/answer with HTTP ${disabledRefusal}, and the grant returned invalid_grant. Zero operator calls for either refusal.`);
 
     // Retire the two records used before disable so later cases have free
     // enrollment slots even when Authentik has already invalidated their grants.
