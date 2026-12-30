@@ -39,7 +39,7 @@ var podExecPowerfulServiceAccounts = []string{
 	"upgrade-agent/alert-responder", "upgrade-agent/upgrade-shepherd",
 	"upgrade-agent/upgrade-health-gate", "upgrade-agent/cigar-curation",
 	"database/cloudnative-pg", "database/dragonfly-operator-controller-manager",
-	"database/postgres16",
+	"database/postgres16", "database/postgres16-pgvecto",
 	"network/multus", "network/traefik-external", "network/traefik-internal",
 	"network/cloudflare-tunnel", "network/cloudflare-tunnel-sigoalumni",
 	"network/external-dns-cloudflare", "network/authentik",
@@ -60,6 +60,7 @@ var podExecProtectedSelectors = map[string][]labels.Selector{
 	},
 	"database": {
 		labels.SelectorFromSet(labels.Set{"cnpg.io/cluster": "postgres16"}),
+		labels.SelectorFromSet(labels.Set{"cnpg.io/cluster": "postgres16-pgvecto"}),
 	},
 }
 
