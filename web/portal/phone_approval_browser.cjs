@@ -30,9 +30,6 @@ async function counts(name, writes, logins) {
 }
 
 async function visit(page, name) {
-  // A person reading each screen replenishes a slot before their next visit.
-  // The fixture advances only the admission clock, with a separate 429 check.
-  await control("advance-read-window");
   await page.goto(fixture.origin + fixture.cases[name].Path);
 }
 
@@ -91,11 +88,21 @@ async function capture(page, browser, viewport, theme, state) {
   await page.screenshot({ path: path.join(target, state + ".png"), animations: "disabled" });
 }
 
-function assertPrivateContext(context) {
+async function configurePrivateContext(context) {
   const permitted = new Set([new URL(fixture.origin).hostname, "identity.approval.test"]);
   context.on("request", (request) => {
     const url = new URL(request.url());
     assert(permitted.has(url.hostname), "unexpected browser destination");
+  });
+  await context.route((url) => url.origin === fixture.origin && (url.pathname === fixture.settings ||
+    url.pathname === fixture.list || url.pathname.startsWith(fixture.list + "/")), async (route) => {
+    // The scripted walk navigates faster than a person reading each screen.
+    // Advance the admission clock per read, except for the real 429 check.
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "GET" && path !== fixture.cases.limited.Path) {
+      await control("advance-read-window");
+    }
+    await route.fallback();
   });
 }
 
@@ -105,7 +112,7 @@ function browserOptions(viewport, colorScheme) {
 
 async function newPasskeyContext(browser, viewport, theme, manualOnly = true) {
   const context = await browser.newContext(browserOptions(viewport, theme));
-  assertPrivateContext(context);
+  await configurePrivateContext(context);
   // Select the explicit unlock path deterministically. Automatic unlocking is
   // exercised separately with the virtual platform authenticator.
   if (manualOnly) {
@@ -364,7 +371,7 @@ async function walkChromium(browser, viewport, theme) {
     const noScript = await browser.newContext({
       ...browserOptions(viewport, theme), javaScriptEnabled: false, storageState: await context.storageState(),
     });
-    assertPrivateContext(noScript);
+    await configurePrivateContext(noScript);
     try {
       const plain = await noScript.newPage();
       await visit(plain, "no-script");
@@ -671,18 +678,20 @@ async function denyWhileApprovalPending(f, snap, altSnap) {
 
 async function readLimit(page, snap) {
   const url = fixture.origin + fixture.cases.limited.Path;
-  // Exhaust the disposable session's actual shared read budget.
-  const status = await page.evaluate(async (url) => {
-    const results = await Promise.all(Array.from({ length: 5 }, () =>
-      fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" }).then((response) => response.status)));
-    return results;
-  }, url);
-  assert(status.includes(429));
-  await page.goto(url);
-  await heading(page, "Wait a few seconds");
-  assert.match(await page.locator("#activity").textContent(), /Wait a few seconds/);
-  await snap("51-read-limited");
-  await counts("limited", 0);
+  await control("freeze-read-window", { on: "1" });
+  try {
+    // Exhaust the disposable session's actual shared read budget.
+    const status = await page.evaluate((url) => Promise.all(Array.from({ length: 5 }, () =>
+      fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" }).then((response) => response.status))), url);
+    assert(status.includes(429));
+    await page.goto(url);
+    await heading(page, "Wait a few seconds");
+    assert.match(await page.locator("#activity").textContent(), /Wait a few seconds/);
+    await snap("51-read-limited");
+    await counts("limited", 0);
+  } finally {
+    await control("freeze-read-window");
+  }
 }
 
 async function managePhones(browser, f, viewport, theme, altSnap) {
@@ -814,7 +823,7 @@ async function automaticOpen(browser, viewport, theme, credential) {
 async function layoutWebKit(browser, viewport, theme) {
   await control("reset");
   const context = await browser.newContext(browserOptions(viewport, theme));
-  assertPrivateContext(context);
+  await configurePrivateContext(context);
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   try {

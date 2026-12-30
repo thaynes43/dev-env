@@ -298,9 +298,14 @@ func TestPhoneBrowser(t *testing.T) {
 	t.Cleanup(runtime.store.Close)
 	t.Cleanup(runtime.gate.store.removalPool.Close)
 	t.Cleanup(runtime.gate.removals.fence.close)
-	var clock, readClock atomic.Int64
+	var clock, readClock, frozenReadClock atomic.Int64
 	runtime.store.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
-	runtime.store.admissionNow = func(now time.Time) time.Time { return now.Add(time.Duration(readClock.Load())) }
+	runtime.store.admissionNow = func(now time.Time) time.Time {
+		if frozen := frozenReadClock.Load(); frozen != 0 {
+			now = time.Unix(0, frozen)
+		}
+		return now.Add(time.Duration(readClock.Load()))
+	}
 	app := &http.Server{Handler: runtime.handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() { _ = app.Close() })
 	go func() { _ = app.Serve(tls.NewListener(appListener, runtime.tls)) }()
@@ -318,7 +323,8 @@ func TestPhoneBrowser(t *testing.T) {
 	long.Title = text[:apiv1.AskQuestionMaxRunes-1] + "?"
 	cases["long"] = long
 	control := &phoneBrowserControl{
-		db: db, identity: identity, operator: ops, store: runtime.gate.store, cases: cases, clock: &clock, readClock: &readClock,
+		db: db, identity: identity, operator: ops, store: runtime.gate.store, cases: cases,
+		clock: &clock, readClock: &readClock, frozenReadClock: &frozenReadClock,
 		layoutCredential: newSyntheticPasskey(t).stored(t),
 		extraCredentials: [2]json.RawMessage{newSyntheticPasskey(t).stored(t), newSyntheticPasskey(t).stored(t)},
 	}
@@ -422,6 +428,7 @@ type phoneBrowserControl struct {
 	cases            map[string]phoneBrowserCase
 	clock            *atomic.Int64
 	readClock        *atomic.Int64
+	frozenReadClock  *atomic.Int64
 	layoutCredential json.RawMessage
 	extraCredentials [2]json.RawMessage
 }
@@ -448,6 +455,7 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 	case "/reset":
 		c.clock.Store(0)
 		c.readClock.Store(0)
+		c.frozenReadClock.Store(0)
 		if _, err := c.db.admin.Exec(r.Context(), "TRUNCATE portal.sessions, portal.approval_phones, portal.approval_challenges"); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -519,6 +527,12 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/advance-read-window":
 		c.readClock.Add(int64(phoneReadInterval))
+	case "/freeze-read-window":
+		if r.URL.Query().Get("on") == "1" {
+			c.frozenReadClock.Store(time.Now().UnixNano())
+		} else {
+			c.frozenReadClock.Store(0)
+		}
 	case "/past-30-days":
 		if err := c.expirePhone(r.Context()); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
