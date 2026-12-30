@@ -649,6 +649,72 @@ approval Asks are unchanged. Status updates and label repairs use resourceVersio
 conflict. Answered/withdrawn Asks are untouched. A crash between expiry and
 label update is repaired on the next scan. Off means no runnable/Ask I/O.
 
+### Amendment 2026-12-30 · Ended requesters (OP1612)
+
+An effectively open info or approval Ask also becomes `withdrawn` when
+the leader's existing Ask sweeper proves that its requester has ended.
+The sweeper reads the live AgentSession by the Ask's stored session name
+in `dev-agents` and verifies its UID. It accepts two proofs:
+
+1. The exact session is in task mode and has a final `status.taskResult`.
+   `Succeeded`, `Failed`, `TimedOut` and `Unknown` are final. The
+   reconciler derives them from a recorded task exit. `Unknown` means the
+   process exited without evidence of provider success. `TimedOut` means
+   the task finished by timeout. A timeout of the read provides no proof.
+2. The live API reports the named AgentSession object missing, or returns
+   that name with a different nonempty UID. The same Ask must see this
+   absence on two sweeps at least one minute apart. A failed list or
+   ambiguous read clears that evidence. The operator holds it only in
+   memory, so a restart or leadership change starts a fresh observation.
+
+An empty UID, a generic 404, a missing kind, a partial response and other
+read errors leave the Ask open. Pod presence, phases, heartbeats and tracker
+status supply no end proof. A pending, running, suspended or failed-to-start
+task without a final result keeps its Ask open. Local and remote sessions
+with the exact UID keep their Ask open in every phase. Grant Asks are
+outside this sweep, as specified in ADR-021. The existing expiry rule
+still applies to info and approval Asks.
+
+ADR-020 preserves the original task exit through ordinary resume and
+reclaim. In source, `internal/agentd/launch.go` prevents automatic
+provider resume for retained private tasks. Supervised explicit Claude
+continuation can reopen the conversation. Older eligible shared tasks
+can reopen a TUI through `BuildResume`. A continued agent holding the same
+session UID can still read the Ask and its history through the session API.
+An answer already saved stays readable. A withdrawn request stays closed
+through continuation. Eligibility follows the original result on that
+Session UID, including when a continued executor shares it.
+
+After the session read, the sweeper rereads the Ask live. It checks the
+same Ask UID and requester, and that the Ask is still effectively open.
+One status update with that object's resourceVersion stores `withdrawn`
+and `closure: {reason: requester-ended, at: <RFC 3339 time>}`. The
+first committed status write wins. An answer committed before the CAS
+stays recorded. A later answer gets the usual `409 ask_not_open`, and an
+approval withdrawn this way has no approval authority. The spec and
+original times are retained. The state label follows the status and can
+be repaired after an interrupted write. Each successful closure logs
+the Ask ID and reason and adds one to
+`dev_env_asks_closed_total{reason="requester-ended"}`.
+
+Portal Ask GETs opt into the optional `closure` object with
+`X-Dev-Env-Ask-Closure: 1`. The default response and session API keep
+their existing wire shape. An older operator ignores this header and the
+new portal accepts a response without `closure`. The portal shows
+“The agent has finished. This request no longer needs an answer.” on the
+request and in history, including after a late answer. The keeper reads
+the selected Ask again after saving its push reservation, immediately
+before dispatch. A withdrawn Ask skips dispatch even if the scan and
+reservation saw it open.
+
+For a separately authorized installation, first copy the generated Ask
+CRD into haynes-ops and wait for it to be established. Install the portal
+and keeper, then the operator. The CRD must precede the operator so the
+API server preserves the closure reason and time. Either mixed portal
+and operator pair can still read the board. An older portal shows the
+ordinary withdrawn state until it is upgraded. The change uses existing
+operator and keeper rights.
+
 ## 10. T4: transcripts for compatible Sessions (not v1)
 
 **T4 is outside v1 and awaits Q-255-03.** Propose default-off
