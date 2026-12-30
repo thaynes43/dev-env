@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.124.0](https://github.com/thaynes43/dev-env/compare/v2.123.0...v2.124.0) (2026-12-30)
+
+
+### Features
+
+* **frontdoor:** give Claude Duet its own OAuth connection to dev-env (OP1582) ([#1433](https://github.com/thaynes43/dev-env/issues/1433)) ([a2d4a05](https://github.com/thaynes43/dev-env/commit/a2d4a05cc8ebbff661b4118ca2e3ff4c34951f7a))
+
+
+### Bug Fixes
+
+* **agent-run:** small texts and one missing test after the title switch (OP1583) ([#1425](https://github.com/thaynes43/dev-env/issues/1425)) ([4f9c3f6](https://github.com/thaynes43/dev-env/commit/4f9c3f604d3f363bbff1e250c5a368ada94e2dac))
+
 ## [2.123.0](https://github.com/thaynes43/dev-env/compare/v2.122.0...v2.123.0) (2026-12-30)
 
 
