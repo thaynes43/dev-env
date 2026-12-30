@@ -62,29 +62,55 @@ func cleanResponse(raw []byte, obj map[string]any, secrets []string, pattern boo
 	if pattern {
 		return json.Marshal(scrubValue(obj, func(s string) string { return credentialredact.Scrub(s, secrets...) }))
 	}
-	changed := false
-	clean := scrubValue(obj, func(s string) string {
-		for _, secret := range secrets {
-			if secret != "" && strings.Contains(s, secret) {
-				changed = true
-				s = strings.ReplaceAll(s, secret, "[redacted]")
+	// The caller already validated the JSON. Rewrite only affected string
+	// literals so even adjacent signed thinking bytes keep their encoding.
+	var clean bytes.Buffer
+	last := 0
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '"' {
+			continue
+		}
+		start := i
+		escaped := false
+		for i++; raw[i] != '"'; i++ {
+			if raw[i] == '\\' {
+				i++
+				escaped = true
 			}
 		}
-		return s
-	})
-	if changed {
-		return json.Marshal(clean)
+		original := string(raw[start+1 : i])
+		if escaped {
+			if err := json.Unmarshal(raw[start:i+1], &original); err != nil {
+				return nil, err
+			}
+		}
+		redacted := original
+		for _, secret := range secrets {
+			if secret != "" {
+				redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
+			}
+		}
+		if redacted != original {
+			data, _ := json.Marshal(redacted)
+			_, _ = clean.Write(raw[last:start])
+			_, _ = clean.Write(data)
+			last = i + 1
+		}
 	}
-	return raw, nil
+	if last == 0 {
+		return raw, nil
+	}
+	_, _ = clean.Write(raw[last:])
+	return clean.Bytes(), nil
 }
 
-func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
+func readUsage(value any, previous Usage, inputRequired, outputRequired, hourAllowed bool) (Usage, bool) {
 	u, ok := value.(map[string]any)
 	if !ok {
 		return Usage{}, false
 	}
 	hasInput := u["input_tokens"] != nil
-	if inputRequired && !hasInput || u["output_tokens"] == nil {
+	if inputRequired && !hasInput || outputRequired && u["output_tokens"] == nil {
 		return Usage{}, false
 	}
 	previousWrite := previous.CacheWrite
@@ -111,8 +137,11 @@ func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
 		previous.HourWrites = hour
 	} else if u["cache_creation_input_tokens"] != nil && (inputRequired || previousWrite != previous.CacheWrite) {
 		// Some events give only the aggregate. When its split is unknown,
-		// use the costlier TTL for the unclassified writes.
-		previous.HourWrites = previous.CacheWrite
+		// use the costliest TTL that the request could apply.
+		previous.HourWrites = 0
+		if hourAllowed {
+			previous.HourWrites = previous.CacheWrite
+		}
 	}
 	if tier := u["service_tier"]; tier != nil && tier != "standard" {
 		return Usage{}, false
@@ -140,12 +169,14 @@ func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
 	return previous, true
 }
 
-func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (int, *Usage) {
+func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (int, *Usage) {
 	body, err := readBounded(res.Body, responseLimit(opts.maxOutput))
 	obj, ok := decodeObject(body)
 	if err != nil || !ok {
 		code := http.StatusBadGateway
-		proxyError(w, code, "invalid model provider response")
+		if ctx.Err() == nil {
+			proxyError(w, code, "invalid model provider response")
+		}
 		return code, nil
 	}
 	var usage *Usage
@@ -155,19 +186,22 @@ func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOption
 			if n, ok := obj["input_tokens"].(int64); ok && n >= 0 && n <= MaxInputTokens {
 				usage = &Usage{Input: n}
 			}
-		} else if u, ok := readUsage(obj["usage"], Usage{}, true); ok {
+		} else if u, ok := readUsage(obj["usage"], Usage{}, true, true, opts.estimate.Hour); ok {
 			usage = &u
 		}
 	} else if _, ok := obj["error"].(map[string]any); obj["type"] == "error" && ok {
 		// The caller verified the workspace and read the complete error.
 		usage = &Usage{}
 	}
+	if ctx.Err() != nil {
+		return http.StatusServiceUnavailable, usage
+	}
 	data, err := cleanResponse(body, obj, secrets, !success)
 	if err != nil {
 		proxyError(w, http.StatusBadGateway, "invalid model provider response")
 		return http.StatusBadGateway, nil
 	}
-	setWriteDeadline(w)
+	setWriteDeadline(ctx, w)
 	copyRetryHeaders(w.Header(), res.Header)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(res.StatusCode)
@@ -184,8 +218,12 @@ func copyRetryHeaders(dst, src http.Header) {
 	}
 }
 
-func setWriteDeadline(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(WriteTimeout))
+func setWriteDeadline(ctx context.Context, w http.ResponseWriter) {
+	deadline := time.Now().Add(WriteTimeout)
+	if cutoff, ok := ctx.Deadline(); ok {
+		deadline = minTime(deadline, cutoff)
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(deadline)
 }
 
 func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (measured *Usage) {
@@ -234,7 +272,7 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 					return nil
 				}
 				started = true
-				usage, usageOK = readUsage(message["usage"], Usage{}, true)
+				usage, usageOK = readUsage(message["usage"], Usage{}, true, false, opts.estimate.Hour)
 				if usageOK {
 					latest := usage
 					latest.Output = opts.maxOutput
@@ -244,7 +282,7 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 				if !started {
 					return nil
 				}
-				next, ok := readUsage(obj["usage"], usage, false)
+				next, ok := readUsage(obj["usage"], usage, false, true, opts.estimate.Hour)
 				usageOK = usageOK && ok
 				if usageOK {
 					usage = next
@@ -254,22 +292,22 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 				}
 				delta = true
 			}
+			if event == "message_stop" && started && delta && usageOK {
+				measured = &usage
+			}
 			body, err := cleanResponse(bytes.TrimSuffix(data.Bytes(), []byte{'\n'}), obj, secrets, event == "error")
 			if err != nil || ctx.Err() != nil {
-				return nil
+				return measured
 			}
-			setWriteDeadline(w)
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, body); err != nil || response.Flush() != nil {
-				return nil
+			setWriteDeadline(ctx, w)
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, bytes.ReplaceAll(body, []byte("\n"), []byte("\ndata: "))); err != nil || response.Flush() != nil {
+				return measured
 			}
 			switch event {
 			case "error":
 				return nil
 			case "message_stop":
-				if started && delta && usageOK && ctx.Err() == nil {
-					return &usage
-				}
-				return nil
+				return measured
 			}
 			data.Reset()
 			event = ""

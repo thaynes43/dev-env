@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	kresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,6 +36,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/inbox"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/templates"
 	"github.com/thaynes43/dev-env/internal/testenv"
 )
@@ -133,6 +136,23 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 		t.Fatal("the first start did not charge once and carry the groomed brief")
 	}
 	rootToken := j.executor(root)
+	var rootPod corev1.Pod
+	j.get(client.ObjectKey{Namespace: root.Namespace, Name: root.Name}, &rootPod)
+	rootModelToken := j.token(root.Namespace, controller.ServiceAccountName, &rootPod, modelgate.PodAudience)
+	j.modelCall(rootModelToken, http.StatusOK)
+	const cost = int64(12*4_000 + 7*20_000)
+	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
+		var cm corev1.ConfigMap
+		j.get(client.ObjectKey{Namespace: jointSystem, Name: "dev-env-duet-models"}, &cm)
+		var l struct {
+			Spend jointModelSpend            `json:"spend"`
+			Calls []struct{ Session string } `json:"calls"`
+		}
+		err := json.Unmarshal([]byte(cm.Data[duet]), &l)
+		return l.Spend.Daily == cost && l.Spend.Weekly == cost && len(l.Calls) == 1 && l.Calls[0].Session == string(root.UID), err
+	}); err != nil {
+		t.Fatal("the operator did not record the coordinator's measured model cost")
+	}
 	tool("session_list", nil, false, root.Name)
 	tool("session_status", map[string]any{"item": 41}, false, root.Name)
 	sent := tool("parent_send", map[string]any{"session": root.Name, "key": "fixture-original", "text": jointNote}, false)
@@ -195,6 +215,10 @@ func TestDuetJointFrontDoorOperatorAndBoard(t *testing.T) {
 		apiv1.AnswerParentRequest{Key: "fixture-wrong-sender", Text: "Fixture wrong reply"}, http.StatusNotFound)
 
 	tool("session_stop", map[string]any{"name": root.Name}, false, "state: stopping", "tracker comment: recorded")
+	j.modelCall(rootModelToken, http.StatusForbidden)
+	if j.upstream.Load() != 1 {
+		t.Fatal("the stopped coordinator reached the model provider")
+	}
 	j.reconcileStop(worker)
 	for _, sess := range []*v1alpha1.AgentSession{root, worker} {
 		if stopped := j.session(sess.Name); stopped.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || stopped.UID != sess.UID || !stopped.DeletionTimestamp.IsZero() {
@@ -271,6 +295,8 @@ type jointOperator struct {
 	k8s                      client.Client
 	clientset                kubernetes.Interface
 	http                     *httptest.Server
+	gate                     *httptest.Server
+	upstream                 atomic.Int32
 	policy                   *v1alpha1.CallerPolicy
 	duetToken, meatballToken string
 	baseDay                  time.Time
@@ -337,7 +363,15 @@ func newJointOperator(t *testing.T, boardPath, enabledFile string) *jointOperato
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := &jointOperator{t: t, k8s: k8s, clientset: cs, baseDay: time.Now().In(loc).AddDate(0, 0, -1)}
+	now := time.Now().In(loc)
+	// Keep the synthetic opening within the lifetime of an executor created
+	// by the real Kubernetes clock, even when CI runs before dawn.
+	baseDay := now.AddDate(0, 0, -1)
+	opening := time.Date(now.Year(), now.Month(), now.Day(), 7, 0, 0, 0, loc)
+	if opening.After(now.Add(2 * time.Hour)) {
+		baseDay = baseDay.AddDate(0, 0, -1)
+	}
+	j := &jointOperator{t: t, k8s: k8s, clientset: cs, baseDay: baseDay}
 	j.setTime(0, 23, 0)
 	for _, namespace := range []string{jointSystem, jointSessions} {
 		j.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
@@ -374,6 +408,7 @@ func newJointOperator(t *testing.T, boardPath, enabledFile string) *jointOperato
 	})
 	j.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: jointSystem, Name: "dev-env-duet-starts"},
 		Data: map[string]string{duet: `{"schema":"dev-env.duet-starts.v1","clock":"1970-01-01T00:00:00Z","charges":[],"resumes":[]}`}})
+	j.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: jointSystem, Name: "dev-env-duet-models"}})
 	j.modelBudget(&jointModelSpend{})
 	writeFile(t, enabledFile, "true\n")
 	doc, err := os.ReadFile("../templates/testdata/templates.yaml")
@@ -387,9 +422,11 @@ func newJointOperator(t *testing.T, boardPath, enabledFile string) *jointOperato
 	j.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: catalog.Namespace, Name: catalog.Name}, Data: map[string]string{
 		"catalog.json": `{"version":1,"repositories":{"dev-env":{"github":"thaynes43/dev-env"}},"projects":{"fixture":{"repositories":[{"name":"dev-env"}],"rules":"Fixture project rules"}}}`,
 	}})
+	j.gate = httptest.NewUnstartedServer(nil)
+	t.Cleanup(j.gate.Close)
 	operator := (&apiserver.Server{
 		Client: k8s, Live: k8s, Auth: apiserver.TokenReviewer{Client: k8s}, Log: logr.Discard(), Now: j.time,
-		ModelGate: apiserver.ModelGateConfig{URL: "https://gate.example.invalid", EnabledFile: enabledFile, Daily: jointDaily, Weekly: jointWeekly},
+		ModelGate: apiserver.ModelGateConfig{URL: "https://" + j.gate.Listener.Addr().String(), EnabledFile: enabledFile, Daily: jointDaily, Weekly: jointWeekly},
 		Policy:    apiserver.Policy{SessionNamespace: jointSessions, SessionServiceAccount: controller.ServiceAccountName},
 		Templates: apiserver.TemplatesFrom(k8s, tmpl), Shelf: jointRescueReservation{root: t.TempDir()},
 		Projects: &apiserver.CatalogBinding{Key: catalog, CloneOwner: "thaynes43"}, PrivateProjectTasks: true,
@@ -408,6 +445,7 @@ func newJointOperator(t *testing.T, boardPath, enabledFile string) *jointOperato
 		operator.ServeHTTP(w, r)
 	}))
 	t.Cleanup(j.http.Close)
+	j.startGate(enabledFile)
 	return j
 }
 
@@ -467,22 +505,24 @@ type jointModelSpend struct {
 func (j *jointOperator) modelBudget(spend *jointModelSpend) {
 	j.t.Helper()
 	var cm corev1.ConfigMap
-	j.get(client.ObjectKey{Namespace: jointSystem, Name: "dev-env-duet-starts"}, &cm)
-	if spend == nil {
-		delete(cm.Data, "model-gate")
-	} else {
-		cm.Data["model-gate"] = string(mustJSON(j.t, map[string]any{
+	j.get(client.ObjectKey{Namespace: jointSystem, Name: "dev-env-duet-models"}, &cm)
+	cm.Data = nil
+	if spend != nil {
+		cm.Data = map[string]string{duet: string(mustJSON(j.t, map[string]any{
 			"schema": "dev-env.duet-models.v1", "clock": j.time(), "spend": spend, "calls": []json.RawMessage{},
-		}))
+		}))}
 	}
 	if err := j.k8s.Update(j.t.Context(), &cm); err != nil {
 		j.t.Fatal(err)
 	}
 }
 
-func (j *jointOperator) token(namespace, account string, pod *corev1.Pod) string {
+func (j *jointOperator) token(namespace, account string, pod *corev1.Pod, audiences ...string) string {
 	j.t.Helper()
-	spec := authenticationv1.TokenRequestSpec{Audiences: []string{apiv1.TokenAudience}}
+	if len(audiences) == 0 {
+		audiences = []string{apiv1.TokenAudience}
+	}
+	spec := authenticationv1.TokenRequestSpec{Audiences: audiences}
 	if pod != nil {
 		spec.BoundObjectRef = &authenticationv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: pod.Name, UID: pod.UID}
 	}
@@ -502,7 +542,14 @@ func (j *jointOperator) executor(sess *v1alpha1.AgentSession) string {
 		Spec: corev1.PodSpec{ServiceAccountName: controller.ServiceAccountName, AutomountServiceAccountToken: ptr.To(false),
 			Containers: []corev1.Container{{Name: controller.ContainerName, Image: "fixture:1"}}},
 	}
+	if sess.Spec.Confined {
+		pod.Labels = map[string]string{v1alpha1.LabelProfile: "duet"}
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: protocol.ConfinedEnv, Value: "true"}}
+	}
 	j.create(pod)
+	if sess.Spec.Confined {
+		j.markRunning(pod)
+	}
 	j.create(&corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Namespace: sess.Namespace, Name: controller.HomeClaimName(sess.Name), OwnerReferences: []metav1.OwnerReference{owner}},
 		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -597,4 +644,81 @@ func jointField(t *testing.T, result, name string) string {
 	}
 	t.Fatalf("result omitted %s", name)
 	return ""
+}
+
+type jointModelTransport func(*http.Request) (*http.Response, error)
+
+func (f jointModelTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func (j *jointOperator) startGate(enabledFile string) {
+	t := j.t
+	t.Helper()
+	const account, key, workspace = "dev-env-model-gate", "sk-ant-api03-SYNTHETIC-JOINT-KEY", "wrkspc_joint_fixture"
+	j.create(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: jointSystem, Name: account}})
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: jointSystem, Name: "fixture-model-gate"},
+		Spec: corev1.PodSpec{ServiceAccountName: account, AutomountServiceAccountToken: ptr.To(false),
+			Containers: []corev1.Container{{Name: controller.ContainerName, Image: "fixture:1"}}},
+	}
+	j.create(pod)
+	j.markRunning(pod)
+	dir := t.TempDir()
+	ca, token, keyFile := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "operator.token"), filepath.Join(dir, "key")
+	writeFile(t, ca, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: j.http.Certificate().Raw})))
+	writeFile(t, token, j.token(jointSystem, account, pod))
+	writeFile(t, keyFile, key)
+	handler, err := modelgate.New(modelgate.Config{
+		EnabledFile: enabledFile, APIKeyFile: keyFile, WorkspaceID: workspace,
+		OperatorURL: j.http.URL, OperatorCAFile: ca, OperatorTokenFile: token,
+		UpstreamTransport: jointModelTransport(func(r *http.Request) (*http.Response, error) {
+			j.upstream.Add(1)
+			if r.URL.String() != "https://api.anthropic.com/v1/messages" || r.Header.Get("X-Api-Key") != key ||
+				r.Header.Get("Authorization") != "" {
+				t.Error("gate routed the model call with the wrong endpoint or credential")
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Anthropic-Workspace-Id": {workspace}, "Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"message","usage":{"input_tokens":12,"output_tokens":7},"content":[{"type":"text","text":"joint model fixture"}]}`)),
+			}, nil
+		}),
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.gate.Config.Handler = handler
+	j.gate.StartTLS()
+}
+
+func (j *jointOperator) markRunning(pod *corev1.Pod) {
+	j.t.Helper()
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: controller.ContainerName, Image: "fixture:1",
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}}}
+	if err := j.k8s.Status().Update(j.t.Context(), pod); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
+func (j *jointOperator) modelCall(token string, status int) {
+	j.t.Helper()
+	req, err := http.NewRequestWithContext(j.t.Context(), http.MethodPost, j.gate.URL+modelgate.MessagesPath,
+		strings.NewReader(`{"model":"claude-opus-5-6","max_tokens":32,"messages":[{"role":"user","content":"joint fixture"}]}`))
+	if err != nil {
+		j.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := j.gate.Client().Do(req)
+	if err != nil {
+		j.t.Fatal("joint model request failed")
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != status {
+		j.t.Fatalf("joint model request returned %d, wanted %d", res.StatusCode, status)
+	}
+	if status == 200 && !bytes.Contains(body, []byte("joint model fixture")) {
+		j.t.Fatal("gate lost the upstream answer")
+	}
 }

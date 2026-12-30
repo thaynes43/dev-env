@@ -1,0 +1,256 @@
+package modelgate
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	testModel     = "claude-opus-5-6"
+	testWorkspace = "wrkspc_unit_fixture"
+	testKey       = "sk-ant-api03-SYNTHETIC-FIXTURE"
+	testMessage   = `{"model":"claude-opus-5-6","max_tokens":64,"messages":[{"role":"user","content":"fixture"}]}`
+)
+
+func fixtureGate(t *testing.T, operator func(context.Context, OperatorRequest) operatorReply, upstream http.RoundTripper) *gate {
+	t.Helper()
+	dir := t.TempDir()
+	keyFile, enabledFile, tokenFile := filepath.Join(dir, "key"), filepath.Join(dir, "enabled"), filepath.Join(dir, "token")
+	for file, value := range map[string]string{keyFile: testKey, enabledFile: "true\n", tokenFile: "fixture.gate.token"} {
+		if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := operatorClient{url: "https://operator.example.invalid/v1/model-gate", tokenFile: tokenFile,
+		transport: smokeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			var req OperatorRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Error("could not decode fake operator request")
+			}
+			reply := operator(r.Context(), req)
+			if reply.status == http.StatusOK {
+				body, _ := json.Marshal(reply.auth)
+				return &http.Response{StatusCode: reply.status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			body, _ := json.Marshal(map[string]any{"error": map[string]string{"reason": reply.reason}})
+			return &http.Response{StatusCode: reply.status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		})}
+	g, err := newGate(Config{EnabledFile: enabledFile, APIKeyFile: keyFile, OperatorTokenFile: tokenFile, WorkspaceID: testWorkspace}, client, upstream, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func fixtureReply(req OperatorRequest, deadline time.Time) operatorReply {
+	return operatorReply{status: http.StatusOK, auth: Authorization{
+		Session: "fixture", SessionUID: "fixture-uid", Models: []string{testModel},
+		Deadline: deadline, Reservation: req.Reservation,
+	}}
+}
+
+func fixtureMessage(ctx context.Context, ip, token, body string) *http.Request {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, MessagesPath, strings.NewReader(body))
+	r.RemoteAddr = ip
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func fixtureUpstream() *http.Response {
+	return &http.Response{StatusCode: http.StatusOK,
+		Header: http.Header{"Anthropic-Workspace-Id": {testWorkspace}, "Content-Type": {"application/json"}},
+		Body:   io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":1}}`)),
+	}
+}
+
+func TestModelGateUnverifiedSourceUsesNoSharedSlot(t *testing.T) {
+	entered := make(chan struct{}, 4)
+	release := make(chan struct{})
+	defer close(release)
+	var initialChecks atomic.Int32
+	g := fixtureGate(t, func(ctx context.Context, req OperatorRequest) operatorReply {
+		switch {
+		case req.Operation == OpSettle:
+			return operatorReply{status: http.StatusNoContent}
+		case req.PodToken == "fixture.invalid":
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return operatorReply{status: http.StatusForbidden}
+		case req.Operation == OpAuthorize:
+			initialChecks.Add(1)
+		}
+		return fixtureReply(req, time.Now().Add(time.Hour))
+	}, smokeRoundTrip(func(*http.Request) (*http.Response, error) { return fixtureUpstream(), nil }))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for range 4 {
+		go g.ServeHTTP(httptest.NewRecorder(), fixtureMessage(ctx, "198.51.100.1:1", "fixture.invalid", testMessage))
+	}
+	for range 4 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("could not occupy source authorization slots")
+		}
+	}
+	if len(g.incoming) != 0 || len(g.settling) != 0 {
+		t.Fatal("unverified requests took shared gate slots")
+	}
+	for i := range 36 {
+		w := httptest.NewRecorder()
+		r := fixtureMessage(ctx, "198.51.100.1:"+strconv.Itoa(5000+i), "fixture.invalid", testMessage)
+		r.Header.Set("X-Forwarded-For", "198.51.100.2")
+		g.ServeHTTP(w, r)
+		if w.Code != 429 || w.Header().Get("X-Should-Retry") != "true" || w.Header().Get("Retry-After") != RetryAfter {
+			t.Fatal("source authorization overflow was not a retryable refusal")
+		}
+	}
+	for range 2 {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, fixtureMessage(ctx, "198.51.100.2:2", "fixture.valid", testMessage))
+		if w.Code != 200 {
+			t.Fatal("an unrelated source could not use the model gate")
+		}
+	}
+	if initialChecks.Load() != 1 {
+		t.Fatal("positive initial authorization was not cached")
+	}
+	g.mu.Lock()
+	cachedFor := time.Until(g.positive[sha256.Sum256([]byte("fixture.valid"))].expires)
+	g.mu.Unlock()
+	if cachedFor <= 0 || cachedFor > 5*time.Second {
+		t.Fatal("positive authorization was cached outside its five-second bound")
+	}
+}
+
+func TestModelGateRefusalTellsTheClientWhetherToRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, retry string
+		operator, status    int
+	}{
+		{"open-reservation", "", "true", 429, 429},
+		{"spent", ReasonSpent, "false", 429, 429},
+		{"operator-unavailable", "", "true", 503, 529},
+		{"switch-or-latch", ReasonDisabled, "false", 503, 503},
+		{"session-or-model", "", "false", 403, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+				if req.Operation == OpAuthorize {
+					return fixtureReply(req, time.Now().Add(time.Minute))
+				}
+				if req.Operation == OpSettle {
+					return operatorReply{status: http.StatusNoContent}
+				}
+				return operatorReply{status: tc.operator, reason: tc.reason}
+			}, smokeRoundTrip(func(*http.Request) (*http.Response, error) {
+				t.Error("a refused request reached the upstream")
+				return fixtureUpstream(), nil
+			}))
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", testMessage))
+			if w.Code != tc.status || w.Header().Get("X-Should-Retry") != tc.retry ||
+				(w.Header().Get("Retry-After") == RetryAfter) != (tc.retry == "true") {
+				t.Fatal("refusal status or retry instructions did not reach Claude Code")
+			}
+		})
+	}
+}
+
+func TestModelGateSettlesLostReservationAfterClientCancellation(t *testing.T) {
+	reserved := make(chan string, 1)
+	released := make(chan OperatorRequest, 1)
+	var attempts atomic.Int32
+	g := fixtureGate(t, func(ctx context.Context, req OperatorRequest) operatorReply {
+		switch req.Operation {
+		case OpReserve:
+			reserved <- req.Reservation // Persisted, but no reply got to the gate.
+			<-ctx.Done()
+			return operatorReply{status: http.StatusServiceUnavailable}
+		case OpSettle:
+			if attempts.Add(1) == 1 {
+				return operatorReply{status: http.StatusServiceUnavailable}
+			}
+			released <- req
+			return operatorReply{status: http.StatusNoContent}
+		default:
+			return fixtureReply(req, time.Now().Add(time.Hour))
+		}
+	}, smokeRoundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("a call with no confirmed reservation reached the upstream")
+		return fixtureUpstream(), nil
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		g.ServeHTTP(httptest.NewRecorder(), fixtureMessage(ctx, "198.51.100.1:2", "fixture.valid", testMessage))
+		close(returned)
+	}()
+	var id string
+	select {
+	case id = <-reserved:
+	case <-ctx.Done():
+		t.Fatal("gate did not send a reservation")
+	}
+	cancel()
+	select {
+	case <-returned:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("settlement delayed the canceled response")
+	}
+	select {
+	case req := <-released:
+		if !ValidReservation(id) || req.Reservation != id || !req.CancelReserve || req.Usage == nil || *req.Usage != (Usage{}) ||
+			attempts.Load() != 2 {
+			t.Fatal("the gate did not retry release at zero with its own reservation ID")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gate did not retry settling after its client left")
+	}
+}
+
+func TestModelGateUsesTheShorterSessionOrCallDeadline(t *testing.T) {
+	for _, duration := range []time.Duration{2 * time.Hour, 80 * time.Millisecond} {
+		deadline := time.Now().Add(duration)
+		g := fixtureGate(t, func(_ context.Context, req OperatorRequest) operatorReply {
+			if req.Operation == OpSettle {
+				return operatorReply{status: http.StatusNoContent}
+			}
+			return fixtureReply(req, deadline)
+		}, smokeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			got, ok := r.Context().Deadline()
+			if !ok || got.After(deadline) || time.Until(got) > 15*time.Minute ||
+				duration < time.Second && !got.Equal(deadline) ||
+				duration > time.Minute && time.Until(got) < 14*time.Minute {
+				t.Error("the upstream did not receive the correct call deadline")
+			}
+			if duration < time.Second {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return fixtureUpstream(), nil
+		}))
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, fixtureMessage(t.Context(), "198.51.100.1:2", "fixture.valid", testMessage))
+		if duration < time.Second && w.Code == http.StatusOK || duration > time.Minute && w.Code != http.StatusOK {
+			t.Fatal("call did not follow its deadline")
+		}
+	}
+}

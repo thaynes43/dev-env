@@ -31,6 +31,7 @@ const (
 
 	AnthropicBaseURL = "ANTHROPIC_BASE_URL"
 	CallTimeout      = 15 * time.Minute
+	ReadTimeout      = 15 * time.Second
 	WriteTimeout     = 3 * time.Second
 	RetryAfter       = "2"
 	StatusOverloaded = 529

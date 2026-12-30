@@ -3,6 +3,7 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 )
 
 func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
@@ -33,4 +35,27 @@ func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
 	}
 	f.srv.Client = f.c
 	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil), http.StatusAccepted)
+}
+
+func TestDuetStartAndResumeUseTheSelectedModelsTypicalCost(t *testing.T) {
+	policy := duetPolicy()
+	const sonnet = "claude-sonnet-5-6"
+	policy.Spec.Models = append(slices.Clone(policy.Spec.Models), sonnet)
+	f := readyDuetFixture(t, policy)
+	opus := createDuet(t, f, duetRequest()).Name
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(opus), tokDuet, nil), 202)
+	sonnetPrice, _ := modelgate.TypicalCost(sonnet)
+	spend := f.srv.ModelGate.Daily - sonnetPrice
+	spendDuetBudget(t, f, spend, spend)
+	before, _ := currentDuetLedger(t, f)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(opus), tokHuman, nil), 429)
+	after, _ := currentDuetLedger(t, f)
+	if before.ResourceVersion != after.ResourceVersion {
+		t.Fatal("refusing an unfunded resume took a start ledger hold")
+	}
+	req := duetRequest()
+	req.Model = sonnet
+	child := createDuet(t, f, req).Name
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(child), tokDuet, nil), 202)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(child), tokHuman, nil), 202)
 }

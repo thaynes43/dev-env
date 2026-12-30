@@ -31,7 +31,10 @@ func TestConfinedClaudeLaunchAndResumeUseOnlyTheGate(t *testing.T) {
 		if idx < 0 || idx+1 >= len(l.Argv) || l.Argv[idx+1] != modelgate.ClaudeSettings(modelgate.PodTokenFile) ||
 			!slices.Contains(l.Env, "ANTHROPIC_DEFAULT_HAIKU_MODEL="+sess.Model) ||
 			!slices.Contains(l.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000") ||
-			!slices.Contains(l.Env, "API_TIMEOUT_MS=900000") {
+			!slices.Contains(l.Env, "API_TIMEOUT_MS=900000") ||
+			!slices.Contains(l.Env, "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS=900000") ||
+			!slices.Contains(l.Env, "CLAUDE_STREAM_IDLE_TIMEOUT_MS=900000") ||
+			!slices.Contains(l.Env, "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=900000") {
 			t.Fatal("confined launch omitted rotating auth settings or the background model pin")
 		}
 		env := strings.Join(agentEnv([]string{

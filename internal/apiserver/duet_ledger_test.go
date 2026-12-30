@@ -33,7 +33,13 @@ func installDuetLedger(t *testing.T, f *fixture) {
 	t.Helper()
 	if err := f.c.Create(context.Background(), &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: duetLedgerName},
-		Data:       map[string]string{duetLedgerKey: emptyDuetLedger, modelLedgerKey: emptyModelLedger},
+		Data:       map[string]string{duetLedgerKey: emptyDuetLedger},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Create(context.Background(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: modelLedgerName},
+		Data:       map[string]string{modelLedgerKey: emptyModelLedger},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +106,7 @@ func liveDuetFixture(t *testing.T, p *v1alpha1.CallerPolicy) *fixture {
 	setDuetAllowance(t, f, "claude", "30", f.now.Add(-time.Hour), f.now.Add(time.Hour))
 	for _, obj := range []client.Object{sessions, p,
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: duetLedgerName}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: callerPolicyNamespace, Name: modelLedgerName}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SessionAllowanceNamespace, Name: SessionAllowanceName}},
 	} {
 		t.Cleanup(func() {

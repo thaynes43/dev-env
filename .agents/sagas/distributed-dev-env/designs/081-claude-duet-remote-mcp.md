@@ -165,7 +165,7 @@ other's account. Proposed values:
 | --- | --- | --- |
 | Models | `claude-opus-5-6`, and `claude-sonnet-5-6` for cheaper work. No Fable: its quota is shared with Tom. No Codex yet: see *Model login* | operator |
 | Coordinator start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Spending | a daily and a weekly budget in dollars for all of Duet, counted before each model call, and a monthly limit on the Console workspace. A spent budget refuses starts and model calls. The amounts are proposed in section 9 with measured use behind them | model gate and operator; Anthropic for the month |
+| Spending | Daily and weekly budgets are running limits for all of Duet. The Console workspace’s monthly limit is the hard stop. A daily or weekly budget can be passed by at most what the open calls cost above their estimates, and then nothing more is admitted for that period | model gate and operator, with Anthropic enforcing the monthly limit |
 | Weekly plan allowance | does not apply to Claude here, because the key is not on the plan. The 70 % cutoff stays in the policy for a later Codex | operator |
 | Coordinators at once | 2 | operator |
 | Hours each | 3. A worker ends no later than its coordinator's limit | operator |
@@ -197,7 +197,7 @@ pod and refill one every five seconds. A list request looks up each peer once.
 | Delete a session | refused, its own children included. It can suspend them | operator |
 | Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
 | Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
-| `kubectl`, `flux`, exec, Secrets | the pod's one projected token has the `dev-env-operator` audience, which the Kubernetes API refuses. It serves parent notes, workers and publishing. There is no API-server token | pod template |
+| `kubectl`, `flux`, exec, Secrets | The Kubernetes API refuses both executor tokens. The `dev-env-operator` token serves parent notes, workers and publishing. A separate `dev-env-model-gate` token serves model calls. Hold pods receive neither token | pod template |
 | The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | not mounted at all. Confined rescues have their own claim, `dev-env-duet-rescue`, with a fixed size, and a pod sees only its own directory there. The operator never runs shelf work in a confined pod | pod template and operator |
 | Model logins, the fleet's or Duet's own | none in the pod. Model calls go through the model gate. See *Model login* | operator, pod template and gate |
 | The open web | not reachable. DNS and connections only to the operator, the model gate, GitHub and the Go module proxy, by name | network policy |
@@ -210,9 +210,10 @@ pod and refill one every five seconds. A list request looks up each peer once.
 *Model login.* An agent with a shell can read any login in its pod, and could take it away and
 use it outside every limit above. So a Duet session holds none. A small server, the **model
 gate**, runs outside the session, in `dev-env-system`. The session sends its model calls there
-with its own pod token. The gate asks the operator whether that session is live and which
-models it may use, adds the real credential, and forwards only model calls to Anthropic.
-When a session is stopped, its calls stop within 15 seconds. This is the pattern in
+with its pod token for the model gate audience. The operator uses that token only as the
+subject of a gate check. The gate adds the real credential and forwards Messages and
+token-count calls for allowed models. A call ends by the earlier of the session deadline
+and 15 minutes. A stop cuts an open stream within 15 seconds. This is the pattern in
 [Anthropic's deployment guide](https://code.claude.com/docs/en/agent-sdk/secure-deployment).
 
 The gate's credential is a Claude Console API key in a workspace of its own, never the fleet's

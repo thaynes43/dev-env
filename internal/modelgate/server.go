@@ -29,7 +29,6 @@ const (
 	defaultPoll        = 5 * time.Second
 	maxTrackedSessions = 256
 	authTTL            = 5 * time.Second
-	bodyReadTimeout    = 15 * time.Second
 )
 
 type Config struct {
@@ -47,11 +46,12 @@ type gate struct {
 	upstream  http.RoundTripper
 	audit     *log.Logger
 	incoming  chan struct{}
+	settling  chan struct{}
 	mu        sync.Mutex
 	bySession map[string]int
 	bySource  map[string]int
 	positive  map[[sha256.Size]byte]cachedAuthorization
-	counts    map[string]countWindow
+	counts    map[string][]time.Time
 	tripped   atomic.Bool
 	poll      time.Duration
 }
@@ -59,11 +59,6 @@ type gate struct {
 type cachedAuthorization struct {
 	auth    Authorization
 	expires time.Time
-}
-
-type countWindow struct {
-	start time.Time
-	calls int
 }
 
 type auditCall struct {
@@ -104,9 +99,9 @@ func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, au
 	}
 	return &gate{
 		cfg: cfg, operator: operator, upstream: upstream, audit: log.New(audit, "", 0),
-		incoming: make(chan struct{}, 32), bySession: make(map[string]int), poll: poll,
+		incoming: make(chan struct{}, 32), settling: make(chan struct{}, 128), bySession: make(map[string]int), poll: poll,
 		bySource: make(map[string]int), positive: make(map[[sha256.Size]byte]cachedAuthorization),
-		counts: make(map[string]countWindow),
+		counts: make(map[string][]time.Time),
 	}, nil
 }
 
@@ -157,10 +152,14 @@ func writeProxyError(w http.ResponseWriter, status int, message string, retry bo
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	audit := auditCall{Status: http.StatusServiceUnavailable, Outcome: "refused"}
+	var finishAudit func(auditCall)
 	defer func() {
 		audit.Duration = time.Since(start).Milliseconds()
-		data, _ := json.Marshal(audit)
-		g.audit.Print(string(data))
+		if finishAudit != nil {
+			finishAudit(audit)
+			return
+		}
+		g.logCall(audit)
 	}()
 	fail := func(status int, message string) {
 		audit.Status = status
@@ -243,7 +242,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		retry(StatusOverloaded, "Claude Duet model gate is busy")
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(minTime(start.Add(bodyReadTimeout), auth.Deadline))
+	_ = http.NewResponseController(w).SetReadDeadline(minTime(start.Add(ReadTimeout), auth.Deadline))
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Encoding")) != 0 {
 		fail(http.StatusBadRequest, "model requests require uncompressed JSON")
@@ -297,6 +296,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		auth = reply.auth
 	} else {
+		select {
+		case g.settling <- struct{}{}:
+		default:
+			retry(StatusOverloaded, "Claude Duet model settlement is busy")
+			return
+		}
 		id := uuid.NewString()
 		hold := check
 		hold.Operation, hold.Reservation, hold.MaxOutput, hold.Estimate = OpReserve, id, opts.maxOutput, opts.estimate
@@ -306,25 +311,14 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// response never arrived. We already know the ID and whether we
 			// started an upstream request.
 			usage = &Usage{}
-			defer func() {
-				if usage != nil {
-					if _, valid := ActualCost(opts.model, opts.maxOutput, *usage); valid {
-						audit.Input, audit.Output = usage.TotalInput(), usage.Output
-						audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
-					} else {
-						usage = nil
-					}
-				}
-				result := g.finish(ctx, OperatorRequest{Operation: OpSettle, Reservation: id, Usage: usage, CancelReserve: !dispatched})
-				switch {
-				case !result:
-					audit.Outcome = "settlement_unconfirmed"
-				case usage != nil:
-					audit.Outcome = "settled"
-				default:
-					audit.Outcome = "reservation_retained"
-				}
-			}()
+			finishAudit = func(audit auditCall) {
+				go func() {
+					defer func() { <-g.settling }()
+					g.settle(ctx, audit, opts, id, usage, dispatched)
+				}()
+			}
+		} else {
+			<-g.settling
 		}
 		if held.status != http.StatusOK || !sameAuthorization(auth, held.auth, opts.model) || held.auth.Reservation != id {
 			if held.status == http.StatusOK {
@@ -398,7 +392,33 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		usage = streamResponse(ctx, w, res, opts, secrets)
 		return
 	}
-	audit.Status, usage = plainResponse(w, res, opts, secrets)
+	audit.Status, usage = plainResponse(ctx, w, res, opts, secrets)
+}
+
+func (g *gate) logCall(audit auditCall) {
+	data, _ := json.Marshal(audit)
+	g.audit.Print(string(data))
+}
+
+func (g *gate) settle(ctx context.Context, audit auditCall, opts requestOptions, id string, usage *Usage, dispatched bool) {
+	if usage != nil {
+		if _, valid := ActualCost(opts.model, opts.maxOutput, *usage); valid {
+			audit.Input, audit.Output = usage.TotalInput(), usage.Output
+			audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
+		} else {
+			usage = nil
+		}
+	}
+	result := g.finish(ctx, OperatorRequest{Operation: OpSettle, Reservation: id, Usage: usage, CancelReserve: !dispatched})
+	switch {
+	case !result:
+		audit.Outcome = "settlement_unconfirmed"
+	case usage != nil:
+		audit.Outcome = "settled"
+	default:
+		audit.Outcome = "reservation_retained"
+	}
+	g.logCall(audit)
 }
 
 func (g *gate) acquire(slots map[string]int, key string) func() {
@@ -446,23 +466,20 @@ func (g *gate) authorize(ctx context.Context, check OperatorRequest) operatorRep
 func (g *gate) allowCount(uid string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for session, window := range g.counts {
-		if now.Sub(window.start) >= time.Minute {
+	for session, calls := range g.counts {
+		if now.Sub(calls[len(calls)-1]) >= time.Minute {
 			delete(g.counts, session)
 		}
 	}
-	window, exists := g.counts[uid]
-	if !exists {
-		if len(g.counts) >= maxTrackedSessions {
-			return false
-		}
-		window.start = now
-	}
-	if window.calls >= CountPerMin {
+	calls, exists := g.counts[uid]
+	if !exists && len(g.counts) >= maxTrackedSessions {
 		return false
 	}
-	window.calls++
-	g.counts[uid] = window
+	calls = slices.DeleteFunc(calls, func(at time.Time) bool { return now.Sub(at) >= time.Minute })
+	if len(calls) >= CountPerMin {
+		return false
+	}
+	g.counts[uid] = append(calls, now)
 	return true
 }
 
@@ -505,13 +522,11 @@ func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
 	if len(ids) == 1 && ids[0] == g.cfg.WorkspaceID {
 		return true
 	}
-	// Anthropic can omit the workspace header on failures that occur before
-	// the request resolves to an account. Keep the reservation and return no body.
-	if len(ids) == 0 {
-		return false
+	// Missing or repeated matching headers are ambiguous for this call.
+	if slices.ContainsFunc(ids, func(id string) bool { return id != g.cfg.WorkspaceID }) &&
+		g.tripped.CompareAndSwap(false, true) {
+		go func() { _ = g.finish(ctx, OperatorRequest{Operation: OpTrip}) }()
 	}
-	g.tripped.Store(true)
-	_ = g.finish(ctx, OperatorRequest{Operation: OpTrip})
 	return false
 }
 
