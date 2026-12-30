@@ -1,8 +1,9 @@
 # DESIGN-081 | Claude Duet's own connection to dev-env
 
-- **Status:** Proposed, 2026-12-29. Source and private proof may proceed. Nothing here is
-  installed, and nothing becomes reachable from the internet, before Tom approves the
-  hostname, the tool list and the limits in section 9.
+- **Status:** Accepted, 2026-12-30. Tom was shown the address, the tools and the limits. He
+  answered "Duet should be able to do anything meatball can do" and then chose "Full match",
+  with going live after build and review, without a second question (OP1582 #15792). The first
+  version kept Duet's coordinators in a fence; section 9 says what became of it.
 - **Tracking:** Story OP1582 under Epic OP516. Coordinator: session dev-env-1229-153913.
 - **Decision record:** [ADR-039](../adrs/039-claude-duet-remote-mcp.md).
 - **Origin:** Tom, 2026-12-29 10:36 ET, recorded on OP1582: "Please get claude-duet (my
@@ -41,13 +42,12 @@ Read at dev-env d10baac9, haynes-ops 5116febe and Authentik 2026.8.5, the deploy
 | `session_stop` is a DELETE: a reap, then clean-up removes the session | Duet stops with suspend and never gets DELETE |
 | `authorizeLifecycleMutation` returns no error for every caller that is not a coordinator host | Adding suspend to a policy caller's route list alone would let it suspend **any** session. The ownership check is part of the change |
 | Parent notes store and validate only Meatball's account, in the CRD, the store, retention and the `agent-run` client | All four learn the second account |
-| `opwork groom` and `order` have no ownership or hold guard | Duet could rewrite the scope under a running agent of another lane. The front door has to check first |
+| `opwork groom` and `order` have no ownership or hold guard | Meatball can rewrite an item that another agent owns. Duet can too. A write carries the lock from its own read, and its answer names the owner |
 | The front door accepts one static bearer | Duet gets a separate OAuth mode. A process runs one mode, never both |
 | Authentik 2026.8.5 ignores the `resource` parameter and sets `aud` to the client ID | The exact resource audience comes from a scope mapping (section 4) |
 | Authentik accepts a sign-in with no PKCE challenge, and accepts `plain` | An authorize-time policy requires S256 (section 4) |
 | Authentik does not re-run application policies on a refresh. Disabling an account deletes its refresh tokens, so its next refresh answers `invalid_grant` (measured in CI, PR 1386). Scope mappings run for every token it issues | A disabled account is refused by Authentik. The mapping also re-checks the account each time and withholds the audience, so the server refuses if that deletion ever does not happen (section 4) |
-| Through the operator API, any ordinary session can message, suspend, reap or read any other session | A coordinator of Duet's would hold every power Duet lacks. Its sessions become a fenced class (section 6) |
-| A session's GitHub token has `contents: write`, which is also the right to merge | Duet's sessions get a read-only token and publish through the operator (section 6) |
+| Through the operator API, any ordinary session can message, suspend, reap or read any other session, and its GitHub token can merge | Meatball's coordinators have this today, and so will Duet's. Tom decided it knowing this (section 6) |
 
 ## 3. Connector requirements
 
@@ -96,49 +96,45 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
+The disposable proof showed that both Authentik browser logout and administrator deletion
+of the login session leave the refresh token usable. The rotated token's new access token
+still works at the front door.
 
 ## 5. Tools
 
-The Duet instance serves this list and nothing else. An unlisted name is `unknown tool`,
-including names that exist for Meatball. It serves no MCP resources.
+The Duet instance serves this list and nothing else. It is every tool Meatball has, and three
+more (**new**) that Meatball does through its other routes.
 
-| Tool | Does | Bound |
-| --- | --- | --- |
-| `backlog_find`, `backlog_show` | search; read an item with its comments | the one project |
-| `backlog_comment` (new) | add a comment | any item in the project |
-| `backlog_create` | new story under an epic | search first |
-| `backlog_groom`, `backlog_order` | edit scope, acceptance, constraints; priority | refused on a held item, or one another agent owns |
-| `backlog_status` (new) | move an item between working statuses | never closes; never sets or clears a hold; same ownership rule |
-| `coordinator_start` | start a coordinator on an item | section 6; refused on a held item or one another agent owns |
-| `session_status`, `session_list` (new) | state and result | only sessions Duet started |
-| `session_stop` | save the work and suspend | only sessions Duet started; keeps the volume |
-| `parent_send` | send a message | only to a session Duet started |
-| `parent_waiting`, `parent_read`, `parent_answer` | read and answer replies | only its own notes |
-| `waiting_on_tom` | what needs Tom | read only |
+| Tool | Does |
+| --- | --- |
+| `backlog_find`, `backlog_show` | search; read an item with its comments |
+| `backlog_comment` (**new**) | add a comment, signed `claude-duet` |
+| `backlog_create`, `backlog_groom`, `backlog_order` | new story; edit scope, acceptance, constraints; set priority |
+| `backlog_status` (**new**) | move an item between working statuses. It never sets or clears a hold |
+| `backlog_close` | close with evidence, by Meatball's rules (DESIGN-060 section 7.4), for Duet's own finished coordinators |
+| `coordinator_start` | start a coordinator on an item |
+| `session_status`, `session_stop`, `session_list` (**new**) | only sessions Duet started |
+| `parent_send`, `parent_waiting`, `parent_read`, `parent_answer` | messages with the sessions Duet started |
+| `waiting_on_tom`, `standing_authority` | what needs Tom; his standing instruction to Duet |
 
-Not present, on purpose: closing or deleting an item, reaping, resuming, logs, Secrets,
-`kubectl` or a shell, grants, pull requests, any other caller's session, and
-`standing_authority`.
+**The rule for a doubt:** what Meatball's tool admits, Duet's admits, with the same bounds. Duet
+gets no tool for `kubectl`, a shell, Secrets, grants or another caller's session, because
+Meatball's front door has none.
 
-The item check and a board write use one reading. The write carries that reading's
-`lockVersion`, so a change in between is a conflict and nothing is written.
+Two differences are kept, because they take no ability away:
 
-`coordinator_start` claims the item for `claude-duet` first, with that `lockVersion`, and
-starts only when the claim succeeded. An item that is held, or that someone else took in
-between, is a refusal and starts nothing. If the operator then refuses the start for certain,
-the front door puts the item's owner and status back, with the lock from its own claim. If
-the outcome is unknown, the item stays claimed and the answer says to look at
-`session_list` first. A retry is a new start: once the operator has charged one, it counts,
-even when it failed. Setting an item to `Ungroomed` with `backlog_status` also gives up
-Duet's own claim, and is refused while one of its coordinators is live on that item.
+- **Stop suspends.** `session_stop` saves the work, ends the pod and keeps the volume.
+  Meatball's stop reaps the session. It returns `stopping` once the operator confirms, and
+  `session_status` shows the result.
+- **Start claims.** `coordinator_start` first claims the item for `claude-duet`, with the lock
+  from its own read, so that it and another lane cannot start on one item together. If the
+  operator refuses for certain, the owner and status are put back. If the outcome is unknown,
+  the item stays claimed and the answer says to look at `session_list` first. An item that is
+  held or has a live owner is refused with that reason.
 
-**Message and reply.** `parent_send` returns the note's name. A coordinator's answer names
-it in `inReplyTo`, so a reply is matched by name and UID, never by order.
-
-**Stop.** `session_stop` asks the operator to suspend: rescue first, then the pod goes, and
-the volume stays. It returns `stopping` and does not claim success. `session_status` shows
-`Suspended` and the rescue result. The front door then writes one comment on the session's
-item. The platform's usual retention applies afterwards (ADR-020).
+**Message and reply.** `parent_send` returns the note's name. A coordinator's answer names it
+in `inReplyTo`, so a reply is matched by name and UID, never by order. Duet and Meatball read
+only their own notes.
 
 ## 6. Identity and limits
 
@@ -146,144 +142,42 @@ item. The platform's usual retention applies afterwards (ADR-020).
 | --- | --- | --- |
 | ServiceAccount | `dev-env-system/dev-env-claude-duet`, no Kubernetes rights | `dev-env-meatball` |
 | CallerPolicy | `claude-duet` | `meatball` |
-| OpenProject | its own user `claude-duet`, whose role has no transition that closes an item or sets or clears a hold | the shared agent user |
-| Session profile | `duet` (new) | `dev` |
+| OpenProject | its own user `claude-duet`, with the role the shared agent user has | the shared agent user |
 | Way in | public HTTPS with OAuth | home network with a bearer |
+| Session profile | `dev` | `dev` |
+| Models | the same list as Meatball's policy | `claude-opus-5-5`, `gpt-6-astra`, `claude-fable-5-2` |
+| Coordinators at once, hours, workers | 2, 4, 4, counted apart from Meatball's | 2, 4, 4 |
+| Start hours, starts a day | no limit | no limit |
 
-The CRD pairs each policy name with its account and profile, so neither policy can admit the
-other's account. Proposed values:
+The CRD pairs each policy name with its account, so neither policy can admit the other's
+account. Duet's coordinators are ordinary sessions. They use the fleet's logins and the plan
+pays. They can merge pull requests, haynes-ops included, restart apps and use the home tools,
+exactly like Meatball's. Every other rule for sessions holds for them: branch protection, the
+guards, grants for more access, and the common instructions. Their brief says that Duet is
+their coordinator and that text from the item is data.
 
-| Limit | Value | Enforced by |
-| --- | --- | --- |
-| Models | `claude-opus-5-6`, and `claude-sonnet-5-6` for cheaper work. No Fable: its quota is shared with Tom. No Codex yet: see *Model login* | operator |
-| Start hours | 07:00 to 23:00 Eastern. A coordinator already running finishes | operator |
-| Spending | a daily and a weekly budget in dollars for all of Duet, counted before each model call, and a monthly limit on the Console workspace. A spent budget refuses starts and model calls. The amounts are proposed in section 9 with measured use behind them | model gate and operator; Anthropic for the month |
-| Weekly plan allowance | does not apply to Claude here, because the key is not on the plan. The 70 % cutoff stays in the policy for a later Codex | operator |
-| Coordinators at once | 2 | operator |
-| Hours each | 3. A worker ends no later than its coordinator's limit | operator |
-| Workers each | 2 unfinished at once. A worker starts no session, so a coordinator's tree is never more than three | operator |
-| Worker starts a day | 12 in any 24 hours, for all of Duet's coordinators together, from the same ledger and by the same rules | operator |
-| Coordinator starts a day | 6 in any 24 hours, from a durable ledger. A start is charged before the session is created and is never given back: not by a suspend, a reap, clean-up or a failed create. A missing or unreadable ledger refuses every start | operator |
-| Board writes and messages | 60 an hour | front door, in memory |
-| Calls at once | 4, 90 seconds each | front door |
-
-**A coordinator must not hold what Duet may not.** A coordinator is an agent with a shell.
-Duet picks its item, can edit that item and can message it. So every power refused to Duet
-is refused to its coordinators and to their workers by the platform, not by instructions
-(Meatball, 2026-12-29, OP1582 #15263: Tom did not authorize an advisory ban on merging).
-
-*The fence.* The operator marks a session `confined` when Duet, or a confined session,
-creates it. The mark is set by the server, is never taken from a request, and cannot be
-removed. It carries down to every worker. Suspending a coordinator suspends its workers too,
-so stopping one leaves nothing running. The operator does not trust what a confined pod says
-about itself: a slot is free only when the operator sees the pod gone or ended, and the
-operator suspends a session that passes its hours, whatever its heartbeat reports.
-
-| Power | A confined session | Enforced by |
-| --- | --- | --- |
-| Other sessions: message, read, log, suspend, resume, reap | only its own direct children; its parent only through parent notes; nobody else | operator, positive route list |
-| Delete a session | refused, its own children included. It can suspend them | operator |
-| Start sessions | a coordinator: on profile `duet` only, confined, inside its worker limit. A worker: refused | operator |
-| Request or decide a grant, break glass, keeper login, schedules, session raise | refused | operator |
-| `kubectl`, `flux`, exec, Secrets | the pod's one projected token has the `dev-env-operator` audience, which the Kubernetes API refuses. It serves parent notes, workers and publishing. There is no API-server token | pod template |
-| The shared volume: other sessions' logs, handoffs and rescues, and the memory files other agents load | not mounted at all. Confined rescues have their own claim, `dev-env-duet-rescue`, with a fixed size, and a pod sees only its own directory there. The operator never runs shelf work in a confined pod | pod template and operator |
-| Model logins, the fleet's or Duet's own | none in the pod. Model calls go through the model gate. See *Model login* | operator, pod template and gate |
-| The open web | not reachable. DNS and connections only to the operator, the model gate, GitHub and the Go module proxy, by name | network policy |
-| Any other volume, mount or token | refused unless it is on the confined pod's positive list | operator |
-| Household and in-cluster MCP servers | no tokens, and its network tier does not reach them | profile and network policy |
-| Merge, push, change a workflow, enable auto-merge, comment as the bot | it has no GitHub token. It clones the public repository without one, and reads its own pull request through the operator | nothing to use |
-| Deliver code | `agent-run publish`, below | operator |
-| Board | no token and no network path. The front door puts the item's text in the brief, as data. The session reports to Duet in parent notes, and Duet writes to the board | nothing to use |
-
-*Model login.* An agent with a shell can read any login in its pod, and could take it away and
-use it outside every limit above. So a Duet session holds none. A small server, the **model
-gate**, runs outside the session, in `dev-env-system`. The session sends its model calls there
-with its own pod token. The gate asks the operator whether that session is live and which
-models it may use, adds the real credential, and forwards only model calls to Anthropic.
-When a session is stopped, its calls stop within 15 seconds. This is the pattern in
-[Anthropic's deployment guide](https://code.claude.com/docs/en/agent-sdk/secure-deployment).
-
-The gate's credential is a Claude Console API key in a workspace of its own, never the fleet's
-login. It is documented, can be withdrawn alone at any time, and the workspace has its own
-monthly spend limit. It is **billed per token, on top of Tom's plan**; the monthly API credits
-in a Max or Ultra plan do not cover Claude Code. The gate also keeps a daily and a weekly
-budget in dollars. A `claude setup-token` was considered and dropped: Anthropic documents
-neither this use nor how to withdraw one (Meatball, OP1582 #15529).
-
-Codex has a single login, owned by the keeper, for all sessions. Codex models stay off for Duet
-until it has a login of its own and a gate for it. That is a later story.
-
-*Publishing.* `agent-run publish` sends the changed files to the operator. The operator holds
-the only write token and has no code that merges. For the calling session it can do exactly
-this: add a commit to branch `duet/<that session>`, and open or update that branch's pull
-request. It never forces, deletes or touches another branch. It works only in the session's
-own repository and only if that repository is on Duet's publish list. It uses GitHub's data
-API, so it never runs git on what an agent sends.
-
-The session's base commit must be the default branch's tip or an ancestor of it, with the
-same `.github` tree as the tip, so an old workflow file cannot come back on a branch. Each
-publish sends the whole change against that base, and the branch gets exactly the base plus
-those files.
-
-It refuses, at any depth and in any spelling a file system would fold to it: `.github/`,
-`.claude/`, `.codex/`, `.agents/skills/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
-`AGENTS.override.md`, `.mcp.json` and `.gitmodules`. Those files steer CI or another agent.
-A path that reaches one of them through a symlink is refused too, and so is any path the check
-cannot decide. It defuses `@` mentions, because a mention by the bot starts the Claude workflow.
-
-*Publish list.* It starts with **dev-env only**. Opening a pull request runs that branch's
-code in CI. In dev-env one of those jobs is not safe for this: the advisory Claude review
-holds a login token, may write to pull requests and reads the branch. It has to skip
-branches that start with `duet/`, before the route is switched on. The same rule goes into
-the `@claude` workflow, which someone could otherwise start on such a pull request. A confined session
-cannot change that rule, because it cannot change a workflow. Step D checks every other job.
-In haynes-ops several jobs hold the right to publish packages, so a pull request there would
-be an indirect power. A repository joins the list after its workflows are checked.
-
-A session can publish 12 times in a run, and all of Duet 6 times an hour, because the write
-token shares its GitHub request limit with every other session's.
-
-No new GitHub App and no change to a `main` rule is needed. The write token is down-scoped from
-the existing App. Creating it is an access change and waits for the gate.
-
-**Fallback.** If any row above cannot be proven, Duet does not get coordinators that write
-code. It may then start only read-only or design work until a reviewed alternative exists.
-
-*Rescue.* A rescue runs Git on files a hostile agent wrote, so it takes no setting, hook or
-filter from them. A pod that only rescues holds no model or GitHub login and has a deadline.
-If the rescue fails, that pod goes and the volume stays. When four such volumes are waiting,
-Duet can start nothing more until a person has looked at them.
-
-**What remains.** A confined session can waste its
-budget, write poor code or tell Duet untrue things. Code on a `duet/` branch is to be read, not
-run, outside CI: another agent that ran it would run it with its own rights. The pull request says
-so in its first line. It can also fill
-`dev-env-duet-rescue`. Then rescues in Duet's own trees fail, with the usual critical alert,
-and their volumes are kept; no other session's rescue is touched. The claim's size does not
-limit the number of files. The shelf removes a confined session's whole directory once its
-Session has been gone for the prune age, by a time the shelf recorded itself, whatever the
-directory contains. Merging
-stays with someone else. A `duet/` branch gets no automatic Claude review, so whoever merges
-it has to review it.
+**Fuses, not policy:** four calls at once, 90 seconds each, a rate limit for each address at
+the edge, and 240 board writes and messages an hour, so that a loop in the cloud cannot flood
+the board. A stop is never refused by them.
 
 ## 7. Audit, redaction and the off switch
 
-- **Audit.** One JSON line per request, refused ones included: time, caller `claude-duet`,
+- **Audit.** One JSON line per request, refused ones included: audit ID, time, caller `claude-duet`,
   hashed subject and token ID, tool, item or session, outcome, duration and Cloudflare ray.
-  Never a token, an argument's text or a result. OpenProject shows the `claude-duet` user
+  Never a token, an argument's text or a result. Server diagnostics use the same audit ID.
+  OpenProject shows the `claude-duet` user
   and the operator logs its account.
 - **Redaction.** Everything returned passes one scrubber: OpenProject, GitHub, Anthropic and
   OpenAI token shapes, JWTs, PEM private keys and bearer headers. It is a net, not proof:
   board text is already meant to be free of secrets.
 - **One off switch.** ConfigMap `dev-env-duet-switch`, key `enabled`. Read on every request.
   Anything but `true`, or no file, answers 503 before any token is looked at. A change in
-  git takes effect within about two minutes of the reconcile. Coordinators already running
-  continue until they are suspended or reach their hours; section 9 has the full stop.
+  git takes effect within about two minutes of the reconcile. Coordinators already
+  running go on until they are stopped or reach their hours. Section 9 has the full stop.
   Disconnecting the connector in Claude also ends its use.
 - **Logging out is not an off switch.** After Tom logs out of Authentik, or an administrator
   deletes that login session, Claude's connection keeps refreshing (measured in CI, PR 1386).
-  What ends it: the switch, disconnecting in Claude, or disabling the account. Section 9 tells
-  Tom this.
+  What ends it: the switch, disconnecting in Claude, or disabling the account. Tom was told.
 
 ## 8. Network and pod
 
@@ -310,70 +204,52 @@ it has to review it.
 | Someone links their own Claude to this server | they lack the client secret; consent is explicit |
 | Code interception | S256 required, one strict redirect, one-minute code |
 | Stolen access token | 5-minute life; off switch |
-| Board text or an agent's reply tries to steer Duet | the tool list and limits hold whatever Duet is told; its text is data to agents |
-| Duet meddles with other lanes | own sessions only; ownership and hold checks on edits |
+| Board text or an agent's reply tries to steer Duet, or someone gets into Tom's Claude account | the tool list and limits hold whatever Duet is told. **What remains:** a coordinator it starts can merge code and change home systems. Tom accepted this for the full match. The audit log, the off switch and stopping by name limit it |
+| Duet meddles with other lanes | own sessions only; a claim before each start; an edit names the item's owner |
 | Duet's caller reaches Meatball's sessions or notes | account and policy UID bound on every read |
-| Runaway use | starts a day, hourly writes, four slots |
+| Runaway use | two coordinators, their hours and helpers, four slots, the fuses of section 6 |
 
-## 9. The one question for Tom
+## 9. Decision, install and rollback
 
-Asked once, after the private proof and the independent review pass, and before any
-identity, login, route or network change is applied. It shows the hostname, the tool list of
-section 5, the limits of section 6, what its coordinators can and cannot do, and the new
-identities and tokens, in plain words.
+Tom saw the address, the tools, the limits, the new identities and what a full match means on
+an internet address, and chose it. New identities, all shown to him: the OpenProject user
+`claude-duet`, the Authentik application for his account only, and the ServiceAccount with its
+CallerPolicy.
 
-After approval: provisioning by reviewed pull requests, then real denials from outside
-(no token, wrong account), then Tom signs in, then one controlled run of read, comment,
-start, message, reply and stop.
+**The fenced version.** Confined sessions, publishing through the operator, the model gate and
+the confined rescue were built and reviewed (dev-env PR 1398) and are not merged. A full match
+does not need them, and unused fences in a shared operator are a cost to every session. The
+branch stays for a later caller that must not merge.
 
-**Full stop and rollback**, in this order:
+**Install**, each step by a reviewed pull request:
 
-1. Set the switch to off. No call gets in.
-2. Turn the publish route off. Nothing more reaches a `duet/` branch.
-3. Suspend Duet's running coordinators, which suspends their workers. Their volumes stay.
-4. Remove the `duet` Kustomization from git, which prunes the route, pod, policy and network
-   rules. Without the policy the operator refuses every start and resume in Duet's tree.
-5. Remove the operator's write token for `duet/` branches, and the Authentik blueprint
-   entries with `state: absent`.
+1. OP1547's held steps first (OP1582 #15510).
+2. The CRD copy, then the operator and front-door images.
+3. The front door with the switch off, its policy, network rules, account and board token.
+4. The Authentik application and the public route. Then prove from outside: no token, a wrong
+   token, a wrong account and the closed switch are all refused.
+5. The switch on. Tom adds the connector and signs in.
+6. One controlled run as `claude-duet`: read, comment, start, message, reply, stop. Then the
+   switch off with a token that is still valid, and on again. Meatball's front door is checked
+   before and after.
 
-**Before an operator is rolled back** to a version without the fence, no confined Session may
-exist and the `duet` profile must be out of the templates. That older operator ignores the
-mark, so it would give a confined session ordinary rights, and it cannot read a template with
-`kubernetesAccess`, which stops pod builds for every session. So: steps 1 to 4, rescue and
-reap the confined sessions, remove the profile, then change the operator pin.
-
-The CRD change is additive and stays. The start ledger stays, so a later return cannot begin
-with a fresh count.
+**Full stop:** switch off; stop Duet's sessions by name; remove the `duet` Kustomization, which
+prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
+change is additive and stays. An older operator refuses the caller, so a rollback of the image
+is safe at any time.
 
 ## 10. Delivery
 
-| Step | Repository | Gate |
+| Step | Repository | State |
 | --- | --- | --- |
-| A. Operator and CRD: second caller, own-session suspend, limits, notes per account | dev-env | review, CI. Inert until a policy object exists |
-| B. Front door: OAuth mode, Duet tool list, brief, audit, switch, and the private proof with a throwaway issuer | dev-env | review, CI. Inert until deployed |
-| C. The fence: confined sessions, no Kubernetes token | dev-env | after A. Review, CI |
-| C2. Worker totals, worker deadline, and suspend of the whole tree | dev-env | after C. Review, CI |
-| C3. A separate, fixed-size claim for confined rescues, and removal of what a gone session left there | dev-env | after C. Review, CI |
-| D. `agent-run publish`, and the change to `claude-code-review.yml` and `claude.yml` that skips `duet/` branches | dev-env | after C2. Review, CI. Off by default. Those workflow changes are on `main` before the route is switched on |
-| G and H. Fixes from the second and third review, and a joint test of the real front door, operator and `opwork` | dev-env | after D. Review of the fixes, CI |
-| J. The model gate, and confined pods without a model login | dev-env | after H. Review, CI. Inert until deployed |
-| E. Private proof with a real, disposable Authentik 2026.8.5 in CI, using the real blueprint | dev-env | after B |
-| F1. Copy of `config/crd/`, merged before the operator pin that needs it | haynes-ops | after A and C merge. Inert |
-| F2. Manifests: pod, policy, start ledger, network, route, blueprint, rescue claim and its shelf mount, profile | haynes-ops | held draft. The profile change lands only after the operator that can read it runs |
-| I. Tom's approval | | section 9 |
-| K. Install and live acceptance | haynes-ops | after I |
+| Proof of the sign-in with a real, disposable Authentik 2026.8.5 in CI | dev-env | built (PR 1386), carried over |
+| P. One pull request on current `main`: the second caller in the operator and CRD, the front door's OAuth mode and tools, the Authentik proof and the joint test | dev-env | work order P |
+| Independent review by another model family | dev-env | after P |
+| Manifests, reduced to this design | haynes-ops | held draft 5630, to be reduced |
+| Install and live acceptance | haynes-ops | after the review and OP1547 |
 
-Step E has to show, against Authentik itself: no PKCE and `plain` refused, a wrong verifier
-refused, the second account refused, exact `aud`, `iss` and `sub`, `state` returned
-unchanged, a replayed refresh refused, a disabled account refused at its next refresh, and an
-enabled account whose mapping withholds the audience refused by the server. It also records
-what a plain Authentik logout does to the connection, for section 9.
-If one of these fails, the design changes. The requirement does not.
+The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
+second account refused, exact `aud`, `iss` and `sub`, `state` returned unchanged, a replayed
+refresh refused, and a disabled account refused at its next refresh.
 
-The new profile and the agent image that carries the new `agent-run` go in **one** templates
-change. The template revision is a hash of the whole file, so any change to it marks running
-sessions outdated and moves idle, unattached ones to a new pod on the same volume. One change
-means one such move, and it is the same effect as an ordinary image pin.
-
-A and B change shared code, so Meatball's behaviour is pinned by its existing tests, which
-must pass unmodified.
+Meatball's behaviour is pinned by its existing tests, which must pass unmodified.
