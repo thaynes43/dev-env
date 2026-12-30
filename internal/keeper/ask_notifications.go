@@ -1,11 +1,12 @@
 package keeper
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,14 +22,18 @@ const (
 	DefaultAskNotificationConfigMap = "dev-env-keeper-ask-notifications"
 	askNoticeTitle                  = "An agent needs your answer"
 	askNoticeBody                   = "An agent needs your answer. The link opens on your home network."
+	askApprovalNoticeBody           = "An agent needs your answer. Tap to approve or deny."
 	askNoticeKind                   = "ask-new"
-	askNoticePath                   = "/portal/projects/dev-env/environments/internal/asks"
 	askNotifyEvery                  = 30 * time.Second
 	askRequesterInterval            = 5 * time.Minute
 	askRecipientInterval            = time.Hour
 	askRecipientCap                 = 6
 	askNotifyMaxIDs                 = 4096
 )
+
+// The agent image builds keeper without the portal sources. A test ties
+// this path to session.AsksPath, which is used by the approval app.
+const askNoticePath = "/portal/projects/dev-env/environments/internal/asks"
 
 var errAskNotifications = errors.New("ask notifications unavailable")
 
@@ -37,6 +42,7 @@ var errAskNotifications = errors.New("ask notifications unavailable")
 type AskNotificationOptions struct {
 	Enabled        bool
 	PortalOrigin   string
+	ApprovalOrigin string
 	Window         string // e.g. 09:00-21:00, empty by default
 	Timezone       string // America/New_York by default
 	StateConfigMap string
@@ -46,10 +52,8 @@ func (o AskNotificationOptions) Validate() error {
 	if !o.Enabled {
 		return nil
 	}
-	u, err := url.Parse(o.PortalOrigin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		(o.PortalOrigin != "https://"+u.Host && o.PortalOrigin != "https://"+u.Host+"/") || len(o.PortalOrigin) > 300 {
-		return errors.New("ask notifications require a configured HTTPS portal origin without credentials, path, query or fragment")
+	if (o.PortalOrigin != "" && o.ApprovalOrigin != "") || !httpsOrigin(cmp.Or(o.ApprovalOrigin, o.PortalOrigin)) {
+		return errors.New("ask notifications require exactly one HTTPS origin without credentials, path, query or fragment")
 	}
 	if _, err := o.window(); err != nil {
 		return err
@@ -150,13 +154,14 @@ type askNotificationReader interface {
 // No send occurs without a confirmed write-ahead CAS of dedupe, rate and page
 // records. A recorded attempt with no outcome is Unknown and never replayed.
 type askNotifier struct {
-	reader askNotificationReader
-	store  askNotificationStore
-	sender NoticeSender
-	clock  clock.Clock
-	log    logr.Logger
-	origin string
-	window askNoticeWindow
+	reader       askNotificationReader
+	store        askNotificationStore
+	sender       NoticeSender
+	clock        clock.Clock
+	log          logr.Logger
+	origin       string
+	approvalLink bool
+	window       askNoticeWindow
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -176,7 +181,10 @@ func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, stor
 	if log.GetSink() == nil {
 		log = logr.Discard()
 	}
-	return &askNotifier{reader: reader, store: store, sender: sender, clock: clk, log: log, origin: strings.TrimSuffix(o.PortalOrigin, "/"), window: w}, nil
+	return &askNotifier{
+		reader: reader, store: store, sender: sender, clock: clk, log: log, window: w,
+		origin: strings.TrimSuffix(cmp.Or(o.ApprovalOrigin, o.PortalOrigin), "/"), approvalLink: o.ApprovalOrigin != "",
+	}, nil
 }
 
 func (*askNotifier) NeedLeaderElection() bool { return true }
@@ -212,6 +220,10 @@ func (n *askNotifier) tick(ctx context.Context) {
 		n.log.Error(nil, "ask notification scan unavailable")
 		return
 	}
+	count := len(asks)
+	asks = slices.DeleteFunc(asks, func(a apiv1.Ask) bool { return !apiv1.ValidAskID(a.ID) })
+	// Treat a malformed record as unreadable, like a skipped record from the store.
+	incomplete = incomplete || len(asks) != count
 	sort.Slice(asks, func(i, j int) bool {
 		if !asks[i].CreatedAt.Equal(asks[j].CreatedAt) {
 			return asks[i].CreatedAt.Before(asks[j].CreatedAt)
@@ -313,6 +325,11 @@ func askNotificationSecond(t time.Time) int64 {
 func (n *askNotifier) send(ctx context.Context, id string) (pages.Outcome, int, bool) {
 	notice := Notice{Title: askNoticeTitle, Message: askNoticeBody, Priority: 0,
 		URL: n.origin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+	if n.approvalLink {
+		notice.Message = askApprovalNoticeBody
+		notice.URL = n.origin + askNoticePath + "/" + id
+		notice.URLTitle = "Open request"
+	}
 	var rc Receipt
 	var err error
 	if sender, ok := n.sender.(ReceiptSender); ok {

@@ -6,7 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +28,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/pages"
 	"github.com/thaynes43/dev-env/internal/testsock"
+	"github.com/thaynes43/dev-env/web/portal/session"
 )
 
 type askNoticeReaderFake struct {
@@ -128,6 +134,81 @@ func (f *askNoticeFixture) ledger(t *testing.T) *askNotificationLedger {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestAskNotificationPushPayloads(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		portal   string
+		approval string
+		want     string
+	}{
+		{
+			name:   "portal",
+			portal: "https://portal.example",
+			want: "message=An+agent+needs+your+answer.+The+link+opens+on+your+home+network.&priority=0" +
+				"&title=An+agent+needs+your+answer&token=fixture-token" +
+				"&url=https%3A%2F%2Fportal.example%2Fportal%2Fprojects%2Fdev-env%2Fenvironments%2Finternal%2Fasks%3Fask%3Dask-0000000000000001" +
+				"&url_title=Open+Asks&user=fixture-user",
+		},
+		{
+			name:     "approval",
+			approval: "https://approval.example/",
+			want: "message=An+agent+needs+your+answer.+Tap+to+approve+or+deny.&priority=0" +
+				"&title=An+agent+needs+your+answer&token=fixture-token" +
+				"&url=https%3A%2F%2Fapproval.example%2Fportal%2Fprojects%2Fdev-env%2Fenvironments%2Finternal%2Fasks%2Fask-0000000000000001" +
+				"&url_title=Open+request&user=fixture-user",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAskNoticeFixture(t)
+			f.opts.PortalOrigin, f.opts.ApprovalOrigin = tc.portal, tc.approval
+			f.restart(t)
+			id := f.add(1, "requester-private-uid")
+			malformed := f.reader.asks[id]
+			malformed.ID = id + "/answer?private=canary"
+			malformed.CreatedAt = malformed.CreatedAt.Add(-time.Second)
+			f.reader.asks[malformed.ID] = malformed
+
+			dir := t.TempDir()
+			token, user := filepath.Join(dir, "token"), filepath.Join(dir, "user")
+			for name, value := range map[string]string{token: "fixture-token", user: "fixture-user"} {
+				if err := os.WriteFile(name, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var bodies []string
+			f.n.sender = &PushoverSender{TokenFile: token, UserFile: user, URL: "https://push.example/", Client: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					defer func() { _ = r.Body.Close() }()
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					bodies = append(bodies, string(body))
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":1}`))}, nil
+				}),
+			}}
+			f.n.tick(f.ctx)
+			if len(bodies) != 1 || bodies[0] != tc.want {
+				t.Fatalf("expected exactly one push with body %q, got %q", tc.want, bodies)
+			}
+			l := f.ledger(t)
+			if len(l.State.Seen) != 1 || l.State.Seen[id] != id || len(l.Pages.Records) != 1 || l.Pages.Records[0].State != pages.StateSent {
+				t.Fatal("expected only the valid Ask to be recorded as sent")
+			}
+			if tc.approval != "" {
+				form, err := url.ParseQuery(bodies[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := strings.TrimSuffix(tc.approval, "/") + session.AsksPath + "/" + id
+				if got := form.Get("url"); got != want {
+					t.Fatalf("approval app expects %q, got %q", want, got)
+				}
+			}
+		})
+	}
 }
 
 func TestAskNotificationsCoalescePrivacyAndRestart(t *testing.T) {
@@ -463,7 +544,9 @@ func TestAskNotificationsInvalidConfiguration(t *testing.T) {
 		leader  bool
 	}{
 		{name: "missing-origin", options: AskNotificationOptions{Enabled: true}, leader: true},
+		{name: "both-origins", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", ApprovalOrigin: "https://approval.example"}, leader: true},
 		{name: "invalid-origin", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://token@portal.example"}, leader: true},
+		{name: "invalid-approval-origin", options: AskNotificationOptions{Enabled: true, ApprovalOrigin: "https://token@approval.example"}, leader: true},
 		{name: "bad-window", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", Window: "bad"}, leader: true},
 		{name: "non-https", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example"}, notices: NoticeOptions{URL: "http://push.example"}, leader: true},
 		{name: "shared-default-ledger", options: AskNotificationOptions{Enabled: true, PortalOrigin: "https://portal.example", StateConfigMap: DefaultNoticeStateConfigMap}, leader: true},

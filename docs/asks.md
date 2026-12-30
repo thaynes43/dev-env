@@ -325,10 +325,12 @@ the keeper link switch, and acceptance on a phone are separate steps.
 ## Keeper notifications
 
 The keeper adds `--enable-ask-notifications` (default false). It requires
-leader election, `--ask-notify-portal-origin=https://<portal-host>` and the
-existing Pushover credential files/endpoint flags. It runs independently of
-login notices. Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved
-the daily window from 07:00 to midnight America/New_York.
+leader election, the existing Pushover credential files and endpoint flags,
+and exactly one of `--ask-notify-portal-origin` or `--ask-notify-approval-origin`.
+Both take an HTTPS origin with no credentials, path beyond an optional
+trailing slash, query, or fragment. It runs independently of login notices.
+Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved the daily window
+from 07:00 to midnight America/New_York.
 Invalid Ask notification settings log one fixed diagnostic and disable only
 Ask notifications; the credential keeper continues minting tokens.
 
@@ -336,15 +338,28 @@ Every 30 seconds, the keeper reads a bounded Ask list from the API server and
 rechecks the selected Ask with GET. Only effectively open Asks can notify.
 An unreadable Ask does not block pushes for readable records. An incomplete
 scan preserves all dedupe entries because it cannot prove any Ask absent.
-The title is `An agent needs your answer`. The body is
-`An agent needs your answer. The link opens on your home network.` The push
-has priority 0. Its link is the configured HTTPS origin plus
+The title is `An agent needs your answer` and the priority is 0. With the
+portal origin, the body is `An agent needs your answer. The link opens on
+your home network.` The `Open Asks` link is the portal origin plus
 `/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
 needed, the portal returns to the same Ask link after a successful sign-in and
 checks the signed-in person's current access before showing it. If the callback
 fails, its retry link returns to the original Ask when the portal can recover
 the validated link from the login cookie and state. Otherwise it opens the Asks
-page. The push carries no question, PR title, principal, token or approval material.
+page.
+
+The phone approval link is off by default. With
+`--ask-notify-approval-origin=https://<approval-host>`, the body is
+`An agent needs your answer. Tap to approve or deny.` The `Open request`
+link opens the exact request in the phone approval app at the configured origin
+plus `/portal/projects/dev-env/environments/internal/asks/<id>`, with no query.
+In either mode the Ask ID in the link is the only request data in the push.
+
+Switch the keeper link last, after the approved public route and phone app
+are installed and verified. In one rollout, replace `--ask-notify-portal-origin`
+with `--ask-notify-approval-origin`. To roll back, remove the approval origin
+and restore the prior portal origin in the same rollout. Keep the Ask
+notification ConfigMap in both directions.
 
 Pending Asks from the same original requester coalesce into one push linking
 the oldest pending Ask. All those IDs are marked done for notification
