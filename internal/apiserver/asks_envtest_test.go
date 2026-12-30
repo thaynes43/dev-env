@@ -21,6 +21,7 @@ import (
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/asks"
 	"github.com/thaynes43/dev-env/internal/controller"
@@ -307,11 +308,26 @@ func (a *askAPI) checkRequesterClosure(ctx context.Context, portal string) {
 	a.t.Helper()
 	token := a.session("ask-lane-ended")
 	ask := a.post(token, askApproval("request-ended", a.now.Add(time.Hour)), http.StatusCreated)
+	a.now = a.now.Add(time.Second)
+	finished := metav1.NewTime(a.now)
+	key := client.ObjectKey{Namespace: sessionNS, Name: ask.Context.SessionName}
 	var session v1alpha1.AgentSession
-	if err := a.k8s.Get(ctx, client.ObjectKey{Namespace: sessionNS, Name: ask.Context.SessionName}, &session); err != nil {
+	if err := a.k8s.Get(ctx, key, &session); err != nil {
+		a.t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := a.k8s.Get(ctx, key, &pod); err != nil {
+		a.t.Fatal(err)
+	}
+	pod.Status.Phase = corev1.PodSucceeded
+	if err := a.k8s.Status().Update(ctx, &pod); err != nil {
 		a.t.Fatal(err)
 	}
 	session.Status.TaskResult = &v1alpha1.TaskResultStatus{State: v1alpha1.TaskResultSucceeded}
+	session.Status.Agent = &v1alpha1.AgentStatus{
+		Status: protocol.AgentExited, PodUID: string(pod.UID), LastHeartbeat: &finished,
+		Task: &v1alpha1.TaskStatus{FinishedAt: finished},
+	}
 	if err := a.k8s.Status().Update(ctx, &session); err != nil {
 		a.t.Fatal(err)
 	}
