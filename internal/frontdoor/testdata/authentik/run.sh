@@ -22,10 +22,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-blueprint_sha=4253458397a8fab0d18bccb021b6d87e7a0bbc9083968eb962ad4e7a52e8295f
+blueprint_sha=ba42dc1093d01d45e8c79b9dabfefd01403a45dd6258a281439abe7b0728640e
 cd "$fixture"
 printf '%s  %s\n' "$blueprint_sha" 100-dev-env-duet-oidc.yaml | sha256sum --check
-echo 'Blueprint source commit 97a0a4787910472c44370df46d624ea5c8c0ab83, with zeros for the owner hash'
+echo 'Blueprint source commit c185ba21d0cb31a9e6be11076905cb076ab04e97, with zeros for the owner hash'
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Duet fixture' \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/tls.key" \

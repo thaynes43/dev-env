@@ -96,13 +96,9 @@ The pod never holds the client secret. Tom copies it from Authentik into Claude.
 
 **Known limits of Authentik 2026.8.5.** A replayed refresh token is refused and logged, but
 the newer token in that chain stays valid. A refresh thief also needs the client secret.
-A sign-in code redeemed after the account was disabled still gives tokens. They have no
-resource audience, so the server refuses them, and so are those of a refresh. A refresh token
-made that way can work again if the account is enabled again within 30 days. So whoever
-disables the account to stop Duet also turns the switch off. Authentik writes a refused code or
-refresh token to its log. By then it is used, expired or unknown, and it never works without
-the client secret.
-The disposable proof showed that both Authentik browser logout and administrator deletion
+Disabling the account deletes its sessions, open sign-in codes and refresh tokens. Authentik
+writes a refused code or refresh token to its log. By then it is used, expired or unknown.
+Authentik must log at `info`: at `debug` it also logs every fresh sign-in code. The disposable proof showed that both Authentik browser logout and administrator deletion
 of the login session leave the refresh token usable. The rotated token's new access token
 still works at the front door.
 
@@ -270,6 +266,6 @@ ends, and Duet cannot see or stop it. Stop or reap it by name.
 The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
 second account refused, an impersonating administrator refused, exact `aud`, `iss` and `sub`, `state` returned unchanged, a replayed
 refresh refused, a disabled account refused at its next refresh, a code redeemed after the
-disable useless at the front door, and no unspent credential in Authentik's logs.
+disable refused, and no credential in Authentik's logs while it still works.
 
 Meatball's behaviour is pinned by its existing tests, which must pass unmodified.

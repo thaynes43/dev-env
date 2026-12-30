@@ -9,10 +9,10 @@ disposable. The job prints case names and outcomes and removes the stack.
 
 The vendored blueprint comes from
 `thaynes43/haynes-ops` branch `agent/op1582-duet-signin` at
-`97a0a4787910472c44370df46d624ea5c8c0ab83`, PR #5690, path
+`c185ba21d0cb31a9e6be11076905cb076ab04e97`, PR #5690, path
 `kubernetes/main/apps/network/authentik/app/blueprints/100-dev-env-duet-oidc.yaml`.
 It differs only in the owner hash, which is zeros here in both places.
-Its SHA-256 is `4253458397a8fab0d18bccb021b6d87e7a0bbc9083968eb962ad4e7a52e8295f`.
+Its SHA-256 is `ba42dc1093d01d45e8c79b9dabfefd01403a45dd6258a281439abe7b0728640e`.
 The job checks those bytes and substitutes the synthetic owner's hash in the
 two marked places before applying the file with Authentik's importer. It
 creates the named RSA key and two users in the disposable instance. The
@@ -33,15 +33,16 @@ configured 30 seconds of clock leeway.
 An administrator is refused as itself. It then impersonates the owner, and
 Authentik reports the owner as the current user. The sign-in is still refused.
 
-Authentik 2026.8.5 does not check the account when a sign-in code is redeemed.
-The proof takes a code, disables the owner and redeems it. The tokens have no
-resource audience, and the front door refuses both of them. If Authentik still
-refreshes such a token, the result is refused in the same way.
+The proof also takes a sign-in code, disables the owner and redeems the code.
+Authentik deletes the code with the owner's sessions, so it returns HTTP 400
+`invalid_grant` and no token. The code stays refused after the owner is enabled
+again.
 
-Authentik logs a code or refresh token that it refuses. The stack logs at
-debug level, as the real server does. Near the end the proof reads both logs.
-It must find at least one spent credential, and no credential that was never
-spent. The proof prints counts only.
+Near the end the proof reads the server and worker logs. Authentik logs a code
+or refresh token that it refuses, so the proof must find some. Each must have
+been dead when the line was written. The proof prints counts, kinds and message
+names, never a value. The stack logs at `info`, as haynes-ops does. At `debug`
+this case fails: the flow executor logs the redirect with the fresh sign-in code.
 
 The proof uses a fresh grant for each session action. It drives the browser
 logout flow and separately calls the Authentik admin API to delete the
