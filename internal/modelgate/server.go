@@ -153,11 +153,12 @@ func proxyError(w http.ResponseWriter, status int, message string) {
 }
 
 func proxyCanceled(w http.ResponseWriter, ctx context.Context) int {
-	switch context.Cause(ctx) {
-	case errModelRefused:
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(cause, errModelRefused):
 		proxyError(w, http.StatusForbidden, "model authorization ended")
 		return http.StatusForbidden
-	case errModelDisabled:
+	case errors.Is(cause, errModelDisabled):
 		proxyError(w, http.StatusServiceUnavailable, "Claude Duet model gate is disabled")
 	default:
 		writeProxyError(w, http.StatusServiceUnavailable, "model call was interrupted. Try again shortly.", true)
@@ -206,10 +207,12 @@ func (g *Gate) Shutdown(srv *http.Server, cancelRequests context.CancelFunc, gra
 }
 
 func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	g.mu.Lock()
 	if g.draining {
 		g.mu.Unlock()
 		writeProxyError(w, http.StatusServiceUnavailable, "Claude Duet model gate is draining", true)
+		g.logCall(auditCall{Status: http.StatusServiceUnavailable, Outcome: "draining"})
 		return
 	}
 	g.pending.Add(1)
@@ -249,7 +252,6 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(reply.status, "This session or model is no longer authorized for Claude Duet")
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	if !g.enabled() {
 		fail(http.StatusServiceUnavailable, "Claude Duet model gate is disabled")
 		return
