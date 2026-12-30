@@ -132,8 +132,9 @@ Two differences are kept, because they take no ability away:
   operator refuses for certain, the owner and status are put back. If the outcome is unknown,
   the item stays claimed and the answer says to look at `session_list` first. An item that is
   held or has a live owner is refused with that reason. A previous coordinator must be
-  suspended. If its task ended, the operator must report exactly one `TerminalTaskPodReclaim`
-  condition with reason `Reclaimed`.
+  suspended or archived. If its task ended, the operator must report exactly one
+  `TerminalTaskPodReclaim` condition with reason `Reclaimed`. If that proof is unavailable
+  after archival, a person can release the item.
   The coordinator's brief then has it take the item over from `claude-duet`, at the lock it
   read, and only from that owner. From there Meatball's close rule applies unchanged.
 
@@ -243,8 +244,7 @@ branch stays for a later caller that must not merge.
 **Full stop:** switch off; stop Duet's sessions by name; remove the two `duet` Kustomizations,
 which prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
 change is additive and stays. An older operator refuses the caller, so a rollback of the image
-is safe at any time. After reinstall, a person's resume of a retained Duet session takes a slot
-under the current `claude-duet` policy. Duet's own view stays bound to the original policy UID.
+is safe at any time.
 
 **After a reinstall** the new policy object has a new UID, so Duet no longer sees the sessions
 it stopped before. Tom can still resume one. It then uses one of Duet's two places until it

@@ -100,8 +100,12 @@ func coordinatorStopRefusal(sess apiv1.Session, taskEnded bool) string {
 	if !taskEnded {
 		return ""
 	}
+	return coordinatorReclaimRefusal(sess.Conditions)
+}
+
+func coordinatorReclaimRefusal(conditions []apiv1.Condition) string {
 	reclaimConditions, reclaimReason := 0, ""
-	for _, condition := range sess.Conditions {
+	for _, condition := range conditions {
 		if condition.Type == conditionTerminalTaskReclaim {
 			reclaimConditions++
 			reclaimReason = condition.Reason

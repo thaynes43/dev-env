@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -231,6 +232,59 @@ func TestDuetShowsLargeItemAfterRedactingTheCompleteField(t *testing.T) {
 	got = p.wantTool(token, "backlog_show", id, false, "[redacted]", "\n[truncated]\n")
 	if strings.Contains(got, "ghp_") || len(got) > opworkOutputCap || !utf8.ValidString(got) || strings.ContainsRune(got, utf8.RuneError) {
 		t.Fatal("truncation exposed a credential fragment or invalid UTF-8")
+	}
+}
+
+func TestDuetArchivedOwnerTakeoverOnlyOnStart(t *testing.T) {
+	finished := &apiv1.AgentStatus{State: "exited", Task: &apiv1.TaskResult{FinishedAt: time.Now(), Subtype: "success"}}
+	for _, tc := range []struct {
+		name       string
+		agent      *apiv1.AgentStatus
+		reason     string
+		want       string
+		blocked    bool
+		checkClose bool
+	}{
+		{"finished and reclaimed", finished, "Reclaimed", "duet-started-41", false, true},
+		{"finished without proof", finished, "", "exactly one TerminalTaskPodReclaim", true, false},
+		{"finished and expiry protected", finished, "Protected", "pod was reclaimed after its workers stopped", true, false},
+		{"archived before task ended", &apiv1.AgentStatus{State: "busy"}, "", "duet-started-41", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, path := newDuetOpworkProof(t)
+			token := p.login().AccessToken
+			previous := proofSession("duet-coord", duetAccount, 41)
+			previous.Phase, previous.AgentStatus, previous.Conditions = "Archived", tc.agent, nil
+			if tc.reason != "" {
+				previous.Conditions = []apiv1.Condition{{Type: conditionTerminalTaskReclaim, Reason: tc.reason}}
+			}
+			p.operator.mu.Lock()
+			p.operator.coordinator = &previous
+			p.operator.mu.Unlock()
+			const owner = "agent | worktree duet-coord | branch agent/duet-coord"
+			writeFile(t, path, string(mustJSON(t, duetProofBoard{
+				Item: map[string]any{"customField2": owner, "lockVersion": 9}, Comments: []string{},
+			})))
+			if tc.checkClose {
+				p.wantTool(token, "backlog_close", map[string]any{"id": 41, "evidence": "fixture task finished"}, true,
+					"Takeover not attempted", "phase is not Suspended")
+				if state := readDuetProofBoard(t, path); state.Patches != 0 || state.Item["customField2"] != owner {
+					t.Fatal("close changed an archived owner's item")
+				}
+			}
+			args := map[string]any{"item": 41, "repo": "fixture", "model": "claude-opus-5-5", "hours": 2, "workers": 1}
+			if tc.blocked {
+				p.wantTool(token, "coordinator_start", args, true, tc.want, "A person can release the item")
+				if state := readDuetProofBoard(t, path); state.Patches != 0 || state.Item["customField2"] != owner {
+					t.Fatal("start tried to claim without reclaim proof")
+				}
+				return
+			}
+			p.wantTool(token, "coordinator_start", args, false, tc.want)
+			if state := readDuetProofBoard(t, path); state.Patches != 1 || state.Item["customField2"] != duet {
+				t.Fatal("start did not take over the archived owner's item")
+			}
+		})
 	}
 }
 

@@ -151,6 +151,14 @@ func (h *handler) duetStartOwner(ctx context.Context, item duetItem) error {
 		if err == nil && ownsDuetSession(sess, owner[1]) && sessionForItem(sess, item.ID) {
 			report := sess.AgentStatus
 			taskEnded := report != nil && (report.State == "exited" || report.Task != nil && !report.Task.FinishedAt.IsZero())
+			if sess.Phase == "Archived" {
+				if taskEnded {
+					if reason := coordinatorReclaimRefusal(sess.Conditions); reason != "" {
+						return fmt.Errorf("refused: %s. A person can release the item", reason)
+					}
+				}
+				return nil
+			}
 			if reason := coordinatorStopRefusal(sess, taskEnded); reason != "" {
 				return fmt.Errorf("refused: %s", reason)
 			}

@@ -390,9 +390,11 @@ then requests a session. The create key includes the resulting claim lock.
 A confirmed refusal restores the prior owner and status if the claim is
 still at that lock. An uncertain result keeps the claim and directs Duet
 to `session_list`. A held item or an active or unverified owner blocks start.
-To take over from a previous coordinator, it must be suspended. If its task
-ended, the operator must report exactly one `TerminalTaskPodReclaim` condition
-with reason `Reclaimed`. `coordinator_start` has `idempotentHint: false` for Duet.
+To take over from a previous coordinator, it must be suspended or archived.
+If its task ended, the operator must report exactly one `TerminalTaskPodReclaim`
+condition with reason `Reclaimed`. If that proof is unavailable after archival,
+a person can release the item. `coordinator_start` has `idempotentHint: false`
+for Duet.
 
 The coordinator reads the current owner, status and lock with
 `opwork show --history`. When Duet still owns the item and the item is
