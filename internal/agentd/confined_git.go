@@ -236,7 +236,8 @@ func confinedExtraRemote(ctx context.Context, r Runner, s Settings, original, na
 	cmd.Stdin = bytes.NewReader(config)
 	result, err := r.Run(ctx, cmd)
 	want := "https://github.com/thaynes43/" + name
-	if err == nil && string(result.Stdout) == want+"\x00" {
+	url, terminated := strings.CutSuffix(string(result.Stdout), "\x00")
+	if err == nil && terminated && slices.Contains([]string{want, want + ".git", want + "/", want + ".git/"}, url) {
 		return want
 	}
 	return ""
@@ -516,6 +517,9 @@ func verifyConfinedObjectStore(ctx context.Context, root string, offline bool) e
 				return errConfinedGit
 			}
 			if offline {
+				if filepath.Dir(path) == filepath.Join(root, "pack") && strings.HasSuffix(entry.Name(), ".promisor") {
+					return fmt.Errorf("%w: an offline partial clone cannot be bundled without its missing objects", errConfinedGit)
+				}
 				info, err := entry.Info()
 				if err != nil || info.Size() > confinedOfflineBundleLimit-size {
 					return fmt.Errorf("%w: offline object storage exceeds the bundle limit or is unreadable", errConfinedGit)

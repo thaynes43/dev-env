@@ -38,6 +38,37 @@ func putConfinedRescue(t *testing.T, s Settings, session, stamp string) string {
 	return dir
 }
 
+func TestHoldConfinedRescueShowsIncompleteManifest(t *testing.T) {
+	const session, stamp = "duet-00000000000040008000000000000001", "20261012-0102"
+	s := shelfDir(t)
+	fakeConfinedClaim(t, &s)
+	claim := s
+	claim.SharedDir = s.ConfinedRescueDir
+	dir := putConfinedRescue(t, claim, session, stamp)
+	manifest, _, err := readConfinedManifest(claim.SharedDir, session, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Complete = false
+	manifest.Refused = []string{"/home/dev/repos/extra: rescue time expired"}
+	if err := writeManifest(filepath.Join(dir, protocol.ManifestFile), manifest); err != nil {
+		t.Fatal(err)
+	}
+	id := protocol.RescueID(session, stamp)
+	hold, err := HoldConfinedRescue(s, id)
+	if err != nil || !hold.Found || hold.Rescue == nil || !hold.Rescue.Confined || hold.Rescue.Manifest == nil {
+		t.Fatalf("hold did not show the incomplete manifest: %+v, %v", hold, err)
+	}
+	got := hold.Rescue.Manifest
+	if got.Complete || len(got.Refused) != 1 || got.Refused[0] != manifest.Refused[0] ||
+		len(got.Repos) != 1 || got.Repos[0].Bundle.File != manifest.Repos[0].Bundle.File {
+		t.Fatalf("hold misreported the saved and missing work: %+v", got)
+	}
+	if verify, err := VerifyConfinedRescue(t.Context(), s, id); err != nil || verify.OK {
+		t.Fatalf("verification accepted a partial rescue: %+v, %v", verify, err)
+	}
+}
+
 func TestConfinedShelfWithUntrustedRescueEntries(t *testing.T) {
 	const session = "duet-00000000000040008000000000000001"
 	const stamp = "20261012-0102"

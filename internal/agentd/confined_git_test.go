@@ -294,8 +294,8 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 		}
 	}
 	rep, err := Rescue(t.Context(), runner, s, name, rescueNow, RescueOptions{StopAgent: true})
-	if err != nil || rep.OK || rep.Bundle == nil || runner.fetches != 2 {
-		t.Fatalf("expected partial rescue and two allowed fetches: %+v, fetches=%d, %v", rep, runner.fetches, err)
+	if err != nil || rep.OK || rep.Bundle == nil || runner.fetches != 3 {
+		t.Fatalf("expected partial rescue and three allowed fetches: %+v, fetches=%d, %v", rep, runner.fetches, err)
 	}
 	if got := rig.worktree(t, rep, badWorktree); !strings.Contains(got.Refused, "nested Git metadata") {
 		t.Fatalf("an unignored nested checkout was accepted: %+v", got)
@@ -311,7 +311,7 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 				t.Fatalf("repository was lost: %+v", rr)
 			}
 		}
-		if base := filepath.Base(rr.Path); base == "extra-1" || base == "extra-2" {
+		if filepath.Base(rr.Path) == "extra-2" {
 			if rr.Fetched || !rr.FullBundle || rr.Bundle.Base != "" {
 				t.Fatalf("unexpected network dependency for extra repository: %+v", rr)
 			}
@@ -333,5 +333,46 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 	_, step := PrepareRepo(t.Context(), runner, s, cloneSession(name))
 	if step.State != StepOK {
 		t.Fatalf("extra repositories blocked session resume: %+v", step)
+	}
+}
+
+func TestConfinedExtraPartialCloneAcceptsOnlyTheAllowedOrigin(t *testing.T) {
+	rig := newRescueRig(t)
+	s := confinedRescueFixtureSettings(rig.s)
+	for _, fixture := range []struct {
+		name, origin string
+		offline      bool
+	}{
+		{"with-suffix", "https://github.com/thaynes43/with-suffix.git", false},
+		{"with-slash", "https://github.com/thaynes43/with-slash/", false},
+		{"with-both", "https://github.com/thaynes43/with-both.git/", false},
+		{"offline", "https://example.invalid/offline.git", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			repo := s.ClonePath(fixture.name)
+			gitRun(t, rig.g.env, rig.g.root, "clone", "--filter=blob:none", "--no-checkout", "file://"+rig.g.remote, repo)
+			gitRun(t, rig.g.env, repo, "remote", "set-url", "origin", fixture.origin)
+			if missing := gitRun(t, rig.g.env, repo, "rev-list", "--objects", "--all", "--missing=print"); !strings.Contains(missing, "\n?") {
+				t.Fatal("the fixture clone has no missing blobs")
+			}
+			runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
+			g, err := newConfinedRescueGit(runner, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.close()
+			g.prepareRepo(t.Context(), repo, false, protocol.Session{}, "20261006-1730")
+			plan := g.repos[repo]
+			if fixture.offline {
+				if !plan.offline || plan.err == nil || !strings.Contains(plan.err.Error(), "offline partial clone") || g.trees[repo].gitDir != "" {
+					t.Fatalf("offline partial clone was not refused during preparation: %+v", plan)
+				}
+			} else if plan.offline || plan.err != nil {
+				t.Fatalf("an allowed partial clone was refused: %+v", plan)
+			}
+			if runner.fetches != 0 {
+				t.Fatal("preparation contacted an origin")
+			}
+		})
 	}
 }

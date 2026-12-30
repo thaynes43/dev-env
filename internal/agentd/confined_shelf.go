@@ -147,7 +147,7 @@ func inspectConfinedRescue(s Settings, dir *os.File, e protocol.RescueEntry) pro
 }
 
 func holdConfinedRescue(s Settings, session, stamp string) (protocol.HoldResult, error) {
-	e := protocol.RescueEntry{ID: protocol.RescueID(session, stamp), Session: session, Name: stamp, Dir: protocol.RescueDir(session, stamp)}
+	e := protocol.RescueEntry{ID: protocol.RescueID(session, stamp), Session: session, Name: stamp, Dir: protocol.RescueDir(session, stamp), Confined: true}
 	d, err := openBeneath(s.SharedDir, filepath.Join(s.SharedDir, e.Dir), historyDirFlags)
 	if errors.Is(err, fs.ErrNotExist) {
 		return protocol.HoldResult{}, nil
@@ -157,8 +157,8 @@ func holdConfinedRescue(s Settings, session, stamp string) (protocol.HoldResult,
 	}
 	defer func() { _ = d.Close() }()
 	e = inspectConfinedRescue(s, d, e)
-	if !e.Finished || e.Error != "" || e.Manifest == nil || !e.Manifest.Complete {
-		return protocol.HoldResult{}, errors.New("confined rescue is incomplete or unreadable")
+	if !e.Finished || e.Error != "" || e.Manifest == nil {
+		return protocol.HoldResult{}, errors.New("confined rescue manifest is missing or unreadable")
 	}
 	return protocol.HoldResult{Found: true, Rescue: &e}, nil
 }
