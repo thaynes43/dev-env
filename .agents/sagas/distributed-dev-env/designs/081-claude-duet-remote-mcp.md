@@ -78,7 +78,7 @@ registration. One pre-registered confidential client exists for this server alon
 | Client type, grants | confidential; `authorization_code` and `refresh_token` only |
 | Redirect | the one URL above, strict match |
 | Access and PKCE | one expression policy on the application, evaluated at every sign-in. It passes only for Tom's account, matched by the SHA-256 of its immutable ID, and only when a challenge is present with method `S256`. An error in it denies |
-| Consent | explicit, so a silent redirect cannot approve anything |
+| Consent | asked the first time. Authentik then remembers it, so a later sign-in can be silent. The client secret is what keeps another client out |
 | Subject | `user_uuid` |
 | Scope `dev-env-duet` | its mapping returns `aud: [client ID, resource URL]`, and only while the account is active and is Tom's. Otherwise, or if it fails, the token has no resource audience and the server refuses it. It runs again on every refresh. A disabled account cannot refresh at all, and its last access token ends within 5 minutes |
 | Lifetimes | code 1 minute, access token 5 minutes, refresh 30 days, rotated on every use |
@@ -203,7 +203,7 @@ the board. A stop is never refused by them.
 | Someone finds the URL | 401 and public metadata only |
 | Another person signs in | the expression policy on Tom's ID, the same check on every token, and the pinned subject at the server |
 | A token for another app is used here | exact audience, client and scope |
-| Someone links their own Claude to this server | they lack the client secret; consent is explicit |
+| Someone links their own Claude to this server | they lack the client secret, and without it a code cannot be exchanged |
 | Code interception | S256 required, one strict redirect, one-minute code |
 | Stolen access token | 5-minute life; off switch |
 | Board text or an agent's reply tries to steer Duet, or someone gets into Tom's Claude account | the tool list and limits hold whatever Duet is told. **What remains:** a coordinator it starts can merge code and change home systems. Tom accepted this for the full match. The audit log, the off switch and stopping by name limit it |
@@ -226,17 +226,19 @@ branch stays for a later caller that must not merge.
 **Install**, each step by a reviewed pull request:
 
 1. OP1547's held steps first (OP1582 #15510).
-2. The CRD copy, then the operator and front-door images.
+2. The CRD copy, then the operator and front-door images, and the agent image that carries the
+   new `agent-run`. An older one in a coordinator cannot read Duet's notes.
 3. The front door with the switch off, its policy, network rules, account and board token.
-4. The Authentik application and the public route. Then prove from outside: no token, a wrong
+   Nothing routes to it yet.
+4. The Authentik application, then the public route, a Kustomization of its own. Then prove from outside: no token, a wrong
    token, a wrong account and the closed switch are all refused.
 5. The switch on. Tom adds the connector and signs in.
 6. One controlled run as `claude-duet`: read, comment, start, message, reply, stop. Then the
    switch off with a token that is still valid, and on again. Meatball's front door is checked
    before and after.
 
-**Full stop:** switch off; stop Duet's sessions by name; remove the `duet` Kustomization, which
-prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
+**Full stop:** switch off; stop Duet's sessions by name; remove the two `duet` Kustomizations,
+which prunes the route, pod and policy; remove the Authentik entries with `state: absent`. The CRD
 change is additive and stays. An older operator refuses the caller, so a rollback of the image
 is safe at any time.
 
@@ -245,9 +247,10 @@ is safe at any time.
 | Step | Repository | State |
 | --- | --- | --- |
 | Proof of the sign-in with a real, disposable Authentik 2026.8.5 in CI | dev-env | built (PR 1386), carried over |
-| P. One pull request on current `main`: the second caller in the operator and CRD, the front door's OAuth mode and tools, the Authentik proof and the joint test | dev-env | work order P |
-| Independent review by another model family | dev-env | after P |
-| Manifests, reduced to this design | haynes-ops | held draft 5630, to be reduced |
+| P. One pull request on current `main`: the second caller in the operator and CRD, the front door's OAuth mode and tools, the Authentik proof and the joint test | dev-env | built (PR 1433) |
+| Independent review by another model family, two halves | dev-env | done at f2f275d8: no way past the sign-in; fixes in order R |
+| Q. One-time Job for the board user, proven on a disposable OpenProject | haynes-ops | in work |
+| Manifests, reduced to this design | haynes-ops | held draft 5630 |
 | Install and live acceptance | haynes-ops | after the review and OP1547 |
 
 The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
