@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,19 +31,19 @@ const (
 )
 
 type phoneAskSource interface {
-	open(context.Context) (apiv1.AskList, error)
+	open(context.Context, string) (apiv1.AskList, error)
 	readAsk(context.Context, string) (apiv1.Ask, error)
 	answer(context.Context, string, apiv1.AskAnswerRequest) (*apiv1.Ask, error)
 }
 
 type phoneAsks struct{ *AsksSource }
 
-func (s phoneAsks) open(ctx context.Context) (apiv1.AskList, error) {
+func (s phoneAsks) open(ctx context.Context, cursor string) (apiv1.AskList, error) {
 	token, err := s.credential()
 	if err != nil {
 		return apiv1.AskList{}, err
 	}
-	return s.readPage(ctx, apiv1.AskStateFilterOpen, "", token)
+	return s.readPage(ctx, apiv1.AskStateFilterOpen, cursor, token)
 }
 
 type phoneHTTP struct {
@@ -68,7 +69,7 @@ func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVer
 		return nil, err
 	}
 	return &phoneHTTP{
-		gate: phoneGate{store, provider}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
+		gate: phoneGate{store: store, identity: provider, removals: newPhoneRemovals()}, passkeys: passkeys, provider: provider, verifier: verifier, asks: asks, origin: origin,
 		login: rate.NewLimiter(rate.Every(time.Second), 4), answers: rate.NewLimiter(rate.Every(time.Second), 8),
 	}, nil
 }
@@ -77,7 +78,8 @@ func (h *phoneHTTP) now() time.Time { return h.gate.store.db.now().UTC().Truncat
 
 func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authHeaders(w)
-	if r.URL.RawPath != "" || r.URL.ForceQuery || (r.URL.RawQuery != "" && r.URL.Path != phoneLoginCallback) {
+	hasQueryRoute := r.URL.Path == phoneLoginCallback || (r.URL.Path == AsksPath && r.Method == http.MethodGet)
+	if r.URL.RawPath != "" || r.URL.ForceQuery || (r.URL.RawQuery != "" && !hasQueryRoute) {
 		http.NotFound(w, r)
 		return
 	}
@@ -149,6 +151,10 @@ func phoneCSRF(r *http.Request) *string {
 	return &csrf
 }
 
+func phoneCSRFMatches(r *http.Request, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(*phoneCSRF(r)), []byte(want)) == 1
+}
+
 func phoneBootstrapKey(r *http.Request) (Handle, error) {
 	key, err := requestHandle(r, phoneBrowserCookie)
 	csrf := *phoneCSRF(r)
@@ -212,6 +218,24 @@ func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return nil
 	}
+	var target string
+	if r.ContentLength != 0 {
+		fields, err := phoneInput(w, r, nil, "return")
+		if err != nil {
+			return err
+		}
+		if raw := fields["return"]; raw != nil {
+			var valid bool
+			target, valid = jsonString(raw)
+			u, err := url.Parse(target)
+			if !valid || err != nil || !validLoginReturn(target) || (target != AsksPath && askDecisionID(u, false) == "") {
+				return portal.ErrDenied
+			}
+		}
+	}
+	if err := h.gate.store.db.AdmitLogin(r.Context()); err != nil {
+		return err
+	}
 	text, id, err := randomHandle()
 	if err != nil {
 		return err
@@ -228,7 +252,7 @@ func (h *phoneHTTP) startLogin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	login := Login{State: state, Nonce: nonce, Verifier: pkce, ExpiresAt: h.now().Add(phoneSetupTTL)}
+	login := Login{State: state, Nonce: nonce, Verifier: pkce, ExpiresAt: h.now().Add(phoneSetupTTL), ReturnTarget: target}
 	if err := h.gate.store.putChallenge(r.Context(), "login", id, Handle{}, login, login.ExpiresAt); err != nil {
 		return err
 	}
@@ -267,7 +291,7 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	if _, err := h.provider.userInfo(r.Context(), tokens.access); err != nil {
 		return err
 	}
-	text, err := h.newSession(r.Context(), phoneSession{Created: authenticated, Refresh: tokens.refresh}, true)
+	text, err := h.newSession(r.Context(), phoneSession{Created: authenticated, Refresh: tokens.refresh, ReturnTarget: login.ReturnTarget}, true)
 	if err != nil {
 		return err
 	}
@@ -328,7 +352,7 @@ func (h *phoneHTTP) setupSession(r *http.Request, csrf bool) (Handle, phoneSessi
 		session, err = h.gate.store.session(ctx, tx, key, true, false)
 		return err
 	})
-	if err == nil && csrf && *phoneCSRF(r) != session.CSRF {
+	if err == nil && csrf && !phoneCSRFMatches(r, session.CSRF) {
 		return key, phoneSession{}, portal.ErrDenied
 	}
 	return key, session, err
@@ -339,7 +363,7 @@ func (h *phoneHTTP) setupStatus(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	phoneJSON(w, http.StatusOK, map[string]string{"csrf": session.CSRF})
+	phoneJSON(w, http.StatusOK, map[string]string{"csrf": session.CSRF, "return": session.ReturnTarget})
 	return nil
 }
 
@@ -350,7 +374,7 @@ func (h *phoneHTTP) logout(w http.ResponseWriter, r *http.Request) error {
 	}
 	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		session, err := h.gate.store.session(ctx, tx, key, false, true)
-		if err != nil || *phoneCSRF(r) != session.CSRF {
+		if err != nil || !phoneCSRFMatches(r, session.CSRF) {
 			return portal.ErrDenied
 		}
 		return nil

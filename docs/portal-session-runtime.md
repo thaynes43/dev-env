@@ -649,3 +649,69 @@ Tasks failure page and leaves headroom for the existing final checks and renderi
 ## Tasks list truth (#253)
 
 A task detail always shows Execution owner and Accountable owner, each as recorded or "Not recorded". The list keeps the short owner and shows "Owner not recorded" when both are empty. The next action is one line from the status alone: "Waiting for approval", "Waiting for an answer", "Paused: resume needs its owner", or "On hold". In progress and every other status have no next action. The detail shows "Last updated" with the age and the UTC time. A work package is a fixture only when its raw description starts with one of three exact prefixes: "Synthetic fixture", "Synthetic acceptance fixture" or "Negative authorization probe". The match is case-sensitive, the description is not trimmed, and the subject is never read. A fixture gets a Fixture badge and is listed under "Fixtures (synthetic)" after the real groups. It stays visible and is omitted from Needs attention, including that rail count. A Needs attention task's detail opens with the Needs attention panel: the status once, as the reason, then the next action when there is one. Unknown stays Unknown.
+
+## Private phone approvals (DESIGN-082 slice 4a)
+
+The `approval-private` command starts the phone approval server for disposable
+tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
+and binds TLS on IPv4 loopback. The issuer, operator and browser origins use
+separate reserved `.test` names with explicit ports. The issuer, operator and
+PostgreSQL clients dial loopback and verify the configured TLS peers. Normal
+portal startup continues to use the installed portal assembly.
+
+The private mount accepts this exact file set.
+
+| File | Contents |
+| --- | --- |
+| `config.json` | `origin`, `issuer`, `subject`, `clientId`, `operatorOrigin`, and integer `databasePort` |
+| `tls.crt`, `tls.key` | Disposable HTTPS certificate and key for the exact browser hostname |
+| `issuer-ca.crt`, `operator-ca.crt`, `db-ca.crt` | Fixture trust roots for the three backends |
+| `oidc-secret`, `operator-token`, `db-password` | Disposable client, operator and database credentials |
+| `phone-key`, `phone-generation` | Independent 32-byte AES key in standard base64 and a generation of 32–128 letters, digits, hyphens or underscores |
+
+The private database and role are both named `dev_env_approval_private`.
+The disposable fixture applies migration 001 and then 002 to its own `portal`
+schema. It grants SELECT, INSERT and DELETE on `sessions` and
+`approval_challenges`, and SELECT, INSERT and UPDATE on `approval_phones`.
+Phone records authenticate the table, person, phone ID, generation, expiry
+and removal state. The session cookie is opaque and lasts up to ten minutes.
+
+A protected read or dispatch needs the exact live session, its active sealed
+phone, a fresh access token from a serialized refresh, and matching UserInfo
+with both `portal_is_active` and `portal_is_admin` true. The fixture must map
+the latter claim to the portal group. Replacement refresh tokens keep the
+original cutoff, 30 days from setup. A missing replacement keeps the prior
+token. A removal commits the local mark first. The response reports
+`removal-pending` until Authentik refuses a fresh attempt to use the grant.
+Already-issued access tokens may stay usable at Authentik until they expire.
+Each private server retries unfinished revocations from PostgreSQL. The
+server that starts a removal also retains pending tokens in memory, so
+deleting the tombstone cannot cancel its retry. A rollback can still erase
+the shared mark before Authentik refuses the grant. During that window a
+replica without the pending token depends on the retry reaching Authentik.
+A database restore after confirmed revocation still needs the refused grant.
+
+The server exposes these routes for the disposable client.
+
+| Method and path | Contract |
+| --- | --- |
+| GET `/auth/bootstrap` | Sets a short browser cookie and returns its CSRF token |
+| POST `/auth/login`, GET `/auth/callback` | Starts a PKCE code flow with `offline_access` and fresh authentication. The start may include a JSON `return` with the exact list or Ask path. A verified callback goes to `/phone/setup` |
+| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes |
+| POST `/phone/open/begin`, POST `/phone/open/finish` | Starts and completes a discoverable passkey assertion with `challenge` and `credential`, then sets a new session cookie |
+| GET `/portal/projects/dev-env/environments/internal/asks[/<id>]` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
+| POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. A lost reply returns `unconfirmed` and only the identical decision can retry |
+| POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
+| GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
+
+POSTs require the exact `Origin` and the appropriate `X-CSRF-Token`. Body
+parameters use JSON. Each passkey start returns `challenge` and
+`options.publicKey`. The client returns the credential JSON produced by the
+browser. The server uses go-webauthn v0.18.2 for registration and assertion
+verification. The exact origin and relying party must match, user verification
+is required, and approval binds the two-minute, one-use challenge to the Ask,
+digest, decision, session and phone.
+
+The existing portal PostgreSQL CI job runs the two-replica fixtures. Slice 4b
+owns the approval UI, the route's script policy, setup notifications, and the
+phone-width test with the separately proven disposable Authentik build.

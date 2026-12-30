@@ -1,0 +1,199 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/thaynes43/dev-env/web/portal"
+)
+
+const (
+	testPhoneOrigin  = "https://approve.approval.test:9443"
+	testPhoneRP      = "approve.approval.test"
+	testPhoneIssuer  = "https://identity.approval.test:9444/application/o/approval-private/"
+	testPhoneSubject = "synthetic-approval-owner"
+	testPhoneRefresh = "synthetic-phone-grant-canary"
+	testPhoneAccess  = "synthetic-ephemeral-access-canary"
+)
+
+var testPhonePerson = portal.Principal{Issuer: testPhoneIssuer, Subject: testPhoneSubject}
+
+type phoneProviderFixture struct {
+	mu          sync.Mutex
+	mode        string
+	infoMode    string
+	proofNoop   bool
+	idToken     string
+	onRefresh   func(context.Context, string)
+	replacement map[string]string
+	revoked     map[string]bool
+	refreshes   []string
+	calls       []string
+}
+
+func newPhoneProviderFixture(t *testing.T, now func() time.Time) (*phoneProviderFixture, *phoneAuthentik) {
+	t.Helper()
+	fixture := &phoneProviderFixture{idToken: "synthetic-id", replacement: make(map[string]string), revoked: make(map[string]bool)}
+	provider, err := newPhoneAuthentik(testPhonePerson, "synthetic-approval-client", "synthetic-client-canary", testPhoneOrigin, fixture, now)
+	if err != nil {
+		t.Fatal("construct disposable provider")
+	}
+	return fixture, provider
+}
+
+func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	mode, infoMode, block, idToken := f.mode, f.infoMode, f.onRefresh, f.idToken
+	f.mu.Unlock()
+	if r.URL.Host != "identity.approval.test:9444" || r.URL.Scheme != "https" || r.URL.RawQuery != "" {
+		return nil, errors.New("unexpected identity destination")
+	}
+	if r.Method == http.MethodPost {
+		if r.ParseForm() != nil || r.PostForm.Get("client_id") != "synthetic-approval-client" ||
+			r.PostForm.Get("client_secret") != "synthetic-client-canary" {
+			return phoneProviderResponse(http.StatusUnauthorized, "application/json", `{}`), nil
+		}
+	}
+	if r.URL.Path == "/application/o/userinfo/" {
+		switch infoMode {
+		case "no-group":
+			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"synthetic-approval-owner","portal_is_active":true,"portal_is_admin":false}`), nil
+		case "inactive":
+			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"synthetic-approval-owner","portal_is_active":false,"portal_is_admin":true}`), nil
+		case "wrong-subject":
+			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"somebody-else","portal_is_active":true,"portal_is_admin":true}`), nil
+		case "duplicate":
+			return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"somebody-else","sub":"synthetic-approval-owner","portal_is_active":true,"portal_is_admin":true}`), nil
+		case "userinfo-down":
+			return phoneProviderResponse(http.StatusServiceUnavailable, "application/json", "{}"), nil
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+testPhoneAccess {
+			return phoneProviderResponse(http.StatusUnauthorized, "application/json", "{}"), nil
+		}
+		return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"synthetic-approval-owner","preferred_username":"synthetic-owner","portal_is_active":true,"portal_is_admin":true}`), nil
+	}
+	switch mode {
+	case "down":
+		return nil, errors.New("network refused " + testPhoneRefresh)
+	case "slow":
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	case "oversized":
+		return phoneProviderResponse(http.StatusOK, "application/json", strings.Repeat(" ", phoneProviderLimit+1)), nil
+	case "wrong-type":
+		return phoneProviderResponse(http.StatusOK, "text/plain", "{}"), nil
+	case "redirect":
+		res := phoneProviderResponse(http.StatusTemporaryRedirect, "application/json", "{}")
+		res.Header.Set("Location", "https://escape.invalid/collect")
+		return res, nil
+	}
+	if r.URL.Path == "/application/o/revoke/" && r.Method == http.MethodPost {
+		f.mu.Lock()
+		if !f.proofNoop && r.PostForm.Get("token_type_hint") == "refresh_token" {
+			f.revoked[r.PostForm.Get("token")] = true
+		}
+		f.mu.Unlock()
+		return phoneProviderResponse(http.StatusOK, "application/json", "{}"), nil
+	}
+	if r.URL.Path != authentikTokenPath || r.Method != http.MethodPost {
+		return nil, errors.New("unexpected provider operation")
+	}
+	if r.PostForm.Get("grant_type") == "authorization_code" {
+		if r.PostForm.Get("code") != "synthetic-code" || len(r.PostForm.Get("code_verifier")) != 43 ||
+			r.PostForm.Get("redirect_uri") != testPhoneOrigin+phoneLoginCallback {
+			return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
+		}
+		return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
+			`{"token_type":"Bearer","expires_in":300,"access_token":%q,"refresh_token":%q,"id_token":%q}`,
+			testPhoneAccess, testPhoneRefresh, idToken)), nil
+	}
+	refresh := r.PostForm.Get("refresh_token")
+	f.mu.Lock()
+	f.refreshes = append(f.refreshes, refresh)
+	f.mu.Unlock()
+	if block != nil {
+		block(r.Context(), refresh)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.revoked[refresh] || mode == "invalid-grant" {
+		return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
+	}
+	if mode == "wrong-token-type" {
+		return phoneProviderResponse(http.StatusOK, "application/json", `{"token_type":"Other","expires_in":300,"access_token":"synthetic"}`), nil
+	}
+	if replacement := f.replacement[refresh]; replacement != "" {
+		f.revoked[refresh] = true
+		return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
+			`{"token_type":"Bearer","expires_in":300,"access_token":%q,"refresh_token":%q}`, testPhoneAccess, replacement)), nil
+	}
+	return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
+		`{"token_type":"Bearer","expires_in":300,"access_token":%q}`, testPhoneAccess)), nil
+}
+
+func phoneProviderResponse(status int, media, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestPhoneAuthentikCodeRefreshAndRevoke(t *testing.T) {
+	ctx := context.Background()
+	f, provider := newPhoneProviderFixture(t, time.Now)
+	url, err := url.Parse(provider.authorization(Login{State: "state", Nonce: "nonce", Verifier: strings.Repeat("v", 43)}))
+	if err != nil {
+		t.Fatal("malformed authorization URL")
+	}
+	q := url.Query()
+	if url.Host != "identity.approval.test:9444" || url.Path != "/application/o/authorize/" ||
+		q.Get("scope") != "openid profile offline_access" || q.Get("code_challenge_method") != "S256" ||
+		q.Get("state") != "state" || q.Get("nonce") != "nonce" || q.Get("prompt") != "login" || q.Get("max_age") != "0" ||
+		strings.Contains(url.String(), "canary") {
+		t.Fatal("wrong authorization contract")
+	}
+	tokens, err := provider.exchange(ctx, "synthetic-code", strings.Repeat("v", 43))
+	if err != nil || tokens.access != testPhoneAccess || tokens.refresh != testPhoneRefresh || tokens.id == "" {
+		t.Fatal("code exchange lost the offline grant")
+	}
+	tokens, err = provider.refresh(ctx, testPhoneRefresh)
+	if err != nil || tokens.access != testPhoneAccess || tokens.refresh != "" {
+		t.Fatal("ordinary refresh with omitted token was refused")
+	}
+	f.replacement[testPhoneRefresh] = "synthetic-replacement"
+	tokens, err = provider.refresh(ctx, testPhoneRefresh)
+	if err != nil || tokens.refresh != "synthetic-replacement" {
+		t.Fatal("rotated grant was lost")
+	}
+
+	f.proofNoop = true
+	if _, err := provider.revokeAndProve(ctx, tokens.refresh); !errors.Is(err, portal.ErrUnavailable) {
+		t.Fatal("accepted revoke acknowledgement without refresh refusal")
+	}
+	f.proofNoop = false
+	if _, err := provider.revokeAndProve(ctx, tokens.refresh); err != nil {
+		t.Fatal("did not recognize invalid_grant proof")
+	}
+	if _, err := provider.refresh(ctx, tokens.refresh); !errors.Is(err, errPhoneInvalidGrant) {
+		t.Fatal("revoked grant was usable")
+	}
+	if _, err := provider.userInfo(ctx, testPhoneAccess); err != nil {
+		t.Fatal("fixture must retain already-issued access for the revocation proof")
+	}
+	for _, mode := range []string{"down", "slow", "oversized", "wrong-type", "redirect", "wrong-token-type"} {
+		t.Run(mode, func(t *testing.T) {
+			f, provider := newPhoneProviderFixture(t, time.Now)
+			f.mode, provider.client.Timeout = mode, 40*time.Millisecond
+			if _, err := provider.refresh(ctx, testPhoneRefresh); !errors.Is(err, portal.ErrUnavailable) ||
+				strings.Contains(fmt.Sprint(err), "canary") || len(f.calls) != 1 {
+				t.Fatal("provider failure leaked, redirected, retried or succeeded")
+			}
+		})
+	}
+}

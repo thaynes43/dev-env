@@ -115,7 +115,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
-	h.sendPhoneSession(w, text, auth)
+	h.sendPhoneSession(w, text, auth, setup.ReturnTarget)
 	return nil
 }
 
@@ -127,6 +127,9 @@ func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
 	if !h.login.Allow() {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return nil
+	}
+	if err := h.gate.store.db.AdmitLogin(r.Context()); err != nil {
+		return err
 	}
 	options, state, err := h.passkeys.webauthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired),
 		webauthn.WithLoginOrigin(h.origin), webauthn.WithLoginRelyingPartyID(h.passkeys.webauthn.Config.RPID))
@@ -199,7 +202,7 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	h.sendPhoneSession(w, text, auth)
+	h.sendPhoneSession(w, text, auth, "")
 	return nil
 }
 
@@ -212,9 +215,9 @@ func (h *phoneHTTP) preparePhoneSession(id Handle) (string, Handle, phoneSession
 	return text, key, phoneSession{Phone: id, CSRF: csrf}, err
 }
 
-func (h *phoneHTTP) sendPhoneSession(w http.ResponseWriter, text string, auth phoneSession) {
+func (h *phoneHTTP) sendPhoneSession(w http.ResponseWriter, text string, auth phoneSession, target string) {
 	cookie(w, phoneAuthCookie, text, auth.Created.Add(phoneSessionTTL), int(phoneSessionTTL/time.Second))
-	phoneJSON(w, http.StatusOK, map[string]string{"csrf": auth.CSRF, "phone": phoneHandleText(auth.Phone)})
+	phoneJSON(w, http.StatusOK, map[string]string{"csrf": auth.CSRF, "phone": phoneHandleText(auth.Phone), "return": target})
 }
 
 func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
@@ -241,7 +244,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 			session, err := h.gate.store.session(ctx, tx, key, false, false)
-			if err != nil || *phoneCSRF(r) != session.CSRF {
+			if err != nil || !phoneCSRFMatches(r, session.CSRF) {
 				return portal.ErrDenied
 			}
 			id = session.Phone

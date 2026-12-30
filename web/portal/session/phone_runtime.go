@@ -27,6 +27,7 @@ var errPhoneRuntime = errors.New("private phone approval configuration unavailab
 
 type phoneRuntime struct {
 	handler http.Handler
+	gate    phoneGate
 	tls     *tls.Config
 	store   *PostgresStore
 	port    string
@@ -183,7 +184,7 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		return phoneRuntime{}, errPhoneRuntime
 	}
 	return phoneRuntime{
-		handler: productionGate(handler, origin.Host), port: origin.Port(), store: db,
+		handler: productionGate(handler, origin.Host), gate: handler.gate, port: origin.Port(), store: db,
 		tls: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
 	}, nil
 }
@@ -215,15 +216,28 @@ func ServePhoneApproval(ctx context.Context, root string) error {
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	errors := make(chan error, 1)
-	go func() { errors <- server.Serve(tls.NewListener(listener, runtime.tls)) }()
+	retryCtx, stopRetries := context.WithCancel(ctx)
+	retriesDone := make(chan struct{})
+	go func() {
+		defer close(retriesDone)
+		runtime.gate.retryRemovals(retryCtx)
+	}()
+	defer func() {
+		stopRetries()
+		<-retriesDone
+	}()
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.Serve(tls.NewListener(listener, runtime.tls)) }()
 	select {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 		return nil
-	case <-errors:
+	case err := <-serverErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
 		return errPhoneRuntime
 	}
 }

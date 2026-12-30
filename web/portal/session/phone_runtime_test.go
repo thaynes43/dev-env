@@ -1,0 +1,125 @@
+package session
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+)
+
+func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
+	root := t.TempDir()
+	absent := filepath.Join(t.TempDir(), "installed-mode")
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal("write disposable mode configuration")
+		}
+	}
+	appCert, key := selfSigned(t, testPhoneRP)
+	_, issuerCA := mintNamed(t, "identity.approval.test")
+	_, operatorCA := mintNamed(t, "operator.approval.test")
+	_, dbCA := mintNamed(t, "localhost")
+	config := phoneRuntimeConfig{
+		Origin: testPhoneOrigin, Issuer: testPhoneIssuer, Subject: testPhoneSubject, ClientID: "synthetic-approval-client",
+		OperatorOrigin: "https://operator.approval.test:9445", DatabasePort: 15434,
+	}
+	valid, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal("marshal disposable mode configuration")
+	}
+	for name, content := range map[string][]byte{
+		"config.json": valid, "tls.crt": appCert, "tls.key": key, "db-ca.crt": dbCA,
+		"operator-ca.crt": operatorCA, "issuer-ca.crt": issuerCA,
+		"oidc-secret": []byte("synthetic-private-canary"), "db-password": []byte("synthetic-password-canary"),
+		"phone-key": []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), "phone-generation": []byte(strings.Repeat("p", 32)),
+		"operator-token": []byte(fixtureOperatorToken(apiv1.TokenAudience, time.Now().Add(time.Hour))),
+	} {
+		write(name, content)
+	}
+	rt, err := loadPhoneRuntime(context.Background(), root, absent)
+	if err != nil {
+		t.Fatal("validated disposable private config was refused")
+	}
+	defer rt.store.Close()
+	request := func(method, path, origin, host string, forwarded bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, origin+path, nil)
+		if host != "" {
+			r.Host = host
+		}
+		if forwarded {
+			r.Header.Set("X-Forwarded-User", "synthetic")
+		}
+		w := httptest.NewRecorder()
+		rt.handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := request("GET", "/auth/bootstrap", testPhoneOrigin, "", false); w.Code != http.StatusOK ||
+		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") != authPolicy ||
+		w.Header().Get("Referrer-Policy") != "same-origin" || w.Header().Get("X-Frame-Options") != "DENY" ||
+		w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("private mode did not apply the existing authentication headers")
+	}
+	for _, path := range []string{
+		SessionsPath, AsksPath + "/ask-1111111111111111/answer/", AsksPath + "/%61sk-1111111111111111",
+		AsksPath + "/ask-1111111111111111?x=y", "/phone/open/finish?", "/phone/setup/extra", "/assets/app.js", "/",
+	} {
+		if w := request("GET", path, testPhoneOrigin, "", false); w.Code != http.StatusNotFound {
+			t.Errorf("private mode serves a path outside its allowlist, %s (%d)", path, w.Code)
+		}
+	}
+	if request("GET", "/auth/bootstrap", "http:"+strings.TrimPrefix(testPhoneOrigin, "https:"), "", false).Code != http.StatusServiceUnavailable ||
+		request("GET", "/auth/bootstrap", testPhoneOrigin, "other.approval.test:9443", false).Code != http.StatusServiceUnavailable ||
+		request("GET", "/auth/bootstrap", testPhoneOrigin, "", true).Code != http.StatusForbidden {
+		t.Fatal("TLS, exact host or forwarded identity stopped being required")
+	}
+	if _, err := loadPhoneRuntime(context.Background(), root, t.TempDir()); err == nil {
+		t.Fatal("private mode accepted an installed portal mount")
+	}
+	config.OperatorOrigin = "https://operator.dev-env.svc:8443"
+	bad, _ := json.Marshal(config)
+	write("config.json", bad)
+	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+		t.Fatal("private mode accepted a real service destination")
+	}
+	write("config.json", []byte(strings.TrimSuffix(string(valid), "}")+`,"enableLaunch":true}`))
+	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+		t.Fatal("private mode accepted a second feature's configuration field")
+	}
+	write("config.json", valid)
+	write("pages-enabled", []byte("true"))
+	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+		t.Fatal("private mode accepted a second feature's mount")
+	}
+}
+
+func TestPhoneRoutesAbsentFromInstalledMode(t *testing.T) {
+	rt, err := LoadProduction(writeRuntimeDir(t, "SYNTHETIC-PASSWORD-CANARY"))
+	if err != nil {
+		t.Fatal("installed runtime fixture failed")
+	}
+	defer rt.Close()
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/auth/bootstrap"}, {"GET", "/phone/setup"}, {"POST", "/phone/setup/begin"},
+		{"POST", "/phone/setup/finish"}, {"POST", "/phone/open/begin"}, {"POST", "/phone/open/finish"},
+		{"POST", "/phone/remove"}, {"POST", AsksPath + "/ask-1111111111111111/challenge"},
+	} {
+		w := httptest.NewRecorder()
+		r := portalRequest(route.method, route.path, "")
+		rt.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden && w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("installed portal exposed %s %s, status=%d", route.method, route.path, w.Code)
+		}
+		if len(w.Result().Cookies()) != 0 {
+			t.Fatal("unknown route set a cookie in installed mode")
+		}
+	}
+}

@@ -20,6 +20,7 @@ const phoneAnswerRetryDelay = 10 * time.Second
 type phoneAnswerIntent struct {
 	Digest  [32]byte
 	Attempt time.Time
+	Settled bool
 }
 
 func (s phoneStore) answerIntent(ctx context.Context, tx pgx.Tx, id Handle) (phoneAnswerIntent, bool, error) {
@@ -39,6 +40,13 @@ func (s phoneStore) answerIntent(ctx context.Context, tx pgx.Tx, id Handle) (pho
 
 func phoneAnswerKey(id string) Handle { return sha256.Sum256([]byte("approval-answer/" + id)) }
 
+func lockPhoneAnswer(ctx context.Context, tx pgx.Tx, askID string) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,21906))", askID); err != nil {
+		return portal.ErrUnavailable
+	}
+	return nil
+}
+
 // Keep the exact decision durable before sending it. If a response is lost,
 // a different decision fails even from another phone. An identical retry
 // first reads the operator's current record and waits out the bounded send.
@@ -51,11 +59,11 @@ func (s phoneStore) reserveAnswer(ctx context.Context, tx pgx.Tx, ask apiv1.Ask,
 		return phoneAnswerIntent{}, portal.ErrUnavailable
 	}
 	id := phoneAnswerKey(ask.ID)
-	if _, err := tx.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,21906))", ask.ID); err != nil {
-		return phoneAnswerIntent{}, portal.ErrUnavailable
+	if err := lockPhoneAnswer(ctx, tx, ask.ID); err != nil {
+		return phoneAnswerIntent{}, err
 	}
 	now := s.db.now().UTC().Truncate(time.Microsecond)
-	wanted := phoneAnswerIntent{sha256.Sum256(data), now}
+	wanted := phoneAnswerIntent{Digest: sha256.Sum256(data), Attempt: now}
 	current, found, err := s.answerIntent(ctx, tx, id)
 	if err != nil {
 		return phoneAnswerIntent{}, err
@@ -64,7 +72,7 @@ func (s phoneStore) reserveAnswer(ctx context.Context, tx pgx.Tx, ask apiv1.Ask,
 		if current.Digest != wanted.Digest {
 			return phoneAnswerIntent{}, portal.ErrDenied
 		}
-		if now.Before(current.Attempt.Add(phoneAnswerRetryDelay)) {
+		if current.Settled || now.Before(current.Attempt.Add(phoneAnswerRetryDelay)) {
 			return phoneAnswerIntent{}, errPhoneAnswerUnconfirmed
 		}
 		if err = s.clearAnswerIntent(ctx, tx, id); err != nil {
@@ -79,13 +87,28 @@ func (s phoneStore) reserveAnswer(ctx context.Context, tx pgx.Tx, ask apiv1.Ask,
 		// terminal reply clears this row, an unknown outcome stays reserved.
 		expiry = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 	}
-	sealed, err := s.db.encrypt(s.row("sessions/approval-intent", id, Handle{}, expiry, false), wanted)
+	return wanted, s.putAnswerIntent(ctx, tx, id, expiry, wanted)
+}
+
+func (s phoneStore) putAnswerIntent(ctx context.Context, tx pgx.Tx, id Handle, expiry time.Time, intent phoneAnswerIntent) error {
+	sealed, err := s.db.encrypt(s.row("sessions/approval-intent", id, Handle{}, expiry, false), intent)
 	if err != nil {
-		return phoneAnswerIntent{}, err
+		return err
 	}
 	_, err = tx.Exec(ctx, "INSERT INTO portal.sessions (handle,generation,version,expires_at,payload) VALUES ($1,$2,1,$3,$4)",
 		id[:], s.db.generation, expiry, sealed)
-	return wanted, insertError(err)
+	return insertError(err)
+}
+
+func (s phoneStore) settleAnswer(ctx context.Context, tx pgx.Tx, id Handle, intent phoneAnswerIntent) error {
+	if err := s.clearAnswerIntent(ctx, tx, id); err != nil {
+		return err
+	}
+	intent.Settled = true
+	// Protect reads that started before the answer was recorded. Once this
+	// window passes, a new authorized read sees the operator's terminal state.
+	expiry := s.db.now().UTC().Truncate(time.Microsecond).Add(phoneSessionTTL)
+	return s.putAnswerIntent(ctx, tx, id, expiry, intent)
 }
 
 func (s phoneStore) clearAnswerIntent(ctx context.Context, tx pgx.Tx, id Handle) error {

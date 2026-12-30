@@ -107,7 +107,8 @@ func (a *phoneAuthentik) token(ctx context.Context, form url.Values, exchange bo
 	if err != nil {
 		return phoneTokens{}, portal.ErrUnavailable
 	}
-	if status == http.StatusBadRequest && !exchange && bytes.Equal(bytes.TrimSpace(fields["error"]), []byte(`"invalid_grant"`)) && fields["access_token"] == nil {
+	if status == http.StatusBadRequest && !exchange && bytes.Equal(bytes.TrimSpace(fields["error"]), []byte(`"invalid_grant"`)) &&
+		exactKeys(fields, []string{"error"}, "error_description", "error_uri") {
 		return phoneTokens{}, errPhoneInvalidGrant
 	}
 	if status != http.StatusOK || fields["error"] != nil {

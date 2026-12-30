@@ -17,6 +17,10 @@ import (
 )
 
 func (h *phoneHTTP) openAsks(w http.ResponseWriter, r *http.Request) error {
+	id, cursor, ok := asksQuery(r.URL, r.Method)
+	if !ok || id != "" {
+		return portal.ErrDenied
+	}
 	key, err := requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
@@ -26,7 +30,7 @@ func (h *phoneHTTP) openAsks(w http.ResponseWriter, r *http.Request) error {
 	var csrf string
 	err = h.gate.decide(r.Context(), key, nil, func(ctx context.Context, _ pgx.Tx, decision phoneDecision) error {
 		csrf = decision.session.CSRF
-		page, readErr = h.asks.open(ctx)
+		page, readErr = h.asks.open(ctx, cursor)
 		return nil
 	})
 	if err != nil {
@@ -44,7 +48,7 @@ func (h *phoneHTTP) openAsks(w http.ResponseWriter, r *http.Request) error {
 	phoneJSON(w, http.StatusOK, struct {
 		Page apiv1.AskList `json:"page"`
 		CSRF string        `json:"csrf"`
-	}{apiv1.AskList{Asks: asks, Complete: page.Complete}, csrf})
+	}{apiv1.AskList{Asks: asks, NextCursor: page.NextCursor, Complete: page.Complete}, csrf})
 	return nil
 }
 
@@ -80,22 +84,25 @@ func (h *phoneHTTP) getAsk(r *http.Request, id string, csrf *string) (Handle, ph
 	var readErr error
 	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, _ pgx.Tx, checked phoneDecision) error {
 		decision = checked
-		view.Ask, readErr = h.asks.readAsk(ctx, id)
+		view, readErr = h.loadAskView(ctx, id, checked.session.CSRF)
 		return nil
 	})
 	if err != nil {
 		return key, phoneDecision{}, phoneAskView{}, err
 	}
-	if readErr != nil {
-		return key, phoneDecision{}, phoneAskView{}, readErr
+	return key, decision, view, readErr
+}
+
+func (h *phoneHTTP) loadAskView(ctx context.Context, id, csrf string) (phoneAskView, error) {
+	ask, err := h.asks.readAsk(ctx, id)
+	if err != nil {
+		return phoneAskView{}, err
 	}
-	if view.Ask.ID != id || !phoneAskType(view.Ask) {
-		return key, phoneDecision{}, phoneAskView{}, errPhoneAskUnknown
+	if ask.ID != id || !phoneAskType(ask) {
+		return phoneAskView{}, errPhoneAskUnknown
 	}
-	view.Digest, err = askViewDigest(view.Ask)
-	view.State = view.Ask.EffectiveState(h.now())
-	view.CSRF = decision.session.CSRF
-	return key, decision, view, err
+	digest, err := askViewDigest(ask)
+	return phoneAskView{ask, digest, ask.EffectiveState(h.now()), csrf}, err
 }
 
 func (h *phoneHTTP) approveChallenge(w http.ResponseWriter, r *http.Request, id string) error {
@@ -127,6 +134,51 @@ func (h *phoneHTTP) approveChallenge(w http.ResponseWriter, r *http.Request, id 
 	return h.saveCeremony(w, r, "approve", binding, options, state)
 }
 
+type phoneApprovalProof struct {
+	session    phoneSession
+	previous   json.RawMessage
+	credential json.RawMessage
+	expires    time.Time
+}
+
+func (h *phoneHTTP) approvalProof(r *http.Request, key Handle, id, digest string, fields map[string]json.RawMessage) (phoneApprovalProof, error) {
+	// Look up the sealed public key locally to verify the assertion. No Ask
+	// data or provider access is needed until the assertion succeeds.
+	var proof phoneApprovalProof
+	err := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		proof.session, err = h.gate.store.session(ctx, tx, key, false, false)
+		if err != nil || !phoneCSRFMatches(r, proof.session.CSRF) {
+			return portal.ErrDenied
+		}
+		record, err := h.gate.store.getPhone(ctx, tx, proof.session.Phone, false)
+		if err != nil || !record.active(h.now()) {
+			return portal.ErrDenied
+		}
+		proof.previous = record.Credential
+		return nil
+	})
+	if err != nil {
+		return proof, err
+	}
+	ceremony, err := h.takeCeremony(r, "approve", fields["challenge"], proof.session.Phone)
+	want := phoneBinding{key, proof.session.Phone, id, digest, "approve"}
+	if err != nil || ceremony.Binding != want {
+		return proof, portal.ErrDenied
+	}
+	user, err := storedPhoneUser(proof.session.Phone, proof.previous)
+	if err != nil {
+		return proof, err
+	}
+	assertion, err := h.passkeys.assertion(fields["credential"])
+	if err != nil {
+		return proof, err
+	}
+	proof.credential, err = h.passkeys.verify(user, ceremony.Session, assertion, false)
+	proof.expires = ceremony.Session.Expires
+	return proof, err
+}
+
 func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string) error {
 	fields, err := phoneInput(w, r, []string{"decision", "digest"}, "challenge", "credential")
 	if err != nil {
@@ -147,76 +199,55 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 		w.WriteHeader(http.StatusTooManyRequests)
 		return nil
 	}
-	csrf := phoneCSRF(r)
-	key, current, view, err := h.getAsk(r, id, csrf)
+	key, err := requestHandle(r, phoneAuthCookie)
 	if err != nil {
-		return phoneAskFailure(w, err)
+		return err
 	}
-	if digest != view.Digest {
-		return portal.ErrDenied
-	}
-
-	var updated json.RawMessage
-	var proofExpiry time.Time
+	var proof phoneApprovalProof
 	if approved {
-		ceremony, err := h.takeCeremony(r, "approve", fields["challenge"], current.session.Phone)
-		want := phoneBinding{key, current.session.Phone, id, digest, decision}
-		if err != nil || ceremony.Binding != want {
-			return portal.ErrDenied
-		}
-		user, err := storedPhoneUser(current.session.Phone, current.credential)
+		proof, err = h.approvalProof(r, key, id, digest, fields)
 		if err != nil {
 			return err
 		}
-		assertion, err := h.passkeys.assertion(fields["credential"])
-		if err != nil {
-			return err
-		}
-		updated, err = h.passkeys.verify(user, ceremony.Session, assertion, false)
-		if err != nil {
-			return err
-		}
-		proofExpiry = ceremony.Session.Expires
 	}
 
-	// The four checks run again after verifying the signature. The decision
-	// and request digest come from this request alone.
 	var outcome error
 	var saved *apiv1.Ask
-	var checked phoneRecord
+	var view phoneAskView
+	var readDecision phoneDecision
 	var attempt phoneAnswerIntent
 	request := apiv1.AskAnswerRequest{Approved: &approved, Actor: apiv1.AskActor{
 		Issuer: h.gate.store.person.Issuer, Subject: h.gate.store.person.Subject,
 	}}
-	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, tx pgx.Tx, fresh phoneDecision) error {
-		if fresh.session != current.session || (approved && (!h.now().Before(proofExpiry) ||
-			!bytes.Equal(current.credential, fresh.credential))) {
+	csrf := phoneCSRF(r)
+	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
+		if approved && (current.session != proof.session || !h.now().Before(proof.expires) ||
+			!bytes.Equal(current.credential, proof.previous)) {
+			return portal.ErrDenied
+		}
+		// Verify the display binding against the current operator record after
+		// checking the assertion. The operator also enforces the final state.
+		view, outcome = h.loadAskView(ctx, id, current.session.CSRF)
+		if outcome != nil {
+			return nil
+		}
+		if view.Digest != digest {
 			return portal.ErrDenied
 		}
 		if view.Ask.Type == apiv1.AskTypeGrant {
-			if !apiv1.ValidAskUsername(fresh.username) {
+			if !apiv1.ValidAskUsername(current.username) {
 				return portal.ErrDenied
 			}
-			request.Actor.Username = fresh.username
+			request.Actor.Username = current.username
 		}
 		if view.State == apiv1.AskStateAnswered && sameAskAnswer(view.Ask.Answer, request) {
 			saved = &view.Ask
-			return nil
+			return h.settlePhoneReceipt(ctx, tx, id)
 		}
 		if outcome = request.ValidateForAt(view.Ask, h.now()); outcome != nil {
 			return nil
 		}
-		var err error
-		checked, err = h.gate.store.getPhone(ctx, tx, fresh.session.Phone, true)
-		if err != nil {
-			return err
-		}
-		if approved && !bytes.Equal(fresh.credential, updated) {
-			checked.Credential = updated
-			if err := h.gate.store.updatePhone(ctx, tx, fresh.session.Phone, checked); err != nil {
-				return err
-			}
-		}
+		readDecision = current
 		attempt, outcome = h.gate.store.reserveAnswer(ctx, tx, view.Ask, digest, request)
 		if outcome != nil && !errors.Is(outcome, errPhoneAnswerUnconfirmed) {
 			return outcome
@@ -236,26 +267,45 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 		phoneJSON(w, http.StatusOK, saved)
 		return nil
 	}
+
 	var sent bool
-	// Recheck local state once more after committing the intent. Keep the
-	// phone lock until the bounded operator request returns.
-	err = h.gate.withActivePhone(r.Context(), current.session.Phone, checked, func(ctx context.Context, tx pgx.Tx, _ phoneRecord) error {
-		session, err := h.gate.store.session(ctx, tx, key, false, false)
-		if err != nil || session != current.session || (approved && !h.now().Before(proofExpiry)) {
+	// The intent is durable. Run all four checks again before the outbound
+	// request and keep the phone lock until the bounded request returns.
+	err = h.gate.decide(r.Context(), key, csrf, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
+		if current.session != readDecision.session ||
+			(view.Ask.Type == apiv1.AskTypeGrant && request.Actor.Username != current.username) ||
+			(approved && (!h.now().Before(proof.expires) || !bytes.Equal(current.credential, proof.previous))) {
 			return portal.ErrDenied
+		}
+		if err := lockPhoneAnswer(ctx, tx, id); err != nil {
+			return err
 		}
 		intentKey := phoneAnswerKey(id)
 		stored, found, err := h.gate.store.answerIntent(ctx, tx, intentKey)
 		if err != nil || !found || stored != attempt || !h.now().Before(attempt.Attempt.Add(phoneAnswerRetryDelay)) {
 			return portal.ErrDenied
 		}
+		if approved && !bytes.Equal(current.credential, proof.credential) {
+			record, err := h.gate.store.getPhone(ctx, tx, current.session.Phone, true)
+			if err != nil {
+				return err
+			}
+			record.Credential = proof.credential
+			if err := h.gate.store.updatePhone(ctx, tx, current.session.Phone, record); err != nil {
+				return err
+			}
+		}
 		if outcome = request.ValidateForAt(view.Ask, h.now()); outcome != nil {
 			return nil
+		}
+		if !current.session.valid(h.now(), phoneSessionTTL) || !h.now().Before(current.grantEnd) ||
+			(approved && !h.now().Before(proof.expires)) || ctx.Err() != nil {
+			return portal.ErrDenied
 		}
 		sent = true
 		saved, outcome = h.asks.answer(ctx, id, request)
 		if outcome == nil || errors.Is(outcome, apiv1.ErrAskNotOpen) || errors.Is(outcome, apiv1.ErrAskExpired) {
-			return h.gate.store.clearAnswerIntent(ctx, tx, intentKey)
+			return h.gate.store.settleAnswer(ctx, tx, intentKey, stored)
 		}
 		return nil
 	})
@@ -270,6 +320,18 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 	}
 	phoneJSON(w, http.StatusOK, saved)
 	return nil
+}
+
+func (h *phoneHTTP) settlePhoneReceipt(ctx context.Context, tx pgx.Tx, id string) error {
+	if err := lockPhoneAnswer(ctx, tx, id); err != nil {
+		return err
+	}
+	key := phoneAnswerKey(id)
+	intent, found, err := h.gate.store.answerIntent(ctx, tx, key)
+	if err != nil || !found || intent.Settled {
+		return err
+	}
+	return h.gate.store.settleAnswer(ctx, tx, key, intent)
 }
 
 func phoneUnconfirmed(w http.ResponseWriter) error {

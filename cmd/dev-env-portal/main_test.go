@@ -133,3 +133,32 @@ func TestDBCheckCommandRefusesArgumentsBeforeWork(t *testing.T) {
 		}
 	}
 }
+
+func TestPhoneApprovalModeRequiresItsExactCommand(t *testing.T) {
+	var out, stderr bytes.Buffer
+	uses := 0
+	c := commands{
+		serve: func(_ context.Context, root string) error {
+			if root != session.ProductionRoot {
+				t.Fatal("default server changed roots")
+			}
+			return nil
+		},
+		phone: func(_ context.Context, root string) error {
+			uses++
+			if root != session.PhoneApprovalRoot {
+				t.Fatal("private command used the installed configuration root")
+			}
+			return nil
+		},
+	}
+	if runCommand(nil, &out, &stderr, c) != 0 || uses != 0 {
+		t.Fatal("normal startup invoked private mode")
+	}
+	if runCommand([]string{"approval-private"}, &out, &stderr, c) != 0 || uses != 1 {
+		t.Fatal("exact private command did not dispatch")
+	}
+	if runCommand([]string{"approval-private", "--listen=:443"}, &out, &stderr, c) != 2 || uses != 1 {
+		t.Fatal("private command accepted extra settings")
+	}
+}

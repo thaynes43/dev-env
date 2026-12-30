@@ -44,7 +44,8 @@ type phoneSession struct {
 	CSRF    string
 	// Setup sessions have a refresh token but no phone. They are purpose-bound
 	// and are consumed by a successful registration, never by approval routes.
-	Refresh string
+	Refresh      string
+	ReturnTarget string
 }
 
 func (phoneSession) String() string     { return "[sealed phone session]" }
@@ -60,14 +61,14 @@ func (s phoneStore) row(purpose string, id, phone Handle, expiry time.Time, remo
 }
 
 func (s phoneStore) getPhone(ctx context.Context, tx pgx.Tx, id Handle, lock bool) (phoneRecord, error) {
-	query := "SELECT expires_at,removed,payload FROM portal.approval_phones WHERE phone_id=$1 AND generation=$2"
+	query := "SELECT expires_at,removed,revoked,payload FROM portal.approval_phones WHERE phone_id=$1 AND generation=$2"
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var expiry time.Time
-	var removed bool
+	var removed, revoked bool
 	var data []byte
-	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &removed, &data)
+	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &removed, &revoked, &data)
 	var record phoneRecord
 	if errors.Is(err, pgx.ErrNoRows) {
 		return record, portal.ErrDenied
@@ -76,7 +77,7 @@ func (s phoneStore) getPhone(ctx context.Context, tx pgx.Tx, id Handle, lock boo
 		return record, portal.ErrUnavailable
 	}
 	if s.db.decrypt(s.row("approval_phones", id, id, expiry, removed), data, &record) != nil ||
-		!record.SetupAt.Add(phoneLifetime).Equal(expiry) || record.Removed != removed ||
+		!record.SetupAt.Add(phoneLifetime).Equal(expiry) || record.Removed != removed || record.Revoked != revoked ||
 		len(record.Credential) == 0 || (!record.Revoked && !bearerText(record.Refresh)) ||
 		(record.Revoked && (!removed || record.Refresh != "")) {
 		return phoneRecord{}, portal.ErrDenied
@@ -95,8 +96,8 @@ func (s phoneStore) updatePhone(ctx context.Context, tx pgx.Tx, id Handle, recor
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, "UPDATE portal.approval_phones SET removed=$3,payload=$4 WHERE phone_id=$1 AND generation=$2",
-		id[:], s.db.generation, record.Removed, data)
+	tag, err := tx.Exec(ctx, "UPDATE portal.approval_phones SET removed=$3,revoked=$4,payload=$5 WHERE phone_id=$1 AND generation=$2",
+		id[:], s.db.generation, record.Removed, record.Revoked, data)
 	if err != nil || tag.RowsAffected() != 1 {
 		return portal.ErrUnavailable
 	}
@@ -114,15 +115,42 @@ func lockPhoneToken(ctx context.Context, tx pgx.Tx, id Handle) error {
 	return nil
 }
 
-func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle) error {
-	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		record, err := s.getPhone(ctx, tx, id, true)
+func (s phoneStore) markPhoneRemoved(ctx context.Context, id Handle) (phoneRecord, error) {
+	var record phoneRecord
+	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		record, err = s.getPhone(ctx, tx, id, true)
 		if err != nil || record.Removed {
 			return err
 		}
 		record.Removed = true
 		return s.updatePhone(ctx, tx, id, record)
 	})
+	return record, err
+}
+
+func (s phoneStore) pendingPhoneIDs(ctx context.Context, after Handle) ([]Handle, error) {
+	var ids []Handle
+	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT phone_id FROM portal.approval_phones
+			WHERE generation=$1 AND removed AND NOT revoked AND phone_id>$2 ORDER BY phone_id LIMIT 16`, s.db.generation, after[:])
+		if err != nil {
+			return portal.ErrUnavailable
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			if rows.Scan(&raw) != nil || len(raw) != len(Handle{}) {
+				return portal.ErrUnavailable
+			}
+			ids = append(ids, Handle(raw))
+		}
+		if rows.Err() != nil {
+			return portal.ErrUnavailable
+		}
+		return nil
+	})
+	return ids, err
 }
 
 func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
@@ -189,7 +217,7 @@ func (s phoneStore) session(ctx context.Context, tx pgx.Tx, id Handle, setup boo
 	if s.db.decrypt(s.row(purpose, id, Handle{}, expiry, false), data, &session) != nil ||
 		!session.valid(s.db.now(), ttl) || !session.Created.Add(ttl).Equal(expiry) ||
 		(setup && (session.Phone != (Handle{}) || !bearerText(session.Refresh))) ||
-		(!setup && (session.Phone == (Handle{}) || session.Refresh != "")) {
+		(!setup && (session.Phone == (Handle{}) || session.Refresh != "" || session.ReturnTarget != "")) {
 		return phoneSession{}, portal.ErrDenied
 	}
 	return session, nil

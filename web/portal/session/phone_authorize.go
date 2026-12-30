@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,12 +22,14 @@ type phoneIdentity interface {
 type phoneGate struct {
 	store    phoneStore
 	identity phoneIdentity
+	removals *phoneRemovals
 }
 
 type phoneDecision struct {
 	session    phoneSession
 	credential json.RawMessage
 	username   string
+	grantEnd   time.Time
 }
 
 // decide checks the request's session, sealed phone, fresh refresh and live
@@ -59,7 +62,7 @@ func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, action 
 		if fresh != session || ctx.Err() != nil {
 			return portal.ErrDenied
 		}
-		return action(ctx, tx, phoneDecision{fresh, record.Credential, username})
+		return action(ctx, tx, phoneDecision{fresh, record.Credential, username, record.SetupAt.Add(phoneLifetime)})
 	})
 }
 
@@ -69,7 +72,7 @@ func (g phoneGate) withActivePhone(ctx context.Context, id Handle, checked phone
 		if err != nil {
 			return err
 		}
-		if !record.active(g.store.db.now()) || record.SetupAt != checked.SetupAt ||
+		if !record.active(g.store.db.now()) || g.removals.contains(id) || record.SetupAt != checked.SetupAt ||
 			!bytes.Equal(record.Credential, checked.Credential) {
 			return portal.ErrDenied
 		}
@@ -87,15 +90,23 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 	// The transaction still has its own deadline. A disconnected browser
 	// cannot interrupt persistence of a replacement after Authentik rotated it.
 	err := g.store.db.run(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		// A committed tombstone takes effect even while another replica
+		// still holds the provider lock.
+		before, err := g.store.getPhone(ctx, tx, id, false)
+		if err != nil {
+			return err
+		}
+		if !before.active(g.store.db.now()) || g.removals.contains(id) {
+			return portal.ErrDenied
+		}
 		if err := lockPhoneToken(ctx, tx, id); err != nil {
 			return err
 		}
-		var err error
 		phone, err = g.store.getPhone(ctx, tx, id, false)
 		if err != nil {
 			return err
 		}
-		if !phone.active(g.store.db.now()) {
+		if !phone.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
 		tokens, err := g.identity.refresh(ctx, phone.Refresh)
@@ -137,52 +148,10 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	if g.store.db.now().Before(latest.SetupAt.Add(phoneLifetime)) {
 		// A concurrent tombstone is never cleared by rotation.
 		latest.Refresh = refresh
+		if latest.Removed {
+			g.removals.remember(id, refresh, latest.SetupAt.Add(phoneLifetime))
+		}
 		return g.store.updatePhone(ctx, tx, id, latest)
 	}
 	return nil
-}
-
-func (g phoneGate) remove(ctx context.Context, id Handle) (bool, error) {
-	// Commit the local mark before taking the token lock or calling Authentik.
-	// This leaves a retryable tombstone even when the provider is unavailable.
-	if err := g.store.markPhoneRemoved(ctx, id); err != nil {
-		return false, err
-	}
-	var proof error
-	err := g.store.db.run(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockPhoneToken(ctx, tx, id); err != nil {
-			return err
-		}
-		record, err := g.store.getPhone(ctx, tx, id, false)
-		if err != nil {
-			return err
-		}
-		if !record.Removed {
-			return portal.ErrDenied
-		}
-		if record.Revoked {
-			return nil
-		}
-		var tokens phoneTokens
-		tokens, proof = g.identity.revokeAndProve(ctx, record.Refresh)
-		if proof != nil {
-			if tokens.refresh != "" && tokens.refresh != record.Refresh {
-				return g.persistRotation(ctx, tx, id, record, tokens.refresh)
-			}
-			return nil
-		}
-		latest, err := g.store.getPhone(ctx, tx, id, true)
-		if err != nil {
-			return err
-		}
-		if !latest.Removed || latest.Refresh != record.Refresh || latest.SetupAt != record.SetupAt {
-			return portal.ErrDenied
-		}
-		latest.Revoked, latest.Refresh = true, ""
-		return g.store.updatePhone(ctx, tx, id, latest)
-	})
-	if err != nil {
-		return true, err
-	}
-	return true, proof
 }
