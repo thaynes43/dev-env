@@ -33,9 +33,10 @@ var errAsksNotConnected = errors.New("asks not connected")
 // AsksSource uses the same pinned operator transport and rotating credential
 // as Sessions. A nil source disables both the board's reads and its answers.
 type AsksSource struct {
-	path   string
-	client *http.Client
-	now    func() time.Time
+	path          string
+	client        *http.Client
+	now           func() time.Time
+	privateOrigin string
 }
 
 // config/asks.json is opt-in: {"enabled":true}. Missing or false leaves
@@ -190,8 +191,15 @@ func (s *AsksSource) readAsk(ctx context.Context, id string) (apiv1.Ask, error) 
 	return ask, nil
 }
 
+func (s *AsksSource) apiOrigin() string {
+	if s.privateOrigin != "" {
+		return s.privateOrigin
+	}
+	return operatorPortalOrigin
+}
+
 func (s *AsksSource) get(ctx context.Context, path, token string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, operatorPortalOrigin+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiOrigin()+path, nil)
 	if err != nil {
 		return nil, readFailure("response_contract")
 	}
@@ -288,7 +296,7 @@ func (s *AsksSource) answer(ctx context.Context, id string, request apiv1.AskAns
 	if err != nil {
 		return nil, portal.ErrUnavailable
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, operatorPortalOrigin+apiv1.PortalAskAnswerPath(id), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiOrigin()+apiv1.PortalAskAnswerPath(id), bytes.NewReader(body))
 	if err != nil {
 		return nil, portal.ErrUnavailable
 	}

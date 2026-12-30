@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="color-scheme" content="light dark">
+<title>Approvals</title>
+<link rel="manifest" href="/phone/app.webmanifest">
+<link rel="icon" href="/phone/icon-192.png">
+<link rel="apple-touch-icon" href="/phone/icon-192.png">
+<style>/*PORTAL_STYLE*/</style>
+<script src="/phone/app.js" defer></script>
+</head>
+<body data-screen="{{.Screen}}" data-return="{{.ReturnTo}}" data-open-href="{{.OpenHref}}" data-phone-href="{{.PhoneHref}}" data-retry-seconds="{{.RetrySeconds}}" data-retry-decision="{{.RetryDecision}}" data-retry-wait-millis="{{.RetryWaitMillis}}">
+<div class="viewport">
+<div class="layout{{if and .CanAnswer (not .RetryDecision)}} layout-actions{{end}}">
+<main tabindex="0" aria-labelledby="phone-title"{{if .FocusResult}} aria-describedby="activity" autofocus{{end}}>
+<div class="content">
+{{if eq .State "open"}}
+<dl class="facts approval-facts" aria-label="Approval details">
+{{if .Grant}}
+<div><dt>Target</dt><dd><bdi>{{.Ask.Grant.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd>{{if .PodExec}}New shells{{else}}{{.Ask.Grant.Type}} access{{end}}{{if .Ask.Grant.Detail}}<bdi class="access-detail">{{.Ask.Grant.Detail}}</bdi>{{end}}</dd></div>
+<div><dt>Valid until</dt><dd>{{.GrantDuration}} after approval</dd></div>
+{{else if .Approval}}
+<div><dt>Target</dt><dd><bdi>{{.Ask.Scope.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd><bdi>{{.Ask.Scope.Action}}</bdi></dd></div>
+<div><dt>Valid until</dt><dd>{{template "decision-time" .ScopeExpiry}}</dd></div>
+{{end}}
+</dl>
+{{end}}
+<header class="heading">
+<h1 id="phone-title"{{if eq .State "open"}} class="question-preview"{{end}}><bdi>{{.Title}}</bdi></h1>
+{{if .Kind}}<p class="kind">{{.Kind}} · Agent’s words</p>{{end}}
+</header>
+{{if .Message}}<p class="notice"{{if eq .Screen "unlock"}} id="unlock-instruction"{{end}}>{{.Message}}</p>{{end}}
+<p id="activity" class="assistive" role="status" aria-live="polite" aria-atomic="true">{{if .Receipt}}{{.Receipt}}{{if .Saved}} You can close this page.{{end}}{{else if .RetryDecision}}Answer not confirmed. Your answer is still being confirmed.{{else if eq .State "withdrawn"}}Request withdrawn. The agent took this request back.{{else if eq .State "expired"}}Request expired. Ask the agent for a new request if it still needs an answer.{{else if .FocusResult}}{{.Title}}{{if .Message}}. {{.Message}}{{end}}{{end}}</p>
+<section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title" aria-describedby="feedback-text">
+<h2 id="feedback-title"></h2>
+<p id="feedback-text"></p>
+<p id="feedback-time" hidden><time></time></p>
+<button type="button" class="button primary flow-submit" id="feedback-primary" hidden></button>
+<button type="button" class="button" id="cancel" hidden>Cancel</button>
+<button type="button" class="button" id="retry" hidden></button>
+<a class="link" id="reopen" href="{{.ReturnTo}}" hidden>Open the request again</a>
+<a class="link" id="feedback-list" href="{{.OpenHref}}" hidden>Open requests</a>
+<a class="link" id="end-grant" href="{{.AuthentikHref}}" hidden>Open Authentik</a>
+</section>
+{{if and .CanAnswer .RetryDecision}}
+<section id="pending-answer" class="outcome" aria-labelledby="retry-title">
+<h2 id="retry-title">Answer not confirmed</h2>
+<p>Wait a moment, then send the same answer again.</p>
+{{template "phone-answer-form" .}}
+</section>
+{{end}}
+{{if eq .State "open"}}
+<details id="question-detail" hidden><summary>Read the full question</summary><p><bdi>{{.Title}}</bdi></p></details>
+{{end}}
+{{if eq .Screen "unlock"}}
+{{if and (not .Message) (ne .ReturnTo .PhoneHref)}}
+<p id="unlock-instruction">{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}Use Face ID to see the request.{{end}}</p>
+{{end}}
+<button class="button primary flow-submit" type="button" id="unlock" disabled>Open with Face ID</button>
+<button class="link text-button" type="button" id="sign-in" disabled>First time on this phone? Set it up</button>
+<noscript><p>Turn on JavaScript to open this request with Face ID. Then open this link again.</p></noscript>
+{{else if eq .Screen "sign-in"}}
+<button class="button primary flow-submit" type="button" id="sign-in" disabled>Sign in again</button>
+<noscript><p>Turn on JavaScript to sign in again.</p></noscript>
+<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>
+{{else if eq .Screen "setup"}}
+<input type="hidden" id="setup-token" value="{{.CSRF}}">
+{{if not .PhoneLimit}}
+<p>Only set up a phone that is yours. Anyone who can unlock it can approve requests.</p>
+<button class="button primary flow-submit" type="button" id="setup" disabled>Use Face ID on this phone</button>
+{{end}}
+{{if .Devices}}{{template "phone-device-list" .}}{{end}}
+<noscript><p>Turn on JavaScript to set up or remove a phone.</p></noscript>
+{{else if eq .Screen "list"}}
+{{if .Items}}
+<ul class="request-list">
+{{range .Items}}<li><a href="{{.Href}}"><bdi>{{.Title}}</bdi></a></li>{{end}}
+</ul>
+{{else}}<p>{{if .NextHref}}There are no requests on this page.{{else}}Nothing needs an answer right now.{{end}}</p>{{end}}
+{{if .NextHref}}<p><a class="link" href="{{.NextHref}}">More requests</a></p>{{end}}
+<p><a class="link" href="{{.PhoneHref}}">This phone</a></p>
+{{else if eq .Screen "phone"}}
+<input type="hidden" id="remove-token" value="{{.CSRF}}">
+{{if .Devices}}{{template "phone-device-list" .}}{{end}}
+{{if .CanRemove}}
+<button class="button" type="button" id="remove" data-remove="" disabled><span>Remove this phone</span></button>
+{{end}}
+<noscript><p>Turn on JavaScript to remove a phone.</p></noscript>
+{{else if .Ask}}
+{{if eq .State "answered"}}
+<section class="outcome" aria-labelledby="outcome-title">
+<h2 id="outcome-title">{{if .Saved}}{{.Receipt}}{{else}}Already answered{{end}}</h2>
+{{if .Saved}}<p>You can close this page.</p>{{end}}
+<p>{{if not .Saved}}{{.Decision}} · {{end}}<time datetime="{{.AnsweredAt.UTC}}">{{.AnsweredAt.Local}}</time></p>
+</section>
+{{else if eq .State "withdrawn"}}
+<section class="outcome"><h2>Request withdrawn</h2><p>The agent took this request back. You don’t need to answer it.</p></section>
+{{else if eq .State "expired"}}
+<section class="outcome"><h2>Request expired</h2><p>Ask the agent for a new request if it still needs an answer.</p></section>
+{{else if eq .State "open"}}
+<dl class="facts">
+<div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
+<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}Work item {{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+{{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
+<div><dt>Answer before</dt><dd>{{if .AskExpiry.UTC}}{{template "decision-time" .AskExpiry}}{{else}}Open until answered or withdrawn{{end}}</dd></div>
+</dl>
+{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
+<ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
+{{if and .CanAnswer (not .RetryDecision)}}
+{{template "phone-answer-form" .}}
+{{end}}
+{{end}}
+{{end}}
+{{if eq .Screen "problem"}}
+{{if .ReturnTo}}<p><a class="link" href="{{.ReturnTo}}">Try again</a></p>{{else}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+{{else if eq .Screen "login-retry"}}
+<p id="login-retry-message" class="notice">Tap Try again to finish signing in.</p>
+<p><a class="link" id="login-retry" href="">Try again</a></p>
+{{end}}
+{{if or (and (eq .Screen "request") (not .CanAnswer)) (eq .Screen "phone") (eq .Screen "missing")}}
+<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>
+{{end}}
+</div>
+</main>
+{{if and .CanAnswer (not .RetryDecision)}}
+<footer class="footer">
+<noscript><p class="no-script-note">Approve needs JavaScript to use Face ID. You can still choose Deny.</p></noscript>
+<div class="actions">
+{{template "phone-approve-button" "Approve"}}
+<button class="button" form="answer" type="submit" name="decision" id="deny" value="deny">Deny</button>
+</div></footer>
+{{end}}
+</div>
+</div>
+</body>
+</html>
+
+{{define "phone-approve-button"}}
+<button class="button approve-button" type="button" id="approve" disabled>
+<span class="getting-ready">Getting ready</span><span class="approve-label">{{.}}</span>
+</button>
+{{end}}
+
+{{define "phone-answer-form"}}
+<form id="answer" method="post" action="{{.ReturnTo}}/answer">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="digest" value="{{.Digest}}">
+{{if eq .RetryDecision "deny"}}
+<input type="hidden" name="retry" value="yes">
+<button class="button flow-submit" type="submit" name="decision" value="deny" id="deny">Send Deny again</button>
+{{else if eq .RetryDecision "approve"}}
+{{template "phone-approve-button" "Send Approve again"}}
+{{end}}
+</form>
+{{if eq .RetryDecision "approve"}}
+<noscript><p>Approve needs JavaScript to use Face ID.</p></noscript>
+{{end}}
+{{end}}
+
+{{define "phone-device-list"}}
+<ul class="device-list" aria-label="Phones set up">
+{{range .Devices}}
+<li>
+<p class="device-label"><bdi>{{if .Label}}{{.Label}}{{else}}Phone{{end}}</bdi></p>
+{{if .Current}}<p class="kind">Current phone</p>{{end}}
+<dl class="facts" id="phone-{{.ID}}">
+<div><dt>Set up</dt><dd>{{template "decision-time" .SetupAt}}</dd></div>
+<div><dt>Ends</dt><dd>{{template "decision-time" .EndsAt}}</dd></div>
+</dl>
+{{if .Current}}
+<button class="button" type="button" id="remove" data-remove="" aria-describedby="phone-{{.ID}}" disabled><span>Remove this phone</span> <span class="assistive">set up {{.Date}}</span></button>
+{{else}}
+<button class="button" type="button" data-remove="{{.ID}}" aria-describedby="phone-{{.ID}}" disabled><span>Remove</span> <span class="assistive">set up {{.Date}}</span></button>
+{{end}}
+</li>
+{{end}}
+</ul>
+{{end}}
