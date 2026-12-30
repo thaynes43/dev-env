@@ -1092,7 +1092,7 @@ func grantAskDetail(g *v1alpha1.AccessGrant) (string, bool) {
 				}
 				return "no"
 			}
-			detail = fmt.Sprintf("Shell in %s (%s). Privileged: %s, host PID: %s, powerful ServiceAccount: %s",
+			detail = fmt.Sprintf("Shell in %s (%s). Privileged: %s, host PID: %s, protected target: %s",
 				target.Container, target.Namespace, yesNo(security.Privileged), yesNo(security.HostPID), yesNo(security.PowerfulServiceAccount))
 		} else {
 			// Keep the text of Asks written before security was captured.

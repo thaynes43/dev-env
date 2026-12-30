@@ -20,7 +20,7 @@ func writeAskDecisions(dir string, now time.Time) error {
 		Context: approval.Context, CreatedAt: approval.CreatedAt, State: apiv1.AskStateOpen,
 		Grant: &apiv1.AskGrant{UID: "synthetic-shell-grant", ScopeDigest: strings.Repeat("a", 43),
 			Type: apiv1.GrantTypePodExec, Target: "synthetic/preview-worker-6db87886f5-t28v2",
-			Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, powerful ServiceAccount: no", TTL: "20m0s"},
+			Detail: "Shell in worker (synthetic). Privileged: no, host PID: no, protected target: no", TTL: "20m0s"},
 	}
 	egress := grant
 	egress.Grant = &apiv1.AskGrant{
