@@ -174,7 +174,12 @@ func TestPodExecIdentityTargetSecurity(t *testing.T) {
 		{"authentik-wrong-name", "network", "default", map[string]string{"app.kubernetes.io/name": "other", "app.kubernetes.io/instance": "authentik"}, false},
 		{"authentik-wrong-instance", "network", "default", map[string]string{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "other"}, false},
 		{"outpost-wrong-manager", "network", "default", map[string]string{"app.kubernetes.io/managed-by": "other"}, false},
-		{"postgres16-pgvecto", "database", "postgres16-pgvecto", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, false},
+		{"postgres16-pgvecto", "database", "postgres16-pgvecto", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, true},
+		{"postgres16-pgvecto-labels-removed", "database", "postgres16-pgvecto", nil, true},
+		{"postgres16-pgvecto-label-only", "database", "default", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, true},
+		{"ordinary-database-pod", "database", "default", map[string]string{"app": "fixture"}, false},
+		{"ytdrivarr-postgres16", "downloads", "ytdrivarr-postgres16", map[string]string{"cnpg.io/cluster": "ytdrivarr-postgres16"}, false},
+		{"postgres16-pgvecto-elsewhere", "downloads", "postgres16-pgvecto", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := &corev1.Pod{
