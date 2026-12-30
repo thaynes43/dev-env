@@ -47,6 +47,11 @@ const rescueLockFile = "rescue.lock"
 // nothing else: the rescue writes nothing to it, so it stays empty for the
 // next look (D-55).
 func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.Time, opt RescueOptions) (protocol.RescueReport, error) {
+	stamp := now.UTC().Format("20060102-1504")
+	if s.Confined {
+		stamp = confinedRescueStamp(now, s.PodUID)
+		opt.StopAgent = false // The hold pod has no agent or trusted HOME state.
+	}
 	// Named remote hosts do not publish the ordinary agent PID. Fence and drain
 	// their whole dedicated container before even inspecting Git for rescue.
 	// A refusal returns no snapshot, rather than an apparently stopped CLI.
@@ -101,7 +106,7 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		return protocol.RescueReport{}, err
 	}
 	if empty {
-		rep := protocol.RescueReport{Session: session, Stamp: now.UTC().Format("20060102-1504"), StartedAt: now.UTC(),
+		rep := protocol.RescueReport{Session: session, Stamp: stamp, StartedAt: now.UTC(),
 			Repos: []protocol.RepoRescue{}, OK: true, CleanAndPushed: true, VolumeEmpty: true}
 		if opt.StopAgent {
 			// Only reads agentd's pid file, which an empty volume lacks.
@@ -118,16 +123,24 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 		rep.FinishedAt = time.Now().UTC()
 		return rep, nil
 	}
-	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
+	lockDir := s.StateDir
+	if s.Confined {
+		lockDir = filepath.Clean(s.RuntimeDir)
+		home := filepath.Clean(s.Home)
+		if !filepath.IsAbs(lockDir) || lockDir == home || strings.HasPrefix(lockDir, home+string(filepath.Separator)) {
+			return protocol.RescueReport{}, errors.New("confined rescue needs the hold pod's private runtime directory")
+		}
+	}
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return protocol.RescueReport{}, err
 	}
-	unlock, err := lockFile(s.statePath(rescueLockFile))
+	unlock, err := lockFile(filepath.Join(lockDir, rescueLockFile))
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
 	defer unlock()
 
-	rep := protocol.RescueReport{Session: session, Stamp: now.UTC().Format("20060102-1504"), StartedAt: now.UTC(), Repos: []protocol.RepoRescue{}, OK: true, CleanAndPushed: true}
+	rep := protocol.RescueReport{Session: session, Stamp: stamp, StartedAt: now.UTC(), Repos: []protocol.RepoRescue{}, OK: true, CleanAndPushed: true}
 	if opt.StopAgent {
 		if remoteStop != nil {
 			rep.Agent = remoteStop

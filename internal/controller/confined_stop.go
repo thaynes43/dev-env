@@ -194,8 +194,12 @@ func (r *Reconciler) confinedRescueTarget(ctx context.Context, s *v1alpha1.Agent
 }
 
 func (r *Reconciler) endedConfinedHoldRescue(s *v1alpha1.AgentSession, pod *corev1.Pod) *v1alpha1.RescueStatus {
-	rec, _ := r.failedConfinedRescue(s, pod, nil)
-	rec.Message = "The confined hold pod ended before it could rescue the HOME. Its HOME volume stays."
+	now := metav1.NewTime(r.now())
+	rec := &v1alpha1.RescueStatus{PodUID: string(pod.UID), Generation: s.Generation, At: &now, Result: v1alpha1.RescueFailed,
+		Message: "The confined hold pod could not return its rescue report. The hold pod goes and its HOME volume stays."}
+	if previous := s.Status.Rescue; previous != nil {
+		rec.LastBundle = previous.LastBundle
+	}
 	if r.transientRetryRefused(s) == nil {
 		scheduleTransientRetry(s, rec, confinedHoldEnded, r.holdRetry())
 	}
@@ -227,21 +231,6 @@ func rescueConfined(ctx context.Context, rescuer Rescuer, pod *corev1.Pod, timeo
 	case <-ctx.Done():
 		return protocol.RescueReport{}, ctx.Err()
 	}
-}
-
-func (r *Reconciler) failedConfinedRescue(s *v1alpha1.AgentSession, pod *corev1.Pod, err error) (*v1alpha1.RescueStatus, string) {
-	now := metav1.NewTime(r.now())
-	message := "The confined pod rescue did not complete. The operator is stopping the pod and keeping its HOME volume."
-	reason := "ConfinedRescueUnavailable"
-	if errors.Is(err, context.DeadlineExceeded) {
-		message = "The confined pod rescue timed out. The operator is stopping the pod and keeping its HOME volume."
-		reason = "ConfinedRescueTimedOut"
-	}
-	result := &v1alpha1.RescueStatus{PodUID: string(pod.UID), Generation: s.Generation, At: &now, Result: v1alpha1.RescueFailed, Message: message}
-	if previous := s.Status.Rescue; previous != nil {
-		result.LastBundle = previous.LastBundle
-	}
-	return result, reason
 }
 
 // Bound kubelet execution even if the controller is interrupted during a

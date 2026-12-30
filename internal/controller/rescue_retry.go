@@ -36,7 +36,7 @@ import (
 //
 //   - FetchFailed: `git fetch origin` failed (DNS, network, GitHub, an expired
 //     token). A rerun fetches again.
-//   - ConfinedHoldEndedBeforeRescue: the hold pod ended without a report.
+//   - ConfinedHoldEndedBeforeRescue: the hold pod or its exec ended without a report.
 //
 // Every other reason stays permanent: WorktreeRefused, NotProven and
 // BootstrapInterrupted need a human or a source change; ReportMismatch,
@@ -95,7 +95,7 @@ func transientRetryDelay(base time.Duration, failures int32) time.Duration {
 // (D-55), and a shared workspace task and a private Session with retained
 // history keep their own rescue paths and fixed retry (D-77, DESIGN-025).
 func transientRetryApplies(s *v1alpha1.AgentSession) bool {
-	return s.DeletionTimestamp.IsZero() && s.Spec.Workspace == nil && !privateHistoryProtected(s)
+	return (s.DeletionTimestamp.IsZero() || s.Spec.Confined) && s.Spec.Workspace == nil && !privateHistoryProtected(s)
 }
 
 // transientRetryRefused says why a session the retry covers gets no hold pod

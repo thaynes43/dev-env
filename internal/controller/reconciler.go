@@ -943,10 +943,9 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 			if readErr != nil || cur == nil {
 				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(readErr)
 			}
-			rec, reason = r.failedConfinedRescue(s, cur, err)
-			if isHoldPod(cur) && podEnded(cur) {
-				rec, reason = r.endedConfinedHoldRescue(s, cur), confinedHoldEnded
-			}
+			// The first exec may still be running after a leader change.
+			// Record the failed attempt and remove this hold before retrying.
+			rec, reason = r.endedConfinedHoldRescue(s, cur), confinedHoldEnded
 		}
 		// A failure for a transient reason only runs again by itself
 		// (DESIGN-001 4.4, #486), where a hold pod may run it.

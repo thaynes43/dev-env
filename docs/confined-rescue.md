@@ -2,8 +2,10 @@
 
 A confined pod sees only its own directory on `dev-env-duet-rescue`. The
 executor mounts that directory read-only. The operator waits for the executor
-pod to go before starting the hold pod, which writes the rescue. The hold pod
-refuses any existing entry at its rescue stamp. The operator rejects `agent-run rescue restore` for
+pod to go before starting the hold pod, which writes the rescue. The lock
+lives in the hold pod's private runtime directory. The hold has no agent to
+stop and never reads agent stop state from HOME. Every attempt uses a fresh
+stamp and refuses any existing entry at that stamp. The operator rejects `agent-run rescue restore` for
 a confined source. An authorized operator can recover a bundle through the
 shelf while the session's rescue is retained.
 
@@ -53,8 +55,10 @@ DESIGN-081.
 A failed rescue keeps the HOME. The operator checks a starting hold pod every
 five seconds and removes it if it has not started within 15 minutes of
 creation. Its container ends 150 seconds after it starts. The rescue command
-has a two-minute limit. The operator removes the pod on failure. It retries a
-transient fetch failure or a hold pod that ended before rescue at most
+has a two-minute limit. The operator removes the pod on failure. When the hold
+ends or its exec fails before returning a report, the operator records one
+failed attempt. This also covers an interrupted exec after an operator restart.
+It retries that failure or a transient fetch failure in a fresh hold pod at most
 twice, after 15 and then 30 minutes with the default retry interval. Four
 HOMEs held after failed rescue pause new Duet starts.
 

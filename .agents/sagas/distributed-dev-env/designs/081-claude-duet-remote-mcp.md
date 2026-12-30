@@ -272,7 +272,10 @@ code. It may then start only read-only or design work until a reviewed alternati
 *Rescue.* A rescue runs Git on files a hostile agent wrote, so it takes no setting, hook or
 filter from them. A hold pod has no model or GitHub login. Its outer deadline is 15 minutes.
 The container's 150-second limit starts after image pull and volume attach.
-A failed rescue keeps the volume. A partial rescue publishes any safe bundles with an
+The hold keeps its lock in its private runtime directory and runs no agent stop.
+If the hold or its exec ends without a report, including after an operator restart,
+the operator tries again in a fresh pod, for at most three attempts. Each attempt
+has its own stamp. A failed rescue keeps the volume. A partial rescue publishes any safe bundles with an
 incomplete manifest that names missing work. Four HOMEs still held after a failed rescue
 pause Duet starts.
 

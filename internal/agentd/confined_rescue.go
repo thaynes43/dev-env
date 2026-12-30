@@ -2,6 +2,8 @@ package agentd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,6 +14,12 @@ import (
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
+
+// A new hold, or a new exec after an earlier exec ended, uses a fresh stamp.
+func confinedRescueStamp(now time.Time, podUID string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d", podUID, now.UnixNano()))
+	return fmt.Sprintf("%s-%d", now.UTC().Format("20060102-1504"), binary.BigEndian.Uint64(sum[:]))
+}
 
 // The operator gives exec two minutes. Leave time for exec startup and its
 // reply, and reserve time inside this limit to write the final manifest.

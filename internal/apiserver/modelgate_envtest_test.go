@@ -654,7 +654,7 @@ func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing
 		wantStatus(t, w, status)
 	}
 	endpoint(check, 200)
-	foreign.PodToken = p.tokens[0]
+	foreign.Operation, foreign.PodToken = modelgate.OpReserve, p.tokens[0]
 	endpoint(foreign, 503)
 	wrong := check
 	wrong.Reservation = ""

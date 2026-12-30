@@ -48,7 +48,9 @@ func (r *confinedGitFixtureRunner) Run(ctx context.Context, cmd Cmd) (Result, er
 	return r.Runner.Run(ctx, cmd)
 }
 
-func confinedRescueFixtureSettings(s Settings) Settings {
+func confinedRescueFixtureSettings(t *testing.T, s Settings) Settings {
+	t.Helper()
+	s.RuntimeDir = t.TempDir()
 	s.RemoteBase = "https://github.com/example"
 	s.Confined = true
 	s.Getenv = envOf(map[string]string{protocol.ConfinedEnv: "true"})
@@ -57,7 +59,7 @@ func confinedRescueFixtureSettings(s Settings) Settings {
 
 func TestConfinedRescueIgnoresRepositoryAndGlobalGitPrograms(t *testing.T) {
 	rig := newRescueRig(t)
-	rig.s = confinedRescueFixtureSettings(rig.s)
+	rig.s = confinedRescueFixtureSettings(t, rig.s)
 	const session = "duet-00000000000040008000000000000082"
 	if err := os.MkdirAll(filepath.Join(rig.s.SharedDir, "rescue", session), 0o700); err != nil {
 		t.Fatal(err)
@@ -106,7 +108,7 @@ func TestConfinedRescueIgnoresRepositoryAndGlobalGitPrograms(t *testing.T) {
 func TestConfinedAnonymousCloneRefusesPrivateRepositoryOnce(t *testing.T) {
 	g := newGitFixture(t, "demo")
 	s, runner := g.settings(t)
-	s = confinedRescueFixtureSettings(s)
+	s = confinedRescueFixtureSettings(t, s)
 	fake := &confinedGitFixtureRunner{Runner: runner, t: t, refuseClone: true}
 	_, step := PrepareRepo(t.Context(), fake, s, cloneSession("fixture"))
 	if step.State == StepOK || !strings.Contains(strings.Join(step.Notes, " "), "public repository accessible over anonymous HTTPS") ||
@@ -149,7 +151,7 @@ func TestConfinedPruneChmodsPinnedDirectoryOnOlderKernel(t *testing.T) {
 
 func TestConfinedRepoResumeKeepsExistingWorkWithoutReadingGitSettings(t *testing.T) {
 	rig := newRescueRig(t)
-	rig.s = confinedRescueFixtureSettings(rig.s)
+	rig.s = confinedRescueFixtureSettings(t, rig.s)
 	marker := filepath.Join(t.TempDir(), "called")
 	hook := filepath.Join(t.TempDir(), "check")
 	writeFile(t, hook, "#!/bin/sh\ntouch "+shellQuote(marker)+"\n")
@@ -167,7 +169,7 @@ func TestConfinedRepoResumeKeepsExistingWorkWithoutReadingGitSettings(t *testing
 
 func confinedFixtureSession(t *testing.T, s Settings, name, repo string) Settings {
 	t.Helper()
-	s = confinedRescueFixtureSettings(s)
+	s = confinedRescueFixtureSettings(t, s)
 	sess := cloneSession(name)
 	sess.Repo = repo
 	doc, err := json.Marshal(sess)
@@ -339,7 +341,7 @@ func TestConfinedRescueExtraClonesAndPartialManifest(t *testing.T) {
 
 func TestConfinedExtraPartialCloneAcceptsOnlyTheAllowedOrigin(t *testing.T) {
 	rig := newRescueRig(t)
-	s := confinedRescueFixtureSettings(rig.s)
+	s := confinedRescueFixtureSettings(t, rig.s)
 	for _, fixture := range []struct {
 		name, origin string
 		offline      bool
@@ -418,7 +420,7 @@ func TestConfinedRescueExtraTimeoutKeepsPrimaryAndOtherBundles(t *testing.T) {
 	}
 	work := filepath.Join(rig.ws.Worktree, "work.txt")
 	writeFile(t, work, "primary work")
-	stamp := rescueNow.Format("20060102-1504")
+	stamp := confinedRescueStamp(rescueNow, s.PodUID)
 	primary := filepath.Join(s.SharedDir, protocol.RescueDir(session, stamp), "demo.bundle")
 	runner := timedExtraCloneRunner{Runner: &confinedGitFixtureRunner{Runner: rig.r, t: t}, t: t, primaryBundle: primary, slow: s.ClonePath("a-slow")}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

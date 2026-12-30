@@ -35,8 +35,8 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 	}{
 		{name: "no heartbeat"},
 		{name: "claims ended", ended: true},
-		{name: "rescue exec failed", reason: "ConfinedRescueUnavailable"},
-		{name: "rescue never answers", reason: "ConfinedRescueTimedOut", stuck: true},
+		{name: "rescue exec failed", reason: confinedHoldEnded},
+		{name: "rescue never answers", reason: confinedHoldEnded, stuck: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			s := taskSession()
@@ -345,7 +345,7 @@ func TestConfinedFailedHoldIsRemovedAndManualRetryWorks(t *testing.T) {
 	c := privateHistoryClient(root, hold, pvc)
 	r := &Reconciler{Client: c, APIReader: c, Now: func() time.Time { return now },
 		Rescuer: confinedStopRescuer(func(context.Context, *corev1.Pod) (protocol.RescueReport, error) {
-			return protocol.RescueReport{}, errors.New("fixture hold rescue failed")
+			return protocol.RescueReport{Session: root.Name, Stamp: "20261229-1700", Repos: []protocol.RepoRescue{{Error: "fixture Git refused work"}}}, nil
 		}),
 	}
 	var current v1alpha1.AgentSession
@@ -369,7 +369,7 @@ func TestConfinedFailedHoldIsRemovedAndManualRetryWorks(t *testing.T) {
 	if _, ok := confinedRescueRetryAllowed(&current, now.Add(time.Hour), time.Minute); ok {
 		t.Fatal("a permanent failure got an automatic retry")
 	}
-	now = now.Add(time.Minute)
+	now = current.Status.Rescue.At.Add(time.Minute)
 	current.Annotations[confinedRescueRetryAnnotation] = now.Format(time.RFC3339)
 	if err := c.Update(t.Context(), &current); err != nil {
 		t.Fatal(err)
@@ -380,6 +380,112 @@ func TestConfinedFailedHoldIsRemovedAndManualRetryWorks(t *testing.T) {
 	}
 	if err := c.Get(t.Context(), key, &corev1.Pod{}); err != nil {
 		t.Fatalf("manual rescue request did not start a new hold: %v", err)
+	}
+}
+
+func TestConfinedHoldRescueContinuesAfterReconcilerRestart(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	root.Finalizers = []string{Finalizer}
+	now := root.CreationTimestamp.Add(time.Minute)
+	tmpl := exampleTemplates(t)
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess, profile.Mounts = templates.KubernetesAccessNone, nil
+	tmpl.Profiles["duet"] = profile
+	hold, err := buildHoldPod(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.UID, hold.Spec.NodeName, hold.Status.Phase = "original-hold", "fixture-node", corev1.PodRunning
+	pvc, err := buildHomeClaim(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pvc.UID = "fixture-home"
+	c := privateHistoryClient(root, hold, pvc)
+	key := client.ObjectKeyFromObject(root)
+	current := func() *v1alpha1.AgentSession {
+		t.Helper()
+		var session v1alpha1.AgentSession
+		if err := c.Get(t.Context(), key, &session); err != nil {
+			t.Fatal(err)
+		}
+		return &session
+	}
+	nowClock := func() time.Time { return now }
+	started := make(chan struct{})
+	firstCtx, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	first := &Reconciler{Client: c, APIReader: c, Now: nowClock,
+		Rescuer: confinedStopRescuer(func(ctx context.Context, _ *corev1.Pod) (protocol.RescueReport, error) {
+			close(started)
+			<-ctx.Done()
+			return protocol.RescueReport{}, ctx.Err()
+		}),
+	}
+	firstSession := current()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+		_, _, _ = first.removePod(firstCtx, firstSession, &obs)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("first reconciler did not start the hold rescue")
+	}
+	restarted := &Reconciler{Client: c, APIReader: c, Now: nowClock,
+		Rescuer: confinedStopRescuer(func(_ context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
+			if pod.UID == hold.UID {
+				return protocol.RescueReport{}, errors.New("another rescue is running in this pod")
+			}
+			rep := cleanRescue(root.Name, "20261229-1700-2")
+			rep.Agent = nil // The hold pod has no agent to stop.
+			return rep, nil
+		}),
+	}
+	obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+	if _, _, err := restarted.removePod(t.Context(), current(), &obs); err != nil {
+		t.Fatal(err)
+	}
+	stopFirst()
+	<-firstDone
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("unfinished hold was not removed: %v", err)
+	}
+	failed := current()
+	rec := failed.Status.Rescue
+	if rec == nil || rec.Result != v1alpha1.RescueFailed || rec.TransientFailures != 1 || rec.NextRetryAt == nil ||
+		rescueReason(&failed.Status) != confinedHoldEnded {
+		t.Fatalf("unfinished hold did not consume one retry: %+v", rec)
+	}
+	now = rec.NextRetryAt.Time
+	obs.pod, obs.claim, obs.now = owned[*corev1.Pod]{missing: true}, owned[*corev1.PersistentVolumeClaim]{obj: pvc}, now
+	if _, err := restarted.retryTransientRescue(t.Context(), failed, &obs); err != nil {
+		t.Fatal(err)
+	}
+	var replacement corev1.Pod
+	if err := c.Get(t.Context(), key, &replacement); err != nil || !isHoldPod(&replacement) {
+		t.Fatalf("retry did not start a replacement hold: %v", err)
+	}
+	replacement.UID, replacement.Spec.NodeName = "replacement-hold", "fixture-node"
+	if err := c.Update(t.Context(), &replacement); err != nil {
+		t.Fatal(err)
+	}
+	replacement.Status.Phase = corev1.PodRunning
+	if err := c.Status().Update(t.Context(), &replacement); err != nil {
+		t.Fatal(err)
+	}
+	obs.pod = owned[*corev1.Pod]{obj: &replacement}
+	if _, _, err := restarted.removePod(t.Context(), current(), &obs); err != nil {
+		t.Fatal(err)
+	}
+	if rec := current().Status.Rescue; rec == nil || rec.Result != v1alpha1.RescueCleanAndPushed || rec.PodUID != string(replacement.UID) {
+		t.Fatalf("replacement hold did not record its rescue: %+v", rec)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("rescue retry lost HOME: %v", err)
 	}
 }
 

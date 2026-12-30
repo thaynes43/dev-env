@@ -85,7 +85,7 @@ func TestConfinedRescueRefusesAPlantedStamp(t *testing.T) {
 			const session = "duet-00000000000040008000000000000001"
 			s := confinedFixtureSession(t, rig.s, session, "demo")
 			parent := filepath.Join(s.SharedDir, protocol.RescueRoot, session)
-			stamp := rescueNow.Format("20060102-1504")
+			stamp := confinedRescueStamp(rescueNow, s.PodUID)
 			planted := filepath.Join(parent, stamp)
 			outside := t.TempDir()
 			keep := planted
@@ -115,6 +115,43 @@ func TestConfinedRescueRefusesAPlantedStamp(t *testing.T) {
 				requireAbsent(t, filepath.Join(planted, "demo.bundle"))
 			}
 		})
+	}
+}
+
+func TestConfinedHoldUsesPrivateLockAndIgnoresEarlierAttemptInSameMinute(t *testing.T) {
+	rig := newRescueRig(t)
+	const session = "duet-00000000000040008000000000000001"
+	s := confinedFixtureSession(t, rig.s, session, "demo")
+	oldStamp := confinedRescueStamp(rescueNow, "old-hold")
+	oldDir := filepath.Join(s.SharedDir, protocol.RescueDir(session, oldStamp))
+	writeFile(t, filepath.Join(oldDir, "incomplete"), "earlier attempt")
+	s.PodUID = "replacement-hold"
+	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "untouched")
+	if err := os.Symlink(outside, filepath.Join(s.StateDir, rescueLockFile)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rig.ws.Worktree, "work.txt"), "uncommitted work")
+	runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
+	opt := RescueOptions{StopAgent: true}
+	unlock, err := lockFile(filepath.Join(s.RuntimeDir, rescueLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lockedErr := Rescue(t.Context(), runner, s, session, rescueNow, opt)
+	unlock()
+	if lockedErr == nil || !strings.Contains(lockedErr.Error(), "another rescue is running") {
+		t.Fatalf("rescue ignored the hold's lock: %v", lockedErr)
+	}
+	rep, err := Rescue(t.Context(), runner, s, session, rescueNow, opt)
+	if err != nil || !rep.OK || rep.Agent != nil || rep.Stamp == oldStamp || rep.Bundle == nil || rep.Bundle.Manifest == "" {
+		t.Fatalf("replacement hold did not rescue without a HOME lock or agent stop: %+v, %v", rep, err)
+	}
+	requireAbsent(t, outside)
+	if got, err := os.ReadFile(filepath.Join(oldDir, "incomplete")); err != nil || string(got) != "earlier attempt" {
+		t.Fatalf("rescue changed the earlier attempt: %q, %v", got, err)
 	}
 }
 
@@ -159,7 +196,7 @@ func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 	if err := os.MkdirAll(name, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rig.s = confinedRescueFixtureSettings(rig.s)
+	rig.s = confinedRescueFixtureSettings(t, rig.s)
 	runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
 	writeFile(t, filepath.Join(rig.ws.Worktree, "work.txt"), "private fixture work\n")
 	sharedIsMounted = func(dir, parent string) error {
