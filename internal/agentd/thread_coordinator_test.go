@@ -170,6 +170,7 @@ func TestCodexCoordinatorTitleAfterExactBinding(t *testing.T) {
 	for _, end := range []string{"confirmed", "lost-ack", "ambiguous", "empty-preview", "partial-preview"} {
 		t.Run(end, func(t *testing.T) {
 			s, sess, cwd := threadHost(t)
+			s.CodexDefaultTitles = true
 			meta, bound, req := coordinatorEntryFixture()
 			s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID
 			sess.Name, sess.SessionUID = bound.Name, bound.SessionUID
