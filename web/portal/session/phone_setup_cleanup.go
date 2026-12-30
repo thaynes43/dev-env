@@ -79,11 +79,24 @@ func (s phoneStore) takeExpiredSetupGrants(ctx context.Context) ([]phoneSession,
 	return sessions, err
 }
 
-func (g phoneGate) discardSetupGrant(ctx context.Context, refresh string) {
+func (g phoneGate) discardSetupGrant(ctx context.Context, refresh string, setupKey Handle) {
 	if refresh == "" {
 		return
 	}
 	_ = g.runPhoneWork(context.WithoutCancel(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if setupKey != (Handle{}) {
+			// A failed commit response can still have saved the replacement.
+			if err := lockPhoneToken(ctx, tx, setupKey); err != nil {
+				return err
+			}
+			session, err := g.store.session(ctx, tx, setupKey, true, false)
+			if err != nil && !errors.Is(err, portal.ErrDenied) {
+				return err
+			}
+			if session.Refresh == refresh {
+				return nil
+			}
+		}
 		// A setup row can be restored after enrollment. Check the sealed
 		// phone records and exclude concurrent enrollment until revoke ends.
 		if err := lockPhoneEnrollment(ctx, tx); err != nil {
@@ -129,7 +142,7 @@ func (g phoneGate) expireSetups(ctx context.Context) {
 		return
 	}
 	for _, setup := range setups {
-		g.discardSetupGrant(ctx, setup.Refresh)
+		g.discardSetupGrant(ctx, setup.Refresh, Handle{})
 	}
 }
 

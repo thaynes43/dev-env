@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,8 @@ import (
 )
 
 const phoneClientChallengeHeader = 8 + len(Handle{})
+
+var errPhoneClientProofRepeated = fmt.Errorf("client proof already recorded: %w", portal.ErrDenied)
 
 type phoneClientChallenge struct {
 	id     Handle
@@ -60,7 +63,14 @@ func (s phoneStore) recordClientUse(ctx context.Context, kind string, proof phon
 	if err != nil {
 		return err
 	}
-	return s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return s.insertChallenge(ctx, tx, kind, proof.id, phone, proof.expiry, sealed)
+	var repeated bool
+	err = s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := s.insertChallenge(ctx, tx, kind, proof.id, phone, proof.expiry, sealed)
+		repeated = err == errPhoneClientProofRepeated
+		return err
 	})
+	if repeated {
+		return errPhoneClientProofRepeated
+	}
+	return err
 }

@@ -738,7 +738,9 @@ capacity of 256 stored challenges. Approval keeps the two latest live
 challenges per session across replicas. A failed registration can start
 again during the same setup session with a fresh one-use challenge.
 The enrollment and session consumption commit together. Setup checks
-current account and group using the access token from full sign-in.
+current account and group using its sealed access token. Older setup
+sessions save any refresh token replacement before checking UserInfo
+or enrolling, within the original five-minute deadline.
 When cleanup reclaims an expired setup grant, it checks the sealed phone
 records before sending a revoke so a restored setup row cannot revoke
 the grant in an enrolled phone's record.

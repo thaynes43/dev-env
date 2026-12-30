@@ -278,7 +278,7 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	kept := false
 	defer func() {
 		if !kept {
-			h.gate.discardSetupGrant(r.Context(), tokens.refresh)
+			h.gate.discardSetupGrant(r.Context(), tokens.refresh, Handle{})
 		}
 	}()
 	if err != nil {
@@ -295,7 +295,7 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := h.gate.store.recordClientUse(r.Context(), "login-use", proof, Handle{}); err != nil {
 		// A duplicate callback should leave the winning exchange alone.
-		kept = errors.Is(err, portal.ErrDenied)
+		kept = errors.Is(err, errPhoneClientProofRepeated)
 		return err
 	}
 	maxAge := int(authenticated.Add(phoneSetupTTL).Sub(h.now()) / time.Second)

@@ -153,5 +153,9 @@ func (s phoneStore) insertChallenge(ctx context.Context, tx pgx.Tx, kind string,
 	data := append(scoped, sealed...)
 	_, err := tx.Exec(ctx, "INSERT INTO portal.approval_challenges (handle,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
 		id[:], s.db.generation, expiry, data)
-	return insertError(err)
+	err = insertError(err)
+	if clientUse && errors.Is(err, portal.ErrDenied) {
+		return errPhoneClientProofRepeated
+	}
+	return err
 }

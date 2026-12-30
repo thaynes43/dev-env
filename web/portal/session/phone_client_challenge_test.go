@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
+	"golang.org/x/time/rate"
 
 	"github.com/thaynes43/dev-env/web/portal"
 )
@@ -66,7 +68,7 @@ func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 
 func TestPhoneSignInRequiresASealedOneUseProof(t *testing.T) {
 	db := newPhoneDBFixture(t)
-	for _, name := range []string{"changed", "expired", "other-browser", "other-kind", "bad-code", "two-replicas"} {
+	for _, name := range []string{"changed", "expired", "expires-during-exchange", "other-browser", "other-kind", "bad-code", "two-replicas"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			browser := newPhoneTestBrowser(t)
@@ -89,9 +91,14 @@ func TestPhoneSignInRequiresASealedOneUseProof(t *testing.T) {
 			}
 			f.replica[0].verifier, f.replica[1].verifier = verifier, verifier
 			params := authorization.Query()
+			authentication := db.now()
+			if name == "expires-during-exchange" {
+				authentication = authentication.Add(time.Minute)
+				f.provider.onExchange = func() { db.clock.Add(phoneSetupTTL.Microseconds()) }
+			}
 			f.provider.idToken = signedFixture(t, key, jose.ES256, map[string]any{
 				"iss": cfg.Issuer, "aud": cfg.ClientID, "sub": testPhoneSubject, "nonce": params.Get("nonce"),
-				"iat": db.now().Unix(), "exp": db.now().Add(phoneSetupTTL).Unix(), "auth_time": db.now().Unix(),
+				"iat": authentication.Unix(), "exp": authentication.Add(phoneSetupTTL).Unix(), "auth_time": authentication.Unix(),
 			})
 			query := url.Values{"code": {"synthetic-code"}, "state": {params.Get("state")}}
 			finish := func(i int) *httptest.ResponseRecorder {
@@ -116,16 +123,31 @@ func TestPhoneSignInRequiresASealedOneUseProof(t *testing.T) {
 			case "other-kind":
 				login = phoneOptions(t, phoneTestRequest(f.replica[0], "POST", "/phone/open/begin", phoneBrowserCookie, browser, testPhoneOrigin, nil)).ID
 			case "bad-code":
+				f.replica[1].loginExchanges = rate.NewLimiter(0, 1)
 				query.Set("code", "synthetic-refused-code")
 			}
 			f.assertRefused(t, finish(1))
 			assertPhoneProofRows(t, f, 0)
-			if name == "bad-code" {
+			switch name {
+			case "bad-code":
 				if len(f.provider.calls) != 1 || f.provider.calls[0] != "POST "+authentikTokenPath {
 					t.Fatal("the invalid callback code did not reach only the token endpoint")
 				}
-			} else if len(f.provider.calls) != 0 {
-				t.Fatal("an invalid login cookie reached Authentik")
+				query.Set("code", "synthetic-code")
+				if w := finish(1); w.Code != http.StatusTooManyRequests || len(f.provider.calls) != 1 {
+					t.Fatal("the exchange limiter did not bound Authentik calls")
+				}
+				if w := finish(0); w.Code != http.StatusSeeOther {
+					t.Fatalf("the refused exchange spent the proof or another replica's allowance, status=%d", w.Code)
+				}
+			case "expires-during-exchange":
+				if !f.provider.revoked[testPhoneRefresh] {
+					t.Fatal("a grant exchanged after proof expiry was left live")
+				}
+			default:
+				if len(f.provider.calls) != 0 {
+					t.Fatal("an invalid login cookie reached Authentik")
+				}
 			}
 		})
 	}

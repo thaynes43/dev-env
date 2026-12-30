@@ -32,6 +32,7 @@ type phoneProviderFixture struct {
 	infoMode    string
 	proofNoop   bool
 	idToken     string
+	onExchange  func()
 	onRefresh   func(context.Context, string)
 	onRotated   func(context.Context)
 	replacement map[string]string
@@ -55,6 +56,7 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	mode, infoMode, block, rotated, idToken := f.mode, f.infoMode, f.onRefresh, f.onRotated, f.idToken
+	exchange := f.onExchange
 	f.mu.Unlock()
 	if r.URL.Host != "identity.approval.test:9444" || r.URL.Scheme != "https" || r.URL.RawQuery != "" {
 		return nil, errors.New("unexpected identity destination")
@@ -114,6 +116,9 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 		if r.PostForm.Get("code") != "synthetic-code" || len(r.PostForm.Get("code_verifier")) != 43 ||
 			r.PostForm.Get("redirect_uri") != testPhoneOrigin+phoneLoginCallback {
 			return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
+		}
+		if exchange != nil {
+			exchange()
 		}
 		return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
 			`{"token_type":"Bearer","expires_in":300,"access_token":%q,"refresh_token":%q,"id_token":%q}`,

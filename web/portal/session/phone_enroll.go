@@ -88,14 +88,18 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The access token from the full sign-in rechecks current account and
-	// group without rotating the setup grant on a failed attempt.
-	if setup.SetupAccess != "" {
-		if _, err := h.gate.identity.userInfo(r.Context(), setup.SetupAccess); err != nil {
+	if setup.SetupAccess == "" {
+		setup, err = h.gate.upgradeSetupSession(r.Context(), key, setup)
+		if err != nil {
 			return err
 		}
 	}
-	err = h.gate.runPhoneWork(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
+	// The access token from the full sign-in rechecks current account and
+	// group without rotating the setup grant on a failed attempt.
+	if _, err := h.gate.identity.userInfo(r.Context(), setup.SetupAccess); err != nil {
+		return err
+	}
+	err = h.gate.store.db.run(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
 		// Consumption and enrollment commit together. The registration
 		// challenge was already consumed independently.
 		session, err := h.gate.store.session(ctx, tx, key, true, true)
@@ -110,25 +114,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		auth.Created = record.SetupAt
-		if err := h.gate.store.putSession(ctx, tx, sessionKey, auth, false); err != nil {
-			return err
-		}
-		if setup.SetupAccess != "" {
-			return nil
-		}
-		// Previously issued setup sessions only carry a refresh token.
-		tokens, err := h.gate.identity.refresh(ctx, setup.Refresh)
-		if err != nil || !tokens.expires.After(h.now()) {
-			return portal.ErrDenied
-		}
-		if _, err := h.gate.identity.userInfo(ctx, tokens.access); err != nil {
-			return err
-		}
-		if tokens.refresh == "" || tokens.refresh == setup.Refresh {
-			return nil
-		}
-		record.Refresh = tokens.refresh
-		return h.gate.store.updatePhone(ctx, tx, id, record)
+		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
 	})
 	if err != nil {
 		return err
@@ -136,6 +122,47 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	cookie(w, phoneSetupCookie, "", time.Unix(1, 0), -1)
 	h.sendPhoneSession(w, text, auth, setup.ReturnTarget)
 	return nil
+}
+
+// Older setup sessions only carry a refresh token. Save any replacement
+// before UserInfo or enrollment can fail, preserving the original deadline.
+func (g phoneGate) upgradeSetupSession(ctx context.Context, key Handle, old phoneSession) (phoneSession, error) {
+	upgraded := old
+	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.store.db.timeout)
+	defer cancel()
+	save := func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockPhoneToken(ctx, tx, key); err != nil {
+			return err
+		}
+		session, err := g.store.session(ctx, tx, key, true, true)
+		if err != nil {
+			return err
+		}
+		if session != old && session != upgraded {
+			return portal.ErrDenied
+		}
+		if upgraded.SetupAccess != "" {
+			return g.store.putSession(ctx, tx, key, upgraded, true)
+		}
+		tokens, err := g.identity.refresh(ctx, session.Refresh)
+		if tokens.refresh != "" {
+			upgraded.Refresh = tokens.refresh
+		}
+		if err != nil || !tokens.expires.After(g.store.db.now()) || !session.valid(g.store.db.now(), phoneSetupTTL) {
+			return portal.ErrDenied
+		}
+		upgraded.SetupAccess = tokens.access
+		return g.store.putSession(ctx, tx, key, upgraded, true)
+	}
+	err := g.runPhoneWork(wait, save)
+	if err != nil && upgraded.Refresh != old.Refresh && upgraded.SetupAccess != "" {
+		// Retry only the sealed write. Authentik has already rotated the grant.
+		err = g.runPhoneWork(wait, save)
+	}
+	if err != nil && upgraded.Refresh != old.Refresh {
+		g.discardSetupGrant(ctx, upgraded.Refresh, key)
+	}
+	return upgraded, err
 }
 
 func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {

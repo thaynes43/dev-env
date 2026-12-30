@@ -932,7 +932,8 @@ func testPhoneAnswerIntent(t *testing.T, db *phoneDBFixture) {
 }
 
 func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
-	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce", "setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone"} {
+	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce",
+		"setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone", "session-write-failed"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			p := newSyntheticPasskey(t)
@@ -1045,6 +1046,19 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			if name == "setup-expired" {
 				db.clock.Add(time.Minute.Microseconds())
 			}
+			restoreSessionWrites := func() {}
+			if name == "session-write-failed" {
+				ctx := context.Background()
+				if _, err := db.admin.Exec(ctx, "ALTER TABLE portal.sessions ADD CONSTRAINT disposable_write_refused CHECK (false) NOT VALID"); err != nil {
+					t.Fatal("refuse disposable session writes")
+				}
+				restoreSessionWrites = func() {
+					if _, err := db.admin.Exec(ctx, "ALTER TABLE portal.sessions DROP CONSTRAINT IF EXISTS disposable_write_refused"); err != nil {
+						t.Error("restore disposable session writes")
+					}
+				}
+				t.Cleanup(restoreSessionWrites)
+			}
 			registered := phoneTestRequest(f.replica[1], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, regBody)
 			switch name {
 			case "setup-expired":
@@ -1054,7 +1068,7 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 					t.Fatal("the expired setup grant survived cleanup")
 				}
 				return
-			case "invalid-registration", "fourth-phone":
+			case "invalid-registration", "fourth-phone", "session-write-failed":
 				f.assertRefused(t, registered)
 				if f.provider.revoked[testPhoneRefresh] {
 					t.Fatal("a retryable enrollment revoked the setup grant")
@@ -1063,6 +1077,11 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 					if _, err := db.admin.Exec(context.Background(), "DELETE FROM portal.approval_phones"); err != nil {
 						t.Fatal("free the disposable enrollment slots")
 					}
+				}
+				restoreSessionWrites()
+				var phoneRows int
+				if err := db.admin.QueryRow(context.Background(), "SELECT count(*) FROM portal.approval_phones").Scan(&phoneRows); err != nil || phoneRows != 0 {
+					t.Fatal("failed enrollment left a phone row")
 				}
 				regBody["credential"] = registration
 				f.assertRefused(t, phoneTestRequest(f.replica[0], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, regBody))
@@ -1131,6 +1150,71 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatalf("valid phone approval returned %d with %d operator writes", approved.Code, f.operator.writes)
 			}
 		})
+	}
+}
+
+func TestPhoneLegacySetupRetainsRotatedGrantAfterEnrollmentFailure(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	f := db.fixture(t)
+	ctx := context.Background()
+	text, key, setup, err := f.replica[0].preparePhoneSession(Handle{})
+	if err != nil {
+		t.Fatal("prepare the legacy setup session")
+	}
+	setup.Created, setup.Refresh = db.now(), testPhoneRefresh
+	if err := db.store[0].db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		purpose, ttl := phoneSessionPurpose(true)
+		expiry := setup.Created.Add(ttl)
+		data, err := db.store[0].db.encrypt(db.store[0].row(purpose, key, Handle{}, expiry, false), setup)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "INSERT INTO portal.sessions (handle,generation,version,expires_at,payload) VALUES ($1,$2,1,$3,$4)",
+			key[:], db.store[0].db.generation, expiry, data)
+		return err
+	}); err != nil {
+		t.Fatal("seal a legacy setup session in its original table")
+	}
+	browser := phoneTestSession{text: text, csrf: setup.CSRF}
+	passkey := newSyntheticPasskey(t)
+	registration := func(i int) map[string]any {
+		begin := phoneOptions(t, phoneTestRequest(f.replica[i], "POST", "/phone/setup/begin", phoneSetupCookie, browser, testPhoneOrigin, nil))
+		return map[string]any{"challenge": begin.ID, "phone": begin.Options.PublicKey.User.ID,
+			"credential": passkey.registration(t, begin.Options.PublicKey.Challenge, testPhoneOrigin)}
+	}
+	finish := func(i int, proof map[string]any) *httptest.ResponseRecorder {
+		return phoneTestRequest(f.replica[i], "POST", "/phone/setup/finish", phoneSetupCookie, browser, testPhoneOrigin, proof)
+	}
+	const replacement = "synthetic-upgraded-setup-token"
+	f.provider.replacement[testPhoneRefresh] = replacement
+	f.provider.infoMode = "no-group"
+	first := registration(0)
+	commits := 0
+	db.store[1].db.beforeCommit = func(context.Context) error {
+		commits++
+		if commits == 3 {
+			// Session lookup and challenge consumption already committed.
+			return portal.ErrUnavailable
+		}
+		return nil
+	}
+	f.assertRefused(t, finish(1, first))
+	db.store[1].db.beforeCommit = nil
+	if commits != 4 || len(f.provider.refreshes) != 1 {
+		t.Fatal("recovering the legacy setup write did not preserve the first exchange")
+	}
+	var saved phoneSession
+	if err := db.store[0].db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		saved, err = db.store[0].session(ctx, tx, key, true, false)
+		return err
+	}); err != nil || saved.Refresh != replacement || saved.Created != setup.Created {
+		t.Fatal("failed enrollment did not preserve the upgraded setup grant and deadline")
+	}
+	f.provider.infoMode = ""
+	f.assertRefused(t, finish(0, first))
+	if w := finish(0, registration(1)); w.Code != http.StatusOK || f.provider.revoked[replacement] {
+		t.Fatalf("retry with the rotated setup grant returned %d", w.Code)
 	}
 }
 
