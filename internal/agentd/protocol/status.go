@@ -90,6 +90,16 @@ type RemoteRename struct {
 	Attempts int       `json:"attempts,omitempty"`
 }
 
+// Boot step states and the project bootstrap step name.
+const (
+	StepOK   = "ok"
+	StepWarn = "warn"
+	StepSkip = "skip"
+	StepFail = "fail"
+
+	StepProjectBootstrap = "project-bootstrap"
+)
+
 // Step is the outcome of one boot step. Steps never stop the boot: a failed
 // one is reported and the next one runs.
 type Step struct {

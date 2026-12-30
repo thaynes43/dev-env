@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -404,6 +406,75 @@ func TestPrepareRepoPreservesBootstrapStagingWithoutProject(t *testing.T) {
 	}
 	if _, step := PrepareRepo(context.Background(), wrapped, s, cloneSession("plain-task")); step.State != StepOK {
 		t.Fatalf("legacy clone without staging: %s %q", step.State, step.Notes)
+	}
+}
+
+func TestPrivateProjectPreMadeTaskFolderBlocksFirstStart(t *testing.T) {
+	g, s, r, sess := privateProjectFixture(t, projectTestCatalog)
+	if err := prepareProjectTask(&s, sess); err != nil {
+		t.Fatal(err)
+	}
+	worktree := s.WorktreePath(sess.Name)
+	if err := os.MkdirAll(worktree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	files := []struct {
+		name string
+		data string
+		mode fs.FileMode
+	}{
+		{"reference.txt", "reference\n", 0o640},
+		{"sample.bin", "\x00\xff\x05", 0o700},
+	}
+	paths := []string{worktree}
+	for _, file := range files {
+		path := filepath.Join(worktree, file.name)
+		if err := os.WriteFile(path, []byte(file.data), file.mode); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	before := make([]fs.FileInfo, len(paths))
+	for i, path := range paths {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[i] = fi
+	}
+
+	ws, step := PrepareRepo(context.Background(), r, s, sess)
+	want := worktree + " was made before this task's first start (not a git worktree). Agentd left it as is and started nothing. Copy files after agent-run show lists its branch at a commit"
+	if step.State != StepFail || len(step.Notes) == 0 || step.Notes[len(step.Notes)-1] != want {
+		t.Fatalf("repo step: %s %q, want failure with %q", step.State, step.Notes, want)
+	}
+	if ws.Head != "" || ws.Source != nil {
+		t.Errorf("refused task has head %q and source %+v", ws.Head, ws.Source)
+	}
+	for _, file := range []string{taskSourceFile, launchFile} {
+		if _, err := os.Lstat(s.statePath(file)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("expected %s to be absent, stat error: %v", file, err)
+		}
+	}
+	if branch := gitRun(t, g.env, ws.Clone, "for-each-ref", "--format=%(refname)", "refs/heads/"+ws.Branch); branch != "" {
+		t.Errorf("refused task created branch %s", branch)
+	}
+	for i, path := range paths {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before[i], fi) || before[i].Mode() != fi.Mode() {
+			t.Errorf("%s was replaced or changed mode from %s to %s", path, before[i].Mode(), fi.Mode())
+		}
+	}
+	if entries, err := os.ReadDir(worktree); err != nil || len(entries) != len(files) {
+		t.Fatalf("worktree entries: %v, error: %v", entries, err)
+	}
+	for _, file := range files {
+		if got := mustRead(t, filepath.Join(worktree, file.name)); !bytes.Equal(got, []byte(file.data)) {
+			t.Errorf("%s contents changed to %q", file.name, got)
+		}
 	}
 }
 
