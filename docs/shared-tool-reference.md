@@ -156,10 +156,10 @@ Bearer placeholder `${UNIFI_MCP_AUTH_TOKEN}`.
 Headless Chromium MCP for UI checks of cluster apps. The declaration runs
 `playwright-mcp` with `--browser chromium --headless` and sets no `type`.
 The v1 converter and agentd treat a command and no type as stdio. The agent
-image installs `@playwright/mcp` at `PLAYWRIGHT_MCP_VERSION` 0.0.83
+image installs `@playwright/mcp` at `PLAYWRIGHT_MCP_VERSION` 0.0.88
 ([`images/agent/Dockerfile`](../images/agent/Dockerfile)). Published package
 metadata for that version maps the bin `playwright-mcp` to `cli.js`
-([registry metadata for 0.0.83](https://registry.npmjs.org/@playwright/mcp/0.0.83)).
+([registry metadata for 0.0.88](https://registry.npmjs.org/@playwright/mcp/0.0.88)).
 
 - Transport: stdio.
 - Provider: the image package above. There is no cluster Service in the
@@ -177,7 +177,7 @@ Outline wiki MCP. The v1
 [network policy](https://github.com/thaynes43/haynes-ops/blob/ff285613b8f764ae40b18c8db6f4fd91559affe1/kubernetes/main/apps/dev/dev-env/app/networkpolicy.yaml)
 comment names `mcp-outline` as the wiki client. The declaration runs `uvx`
 with argument `mcp-outline`. The image installs `uvx` from uv
-`UV_VERSION` 0.13.0. `OUTLINE_API_KEY` is the placeholder
+`UV_VERSION` 0.14.0. `OUTLINE_API_KEY` is the placeholder
 `${OUTLINE_API_KEY}`. `OUTLINE_API_URL` is a literal public HTTPS URL, and
 this page does not repeat it. The service identity of that host is Unknown.
 
