@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,7 @@ func TestHoldConfinedRescueShowsIncompleteManifest(t *testing.T) {
 	}
 	manifest.Complete = false
 	manifest.Refused = []string{"/home/dev/repos/extra: rescue time expired"}
+	manifest.Repos = append(manifest.Repos, protocol.ManifestRepo{Path: "/home/dev/repos/legacy", Bundle: protocol.RepoBundle{Error: "write failed"}})
 	if err := writeManifest(filepath.Join(dir, protocol.ManifestFile), manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +62,20 @@ func TestHoldConfinedRescueShowsIncompleteManifest(t *testing.T) {
 		t.Fatalf("hold did not show the incomplete manifest: %+v, %v", hold, err)
 	}
 	got := hold.Rescue.Manifest
-	if got.Complete || len(got.Refused) != 1 || got.Refused[0] != manifest.Refused[0] ||
+	if got.Complete || len(got.Refused) != 2 || got.Refused[0] != manifest.Refused[0] || !strings.Contains(got.Refused[1], "legacy: write failed") ||
 		len(got.Repos) != 1 || got.Repos[0].Bundle.File != manifest.Repos[0].Bundle.File {
 		t.Fatalf("hold misreported the saved and missing work: %+v", got)
 	}
 	if verify, err := VerifyConfinedRescue(t.Context(), s, id); err != nil || verify.OK {
 		t.Fatalf("verification accepted a partial rescue: %+v, %v", verify, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "demo.bundle")); err != nil {
+		t.Fatal(err)
+	}
+	hold, err = HoldConfinedRescue(s, id)
+	if err != nil || !hold.Found || hold.Rescue.Manifest.Complete || len(hold.Rescue.Manifest.Repos) != 0 ||
+		!strings.Contains(strings.Join(hold.Rescue.Manifest.Refused, " "), "demo: saved bundle is missing") {
+		t.Fatalf("hold listed a bundle that no longer exists: %+v, %v", hold, err)
 	}
 }
 

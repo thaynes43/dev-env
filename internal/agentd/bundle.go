@@ -76,21 +76,7 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		fail(err.Error())
 		return
 	}
-	var name, abs string
-	var err error
-	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
-		parent := filepath.Join(s.SharedDir, protocol.RescueRoot, rep.Session)
-		dir, openErr := openBeneath(s.SharedDir, parent, historyDirFlags)
-		if openErr != nil {
-			fail("rescue directory: " + openErr.Error())
-			return
-		}
-		name, _, err = makeRescueStamp(fmt.Sprintf("/proc/self/fd/%d", dir.Fd()), rep.Stamp)
-		_ = dir.Close()
-		abs = filepath.Join(parent, name)
-	} else {
-		name, abs, err = makeRescueDir(s.SharedDir, rep.Session, rep.Stamp)
-	}
+	name, abs, err := makeRescueDir(s.SharedDir, rep.Session, rep.Stamp)
 	if err != nil {
 		fail("rescue directory: " + err.Error())
 		return
@@ -100,25 +86,6 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 	m := protocol.RescueManifest{
 		Version: protocol.ManifestVersion, Session: rep.Session, Stamp: rep.Stamp, Dir: b.Dir,
 		CreatedAt: now.UTC(), Complete: true, Repos: []protocol.ManifestRepo{},
-	}
-	if s.Confined {
-		m.Complete = rep.OK
-		if rep.StrictHome != nil && rep.StrictHome.Refused != "" {
-			m.Refused = append(m.Refused, rep.StrictHome.Refused)
-		}
-		for _, rr := range rep.Repos {
-			if rr.Error != "" {
-				m.Refused = append(m.Refused, rr.Path+": "+rr.Error)
-			} else if !rr.Fetched && (!rr.FullBundle || rr.FetchError != "") {
-				m.Complete = false
-				m.Refused = append(m.Refused, rr.Path+": origin could not be fetched")
-			}
-			for _, wt := range rr.Worktrees {
-				if wt.Refused != "" {
-					m.Refused = append(m.Refused, wt.Path+": "+wt.Refused)
-				}
-			}
-		}
 	}
 	for _, i := range need {
 		rr := &rep.Repos[i]
@@ -130,16 +97,9 @@ func writeBundles(ctx context.Context, r Runner, s Settings, rep *protocol.Rescu
 		}
 		m.Repos = append(m.Repos, protocol.ManifestRepo{Path: rr.Path, Remote: originURL(ctx, r, s, rr.Path), Bundle: rb})
 	}
-	if s.Confined && len(m.Refused) > 0 && b.Error == "" {
-		b.Error = "some Git work could not be rescued; see the repos and manifest"
-	}
 	// The manifest goes last, so a directory without one is a rescue that
 	// did not finish. It is written even when a bundle failed, to say so.
-	if s.Getenv != nil && s.Getenv(protocol.ConfinedEnv) == "true" {
-		err = writeConfinedManifest(ctx, s.SharedDir, filepath.Join(abs, protocol.ManifestFile), m)
-	} else {
-		err = writeManifest(filepath.Join(abs, protocol.ManifestFile), m)
-	}
+	err = writeManifest(filepath.Join(abs, protocol.ManifestFile), m)
 	if err != nil {
 		fail("manifest: " + err.Error())
 		return
@@ -189,6 +149,9 @@ func bundleRepo(ctx context.Context, r Runner, s Settings, rr protocol.RepoRescu
 	// ref for the bundle, and take them away again after.
 	var temp []string
 	defer func() {
+		if s.Confined {
+			return // The private Git directory is removed after rescue.
+		}
 		for _, ref := range temp {
 			_, _ = s.git(context.WithoutCancel(ctx), r, rr.Path, "update-ref", "-d", ref)
 		}
@@ -389,6 +352,10 @@ func copyDurable(src, dst string) (string, int64, error) {
 // dst, syncs it and its directory, and returns the sha256 and size of what it
 // wrote. A reader sees no file at dst or the whole one.
 func writeDurable(dst string, src io.Reader) (string, int64, error) {
+	return writeDurableWithRename(dst, src, os.Rename)
+}
+
+func writeDurableWithRename(dst string, src io.Reader, rename func(string, string) error) (string, int64, error) {
 	dir := filepath.Dir(dst)
 	out, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".part-*")
 	if err != nil {
@@ -415,7 +382,7 @@ func writeDurable(dst string, src io.Reader) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := rename(tmp, dst); err != nil {
 		return "", 0, err
 	}
 	ok = true

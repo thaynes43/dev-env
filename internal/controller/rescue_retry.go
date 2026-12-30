@@ -200,16 +200,17 @@ func nextRescueRetry(s *v1alpha1.AgentSession, retry time.Duration) (time.Time, 
 	return r.At.Add(retry), true
 }
 
-// retryTransientRescue gives a suspended session with no pod, whose newest
-// rescue failed for a transient reason only, a hold pod once the retry is due,
-// before its archive timer would (D-55, D-62). The hold pod runs the rescue as
-// any hold pod does. It makes the checks archive makes before a hold pod, on
+// retryTransientRescue gives a suspended session with no pod a hold pod when
+// its transient retry is due, before its archive timer (D-55, D-62). It also
+// starts the first rescue for a confined session once its executor is gone.
+// It makes the checks archive makes before a hold pod, on
 // the session and the pod as the API server has them, and creates nothing
 // otherwise. It never deletes or archives anything.
 func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.AgentSession, obs *observation) (ctrl.Result, error) {
 	at, ok := transientRetryAt(s, r.holdRetry())
 	manual := confinedManualRescueRetry(s, obs.now)
-	if manual {
+	first := s.Spec.Confined && (s.Status.Rescue == nil || s.Status.Rescue.Superseded)
+	if first || manual {
 		at, ok = obs.now, true
 	}
 	if !ok || s.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || !s.DeletionTimestamp.IsZero() ||
@@ -242,7 +243,9 @@ func (r *Reconciler) retryTransientRescue(ctx context.Context, s *v1alpha1.Agent
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	}
-	if manual {
+	if first {
+		obs.removalBlocked = errors.New("the confined executor is gone and its HOME needs a rescue")
+	} else if manual {
 		obs.removalBlocked = errors.New("a person requested a retry on the kept confined HOME")
 	} else {
 		n := transientFailures(s)

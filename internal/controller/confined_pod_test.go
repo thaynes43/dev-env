@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,9 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 			subPath := ""
 			if m.Name == "rescue" {
 				subPath = path.Join("rescue", pod.Name)
+				if m.ReadOnly == isHoldPod(pod) {
+					t.Fatalf("only the hold pod may write to the rescue mount: %+v", m)
+				}
 			}
 			if m.MountPath != wantMounts[m.Name] || m.SubPath != subPath || m.SubPathExpr != "" {
 				t.Fatalf("unexpected confined mount: %+v", m)
@@ -213,15 +217,24 @@ func TestConfinedTaskSuspendsWithRescueAndResumes(t *testing.T) {
 	rescuer.answer(t, sess.Name, reportFor(goodReport))
 	setMode(t, sess.Name, v1alpha1.OperatingModeSuspended)
 	finishPodDelete(t, pod)
+	hold := waitHoldPod(t, sess.Name)
+	assertConfinedPod(t, hold)
+	if hold.UID == pod.UID || rescuer.callsFor(sess.Name) != 0 {
+		t.Fatal("rescue started before the hold pod was running")
+	}
+	hold = markRunning(t, hold, "fixture-node")
+	finishPodDelete(t, hold)
 	stopped := waitStatus(t, sess.Name, "Suspended", phaseIs(v1alpha1.PhaseSuspended))
+	writes := op.writes.orderLog()
+	record := slices.Index(writes, "record rescue of "+string(hold.UID))
 	if stopped.Status.Rescue == nil || stopped.Status.Rescue.Result != v1alpha1.RescueVerified ||
-		!op.writes.before("record rescue of "+string(pod.UID), "delete *v1.Pod "+pod.Name) {
-		t.Fatalf("pod stopped without verified rescue: %+v", stopped.Status.Rescue)
+		record < 0 || !slices.Contains(writes[record+1:], "delete *v1.Pod "+hold.Name) {
+		t.Fatalf("hold pod stopped without verified rescue: %+v", stopped.Status.Rescue)
 	}
 	setMode(t, sess.Name, v1alpha1.OperatingModeRunning)
 	replacement := waitPod(t, sess.Name)
 	assertConfinedPod(t, replacement)
-	if replacement.UID == pod.UID || waitClaim(t, sess.Name).UID != claim.UID {
+	if replacement.UID == pod.UID || replacement.UID == hold.UID || waitClaim(t, sess.Name).UID != claim.UID {
 		t.Fatal("resume did not replace the executor on the original HOME")
 	}
 }

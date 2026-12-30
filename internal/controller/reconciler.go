@@ -904,29 +904,33 @@ func (r *Reconciler) removePod(ctx context.Context, s *v1alpha1.AgentSession, ob
 		// Going already; its last event reconciles again.
 		return ctrl.Result{}, false, nil
 	}
-	endedConfinedHold := s.Spec.Confined && wantsPodGone(s) && isHoldPod(pod) && podEnded(pod) && !rescueRanIn(s, pod)
-	if endedConfinedHold {
-		rec := r.endedConfinedHoldRescue(s, pod)
-		if written, err := r.recordRescue(ctx, s, rec, confinedHoldEnded); err != nil || !written {
-			return ctrl.Result{RequeueAfter: time.Second}, true, err
+	confinedStop := s.Spec.Confined && wantsPodGone(s)
+	if confinedStop && !rescueRanIn(s, pod) {
+		// Use the live phase and resourceVersion before declaring that the
+		// hold failed to start. A scheduler update may have overtaken the cache.
+		pod, err = r.confinedRescueTarget(ctx, s, pod)
+		if err != nil || pod == nil {
+			return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 		}
-		r.event(s, eventType(rec), "Rescue", confinedHoldEnded, rec.Message)
+		if isHoldPod(pod) && pod.Status.Phase != corev1.PodRunning {
+			if !podEnded(pod) && (pod.CreationTimestamp.IsZero() || r.now().Before(pod.CreationTimestamp.Add(confinedHoldDeadline))) {
+				obs.removalBlocked = errHoldStarting
+				r.holdWait(s, pod, obs)
+				return ctrl.Result{RequeueAfter: confinedStopRetry}, false, nil
+			}
+			rec := r.endedConfinedHoldRescue(s, pod)
+			if written, err := r.recordRescue(ctx, s, rec, confinedHoldEnded); err != nil || !written {
+				return ctrl.Result{RequeueAfter: time.Second}, true, err
+			}
+			r.event(s, eventType(rec), "Rescue", confinedHoldEnded, rec.Message)
+		}
 	}
-	if needsRescue(s, pod, time.Now(), r.holdRetry()) {
-		confinedStop := s.Spec.Confined && wantsPodGone(s)
-		if confinedStop {
-			var err error
-			pod, err = r.confinedRescueTarget(ctx, s, pod)
-			if err != nil || pod == nil {
+	if (!confinedStop || isHoldPod(pod)) && needsRescue(s, pod, time.Now(), r.holdRetry()) {
+		if !confinedStop {
+			if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
+				// Wait for the cache before recording an ordinary rescue.
 				return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 			}
-			if isHoldPod(pod) && pod.Status.Phase != corev1.PodRunning {
-				return ctrl.Result{RequeueAfter: time.Second}, true, nil
-			}
-		} else if behind, err := r.cacheBehind(ctx, s, pod); err != nil || behind {
-			// On the ordinary path, wait for the cache before recording a
-			// rescue that changes the pod and may take minutes.
-			return ctrl.Result{RequeueAfter: time.Second}, true, client.IgnoreNotFound(err)
 		}
 		rec, reason, cur, err := r.rescue(ctx, s, pod)
 		if err != nil {
@@ -1208,6 +1212,9 @@ func (r *Reconciler) rescueWithProof(ctx context.Context, s *v1alpha1.AgentSessi
 		}
 		rep, err = shared.RescueWorkspace(ctx, pod, proof)
 	} else if s.Spec.Confined {
+		if !isHoldPod(pod) {
+			return nil, "", nil, errors.New("confined rescue requires its hold pod")
+		}
 		rep, err = rescueConfined(ctx, r.Rescuer, pod, r.confinedRescueTimeout())
 	} else {
 		rep, err = r.Rescuer.Rescue(ctx, pod)

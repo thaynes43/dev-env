@@ -1,7 +1,9 @@
 # Recover a confined session's Git work
 
-A confined agent, hold or rescue pod sees only its own directory on
-`dev-env-duet-rescue`. The operator rejects `agent-run rescue restore` for
+A confined pod sees only its own directory on `dev-env-duet-rescue`. The
+executor mounts that directory read-only. The operator waits for the executor
+pod to go before starting the hold pod, which writes the rescue. The hold pod
+refuses any existing entry at its rescue stamp. The operator rejects `agent-run rescue restore` for
 a confined source. An authorized operator can recover a bundle through the
 shelf while the session's rescue is retained.
 
@@ -48,10 +50,10 @@ DESIGN-081.
 
 ## Clear a kept HOME
 
-A failed rescue keeps the HOME. A confined hold pod has a 15-minute outer
-deadline for startup and rescue. Its container ends 150 seconds after it
-starts. The rescue command has a two-minute limit. The operator removes
-the pod on failure. It retries a
+A failed rescue keeps the HOME. The operator checks a starting hold pod every
+five seconds and removes it if it has not started within 15 minutes of
+creation. Its container ends 150 seconds after it starts. The rescue command
+has a two-minute limit. The operator removes the pod on failure. It retries a
 transient fetch failure or a hold pod that ended before rescue at most
 twice, after 15 and then 30 minutes with the default retry interval. Four
 HOMEs held after failed rescue pause new Duet starts.
@@ -61,7 +63,9 @@ HOMEs held after failed rescue pause new Duet starts.
    the Session UID.
 2. Recover the work with the bundle steps above or from the original HOME.
    Confined rescue uses a private Git directory for each repository. It
-   handles up to four additional clones in `~/repos`. It fetches an extra
+   verifies and saves the session repository's bundle before rescuing up to
+   four extra clones in `~/repos`. The extra clones share the remaining time.
+   The manifest names any extra clone that exceeds its share. It fetches an extra
    clone only when its sole origin is
    `https://github.com/thaynes43/<name>`, with an optional `.git` suffix or
    trailing slash. Full clones with other origins get a self-contained

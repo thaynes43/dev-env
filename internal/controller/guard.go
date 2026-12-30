@@ -134,6 +134,10 @@ func podRemovalAllowed(s *v1alpha1.AgentSession, pod *corev1.Pod, stop ...*codex
 		return errDrainNeedsRestart
 	case !wantsPodGone(s):
 		return fmt.Errorf("the session is neither draining nor suspending (operatingMode %s); its pod stays (DESIGN-001 5.1)", s.Spec.OperatingMode)
+	case s.Spec.Confined && controlledBySession(pod, s):
+		// The executor has a read-only rescue mount. Once it is gone, a
+		// hold pod rescues its retained HOME under the same Session.
+		return nil
 	case podNeverStarted(pod), originalHomeAgentNeverStarted(s, pod), podEnded(pod), rescueRanIn(s, pod):
 		return nil
 	default:

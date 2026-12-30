@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -136,114 +135,52 @@ func Rescue(ctx context.Context, r Runner, s Settings, session string, now time.
 			rep.Agent = stopAgent(s, opt.StopGrace)
 		}
 	}
+	if s.Confined {
+		if err := rescueConfinedHome(ctx, r, s, &rep, now); err != nil {
+			return protocol.RescueReport{}, err
+		}
+		rep.FinishedAt = time.Now().UTC()
+		return rep, nil
+	}
 	repos, err := clonesIn(s.ReposDir())
 	if err != nil {
 		return protocol.RescueReport{}, err
 	}
-	var confined *confinedRescueGit
-	var primary string
-	if s.Confined {
-		confined, err = newConfinedRescueGit(r, s)
-		if err != nil {
-			return protocol.RescueReport{}, err
-		}
-		defer confined.close()
-		confined.s.StateDir = confined.root
-		r, s.StateDir = confined, confined.root
-
-		var sess protocol.Session
-		if s.Getenv != nil {
-			sess, _ = LoadSession(s.Getenv)
-		}
-		primary = s.ClonePath(sess.Repo)
-		if sess.Repo == "" && len(repos) == 1 {
-			primary = repos[0]
-		}
-		if at := slices.Index(repos, primary); at > 0 {
-			copy(repos[1:at+1], repos[:at])
-			repos[0] = primary
-		}
-		if sess.Repo != "" && !slices.Contains(repos, primary) {
-			rep.Repos = append(rep.Repos, protocol.RepoRescue{Path: primary, Error: "the session clone could not be found"})
-			rep.OK, rep.CleanAndPushed = false, false
-		}
-		extras := 0
-		for _, repo := range repos {
-			if repo != primary {
-				extras++
-				if extras > confinedExtraClones {
-					rep.Repos = append(rep.Repos, protocol.RepoRescue{Path: repo, Error: "confined rescue allows four extra clones"})
-					rep.OK, rep.CleanAndPushed = false, false
-					continue
-				}
-			}
-			confined.prepareRepo(ctx, repo, repo == primary, sess, rep.Stamp)
-		}
-	}
-	if opt.StrictHome || confined != nil {
-		// Only an ordinary strict rescue stops before saving anything.
+	if opt.StrictHome {
 		rep.StrictHome = strictHome(ctx, r, s, repos)
 		if rep.StrictHome.Refused != "" {
 			rep.OK, rep.CleanAndPushed = false, false
-			if confined == nil {
-				rep.FinishedAt = time.Now().UTC()
-				return rep, nil
-			}
+			rep.FinishedAt = time.Now().UTC()
+			return rep, nil
 		}
 	}
 	for _, repo := range repos {
-		var rr protocol.RepoRescue
-		if confined != nil {
-			plan, ok := confined.repos[repo]
-			if !ok {
-				continue
-			}
-			if plan.err != nil {
-				rr = protocol.RepoRescue{Path: repo, Error: plan.err.Error()}
-			} else {
-				rr = rescueRepoWithPolicy(ctx, r, s, repo, rep.Stamp, plan.offline)
-				rr.Worktrees = append(rr.Worktrees, plan.refused...)
-			}
-		} else {
-			rr = rescueRepo(ctx, r, s, repo, rep.Stamp)
-		}
-		if rr.Error != "" || confined != nil && !rr.Fetched && !rr.FullBundle {
-			rep.OK = false
-		}
-		if rr.Error != "" || !rr.Fetched || len(rr.UnpushedRefs) > 0 {
-			rep.CleanAndPushed = false
-		}
-		for _, w := range rr.Worktrees {
-			if w.Refused != "" {
-				rep.OK = false
-			}
-			if w.Dirty || w.Refused != "" || w.RescueBranch != "" {
-				rep.CleanAndPushed = false
-			}
-		}
-		rep.Repos = append(rep.Repos, rr)
+		appendRescueRepo(&rep, rescueRepo(ctx, r, s, repo, rep.Stamp))
 	}
 	if len(repos) == 0 {
 		rep.NoClone = noCloneProof(s)
 	}
-	if confined != nil && !rep.OK {
-		// Keep a self-contained snapshot of the primary repository even
-		// when all its refs were pushed and some other work was refused.
-		for i := range rep.Repos {
-			rr := &rep.Repos[i]
-			if rr.Path == primary && rr.Error == "" && len(rr.UnpushedRefs) == 0 {
-				rr.UnpushedRefs, err = rescueRefs(ctx, r, s, primary, true)
-				rr.FullBundle = true
-				if err != nil || len(rr.UnpushedRefs) == 0 {
-					rr.Error = "the session clone has no verified refs for a full bundle"
-				}
-				break
-			}
-		}
-	}
 	writeBundles(ctx, r, s, &rep, now)
 	rep.FinishedAt = time.Now().UTC()
 	return rep, nil
+}
+
+func appendRescueRepo(rep *protocol.RescueReport, rr protocol.RepoRescue) {
+	if rr.Error != "" {
+		rep.OK = false
+	}
+	if rr.Error != "" || !rr.Fetched || len(rr.UnpushedRefs) > 0 {
+		rep.CleanAndPushed = false
+	}
+	for _, w := range rr.Worktrees {
+		if w.Refused != "" {
+			rep.OK = false
+		}
+		if w.Dirty || w.Refused != "" || w.RescueBranch != "" {
+			rep.CleanAndPushed = false
+		}
+	}
+	rep.Repos = append(rep.Repos, rr)
 }
 
 // lostAndFound is the directory mkfs.ext4 puts at the root of every ext4
@@ -303,6 +240,21 @@ type RescueOptions struct {
 // clonesIn lists the git clones directly under dir, skipping hidden entries
 // (a clone in progress lives in a dot directory).
 func clonesIn(dir string) ([]string, error) {
+	candidates, err := cloneCandidates(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, path := range candidates {
+		if isCloneDir(path) {
+			out = append(out, path)
+		}
+	}
+	return out, nil
+}
+
+// Discover names without looking inside each candidate's Git directory.
+func cloneCandidates(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if isNotExist(err) {
 		return nil, nil
@@ -315,12 +267,14 @@ func clonesIn(dir string) ([]string, error) {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		p := filepath.Join(dir, e.Name())
-		if fi, err := os.Stat(filepath.Join(p, ".git")); err == nil && fi.IsDir() {
-			out = append(out, p)
-		}
+		out = append(out, filepath.Join(dir, e.Name()))
 	}
 	return out, nil
+}
+
+func isCloneDir(path string) bool {
+	fi, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil && fi.IsDir()
 }
 
 func rescueRepo(ctx context.Context, r Runner, s Settings, repo, stamp string) protocol.RepoRescue {

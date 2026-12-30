@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -125,6 +126,7 @@ func inspectConfinedRescue(s Settings, dir *os.File, e protocol.RescueEntry) pro
 		e.Error = "confined rescue directory cannot be listed within its bound"
 		return e
 	}
+	files := make(map[string]int64, len(names))
 	for _, name := range names {
 		var st unix.Stat_t
 		if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
@@ -134,6 +136,7 @@ func inspectConfinedRescue(s Settings, dir *os.File, e protocol.RescueEntry) pro
 			return e
 		}
 		e.Bytes += st.Size
+		files[name] = st.Size
 	}
 	manifest, _, err := readConfinedManifest(s.SharedDir, e.Session, e.Name)
 	switch {
@@ -141,6 +144,18 @@ func inspectConfinedRescue(s Settings, dir *os.File, e protocol.RescueEntry) pro
 	case err != nil:
 		e.Finished, e.Error = true, "confined rescue manifest is invalid or unreadable"
 	default:
+		manifest.Repos = slices.DeleteFunc(manifest.Repos, func(rr protocol.ManifestRepo) bool {
+			name := filepath.Base(rr.Bundle.File)
+			if size, ok := files[name]; ok && size == rr.Bundle.Size {
+				return false
+			}
+			if manifest.Complete {
+				e.Error = "confined rescue is missing a bundle or its size changed"
+			} else {
+				manifest.Refused = append(manifest.Refused, rr.Path+": saved bundle is missing or its size changed")
+			}
+			return true
+		})
 		e.Finished, e.Manifest = true, &manifest
 	}
 	return e
@@ -163,9 +178,8 @@ func holdConfinedRescue(s Settings, session, stamp string) (protocol.HoldResult,
 	return protocol.HoldResult{Found: true, Rescue: &e}, nil
 }
 
-// writeConfinedRescueFile uses an already opened directory for the temporary
-// file, rename and sync. It never writes through a name the agent can replace
-// with a symlink. The existing durable writer only uses these paths itself.
+// writeConfinedRescueFile pins the directory for the temporary file, link and
+// sync. Linking the finished file refuses any existing destination atomically.
 var writeConfinedRescueFile = func(shared, dst string, src io.Reader, limit int64) (string, int64, error) {
 	d, err := openBeneath(shared, filepath.Dir(dst), historyDirFlags)
 	if err != nil {
@@ -173,7 +187,12 @@ var writeConfinedRescueFile = func(shared, dst string, src io.Reader, limit int6
 	}
 	defer func() { _ = d.Close() }()
 	target := filepath.Join(fmt.Sprintf("/proc/self/fd/%d", d.Fd()), filepath.Base(dst))
-	sum, n, err := writeDurable(target, io.LimitReader(src, limit+1))
+	sum, n, err := writeDurableWithRename(target, io.LimitReader(src, limit+1), func(tmp, dst string) error {
+		if err := os.Link(tmp, dst); err != nil {
+			return err
+		}
+		return os.Remove(tmp)
+	})
 	if err == nil && n > limit {
 		err = errTooLarge
 	}

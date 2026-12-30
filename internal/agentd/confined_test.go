@@ -78,6 +78,77 @@ func TestTaskRescueAndResumeWithoutKubernetesProjection(t *testing.T) {
 	}
 }
 
+func TestConfinedRescueRefusesAPlantedStamp(t *testing.T) {
+	for _, kind := range []string{"file", "symlink", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			rig := newRescueRig(t)
+			const session = "duet-00000000000040008000000000000001"
+			s := confinedFixtureSession(t, rig.s, session, "demo")
+			parent := filepath.Join(s.SharedDir, protocol.RescueRoot, session)
+			stamp := rescueNow.Format("20060102-1504")
+			planted := filepath.Join(parent, stamp)
+			outside := t.TempDir()
+			keep := planted
+			switch kind {
+			case "symlink":
+				if err := os.Symlink(outside, planted); err != nil {
+					t.Fatal(err)
+				}
+				keep = filepath.Join(outside, "manifest.json")
+			case "directory":
+				keep = filepath.Join(planted, "manifest.json")
+			}
+			writeFile(t, keep, "planted entry")
+			writeFile(t, filepath.Join(rig.ws.Worktree, "work.txt"), "uncommitted work")
+			runner := &confinedGitFixtureRunner{Runner: rig.r, t: t}
+			rep, err := Rescue(t.Context(), runner, s, session, rescueNow, RescueOptions{})
+			if err != nil || rep.OK || rep.Bundle == nil || rep.Bundle.Manifest != "" || !strings.Contains(rep.Bundle.Error, "cannot create stamp "+stamp) {
+				t.Fatalf("rescue accepted a planted %s: %+v, %v", kind, rep, err)
+			}
+			if names, err := os.ReadDir(parent); err != nil || len(names) != 1 || names[0].Name() != stamp {
+				t.Fatalf("rescue used a different stamp: %v, %v", names, err)
+			}
+			if got, err := os.ReadFile(keep); err != nil || string(got) != "planted entry" {
+				t.Fatalf("rescue changed the planted entry: %q, %v", got, err)
+			}
+			if kind != "file" {
+				requireAbsent(t, filepath.Join(planted, "demo.bundle"))
+			}
+		})
+	}
+}
+
+func TestConfinedRescueFileWriterRefusesExistingDestinations(t *testing.T) {
+	for _, kind := range []string{"file", "symlink", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			dst := filepath.Join(root, "stamp", "demo.bundle")
+			keep := dst
+			switch kind {
+			case "symlink":
+				keep = filepath.Join(t.TempDir(), "untouched")
+				if err := os.Symlink(keep, dst); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				keep = filepath.Join(dst, "untouched")
+			}
+			writeFile(t, keep, "existing contents")
+			if _, _, err := writeConfinedRescueFile(root, dst, strings.NewReader("new contents"), 100); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("rescue writer accepted an existing %s: %v", kind, err)
+			}
+			if got, err := os.ReadFile(keep); err != nil || string(got) != "existing contents" {
+				t.Fatalf("rescue writer changed the existing entry: %q, %v", got, err)
+			}
+			if kind == "symlink" {
+				if target, err := os.Readlink(dst); err != nil || target != keep {
+					t.Fatalf("rescue writer replaced the symlink: %q, %v", target, err)
+				}
+			}
+		})
+	}
+}
+
 func TestConfinedRescueNeedsTheDedicatedSubPath(t *testing.T) {
 	rig := newRescueRig(t)
 	const session = "duet-00000000000040008000000000000001"

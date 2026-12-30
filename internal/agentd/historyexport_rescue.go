@@ -68,21 +68,32 @@ func readConfinedManifest(shared, session, stamp string) (protocol.RescueManifes
 	if manifest.Version != protocol.ManifestVersion || manifest.Session != session || manifest.Dir != rel ||
 		!protocol.ValidRescueName(manifest.Stamp) ||
 		(stamp != manifest.Stamp && !strings.HasPrefix(stamp, manifest.Stamp+"-")) ||
-		len(manifest.Repos) >= protocol.MaxHistoryGitFiles {
+		len(manifest.Repos) >= protocol.MaxHistoryGitFiles ||
+		manifest.Complete && (len(manifest.Repos) == 0 || len(manifest.Refused) != 0) {
 		return manifest, nil, errors.New("confined rescue manifest has an invalid session, directory or repository set")
 	}
 	seen := map[string]bool{}
 	var total int64
+	saved := manifest.Repos[:0]
 	for _, repo := range manifest.Repos {
 		b := repo.Bundle
 		name := path.Base(b.File)
-		if b.File != path.Join(rel, name) || name == protocol.ManifestFile || !protocol.ValidHistoryGitFileName(name) ||
-			seen[b.File] || b.Size < 0 || b.Size > historyBounds.totalBytes-total || !protocol.ValidSHA256(b.SHA256) {
+		validPath := b.File == path.Join(rel, name) && name != protocol.ManifestFile && protocol.ValidHistoryGitFileName(name)
+		// Older incomplete manifests included the details of failed writes
+		// as bundle records. Keep the refusal and list only the saved files.
+		if !manifest.Complete && !b.Verified && b.Error != "" && (b.File == "" || validPath) {
+			manifest.Refused = append(manifest.Refused, repo.Path+": "+b.Error)
+			continue
+		}
+		if !validPath || !b.Verified || b.Error != "" || seen[b.File] || b.Size < 0 ||
+			b.Size > historyBounds.totalBytes-total || !protocol.ValidSHA256(b.SHA256) {
 			return manifest, nil, errors.New("confined rescue manifest has an invalid bundle reference")
 		}
+		saved = append(saved, repo)
 		seen[b.File] = true
 		total += b.Size
 	}
+	manifest.Repos = saved
 	return manifest, raw, nil
 }
 

@@ -56,7 +56,9 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			}
 			volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: HomeClaimName(s.Name), Namespace: s.Namespace, UID: "fixture-home",
 				OwnerReferences: []metav1.OwnerReference{owner}, Finalizers: []string{Finalizer}}}
-			c := privateHistoryClient(s, pod, volume)
+			doc := strings.Replace(exampleDoc, "profiles:\n", "profiles:\n  duet:\n    kubernetesAccess: none\n", 1)
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: templatesKey.Name, Namespace: templatesKey.Namespace}, Data: map[string]string{templates.Key: doc}}
+			c := privateHistoryClient(s, pod, volume, cm)
 			hung, started := make(chan struct{}), make(chan struct{})
 			defer close(hung)
 			var calls atomic.Int32
@@ -64,8 +66,11 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			now := stopAt.Add(-time.Second)
 			r := &Reconciler{Client: c, APIReader: c, Templates: templatesKey, PrivateHistoryRetention: true,
 				Now: func() time.Time { return now },
-				Rescuer: confinedStopRescuer(func(context.Context, *corev1.Pod) (protocol.RescueReport, error) {
+				Rescuer: confinedStopRescuer(func(_ context.Context, target *corev1.Pod) (protocol.RescueReport, error) {
 					calls.Add(1)
+					if !isHoldPod(target) || target.UID == pod.UID {
+						t.Error("rescue ran in the confined executor")
+					}
 					if scenario.stuck {
 						close(started)
 						<-hung // A hung transport never sends a reply.
@@ -97,6 +102,22 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			now = stopAt
 			reconcile()
 			reconcile()
+			if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) || calls.Load() != 0 {
+				t.Fatalf("executor and rescue overlapped: pod read=%v, calls=%d", err, calls.Load())
+			}
+			reconcile()
+			var hold corev1.Pod
+			if err := c.Get(t.Context(), key, &hold); err != nil || !isHoldPod(&hold) {
+				t.Fatalf("no hold pod for the first confined rescue: %v", err)
+			}
+			hold.UID, hold.Spec.NodeName = "fixture-hold", "fixture-node"
+			if err := c.Update(t.Context(), &hold); err != nil {
+				t.Fatal(err)
+			}
+			hold.Status.Phase = corev1.PodRunning
+			if err := c.Status().Update(t.Context(), &hold); err != nil {
+				t.Fatal(err)
+			}
 			reconcile()
 			if scenario.stuck {
 				select {
@@ -112,7 +133,7 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 			rec := stopped.Status.Rescue
 			if stopped.Spec.OperatingMode != v1alpha1.OperatingModeSuspended || stopped.Status.Phase != v1alpha1.PhaseSuspended ||
 				stopped.Annotations[v1alpha1.AnnotationSuspendedBy] != "confined-deadline" || stopped.Status.PrivateHistory != nil ||
-				rec == nil || rec.PodUID != string(pod.UID) || calls.Load() != 1 {
+				rec == nil || rec.PodUID != string(hold.UID) || calls.Load() != 1 {
 				t.Fatalf("confined stop: mode=%q phase=%q rescue=%+v calls=%d", stopped.Spec.OperatingMode, stopped.Status.Phase, rec, calls.Load())
 			}
 			if scenario.reason != "" {
@@ -131,6 +152,58 @@ func TestConfinedDeadlineStopsExecutorIndependentlyOfHeartbeat(t *testing.T) {
 				t.Fatalf("HOME was replaced or lost: %v", err)
 			}
 		})
+	}
+}
+
+func TestConfinedPendingHoldPollsThenConsumesOneTransientAttempt(t *testing.T) {
+	root, _ := confinedTreeFixture(t)
+	root.Spec.OperatingMode = v1alpha1.OperatingModeSuspended
+	tmpl := exampleTemplates(t)
+	profile := tmpl.Profiles["dev"]
+	profile.KubernetesAccess, profile.Mounts = templates.KubernetesAccessNone, nil
+	tmpl.Profiles["duet"] = profile
+	hold, err := buildHoldPod(root, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.UID = "pending-hold"
+	hold.CreationTimestamp = metav1.NewTime(root.CreationTimestamp.Add(time.Minute))
+	hold.Status.Phase = corev1.PodPending
+	c := privateHistoryClient(root, hold)
+	now := hold.CreationTimestamp.Add(confinedHoldDeadline - time.Second)
+	r := &Reconciler{Client: c, APIReader: c, Now: func() time.Time { return now },
+		Rescuer: confinedStopRescuer(func(context.Context, *corev1.Pod) (protocol.RescueReport, error) {
+			t.Error("tried to rescue in a Pending hold pod")
+			return protocol.RescueReport{}, errors.New("fixture Pending pod")
+		})}
+	key := client.ObjectKeyFromObject(root)
+	var current v1alpha1.AgentSession
+	if err := c.Get(t.Context(), key, &current); err != nil {
+		t.Fatal(err)
+	}
+	obs := observation{now: now, templates: tmpl, pod: owned[*corev1.Pod]{obj: hold}}
+	res, _, err := r.removePod(t.Context(), &current, &obs)
+	if err != nil || res.RequeueAfter < 5*time.Second || res.RequeueAfter > 10*time.Second || current.Status.Rescue != nil {
+		t.Fatalf("Pending hold should poll before its deadline: %+v, %+v, %v", res, current.Status.Rescue, err)
+	}
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); err != nil {
+		t.Fatalf("Pending pod was removed too early: %v", err)
+	}
+	now = now.Add(time.Second)
+	if _, _, err := r.removePod(t.Context(), &current, &obs); err != nil {
+		t.Fatal(err)
+	}
+	rec := current.Status.Rescue
+	condition := meta.FindStatusCondition(current.Status.Conditions, ConditionRescueFailed)
+	if rec == nil || rec.TransientFailures != 1 || rec.Result != v1alpha1.RescueFailed || rec.PodUID != string(hold.UID) ||
+		condition == nil || condition.Reason != confinedHoldEnded {
+		t.Fatalf("the expired hold did not record one transient failure: %+v, %+v", rec, condition)
+	}
+	if err := c.Get(t.Context(), key, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expired Pending hold still exists: %v", err)
+	}
+	if volumeRemovalAllowed(&current, false, true) == nil {
+		t.Fatal("the failed rescue allowed HOME removal")
 	}
 }
 

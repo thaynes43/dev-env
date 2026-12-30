@@ -56,7 +56,7 @@ func confinedStorage(s *v1alpha1.AgentSession, t *templates.Templates, p templat
 	mounts := []corev1.VolumeMount{
 		{Name: "home", MountPath: templates.HomePath},
 		{Name: "scratch", MountPath: templates.SharedPath},
-		{Name: "rescue", MountPath: path.Join(templates.SharedPath, rescue), SubPath: rescue},
+		{Name: "rescue", MountPath: path.Join(templates.SharedPath, rescue), SubPath: rescue, ReadOnly: !hold},
 		{Name: "tmp", MountPath: templates.TmpPath},
 	}
 	if !hold {

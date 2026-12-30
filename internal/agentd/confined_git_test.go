@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -374,5 +375,65 @@ func TestConfinedExtraPartialCloneAcceptsOnlyTheAllowedOrigin(t *testing.T) {
 				t.Fatal("preparation contacted an origin")
 			}
 		})
+	}
+}
+
+type timedExtraCloneRunner struct {
+	Runner
+	t                   *testing.T
+	primaryBundle, slow string
+}
+
+func (r timedExtraCloneRunner) Run(ctx context.Context, cmd Cmd) (Result, error) {
+	if slices.Contains(cmd.Args, "remote.origin.url") {
+		if info, err := os.Stat(r.primaryBundle); err != nil || info.Size() == 0 {
+			r.t.Fatal("extra clone preparation started before the primary bundle was saved")
+		}
+	}
+	if slices.Contains(cmd.Args, r.slow) && slices.Contains(cmd.Args, "fetch") {
+		<-ctx.Done()
+		return Result{}, ctx.Err()
+	}
+	return r.Runner.Run(ctx, cmd)
+}
+
+func TestConfinedRescueExtraTimeoutKeepsPrimaryAndOtherBundles(t *testing.T) {
+	rig := newRescueRig(t)
+	const session = "duet-00000000000040008000000000000083"
+	s := confinedFixtureSession(t, rig.s, session, "demo")
+	for _, name := range []string{"a-slow", "z-ready"} {
+		extra := s.ClonePath(name)
+		gitRun(t, rig.g.env, rig.g.root, "clone", "-q", rig.g.remote, extra)
+		gitRun(t, rig.g.env, extra, "remote", "set-url", "origin", "https://github.com/thaynes43/"+name)
+		writeFile(t, filepath.Join(extra, "work.txt"), "extra work")
+	}
+	work := filepath.Join(rig.ws.Worktree, "work.txt")
+	writeFile(t, work, "primary work")
+	stamp := rescueNow.Format("20060102-1504")
+	primary := filepath.Join(s.SharedDir, protocol.RescueDir(session, stamp), "demo.bundle")
+	runner := timedExtraCloneRunner{Runner: &confinedGitFixtureRunner{Runner: rig.r, t: t}, t: t, primaryBundle: primary, slow: s.ClonePath("a-slow")}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rep, err := Rescue(ctx, runner, s, session, rescueNow, RescueOptions{})
+	if err != nil || rep.OK || rep.Bundle == nil || len(rep.Repos) != 3 ||
+		rep.Repos[0].Bundle == nil || !rep.Repos[0].Bundle.Verified ||
+		!strings.Contains(rep.Repos[1].Error, "exceeded its share") ||
+		rep.Repos[2].Bundle == nil || !rep.Repos[2].Bundle.Verified {
+		t.Fatalf("expected the primary and ready bundles and a named timeout: %+v, %v", rep, err)
+	}
+	m, _, err := readConfinedManifest(s.SharedDir, session, stamp)
+	if err != nil || m.Complete || len(m.Repos) != 2 || !strings.Contains(strings.Join(m.Refused, " "), "a-slow: extra clone exceeded its share") {
+		t.Fatalf("unexpected manifest after a timeout: %+v, %v", m, err)
+	}
+	out := t.TempDir()
+	gitRun(t, rig.g.env, rig.g.root, "init", "-q", out)
+	gitRun(t, rig.g.env, out, "bundle", "verify", primary)
+	branch := rig.worktree(t, rep, rig.ws.Worktree).RescueBranch
+	gitRun(t, rig.g.env, out, "fetch", "-q", primary, branch)
+	if got := gitRun(t, rig.g.env, out, "show", "FETCH_HEAD:work.txt"); got != "primary work" {
+		t.Fatalf("primary bundle lost work: %q", got)
+	}
+	if got, err := os.ReadFile(work); err != nil || string(got) != "primary work" {
+		t.Fatalf("rescue changed the retained HOME: %q, %v", got, err)
 	}
 }
