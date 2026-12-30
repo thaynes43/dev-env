@@ -274,7 +274,7 @@ One tap is done (dev-env #1462). Closing is not possible from the page: Pushover
 | Content | A fixed text and the link with the random Ask ID, as in the Pushover message. No question, target or agent name, because it can show on a locked screen |
 | Sender | The keeper, which already decides when an Ask push goes out. The same limits and order apply |
 | Key | One new signing key for web push, in a Secret that only the keeper mounts. Only its holder can send to a phone that signed up with it |
-| Sign-up record | The portal passes the phone's push address to the operator with Tom's identity, as section 11 does for a new phone. The operator checks that the address is on `web.push.apple.com`, so the record can never make the keeper call another host. At most three. An address that Apple reports as gone (404 or 410) is deleted |
+| Sign-up record | The portal passes the sign-up to the operator with Tom's identity, as section 11 does for a new phone. It has three fields: the push address, the phone's public key (`p256dh`) and a shared secret (`auth`), which encrypt each push. This is one new operator route, for the home portal's account first. The approval account of section 10 gets it only with the phone page. The operator checks that the address is on `web.push.apple.com`, so the record can never make the keeper call another host. At most three; a fourth is refused until he removes one. An address that Apple reports as gone (404 or 410) is deleted |
 | Network | The keeper may also reach `web.push.apple.com`, port 443. Nothing else opens |
 | Fallback | Pushover sends too until Tom says the app works. After that, Pushover sends only if no phone is signed up or Apple refused the push |
 
@@ -288,6 +288,6 @@ One tap is done (dev-env #1462). Closing is not possible from the page: Pushover
 - how long the sign-in lasts in the app. It has its own cookies, apart from Safari and Pushover, and Authentik's session ends with the browser. If iOS closes the app, he may have to sign in again. Face ID in the phone page removes that; a longer sign-in at home would be a separate question to him;
 - that pushes keep arriving after days without use.
 
-**To settle in the build:** where the sign-up record is kept. Agents can read ConfigMaps, so a push address there is visible to them. It is useless without the key, but it identifies the phone. A Secret needs a new right for the operator. The build proposes one, with its admission rule, and gets an independent review.
+**To settle in the build:** where the sign-up record is kept. Agents can read ConfigMaps, so all three fields would be visible to them there. Without the signing key they cannot send to the phone. They also cannot read a captured push, because that needs the phone's own private key, which never leaves it. But the address identifies the phone, and `auth` is meant to stay secret. A Secret needs a new right for the operator. The build proposes one, with its admission rule, and gets an independent review.
 
 **Order.** Source and tests, off by default. Then one question to Tom with the exact key, network opening and rollback. Then the trial with harmless requests. Undo: turn the sender off; Pushover goes on as today.
