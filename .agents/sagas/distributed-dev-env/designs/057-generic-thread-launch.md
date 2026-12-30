@@ -144,7 +144,11 @@ one adapter and one registry row.
    their `preview`. If that still leaves more than one, return `unconfirmed`
    (`thread_ambiguous`). Exclude sub-agent threads and non-empty previews
    that do not match. A full normalized preview match during the binding
-   window confirms `thread_created` and permits the title write. The
+   window confirms `thread_created` and permits the title write. The rest
+   of this step's title binding applies to a launch with `--title`, or to
+   every launch where default titles are on. A launch without either binds
+   the sole candidate on the first poll that shows it, under no lock
+   ([DESIGN-067 slice d](067-named-codex-workbench-coordinator.md#slice-d-task-titles-for-native-threads)). The
    coordinator polls under the locks until the launch deadline and halts as
    `title_binding_unconfirmed` if only a partial or empty match remains.
    The ordinary route gives the first eligible candidate one recheck on

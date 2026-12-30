@@ -53,6 +53,8 @@ func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 			meta, bound, req := coordinatorEntryFixture()
 			s.WorkbenchPod, s.CodexCoordinatorHost, s.CodexCoordinatorUID, s.PodUID = meta.WorkbenchPod, meta.CodexCoordinatorHost, meta.CodexCoordinatorUID, meta.PodUID
 			sess.Name, sess.SessionUID = bound.Name, bound.SessionUID
+			// The Sol row keeps the default: no switch, the fixed title.
+			s.CodexDefaultTitles = pair.model == "gpt-6.3-astra"
 			f := newThreadFake(cwd)
 			f.all[0].Preview = req.Handoff
 			d := f.deps()
@@ -63,8 +65,8 @@ func TestCoordinatorLaunchToNativeClient(t *testing.T) {
 			}
 			d.title = func(_ context.Context, _ Settings, _ int, id, dir, title string) error {
 				titleCalls++
-				want := "GPT | dev-env " + req.Name
-				if pair.model == "gpt-6.3-astra" {
+				want := "GPT | Dev-env coordinator 2"
+				if s.CodexDefaultTitles {
 					want = "Astra | dev-env " + req.Name
 				}
 				if explicitTitle != "" {

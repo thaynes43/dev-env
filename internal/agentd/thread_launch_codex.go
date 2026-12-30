@@ -29,8 +29,9 @@ import (
 // `thread/start`, and passes no sandbox or approval flag. Before that client
 // starts, thread start writes folder trust for the one platform repository
 // through the host daemon's config/value/write (DESIGN-057 section 12).
-// thread status does not. A launch also sets and reads back native title
-// metadata after exact-ID binding. All other native access is read-only
+// thread status does not. A titled launch also sets and reads back native title
+// metadata after exact-ID binding; an ordinary launch without --title sets one
+// only when Settings.CodexDefaultTitles is on. All other native access is read-only
 // observation over the peer-verified control socket. It never pairs,
 // logs in, resumes, forks or retries a launch.
 
@@ -172,10 +173,11 @@ func startCodexThread(ctx context.Context, s Settings, sess protocol.Session, re
 	if wait <= 0 || wait > 10*time.Minute {
 		return rec.Finish(apiv1.ThreadFailed, "invalid_input", apiv1.ThreadPhaseHostReady, 0)
 	}
-	return threadlaunch.Run(ctx, a, rec, threadlaunch.Options{
-		Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep,
-		VisibilityAtDeadline: a.visibleAtBindingDeadline,
-	})
+	options := threadlaunch.Options{Wait: wait, Poll: 2 * time.Second, Sleep: d.sleep}
+	if a.titled() {
+		options.VisibilityAtDeadline = a.visibleAtBindingDeadline
+	}
+	return threadlaunch.Run(ctx, a, rec, options)
 }
 
 // CodexThreadStatusRequest names one existing thread on this host. Repo is the
@@ -315,6 +317,14 @@ type codexThreadAdapter struct {
 	once bool
 }
 
+// titled reports whether this launch takes the OP1502 title path: the title and
+// binding locks, the duplicate check, the title window and the title write. A
+// launch without --title takes it only when default titles are on. Otherwise it
+// keeps the v2.119.1 path, in bindUntitled.
+func (a *codexThreadAdapter) titled() bool {
+	return a.req.Title != nil || a.s.CodexDefaultTitles
+}
+
 func (a *codexThreadAdapter) releaseLaunchLocks() {
 	if a.unlockLaunch != nil {
 		a.unlockLaunch()
@@ -377,6 +387,37 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	if err := a.resolveCwd(r); err != nil {
 		return err
 	}
+	if a.titled() {
+		if err := a.reserveTitle(ctx, r); err != nil {
+			return err
+		}
+	}
+	// Trust the platform clone before the client starts, so Codex does not
+	// stop on its folder prompt. A status pass does not call Preflight.
+	if err := ensureCodexRepoTrust(ctx, a.s, a.pid, a.cwd, a.d.trust); err != nil {
+		code := "codex_config_invalid"
+		switch {
+		case errors.Is(err, errFolderNotQualified):
+			code = "folder_not_qualified"
+		case errors.Is(err, errCodexTrustUnconfirmed):
+			code = "codex_trust_unconfirmed"
+		}
+		return threadlaunch.Halt(apiv1.ThreadFailed, code, apiv1.ThreadPhaseHostReady)
+	}
+	before, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
+	if err != nil {
+		return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
+	}
+	a.before = make(map[string]bool, len(before))
+	for _, t := range before {
+		a.before[t.ID] = true
+	}
+	return nil
+}
+
+// reserveTitle settles the launch's title, refuses a duplicate on this host and
+// takes the title and binding locks that Visible or the end of the run releases.
+func (a *codexThreadAdapter) reserveTitle(ctx context.Context, r *threadlaunch.Recorder) error {
 	if a.req.Title == nil {
 		a.title = defaultCodexThreadTitle(a.req.Model, filepath.Base(a.cwd), a.req.Name)
 	}
@@ -405,26 +446,6 @@ func (a *codexThreadAdapter) Preflight(ctx context.Context, r *threadlaunch.Reco
 	a.unlockLaunch = func() {
 		releaseBinding()
 		unlock()
-	}
-	// Trust the platform clone before the client starts, so Codex does not
-	// stop on its folder prompt. A status pass does not call Preflight.
-	if err := ensureCodexRepoTrust(ctx, a.s, a.pid, a.cwd, a.d.trust); err != nil {
-		code := "codex_config_invalid"
-		switch {
-		case errors.Is(err, errFolderNotQualified):
-			code = "folder_not_qualified"
-		case errors.Is(err, errCodexTrustUnconfirmed):
-			code = "codex_trust_unconfirmed"
-		}
-		return threadlaunch.Halt(apiv1.ThreadFailed, code, apiv1.ThreadPhaseHostReady)
-	}
-	before, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
-	if err != nil {
-		return threadlaunch.Halt(apiv1.ThreadFailed, "observation_unavailable", apiv1.ThreadPhaseHostReady)
-	}
-	a.before = make(map[string]bool, len(before))
-	for _, t := range before {
-		a.before[t.ID] = true
 	}
 	return nil
 }
@@ -544,6 +565,11 @@ func (a *codexThreadAdapter) observed(err error) error {
 var errRetryObservation = errors.New("observation failed; polling again")
 
 func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {
+	if a.thread == "" && !a.titled() {
+		if err := a.bindUntitled(ctx, r); err != nil || a.thread == "" {
+			return false, err
+		}
+	}
 	if a.thread == "" {
 		if ctx.Err() != nil || r.Elapsed() >= a.req.Wait {
 			return false, nil
@@ -591,6 +617,37 @@ func (a *codexThreadAdapter) Visible(ctx context.Context, r *threadlaunch.Record
 		a.releaseLaunchLocks()
 	}
 	return a.sourceVisible(ctx, r)
+}
+
+// bindUntitled is v2.119.1's binding: the first poll that shows the one
+// candidate binds it, under no lock. An ordinary thread gets no title. A
+// coordinator thread gets its fixed title, after an exact preview match only.
+func (a *codexThreadAdapter) bindUntitled(ctx context.Context, r *threadlaunch.Recorder) error {
+	all, err := a.d.list(ctx, a.s, a.pid, a.cwd, true)
+	if err := a.observed(err); err != nil {
+		return retryable(err)
+	}
+	id, exact, err := a.bind(all)
+	if err != nil || id == "" {
+		return err
+	}
+	a.thread = id
+	r.Result.ThreadID = id
+	r.Phase(apiv1.ThreadPhaseThreadCreated, "ok", "thread_list", "new_thread_for_cwd")
+	if !a.req.Coordinator {
+		return nil
+	}
+	if !exact {
+		stop := threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_binding_unconfirmed", apiv1.ThreadPhaseThreadCreated)
+		stop.Message = codexCoordinatorTitleUnbound
+		return stop
+	}
+	// One mutation only: a lost ACK cannot turn into a fresh launch or a
+	// second setter attempt.
+	if codexCoordinatorEntry(a.s, a.sess, a.req) != nil || a.d.title(ctx, a.s, a.pid, id, a.cwd, codexCoordinatorTitle) != nil {
+		return threadlaunch.Halt(apiv1.ThreadUnconfirmed, "title_unconfirmed", apiv1.ThreadPhaseThreadCreated)
+	}
+	return nil
 }
 
 func (a *codexThreadAdapter) visibleAtBindingDeadline(ctx context.Context, r *threadlaunch.Recorder) (bool, error) {

@@ -407,6 +407,7 @@ explicit approval in phase 5.
 
 The OP1502 launch title, exact-ID rename and provider read-back contract is in
 [DESIGN-067 slice d](designs/067-named-codex-workbench-coordinator.md#slice-d-task-titles-for-native-threads).
+Default titles for launches without `--title` are off unless a template turns them on (OP1583).
 
 ## Hard news
 
