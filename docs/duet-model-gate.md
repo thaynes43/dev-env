@@ -31,7 +31,7 @@ Request bodies are capped at 4 MiB. The gate caps `max_tokens` at 64,000. Respon
 - Allow ingress to the gate only from confined executor pods. Give those pods destination-restricted egress to the model gate, operator, DNS, GitHub and Go module proxy where DESIGN-081 requires it. Deny direct Anthropic, general Internet access and all other gateways. Enforce the named TLS destinations in the egress policy where endpoints share IPs. Give the gate egress only to DNS, the operator and `api.anthropic.com:443`. The gate has no public ingress or Kubernetes API access.
 - Qualify the installed agent image with the Claude smoke test before enabling starts. Run disposable network-policy checks for direct API calls and a substituted base URL.
 
-Initial `data.claude-duet` in the model ConfigMap for a workspace with no prior gate spend:
+Use this initial `data.claude-duet` in the model ConfigMap for a workspace with no prior gate spend.
 
 ```json
 {"schema":"dev-env.duet-models.v1","clock":"1970-01-01T00:00:00Z","spend":{"daily":0,"weekly":0},"calls":[]}

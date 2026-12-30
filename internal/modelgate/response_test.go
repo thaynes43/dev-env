@@ -37,7 +37,7 @@ func TestEstimateCountsInlineImagesAndCacheTTL(t *testing.T) {
 }
 
 func TestModelGateSuccessfulThinkingBytesAndExactSecretScrub(t *testing.T) {
-	const reasoning = `{"type":"content_block_delta", "delta": {"type":"thinking_delta","thinking":"Add basic validation and ops_total < ‍. eyJaaaa.aaaa.aaaa sk-ant-fixture-is-model-data"}}`
+	const reasoning = `{"type":"content_block_delta", "delta": {"type":"thinking_delta","thinking":"Add basic validation and ops_total < ` + "\u200d" + `. eyJaaaa.aaaa.aaaa sk-ant-fixture-is-model-data"}}`
 	raw := []byte(reasoning)
 	obj, ok := decodeObject(raw)
 	clean, err := cleanResponse(raw, obj, []string{testKey}, false)
