@@ -50,18 +50,29 @@ func TestApprovalAppOffKeepsLegacyPageBytes(t *testing.T) {
 
 func TestApprovalAppPolicyHashesRenderedBytes(t *testing.T) {
 	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
-	list, csp, err := RenderOpenRequests(OpenRequestsPage{
-		Now: now, ApprovalPushKey: "fixture-public-key", ApprovalPushAction: "/fixture-action",
-	}, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, resource := range []string{"script", "style"} {
-		_, after, found := strings.Cut(string(list), "<"+resource+">")
-		raw, _, closed := strings.Cut(after, "</"+resource+">")
-		if !found || !closed || !strings.Contains(csp, resource+"-src "+approvalScriptHash(raw)) ||
-			strings.Contains(csp, "unsafe-inline") {
-			t.Fatalf("CSP does not allow the exact rendered %s", resource)
+	for key, scripts := range map[string]int{"": 1, "fixture-public-key": 2} {
+		list, csp, err := RenderOpenRequests(OpenRequestsPage{
+			Now: now, Href: "/asks/open", ApprovalPushKey: key, ApprovalPushAction: "/fixture-action",
+		}, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(csp, "unsafe-inline") || !strings.Contains(string(list), `id="open-requests" href="/asks/open"`) {
+			t.Fatal("the list has a loose policy or no link to refresh itself")
+		}
+		for resource, want := range map[string]int{"script": scripts, "style": 1} {
+			_, directive, found := strings.Cut(csp, resource+"-src ")
+			directive, _, _ = strings.Cut(directive, ";")
+			parts := strings.Split(string(list), "<"+resource+">")[1:]
+			if !found || len(parts) != want || len(strings.Fields(directive)) != want {
+				t.Fatalf("%s: %d blocks, policy %q", resource, len(parts), directive)
+			}
+			for _, part := range parts {
+				raw, _, closed := strings.Cut(part, "</"+resource+">")
+				if !closed || !strings.Contains(directive, approvalScriptHash(raw)) {
+					t.Fatalf("CSP does not allow the exact rendered %s", resource)
+				}
+			}
 		}
 	}
 }

@@ -16,18 +16,21 @@ var openRequestsHTML string
 //go:embed open_requests.css
 var openRequestsStyle string
 
-var openRequestsPolicy = approvalAppPolicy(policy(askDecisionStyle + openRequestsStyle))
-var openRequestsPushPolicy = openRequestsPolicy + "; connect-src 'self'; script-src " + approvalScriptHash(approvalPushScript)
+// The list uses the finished page's return script on itself: a phone can keep
+// the app in memory for hours, and an old list must not hide a new request.
+var openRequestsPolicy = approvalAppPolicy(policy(askDecisionStyle+openRequestsStyle)) + "; script-src " + approvalScriptHash(askDecisionStandaloneResumeScript)
+var openRequestsPushPolicy = openRequestsPolicy + " " + approvalScriptHash(approvalPushScript) + "; connect-src 'self'"
 
 var openRequestsTemplate = template.Must(template.New("open-requests").Parse(strings.NewReplacer(
 	"/*PORTAL_STYLE*/", askDecisionStyle+openRequestsStyle,
 	"/*APPROVAL_PUSH*/", approvalPushScript,
+	"/*RESUME*/", askDecisionStandaloneResumeScript,
 ).Replace(openRequestsHTML)))
 
 type OpenRequestsPage struct {
 	Asks                                      []apiv1.Ask
 	Now                                       time.Time
-	BoardHref, Notice                         string
+	Href, BoardHref, Notice                   string
 	ApprovalPushKey, ApprovalPushAction, CSRF string
 }
 

@@ -34,9 +34,11 @@
         <p role="status"></p>
       </section>
       {{end}}
+      <p><a class="link quiet" id="open-requests" href="{{.Href}}">Refresh</a></p>
       <p><a class="link quiet" href="{{.BoardHref}}">All requests and history</a></p>
     </footer>
   </main>
+  <script>/*RESUME*/</script>
   {{if .ApprovalPushKey}}<script>/*APPROVAL_PUSH*/</script>{{end}}
 </body>
 </html>

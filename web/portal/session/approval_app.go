@@ -67,7 +67,7 @@ func optionalApprovalApp(root string, asks *AsksSource) (*ApprovalAppConfig, err
 }
 
 func serveOpenRequests(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record) {
-	page := portal.OpenRequestsPage{BoardHref: AsksPath}
+	page := portal.OpenRequestsPage{Href: OpenRequestsPath, BoardHref: AsksPath}
 	status := http.StatusOK
 	token, err := c.Asks.credential()
 	if err == nil {
