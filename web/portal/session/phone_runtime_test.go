@@ -16,6 +16,41 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
+func TestPhoneBootstrapRenewsBrowserCookie(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := &phoneHTTP{gate: phoneGate{store: phoneStore{db: &PostgresStore{
+		now: func() time.Time { return now },
+	}}}}
+	bootstrap := func(values ...string) *http.Cookie {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+"/auth/bootstrap", nil)
+		for _, value := range values {
+			r.AddCookie(&http.Cookie{Name: phoneBrowserCookie, Value: value})
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		browser := findCookie(t, w, phoneBrowserCookie)
+		var body map[string]string
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["csrf"] != browser.Value ||
+			!browser.Expires.Equal(now.Add(phoneSessionTTL)) || browser.MaxAge != int(phoneSessionTTL/time.Second) ||
+			!browser.HttpOnly || !browser.Secure || browser.SameSite != http.SameSiteLaxMode || browser.Path != "/" {
+			t.Fatal("bootstrap must set a protected browser cookie and return its value as the CSRF token")
+		}
+		return browser
+	}
+	first := bootstrap()
+	now = now.Add(time.Minute)
+	if renewed := bootstrap(first.Value); renewed.Value != first.Value || !renewed.Expires.After(first.Expires) {
+		t.Fatal("a second bootstrap must renew expiry without changing the browser handle")
+	}
+	if renewed := bootstrap("malformed"); renewed.Value == "malformed" {
+		t.Fatal("bootstrap kept a malformed browser handle")
+	}
+	if renewed := bootstrap(first.Value, first.Value); renewed.Value == first.Value {
+		t.Fatal("bootstrap kept an ambiguous browser handle")
+	}
+}
+
 func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 	root := t.TempDir()
 	absent := filepath.Join(t.TempDir(), "installed-mode")
@@ -51,7 +86,7 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		t.Fatal("validated disposable private config was refused")
 	}
 	defer rt.store.Close()
-	defer rt.gate.store.removalPool.Close()
+	defer rt.phone.gate.store.removalPool.Close()
 	request := func(method, path, origin, host string, forwarded bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, origin+path, nil)
 		if host != "" {

@@ -296,8 +296,8 @@ func TestPhoneBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(runtime.store.Close)
-	t.Cleanup(runtime.gate.store.removalPool.Close)
-	t.Cleanup(runtime.gate.removals.fence.close)
+	t.Cleanup(runtime.phone.gate.store.removalPool.Close)
+	t.Cleanup(runtime.phone.gate.removals.fence.close)
 	var clock, readClock, frozenReadClock atomic.Int64
 	runtime.store.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
 	runtime.store.admissionNow = func(now time.Time) time.Time {
@@ -312,7 +312,7 @@ func TestPhoneBrowser(t *testing.T) {
 
 	cases := make(map[string]phoneBrowserCase)
 	for i, name := range []string{"open", "approve", "deny", "cancel", "answered", "change", "lost", "double",
-		"withdrawn", "expired", "no-script", "retry", "shift", "long", "stale-deny", "limited"} {
+		"withdrawn", "expired", "no-script", "retry", "shift", "long", "stale-deny", "limited", "pending-link"} {
 		cases[name] = phoneBrowserCase{
 			Path:  fmt.Sprintf("%s/ask-%016x", AsksPath, i+1),
 			Title: "Run the " + name + " check on sample files?",
@@ -323,8 +323,9 @@ func TestPhoneBrowser(t *testing.T) {
 	long.Title = text[:apiv1.AskQuestionMaxRunes-1] + "?"
 	cases["long"] = long
 	control := &phoneBrowserControl{
-		db: db, identity: identity, operator: ops, store: runtime.gate.store, cases: cases,
-		clock: &clock, readClock: &readClock, frozenReadClock: &frozenReadClock,
+		db: db, identity: identity, operator: ops, store: runtime.phone.gate.store, cases: cases,
+		loginExchanges: runtime.phone.loginExchanges,
+		clock:          &clock, readClock: &readClock, frozenReadClock: &frozenReadClock,
 		layoutCredential: newSyntheticPasskey(t).stored(t),
 		extraCredentials: [2]json.RawMessage{newSyntheticPasskey(t).stored(t), newSyntheticPasskey(t).stored(t)},
 	}
@@ -426,6 +427,7 @@ type phoneBrowserControl struct {
 	operator         *phoneBrowserOperator
 	store            phoneStore
 	cases            map[string]phoneBrowserCase
+	loginExchanges   chan struct{}
 	clock            *atomic.Int64
 	readClock        *atomic.Int64
 	frozenReadClock  *atomic.Int64
@@ -483,6 +485,23 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 		p.failExchange = true
 	case "/refuse-authorization":
 		p.refuseLogin = true
+	case "/login-exchanges":
+		// The walk holds capacity before starting sign-in and releases it
+		// after the callback has returned 429.
+		slots := c.loginExchanges
+		hold := r.URL.Query().Get("hold") == "1"
+		if hold && len(slots) == 0 {
+			for range cap(slots) {
+				slots <- struct{}{}
+			}
+		} else if !hold && len(slots) == cap(slots) {
+			for range cap(slots) {
+				<-slots
+			}
+		} else {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 	case "/fail-write":
 		o.fail[id] = true
 	case "/changed":
