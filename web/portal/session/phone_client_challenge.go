@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,60 @@ var errPhoneClientProofRepeated = fmt.Errorf("client proof already recorded: %w"
 type phoneClientChallenge struct {
 	id     Handle
 	expiry time.Time
+}
+
+type phoneOpeningUse struct {
+	phone  Handle
+	expiry time.Time
+}
+
+type phoneOpeningUses struct {
+	mu     sync.Mutex
+	proofs map[Handle]phoneOpeningUse
+}
+
+// Reserve verified openings before recording use in PostgreSQL. Keep known
+// uses through expiry even if PostgreSQL loses the use row.
+func (u *phoneOpeningUses) remember(now time.Time, proof phoneClientChallenge, phone Handle) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !now.Before(proof.expiry) {
+		return portal.ErrDenied
+	}
+	count := 0
+	for id, use := range u.proofs {
+		if !now.Before(use.expiry) {
+			delete(u.proofs, id)
+		} else if use.phone == phone {
+			count++
+		}
+	}
+	if _, used := u.proofs[proof.id]; used {
+		return errPhoneClientProofRepeated
+	}
+	if count >= phoneChallengeCap || len(u.proofs) >= phoneEnrollmentCap*phoneChallengeCap {
+		return portal.ErrUnavailable
+	}
+	if u.proofs == nil {
+		u.proofs = make(map[Handle]phoneOpeningUse)
+	}
+	u.proofs[proof.id] = phoneOpeningUse{phone: phone, expiry: proof.expiry}
+	return nil
+}
+
+func (h *phoneHTTP) recordOpeningUse(ctx context.Context, proof phoneClientChallenge, phone Handle) error {
+	if err := h.openingUses.remember(h.now(), proof, phone); err != nil {
+		return err
+	}
+	err := h.gate.store.recordClientUse(ctx, "open-use", proof, phone)
+	if err != nil && !errors.Is(err, errPhoneClientProofRepeated) {
+		// No session can result from the failed write. Preserve the old
+		// retry behavior when storage has not reported a prior use.
+		h.openingUses.mu.Lock()
+		delete(h.openingUses.proofs, proof.id)
+		h.openingUses.mu.Unlock()
+	}
+	return err
 }
 
 func (s phoneStore) sealClientChallenge(kind string, browser Handle, expiry time.Time, payload any) (string, error) {

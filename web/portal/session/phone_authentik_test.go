@@ -27,24 +27,29 @@ const (
 var testPhonePerson = portal.Principal{Issuer: testPhoneIssuer, Subject: testPhoneSubject}
 
 type phoneProviderFixture struct {
-	mu          sync.Mutex
-	mode        string
-	infoMode    string
-	proofNoop   bool
-	idToken     string
-	onExchange  func()
-	onRefresh   func(context.Context, string)
-	onRotated   func(context.Context)
-	replacement map[string]string
-	revoked     map[string]bool
-	refreshes   []string
-	calls       []string
-	revokes     []string
+	mu           sync.Mutex
+	mode         string
+	infoMode     string
+	proofNoop    bool
+	idToken      string
+	onExchange   func(context.Context)
+	onRefresh    func(context.Context, string)
+	onRotated    func(context.Context)
+	replacement  map[string]string
+	issuedAccess map[string]bool
+	revoked      map[string]bool
+	refreshes    []string
+	calls        []string
+	revokes      []string
+	exchanges    int
 }
 
 func newPhoneProviderFixture(t *testing.T, now func() time.Time) (*phoneProviderFixture, *phoneAuthentik) {
 	t.Helper()
-	fixture := &phoneProviderFixture{idToken: "synthetic-id", replacement: make(map[string]string), revoked: make(map[string]bool)}
+	fixture := &phoneProviderFixture{
+		idToken: "synthetic-id", replacement: make(map[string]string),
+		issuedAccess: map[string]bool{testPhoneAccess: true}, revoked: make(map[string]bool),
+	}
 	provider, err := newPhoneAuthentik(testPhonePerson, "synthetic-approval-client", "synthetic-client-canary", testPhoneOrigin, fixture, now)
 	if err != nil {
 		t.Fatal("construct disposable provider")
@@ -82,7 +87,11 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 		case "userinfo-down":
 			return phoneProviderResponse(http.StatusServiceUnavailable, "application/json", "{}"), nil
 		}
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+testPhoneAccess {
+		access, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		f.mu.Lock()
+		issued := f.issuedAccess[access]
+		f.mu.Unlock()
+		if r.Method != http.MethodGet || !bearer || !issued {
 			return phoneProviderResponse(http.StatusUnauthorized, "application/json", "{}"), nil
 		}
 		return phoneProviderResponse(http.StatusOK, "application/json", `{"sub":"synthetic-approval-owner","preferred_username":"synthetic-owner","portal_is_active":true,"portal_is_admin":true}`), nil
@@ -113,16 +122,27 @@ func (f *phoneProviderFixture) RoundTrip(r *http.Request) (*http.Response, error
 		return nil, errors.New("unexpected provider operation")
 	}
 	if r.PostForm.Get("grant_type") == "authorization_code" {
-		if r.PostForm.Get("code") != "synthetic-code" || len(r.PostForm.Get("code_verifier")) != 43 ||
-			r.PostForm.Get("redirect_uri") != testPhoneOrigin+phoneLoginCallback {
+		if len(r.PostForm.Get("code_verifier")) != 43 || r.PostForm.Get("redirect_uri") != testPhoneOrigin+phoneLoginCallback {
 			return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
 		}
 		if exchange != nil {
-			exchange()
+			exchange(r.Context())
 		}
+		if code := r.PostForm.Get("code"); code != "synthetic-code" && code != "synthetic-other-code" {
+			return phoneProviderResponse(http.StatusBadRequest, "application/json", `{"error":"invalid_grant"}`), nil
+		}
+		f.mu.Lock()
+		f.exchanges++
+		access, refresh := testPhoneAccess, testPhoneRefresh
+		if f.exchanges > 1 {
+			access = fmt.Sprintf("%s-%d", access, f.exchanges)
+			refresh = fmt.Sprintf("%s-%d", refresh, f.exchanges)
+		}
+		f.issuedAccess[access] = true
+		f.mu.Unlock()
 		return phoneProviderResponse(http.StatusOK, "application/json", fmt.Sprintf(
 			`{"token_type":"Bearer","expires_in":300,"access_token":%q,"refresh_token":%q,"id_token":%q}`,
-			testPhoneAccess, testPhoneRefresh, idToken)), nil
+			access, refresh, idToken)), nil
 	}
 	refresh := r.PostForm.Get("refresh_token")
 	f.mu.Lock()

@@ -281,15 +281,30 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	}
 	id := Handle(parsed.Response.UserHandle)
 	var saved phoneRecord
+	var user phoneUser
 	var unknown bool
 	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		saved, err = h.gate.store.getPhone(ctx, tx, id, false)
+		if err != nil && !errors.Is(err, errPhoneUnknown) {
+			return err
+		}
+		if err == nil {
+			user, err = storedPhoneUser(id, saved.Credential)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(user.credentials[0].ID, parsed.RawID) {
+				return nil
+			}
+		}
+		// A handle alone cannot identify an enrolled credential. Check for
+		// a spent proof before returning the same result for unknown pairs.
 		if err := h.gate.store.checkUnusedOpen(ctx, tx, proof); err != nil {
 			return err
 		}
-		var err error
-		saved, err = h.gate.store.getPhone(ctx, tx, id, false)
-		unknown = errors.Is(err, errPhoneUnknown)
-		return err
+		unknown = true
+		return portal.ErrDenied
 	})
 	if errors.Is(err, portal.ErrDenied) && unknown {
 		return errPhoneRefused
@@ -297,20 +312,11 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	user, err := storedPhoneUser(id, saved.Credential)
-	if err != nil {
-		return err
-	}
-	// A handle alone never identifies an enrolled credential. Unknown pairs
-	// get the same response, regardless of whether the handle names a row.
-	if !bytes.Equal(user.credentials[0].ID, parsed.RawID) {
-		return errPhoneRefused
-	}
 	credential, err := h.passkeys.verify(user, ceremony, parsed, true)
 	if err != nil {
 		return err
 	}
-	if err := h.gate.store.recordClientUse(r.Context(), "open-use", proof, id); err != nil {
+	if err := h.recordOpeningUse(r.Context(), proof, id); err != nil {
 		return err
 	}
 	if !saved.active(h.now()) {
@@ -404,7 +410,7 @@ func (h *phoneHTTP) removePhone(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	opened, err := h.gate.remove(r.Context(), id)
+	opened, err := h.gate.remove(r.Context(), id, !setup)
 	if !opened {
 		phoneJSON(w, http.StatusServiceUnavailable, map[string]string{"state": "removal-unproven"})
 	} else if err != nil {

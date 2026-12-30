@@ -246,6 +246,13 @@ func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record p
 	if count >= phoneEnrollmentCap {
 		return errPhoneSetupFull
 	}
+	used, err := s.enrolledGrant(ctx, tx, record.Refresh)
+	if err != nil {
+		return err
+	}
+	if used {
+		return portal.ErrDenied
+	}
 	expiry, data, err := s.encodePhone(id, record)
 	if err != nil {
 		return err

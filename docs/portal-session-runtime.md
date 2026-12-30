@@ -688,10 +688,15 @@ Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
 
-Removal verifies the session and CSRF on the main pool. It then records
-the phone ID in memory and tries to fence it before opening its grant.
-The fence, record read, mark and token lock each have their own 250 ms
-database wait. Once the grant opens, the server retains it in memory. If
+Removal verifies the session and CSRF on the main pool. Each replica
+retains and fences up to four IDs whose records it has yet to open.
+Those entries expire 30 days after the first request. An approval
+session removing its own phone can reclaim a place held for an unverified
+ID from a setup session. If the four places are taken, a new removal still
+tries to open the record and uses the remaining fence capacity once it
+opens the grant. The fence, record
+read, mark and token lock each have their own 250 ms database wait.
+Once the grant opens, the server retains it in memory. If
 PostgreSQL cannot provide a lock or store the mark, the server still calls
 Authentik and checks for `invalid_grant` on a fresh use of the grant.
 Previously issued access tokens can remain usable at Authentik until
@@ -708,9 +713,9 @@ replacement for revocation if removal wins or if its write cannot be
 confirmed. Unfinished removals retry with delays that double from five
 seconds to five minutes. The next retry tick attempts proof immediately
 if the fence connection was lost or replaced. Retries without a fence
-wait at most one minute. The phone ID, opened grants and completed proof
-stay in memory until the server confirms a sealed tombstone under the token
-and row locks.
+wait at most one minute. Once the record opens, the phone ID, opened
+grants and completed proof stay in memory until the server confirms a
+sealed tombstone under the token and row locks.
 
 A database user can deny service with locks or edits and can delay the
 stored mark. With no readable record or remembered grant, the server
@@ -725,14 +730,20 @@ have no shared start limit. Opening returns a sealed value in
 `challenge`. Sign-in sets a sealed login cookie, and its callback also
 requires the browser cookie. The values authenticate their purpose,
 browser, expiry, person and generation. An opening records one use after
-verifying the enrolled passkey signature. A sign-in records one use after
-the code exchange and identity checks. The first use wins across replicas.
-The cap is 256 unexpired uses per enrolled phone for opening and 256
-unexpired uses for full sign-in. The callback token exchange has a shared
-limit within each replica of four requests in a burst and one per second
-after that. A stranger can spend this budget by pairing their own valid
-login cookie and state with a rejected code. That leaves no use or session
-row and does not spend opening or approval capacity.
+verifying the enrolled passkey signature. PostgreSQL admits the first use
+across replicas. A replica also remembers known uses through the proof's
+two-minute expiry, including when a use row has been deleted. That memory
+holds up to 256 IDs per phone and 768 per replica. A replica that has never
+seen the proof relies on the shared use row.
+
+A sign-in records one use after the code exchange and identity checks.
+A second successful exchange of the same sign-in loses the proof and the
+server attempts to revoke that exchange's grant. PostgreSQL holds at most
+256 unexpired uses per phone for opening and 256 for full sign-in. A replica
+allows four simultaneous callback token exchanges. If a place is still
+unavailable after 200 ms, the callback returns 429 and preserves the login
+cookie and proof for retry. A rejected code releases its place as soon as the
+exchange ends.
 The callback error page uses the sealed return path only after the browser
 binding and OAuth state match.
 
@@ -741,9 +752,10 @@ capacity of 256 stored challenges. Approval keeps the two latest live
 challenges per session across replicas. A failed registration can start
 again during the same setup session with a fresh one-use challenge.
 Registration options exclude the passkeys of live phones. The enrollment
-lock also checks the three-phone limit and duplicate credentials at
-commit. The enrollment and session consumption commit together. Setup checks
-current account and group using its sealed access token. Older setup
+transaction checks the three-phone limit, duplicate credentials and
+grants already present in a sealed phone record. The enrollment and
+session consumption commit together. Setup checks the current account
+and group using its sealed access token. Older setup
 sessions save any refresh token replacement before checking UserInfo
 or enrolling, within the original five-minute deadline.
 When cleanup reclaims an expired setup grant, it checks the sealed phone

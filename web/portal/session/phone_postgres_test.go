@@ -232,7 +232,6 @@ func (db *phoneDBFixture) fixture(t *testing.T) phoneHTTPFixture {
 			t.Fatal("construct phone server replica")
 		}
 		t.Cleanup(f.replica[i].gate.removals.fence.close)
-		f.replica[i].loginExchanges = rate.NewLimiter(rate.Inf, 1)
 		f.replica[i].answers = rate.NewLimiter(rate.Inf, 1)
 	}
 	return f
@@ -933,7 +932,7 @@ func testPhoneAnswerIntent(t *testing.T, db *phoneDBFixture) {
 
 func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce",
-		"setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone", "session-write-failed"} {
+		"setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone", "session-write-failed", "restored-setup"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
 			p := newSyntheticPasskey(t)
@@ -1021,8 +1020,14 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				db.clock.Add(phoneSetupTTL.Microseconds())
 				f.replica[0].gate.expireSetups(context.Background())
 				f.replica[1].gate.expireSetups(context.Background())
-				if !f.provider.revoked[testPhoneRefresh] || len(f.provider.revokes) != 1 {
-					t.Fatal("the two replicas did not reclaim the abandoned setup exactly once")
+				var winningRevokes int
+				for _, token := range f.provider.revokes {
+					if token == testPhoneRefresh {
+						winningRevokes++
+					}
+				}
+				if winningRevokes != 1 {
+					t.Fatal("the two replicas did not reclaim the abandoned setup grant exactly once")
 				}
 				f.assertRefused(t, phoneTestRequest(f.replica[0], "GET", "/phone/setup", phoneSetupCookie, setupAuth, testPhoneOrigin, nil))
 				return
@@ -1108,6 +1113,26 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatal("approval cookie did not have the expected lifetime and flags")
 			}
 			f.assertRefused(t, phoneTestRequest(f.replica[0], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, regBody))
+
+			if name == "restored-setup" {
+				ctx := context.Background()
+				if _, err := db.admin.Exec(ctx,
+					"INSERT INTO portal.approval_challenges (handle,generation,expires_at,payload) VALUES ($1,$2,$3,$4)",
+					setupKey[:], db.store[0].db.generation, setupExpiry, setupPayload); err != nil {
+					t.Fatal("restore the consumed setup row before expiry")
+				}
+				reg := phoneOptions(t, phoneTestRequest(f.replica[0], "POST", "/phone/setup/begin", phoneSetupCookie, setupAuth, testPhoneOrigin, nil))
+				replayed := phoneTestRequest(f.replica[0], "POST", "/phone/setup/finish", phoneSetupCookie, setupAuth, testPhoneOrigin, map[string]any{
+					"challenge": reg.ID, "phone": reg.Options.PublicKey.User.ID,
+					"credential": newSyntheticPasskey(t).registration(t, reg.Options.PublicKey.Challenge, testPhoneOrigin),
+				})
+				var phones int
+				if err := db.admin.QueryRow(ctx, "SELECT count(*) FROM portal.approval_phones").Scan(&phones); err != nil ||
+					replayed.Code != http.StatusForbidden || phones != 1 || f.provider.revoked[testPhoneRefresh] {
+					t.Fatalf("restored setup returned %d with %d enrolled phones, want 403 and one phone with its grant intact", replayed.Code, phones)
+				}
+				return
+			}
 
 			// The cold opening path uses only the browser CSRF and a
 			// discoverable assertion. No old session or Authentik login cookie.

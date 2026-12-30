@@ -15,6 +15,7 @@ const (
 	phoneRemovalMaxBackoff = 5 * time.Minute
 	phoneUnfencedBackoff   = time.Minute
 	phoneRemovalDBWait     = 250 * time.Millisecond
+	maxUnopenedRemovals    = 4
 )
 
 type phoneRemovalAttempt struct {
@@ -40,19 +41,27 @@ type pendingPhoneGrant struct {
 func (pendingPhoneGrant) String() string     { return "[pending phone grant]" }
 func (p pendingPhoneGrant) GoString() string { return p.String() }
 
+type unopenedPhoneRemoval struct {
+	expiry time.Time
+	self   bool
+}
+
 // Keep only unfinished removals in memory. An empty grant list is still a
 // pending removal when a verified session requested it before the row opened.
 type phoneRemovals struct {
-	mu    sync.Mutex
-	items map[Handle][]pendingPhoneGrant
-	busy  map[Handle]bool
-	fence phoneRemovalFence
+	mu       sync.Mutex
+	items    map[Handle][]pendingPhoneGrant
+	unopened map[Handle]unopenedPhoneRemoval
+	busy     map[Handle]bool
+	fence    phoneRemovalFence
 }
 
 func (*phoneRemovals) String() string { return "[pending phone removals]" }
 
 func newPhoneRemovals() *phoneRemovals {
-	return &phoneRemovals{items: make(map[Handle][]pendingPhoneGrant), busy: make(map[Handle]bool)}
+	return &phoneRemovals{
+		items: make(map[Handle][]pendingPhoneGrant), unopened: make(map[Handle]unopenedPhoneRemoval), busy: make(map[Handle]bool),
+	}
 }
 
 func (p *phoneRemovals) contains(id Handle) bool {
@@ -62,26 +71,70 @@ func (p *phoneRemovals) contains(id Handle) bool {
 	return pending
 }
 
-func (p *phoneRemovals) request(id Handle) {
+func (p *phoneRemovals) request(id Handle, now time.Time, self bool) (Handle, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, pending := p.items[id]; !pending {
-		p.items[id] = nil
+	if _, pending := p.items[id]; pending {
+		if entry, ok := p.unopened[id]; ok && self {
+			entry.self = true
+			p.unopened[id] = entry
+		}
+		return Handle{}, false
 	}
+	var dropped Handle
+	var evicted bool
+	if len(p.unopened) >= maxUnopenedRemovals {
+		if !self {
+			return Handle{}, false
+		}
+		// A sealed approval session identifies its phone even when the
+		// row is absent. Setup requests supply arbitrary IDs.
+		for candidate, entry := range p.unopened {
+			if !entry.self {
+				dropped, evicted = candidate, true
+				break
+			}
+		}
+		if !evicted {
+			return Handle{}, false
+		}
+		delete(p.unopened, dropped)
+		delete(p.items, dropped)
+	}
+	p.items[id] = nil
+	p.unopened[id] = unopenedPhoneRemoval{expiry: now.Add(phoneLifetime), self: self}
+	return dropped, evicted
 }
 
-func (p *phoneRemovals) remember(id Handle, token string) {
+func (p *phoneRemovals) expireUnopened(now time.Time) []Handle {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var expired []Handle
+	for id, entry := range p.unopened {
+		if !now.Before(entry.expiry) && !p.busy[id] {
+			delete(p.unopened, id)
+			delete(p.items, id)
+			expired = append(expired, id)
+		}
+	}
+	return expired
+}
+
+func (p *phoneRemovals) remember(id Handle, token string) (newlyPending bool) {
 	if token == "" {
-		return
+		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, grant := range p.items[id] {
+	grants, pending := p.items[id]
+	delete(p.unopened, id)
+	for _, grant := range grants {
 		if grant.token == token {
-			return
+			return false
 		}
 	}
-	p.items[id] = append(p.items[id], pendingPhoneGrant{token: token})
+	p.items[id] = append(grants, pendingPhoneGrant{token: token})
+	return !pending
 }
 
 func (p *phoneRemovals) grants(id Handle) []pendingPhoneGrant {
@@ -110,6 +163,7 @@ func (p *phoneRemovals) finish(id Handle) {
 		}
 	}
 	delete(p.items, id)
+	delete(p.unopened, id)
 }
 
 func (p *phoneRemovals) begin(id Handle) bool {
@@ -138,9 +192,11 @@ func (p *phoneRemovals) ids() []Handle {
 	return ids
 }
 
-func (g phoneGate) remove(ctx context.Context, id Handle) (bool, error) {
-	g.removals.request(id)
-	_, err := g.proveRemoval(context.WithoutCancel(ctx), id)
+func (g phoneGate) remove(ctx context.Context, id Handle, self bool) (bool, error) {
+	if dropped, ok := g.removals.request(id, g.store.db.now(), self); ok {
+		g.releaseRemovalFence(ctx, dropped)
+	}
+	_, err := g.proveRemoval(context.WithoutCancel(ctx), id, true)
 	return err == nil || len(g.removals.grants(id)) != 0, err
 }
 
@@ -180,6 +236,10 @@ func (g phoneGate) retryRemovals(ctx context.Context) {
 }
 
 func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempts map[Handle]phoneRemovalAttempt) Handle {
+	for _, id := range g.removals.expireUnopened(g.store.db.now()) {
+		g.releaseRemovalFence(ctx, id)
+		delete(attempts, id)
+	}
 	seen := make(map[Handle]bool)
 	retry := func(id Handle) {
 		if ctx.Err() != nil || seen[id] {
@@ -194,7 +254,7 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 				return
 			}
 		}
-		if fence, err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
+		if fence, err := g.proveRemoval(ctx, id, false); err != nil && g.removals.contains(id) {
 			attempt = attempt.retryAt(g.store.db.now(), fence != nil)
 			attempt.fence = fence
 			attempts[id] = attempt
@@ -227,7 +287,7 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 	return after
 }
 
-func (g phoneGate) proveRemoval(ctx context.Context, id Handle) (*pgx.Conn, error) {
+func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) (*pgx.Conn, error) {
 	if !g.removals.begin(id) {
 		return g.pinRemovalFence(ctx, id), portal.ErrUnavailable
 	}
@@ -246,11 +306,13 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) (*pgx.Conn, erro
 		if err != nil {
 			return fence, err
 		}
-		if !pending && !record.Removed {
+		if !requested && !pending && !record.Removed {
 			return nil, portal.ErrDenied
 		}
-		g.removals.remember(id, record.Refresh)
-		if !pending && !record.Revoked {
+		newlyPending := g.removals.remember(id, record.Refresh)
+		if (newlyPending || !pending) && !record.Revoked {
+			// This read may have started while a setup request held a
+			// provisional fence that self-removal has since displaced.
 			fence = g.pinRemovalFence(ctx, id)
 		}
 		if record.Revoked {
