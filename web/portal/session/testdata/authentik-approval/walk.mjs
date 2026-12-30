@@ -419,6 +419,10 @@ async function withWalk(browser, stack, router, wire) {
     await shot(first, '01-face-id-setup');
     await enroll(first, 'first');
     await shot(first, '01-back-to-the-same-request');
+    const initiallyUnsigned = await phone();
+    check((await authorize(initiallyUnsigned.page, attempt(identityOrigin, 'other'), { observePrompt: true })) === null,
+      'the other app did not request sign-in in a separate browser immediately after setup');
+    await initiallyUnsigned.context.close();
     pass(1, 'The exact request link offered Set it up, used the default Authentik sign-in and a verified virtual passkey, and returned to the same URL.');
     step = '2 and 9';
     const beforeOpens = await loginSessions();
@@ -527,6 +531,7 @@ async function withWalk(browser, stack, router, wire) {
     const up = await phone();
     await signUp(up, 'remove');
     const upGrant = await newGrant(previousGrants);
+    await refresh(upGrant, 'working');
     check(await database('backup', 'up') === 'saved', 'could not copy the original phone row');
     const upSaved = await preRemoval(up, 'remove');
     await up.page.goto(absolute('/phone/this'));
@@ -545,6 +550,7 @@ async function withWalk(browser, stack, router, wire) {
     const away = await phone();
     await signUp(away, 'outage');
     const awayGrant = await newGrant(previousGrants);
+    await refresh(awayGrant, 'working');
     check(await database('backup', 'outage') === 'saved', 'could not snapshot the pre-outage phone row');
     const awaySaved = await preRemoval(away, 'outage');
     await compose('stop Authentik server', 'stop', '--timeout', '5', 'server');

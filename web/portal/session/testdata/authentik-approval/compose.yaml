@@ -1,6 +1,8 @@
 x-authentik: &authentik
   image: ${APPROVAL_AUTHENTIK_IMAGE:?}
   cpus: 2
+  logging:
+    driver: "none"
   shm_size: 512m
   environment:
     AUTHENTIK_SECRET_KEY: ${APPROVAL_AUTHENTIK_KEY:?}
@@ -18,6 +20,8 @@ services:
   database:
     image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     cpus: 1
+    logging:
+      driver: "none"
     environment:
       POSTGRES_DB: authentik
       POSTGRES_USER: authentik
