@@ -28,8 +28,10 @@ func TestConfinedClaudeLaunchAndResumeUseOnlyTheGate(t *testing.T) {
 	}
 	for _, l := range []Launch{first, resume} {
 		idx := slices.Index(l.Argv, "--settings")
-		if idx < 0 || idx+1 >= len(l.Argv) || l.Argv[idx+1] != modelgate.ClaudeSettings(s.APITokenFile) ||
-			!slices.Contains(l.Env, "ANTHROPIC_DEFAULT_HAIKU_MODEL="+sess.Model) {
+		if idx < 0 || idx+1 >= len(l.Argv) || l.Argv[idx+1] != modelgate.ClaudeSettings(modelgate.PodTokenFile) ||
+			!slices.Contains(l.Env, "ANTHROPIC_DEFAULT_HAIKU_MODEL="+sess.Model) ||
+			!slices.Contains(l.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000") ||
+			!slices.Contains(l.Env, "API_TIMEOUT_MS=900000") {
 			t.Fatal("confined launch omitted rotating auth settings or the background model pin")
 		}
 		env := strings.Join(agentEnv([]string{

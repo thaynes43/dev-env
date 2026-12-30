@@ -1268,6 +1268,12 @@ func run(args []string) error {
 				}
 			}
 		}
+		if o.modelGate.URL != "" {
+			o.modelGate.LedgerReader, err = apiserver.NewModelLedgerReader(mgr.GetConfig(), mgr.GetScheme())
+			if err != nil {
+				return fmt.Errorf("construct model ledger reader: %w", err)
+			}
+		}
 		api := &apiserver.Server{
 			ModelGate:           o.modelGate,
 			CodexWorkbenchHosts: o.codexWorkbenchHosts,

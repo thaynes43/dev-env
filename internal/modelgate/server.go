@@ -3,17 +3,21 @@ package modelgate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
@@ -22,7 +26,10 @@ const (
 	upstreamURL = "https://api.anthropic.com"
 	// Begin the lease at the operator request, not after its answer. This
 	// leaves room for a bounded downstream write inside the 15-second limit.
-	authLeaseDuration = 11 * time.Second
+	defaultPoll        = 5 * time.Second
+	maxTrackedSessions = 256
+	authTTL            = 5 * time.Second
+	bodyReadTimeout    = 15 * time.Second
 )
 
 type Config struct {
@@ -30,6 +37,8 @@ type Config struct {
 	OperatorURL, OperatorCAFile, OperatorTokenFile string
 	// Tests can intercept the fixed upstream request without using the public API.
 	UpstreamTransport http.RoundTripper
+	// PollInterval permits a shorter lease in the disposable integration test.
+	PollInterval time.Duration
 }
 
 type gate struct {
@@ -40,8 +49,21 @@ type gate struct {
 	incoming  chan struct{}
 	mu        sync.Mutex
 	bySession map[string]int
+	bySource  map[string]int
+	positive  map[[sha256.Size]byte]cachedAuthorization
+	counts    map[string]countWindow
 	tripped   atomic.Bool
 	poll      time.Duration
+}
+
+type cachedAuthorization struct {
+	auth    Authorization
+	expires time.Time
+}
+
+type countWindow struct {
+	start time.Time
+	calls int
 }
 
 type auditCall struct {
@@ -76,9 +98,15 @@ func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, au
 	if _, err := readAPIKey(cfg.APIKeyFile); err != nil {
 		return nil, err
 	}
+	poll := cfg.PollInterval
+	if poll <= 0 || poll > defaultPoll {
+		poll = defaultPoll
+	}
 	return &gate{
 		cfg: cfg, operator: operator, upstream: upstream, audit: log.New(audit, "", 0),
-		incoming: make(chan struct{}, 32), bySession: make(map[string]int), poll: 5 * time.Second,
+		incoming: make(chan struct{}, 32), bySession: make(map[string]int), poll: poll,
+		bySource: make(map[string]int), positive: make(map[[sha256.Size]byte]cachedAuthorization),
+		counts: make(map[string]countWindow),
 	}, nil
 }
 
@@ -96,6 +124,10 @@ func (g *gate) enabled() bool {
 }
 
 func proxyError(w http.ResponseWriter, status int, message string) {
+	writeProxyError(w, status, message, false)
+}
+
+func writeProxyError(w http.ResponseWriter, status int, message string, retry bool) {
 	kind := "api_error"
 	switch status {
 	case http.StatusUnauthorized:
@@ -104,11 +136,18 @@ func proxyError(w http.ResponseWriter, status int, message string) {
 		kind = "permission_error"
 	case http.StatusTooManyRequests:
 		kind = "rate_limit_error"
+	case StatusOverloaded:
+		kind = "overloaded_error"
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusMethodNotAllowed, http.StatusNotFound:
 		kind = "invalid_request_error"
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Should-Retry", "false")
+	if retry {
+		w.Header().Set("X-Should-Retry", "true")
+		w.Header().Set("Retry-After", RetryAfter)
+	} else {
+		w.Header().Set("X-Should-Retry", "false")
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"type": "error", "error": map[string]string{"type": kind, "message": message},
@@ -126,6 +165,24 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, message string) {
 		audit.Status = status
 		proxyError(w, status, message)
+	}
+	retry := func(status int, message string) {
+		audit.Status = status
+		writeProxyError(w, status, message, true)
+	}
+	refuse := func(reply operatorReply) {
+		switch {
+		case !g.enabled() || reply.reason == ReasonDisabled:
+			fail(http.StatusServiceUnavailable, "Claude Duet model gate is disabled")
+		case reply.reason == ReasonSpent:
+			fail(http.StatusTooManyRequests, "Claude Duet model budget cannot cover this call")
+		case reply.status == http.StatusTooManyRequests:
+			retry(http.StatusTooManyRequests, "Claude Duet model capacity is in use. Try again shortly.")
+		case reply.status == http.StatusServiceUnavailable:
+			retry(StatusOverloaded, "Claude Duet model operator is temporarily unavailable")
+		default:
+			fail(reply.status, "This session or model is no longer authorized for Claude Duet")
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if !g.enabled() {
@@ -147,28 +204,46 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "a pod bearer token is required")
 		return
 	}
+	ctx, cancel := context.WithDeadline(r.Context(), start.Add(CallTimeout))
+	defer cancel()
+	check := OperatorRequest{Operation: OpAuthorize, PodToken: token}
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	releaseSource := g.acquire(g.bySource, ip)
+	if releaseSource == nil {
+		retry(http.StatusTooManyRequests, "Too many model authorizations from this address")
+		return
+	}
+	reply := g.authorize(ctx, check)
+	releaseSource()
+	if reply.status != http.StatusOK {
+		refuse(reply)
+		return
+	}
+	auth := reply.auth
+	audit.Session = auth.Session
+	ctx, endSession := context.WithDeadline(ctx, auth.Deadline)
+	defer endSession()
+	if ctx.Err() != nil {
+		fail(http.StatusForbidden, "The Claude Duet session has ended")
+		return
+	}
+	release := g.acquire(g.bySession, auth.SessionUID)
+	if release == nil {
+		retry(http.StatusTooManyRequests, "This session has four model calls in flight")
+		return
+	}
+	defer release()
 	select {
 	case g.incoming <- struct{}{}:
 		defer func() { <-g.incoming }()
 	default:
-		fail(http.StatusTooManyRequests, "model gate is busy")
+		retry(StatusOverloaded, "Claude Duet model gate is busy")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), CallTimeout)
-	defer cancel()
-	check := OperatorRequest{Operation: OpAuthorize, PodToken: token}
-	auth, status := g.operator.call(ctx, check)
-	if status != http.StatusOK {
-		fail(status, "model authorization refused")
-		return
-	}
-	audit.Session = auth.Session
-	release := g.acquire(auth.SessionUID)
-	if release == nil {
-		fail(http.StatusTooManyRequests, "model gate session is busy")
-		return
-	}
-	defer release()
+	_ = http.NewResponseController(w).SetReadDeadline(minTime(start.Add(bodyReadTimeout), auth.Deadline))
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Encoding")) != 0 {
 		fail(http.StatusBadRequest, "model requests require uncompressed JSON")
@@ -192,67 +267,84 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	check.Model = opts.model
-	if opts.metadata {
-		// The pod cannot assign an upstream user ID. Preserve the other
-		// fields as raw JSON, including system block order and tool schemas.
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
-			fail(http.StatusBadRequest, "invalid model request")
-			return
-		}
-		delete(fields, "metadata")
-		raw, err = json.Marshal(fields)
-		if err != nil {
-			fail(http.StatusBadRequest, "invalid model request")
-			return
-		}
+	raw, err = upstreamBody(raw, opts.count)
+	if err != nil {
+		fail(http.StatusBadRequest, "invalid model request")
+		return
 	}
 	key, err := readAPIKey(g.cfg.APIKeyFile)
 	if err != nil || !g.enabled() {
 		fail(http.StatusServiceUnavailable, "model gate unavailable")
 		return
 	}
-	hold := check
-	hold.Operation, hold.Count, hold.MaxOutput = OpReserve, opts.count, opts.maxOutput
-	reserveStarted := time.Now()
-	held, status := g.operator.call(ctx, hold)
-	if status != http.StatusOK || !sameAuthorization(auth, held, opts.model) || !validCredential(held.Reservation, 64) {
-		if status == http.StatusOK {
-			status = http.StatusServiceUnavailable
-		}
-		fail(status, "model reservation refused")
-		return
-	}
 	var usage *Usage
-	defer func() {
-		if usage != nil {
-			if _, ok := ActualCost(opts.model, opts.maxOutput, opts.count, *usage); ok {
-				audit.Input, audit.Output = usage.TotalInput(), usage.Output
-				audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
-			} else {
-				usage = nil
+	dispatched := false
+	leaseStarted := time.Now()
+	if opts.count {
+		if !g.allowCount(auth.SessionUID, leaseStarted) {
+			retry(http.StatusTooManyRequests, "This session has reached the token count rate limit")
+			return
+		}
+		// Count requests have no reservation. Check the model live before
+		// spending a free request, and apply the same stop checks.
+		reply := g.operator.call(ctx, check)
+		if reply.status != http.StatusOK || !sameAuthorization(auth, reply.auth, opts.model) {
+			if reply.status == http.StatusOK {
+				reply.status = http.StatusForbidden
 			}
+			refuse(reply)
+			return
 		}
-		_, status := g.operator.call(context.WithoutCancel(ctx), OperatorRequest{Operation: OpSettle, Reservation: held.Reservation, Usage: usage})
-		switch {
-		case status != http.StatusNoContent:
-			audit.Outcome = "settlement_unconfirmed"
-		case usage != nil:
-			audit.Outcome = "settled"
-		default:
-			audit.Outcome = "reservation_retained"
+		auth = reply.auth
+	} else {
+		id := uuid.NewString()
+		hold := check
+		hold.Operation, hold.Reservation, hold.MaxOutput, hold.Estimate = OpReserve, id, opts.maxOutput, opts.estimate
+		held := g.operator.call(ctx, hold)
+		if held.status == http.StatusOK || held.status == http.StatusServiceUnavailable && held.reason != ReasonDisabled {
+			// The operator may have persisted the reservation even if its
+			// response never arrived. We already know the ID and whether we
+			// started an upstream request.
+			usage = &Usage{}
+			defer func() {
+				if usage != nil {
+					if _, valid := ActualCost(opts.model, opts.maxOutput, *usage); valid {
+						audit.Input, audit.Output = usage.TotalInput(), usage.Output
+						audit.CacheWrite, audit.CacheRead = usage.CacheWrite, usage.CacheRead
+					} else {
+						usage = nil
+					}
+				}
+				result := g.finish(ctx, OperatorRequest{Operation: OpSettle, Reservation: id, Usage: usage, CancelReserve: !dispatched})
+				switch {
+				case !result:
+					audit.Outcome = "settlement_unconfirmed"
+				case usage != nil:
+					audit.Outcome = "settled"
+				default:
+					audit.Outcome = "reservation_retained"
+				}
+			}()
 		}
-	}()
+		if held.status != http.StatusOK || !sameAuthorization(auth, held.auth, opts.model) || held.auth.Reservation != id {
+			if held.status == http.StatusOK {
+				held.status = http.StatusForbidden
+			}
+			refuse(held)
+			return
+		}
+		auth = held.auth
+	}
 
-	ctx, stop := context.WithDeadline(ctx, held.Deadline)
+	ctx, stop := context.WithDeadline(ctx, auth.Deadline)
 	defer stop()
 	if ctx.Err() != nil || !g.enabled() {
 		fail(http.StatusServiceUnavailable, "model authorization ended")
 		return
 	}
-	lease := time.AfterFunc(time.Until(reserveStarted.Add(authLeaseDuration)), stop)
+	lease := time.AfterFunc(time.Until(leaseStarted.Add(g.leaseDuration())), stop)
 	defer lease.Stop()
-	go g.watch(ctx, stop, lease, held, check)
+	go g.watch(ctx, stop, lease, auth, check)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL+path, bytes.NewReader(raw))
 	if err != nil {
@@ -269,6 +361,10 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Header.Set("Anthropic-Beta", opts.betas)
 	}
 	req.Header.Set("X-Api-Key", key)
+	if !opts.count {
+		usage = nil
+		dispatched = true
+	}
 	res, err := g.upstream.RoundTrip(req)
 	if err != nil {
 		fail(http.StatusBadGateway, "model provider unavailable")
@@ -299,29 +395,109 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		audit.Status = http.StatusOK
-		usage = streamResponse(ctx, w, res, secrets)
+		usage = streamResponse(ctx, w, res, opts, secrets)
 		return
 	}
 	audit.Status, usage = plainResponse(w, res, opts, secrets)
 }
 
-// acquire also bounds unread request bodies on this replica. The operator's
-// durable reservation independently limits in-flight upstream work across replicas.
-func (g *gate) acquire(uid string) func() {
+func (g *gate) acquire(slots map[string]int, key string) func() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.bySession[uid] >= MaxInFlight {
+	if slots[key] >= MaxInFlight {
 		return nil
 	}
-	g.bySession[uid]++
+	slots[key]++
 	return func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.bySession[uid]--
-		if g.bySession[uid] == 0 {
-			delete(g.bySession, uid)
+		slots[key]--
+		if slots[key] == 0 {
+			delete(slots, key)
 		}
 	}
+}
+
+func (g *gate) authorize(ctx context.Context, check OperatorRequest) operatorReply {
+	key := sha256.Sum256([]byte(check.PodToken))
+	start := time.Now()
+	g.mu.Lock()
+	cached, found := g.positive[key]
+	g.mu.Unlock()
+	if found && start.Before(cached.expires) {
+		return operatorReply{auth: cached.auth, status: http.StatusOK}
+	}
+	reply := g.operator.call(ctx, check)
+	if reply.status == http.StatusOK {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for token, saved := range g.positive {
+			if !start.Before(saved.expires) {
+				delete(g.positive, token)
+			}
+		}
+		if len(g.positive) < maxTrackedSessions {
+			g.positive[key] = cachedAuthorization{reply.auth, minTime(start.Add(authTTL), reply.auth.Deadline)}
+		}
+	}
+	return reply
+}
+
+func (g *gate) allowCount(uid string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for session, window := range g.counts {
+		if now.Sub(window.start) >= time.Minute {
+			delete(g.counts, session)
+		}
+	}
+	window, exists := g.counts[uid]
+	if !exists {
+		if len(g.counts) >= maxTrackedSessions {
+			return false
+		}
+		window.start = now
+	}
+	if window.calls >= CountPerMin {
+		return false
+	}
+	window.calls++
+	g.counts[uid] = window
+	return true
+}
+
+func (g *gate) finish(ctx context.Context, request OperatorRequest) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	delay := 250 * time.Millisecond
+	for {
+		reply := g.operator.call(ctx, request)
+		switch reply.status {
+		case http.StatusNoContent:
+			return true
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return false
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay = min(delay*2, 4*time.Second)
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (g *gate) leaseDuration() time.Duration {
+	return 2*g.poll + g.poll/5
 }
 
 func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
@@ -331,11 +507,11 @@ func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
 	}
 	// Anthropic can omit the workspace header on failures that occur before
 	// the request resolves to an account. Keep the reservation and return no body.
-	if len(ids) == 0 && res.StatusCode >= http.StatusBadRequest {
+	if len(ids) == 0 {
 		return false
 	}
 	g.tripped.Store(true)
-	_, _ = g.operator.call(context.WithoutCancel(ctx), OperatorRequest{Operation: OpTrip})
+	_ = g.finish(ctx, OperatorRequest{Operation: OpTrip})
 	return false
 }
 
@@ -356,9 +532,9 @@ func (g *gate) watch(ctx context.Context, stop context.CancelFunc, lease *time.T
 				return
 			}
 			started := time.Now()
-			next, status := g.operator.call(ctx, req)
-			if status != http.StatusOK || !sameAuthorization(held, next, req.Model) ||
-				!lease.Reset(time.Until(started.Add(authLeaseDuration))) {
+			reply := g.operator.call(ctx, req)
+			if reply.status != http.StatusOK || !sameAuthorization(held, reply.auth, req.Model) ||
+				!lease.Reset(time.Until(minTime(started.Add(g.leaseDuration()), reply.auth.Deadline))) {
 				stop()
 				return
 			}

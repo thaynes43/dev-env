@@ -118,7 +118,7 @@ func (s *Server) createConfinedChild(ctx context.Context, w http.ResponseWriter,
 		if err := s.checkDuetKeptHomes(ctx, sessions); err != nil {
 			return 0, nil, err
 		}
-		if err := s.checkDuetStartSpend(ctx, cm, p.Spec, string(sess.Spec.Agent), now); err != nil {
+		if err := s.checkDuetStartSpend(ctx, p.Spec, string(sess.Spec.Agent), sess.Spec.Model, now); err != nil {
 			return 0, nil, err
 		}
 		if len(entry.WorkerCharges) >= int(*p.Spec.MaxWorkerStartsPerDay) {
@@ -228,7 +228,7 @@ func (s *Server) patchDuetWorkerResume(ctx context.Context, parent, orig, next *
 		if !now.Before(orig.ConfinedDeadline()) || !now.Before(root.ConfinedDeadline()) {
 			return forbidden("the Claude Duet session has reached its deadline")
 		}
-		if err := s.checkDuetStartSpend(ctx, cm, p.Spec, string(current.Spec.Agent), now); err != nil {
+		if err := s.checkDuetStartSpend(ctx, p.Spec, string(current.Spec.Agent), current.Spec.Model, now); err != nil {
 			return err
 		}
 		entry.observe(sessions, now)

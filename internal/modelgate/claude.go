@@ -2,6 +2,7 @@ package modelgate
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,8 @@ func ClaudeEnv(baseURL, caFile, model string) []string {
 		"NODE_EXTRA_CA_CERTS=" + caFile,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL=" + model,
 		"CLAUDE_CODE_API_KEY_HELPER_TTL_MS=5000",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=" + strconv.Itoa(ClaudeMaxOutput),
+		"API_TIMEOUT_MS=" + strconv.FormatInt(CallTimeout.Milliseconds(), 10),
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"DISABLE_TELEMETRY=1",
 		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1",

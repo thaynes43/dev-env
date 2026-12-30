@@ -519,8 +519,8 @@ func claudeCredentialCheck(s Settings, sess protocol.Session) error {
 	if s.Confined {
 		_, priced := modelgate.ModelPrice(sess.Model)
 		if _, err := modelgate.ParseBaseURL(s.Getenv(modelgate.AnthropicBaseURL)); err != nil || !priced ||
-			s.APITokenFile == "" || s.APICAFile == "" || sess.Mode != protocol.ModeTask || sess.Caller != "" {
-			return errors.New("confined Claude task requires the model gate and projected operator token settings")
+			s.APICAFile == "" || sess.Mode != protocol.ModeTask || sess.Caller != "" {
+			return errors.New("confined Claude task requires the model gate and its CA settings")
 		}
 		return nil
 	}

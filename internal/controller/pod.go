@@ -196,6 +196,10 @@ func (r *Reconciler) sessionPod(s *v1alpha1.AgentSession, t *templates.Templates
 	}
 	if s.Spec.Confined && s.Spec.Agent == v1alpha1.AgentClaude && r.ModelGateURL != "" {
 		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: modelgate.AnthropicBaseURL, Value: r.ModelGateURL})
+		pod.Spec.Volumes = append(pod.Spec.Volumes, projectedTokenVolume("model-gate-token", modelgate.PodAudience))
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+			Name: "model-gate-token", MountPath: modelgate.PodTokenDir, ReadOnly: true,
+		})
 	}
 	if err := r.applyCodexRemoteStop(pod, s); err != nil {
 		return nil, err

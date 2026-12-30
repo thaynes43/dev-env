@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	kjson "sigs.k8s.io/json"
@@ -17,8 +18,11 @@ import (
 	"github.com/thaynes43/dev-env/internal/credentialredact"
 )
 
-const maxResponse = 8 << 20
 const maxEvent = 1 << 20
+
+func responseLimit(maxOutput int64) int64 {
+	return min(32<<20, (1<<20)+maxOutput*512)
+}
 
 func readBounded(r io.Reader, limit int64) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, limit+1))
@@ -36,22 +40,42 @@ func decodeObject(raw []byte) (map[string]any, bool) {
 
 // scrubValue works on decoded JSON, so a provider error cannot bypass the
 // scrubber by using JSON escapes. Rebuild objects so keys are scrubbed as well.
-func scrubValue(value any, secrets []string) any {
+func scrubValue(value any, scrub func(string) string) any {
 	switch v := value.(type) {
 	case string:
-		return credentialredact.Scrub(v, secrets...)
+		return scrub(v)
 	case map[string]any:
 		clean := make(map[string]any, len(v))
 		for key, child := range v {
-			clean[credentialredact.Scrub(key, secrets...)] = scrubValue(child, secrets)
+			clean[scrub(key)] = scrubValue(child, scrub)
 		}
 		return clean
 	case []any:
 		for i, child := range v {
-			v[i] = scrubValue(child, secrets)
+			v[i] = scrubValue(child, scrub)
 		}
 	}
 	return value
+}
+
+func cleanResponse(raw []byte, obj map[string]any, secrets []string, pattern bool) ([]byte, error) {
+	if pattern {
+		return json.Marshal(scrubValue(obj, func(s string) string { return credentialredact.Scrub(s, secrets...) }))
+	}
+	changed := false
+	clean := scrubValue(obj, func(s string) string {
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(s, secret) {
+				changed = true
+				s = strings.ReplaceAll(s, secret, "[redacted]")
+			}
+		}
+		return s
+	})
+	if changed {
+		return json.Marshal(clean)
+	}
+	return raw, nil
 }
 
 func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
@@ -90,8 +114,16 @@ func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
 		// use the costlier TTL for the unclassified writes.
 		previous.HourWrites = previous.CacheWrite
 	}
-	if tier := u["service_tier"]; tier != nil && tier != "standard" ||
-		u["inference_geo"] != nil && u["inference_geo"] != "global" {
+	if tier := u["service_tier"]; tier != nil && tier != "standard" {
+		return Usage{}, false
+	}
+	switch u["inference_geo"] {
+	case nil:
+	case "global":
+		previous.US = false
+	case "us":
+		previous.US = true
+	default:
 		return Usage{}, false
 	}
 	if raw := u["server_tool_use"]; raw != nil {
@@ -109,7 +141,7 @@ func readUsage(value any, previous Usage, inputRequired bool) (Usage, bool) {
 }
 
 func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (int, *Usage) {
-	body, err := readBounded(res.Body, maxResponse)
+	body, err := readBounded(res.Body, responseLimit(opts.maxOutput))
 	obj, ok := decodeObject(body)
 	if err != nil || !ok {
 		code := http.StatusBadGateway
@@ -117,7 +149,8 @@ func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOption
 		return code, nil
 	}
 	var usage *Usage
-	if res.StatusCode == http.StatusOK {
+	success := res.StatusCode == http.StatusOK
+	if success {
 		if opts.count {
 			if n, ok := obj["input_tokens"].(int64); ok && n >= 0 && n <= MaxInputTokens {
 				usage = &Usage{Input: n}
@@ -125,8 +158,11 @@ func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOption
 		} else if u, ok := readUsage(obj["usage"], Usage{}, true); ok {
 			usage = &u
 		}
+	} else if _, ok := obj["error"].(map[string]any); obj["type"] == "error" && ok {
+		// The caller verified the workspace and read the complete error.
+		usage = &Usage{}
 	}
-	data, err := json.Marshal(scrubValue(obj, secrets))
+	data, err := cleanResponse(body, obj, secrets, !success)
 	if err != nil {
 		proxyError(w, http.StatusBadGateway, "invalid model provider response")
 		return http.StatusBadGateway, nil
@@ -135,9 +171,7 @@ func plainResponse(w http.ResponseWriter, res *http.Response, opts requestOption
 	copyRetryHeaders(w.Header(), res.Header)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(res.StatusCode)
-	if _, err := w.Write(data); err != nil {
-		return res.StatusCode, nil
-	}
+	_, _ = w.Write(data)
 	return res.StatusCode, usage
 }
 
@@ -151,16 +185,23 @@ func copyRetryHeaders(dst, src http.Header) {
 }
 
 func setWriteDeadline(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(WriteTimeout))
 }
 
-func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Response, secrets []string) *Usage {
-	scan := bufio.NewScanner(io.LimitReader(res.Body, maxResponse+1))
+func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Response, opts requestOptions, secrets []string) (measured *Usage) {
+	left := &io.LimitedReader{R: res.Body, N: responseLimit(opts.maxOutput)}
+	scan := bufio.NewScanner(left)
 	scan.Buffer(make([]byte, 16<<10), maxEvent)
 	var data bytes.Buffer
 	var event string
 	var usage Usage
 	started, delta, usageOK := false, false, true
+	var partial *Usage
+	defer func() {
+		if measured == nil {
+			measured = partial
+		}
+	}()
 	response := http.NewResponseController(w)
 	copyRetryHeaders(w.Header(), res.Header)
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -183,7 +224,7 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 		case len(line) == 0 && data.Len() != 0:
 			obj, ok := decodeObject(data.Bytes())
 			if !ok || !validCredential(event, 64) || obj["type"] != event ||
-				credentialredact.Scrub(event, secrets...) != event {
+				!streamEvent(event) {
 				return nil
 			}
 			switch event {
@@ -194,16 +235,26 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 				}
 				started = true
 				usage, usageOK = readUsage(message["usage"], Usage{}, true)
+				if usageOK {
+					latest := usage
+					latest.Output = opts.maxOutput
+					partial = &latest
+				}
 			case "message_delta":
 				if !started {
 					return nil
 				}
-				var ok bool
-				usage, ok = readUsage(obj["usage"], usage, false)
+				next, ok := readUsage(obj["usage"], usage, false)
 				usageOK = usageOK && ok
+				if usageOK {
+					usage = next
+					latest := usage
+					latest.Output = opts.maxOutput
+					partial = &latest
+				}
 				delta = true
 			}
-			body, err := json.Marshal(scrubValue(obj, secrets))
+			body, err := cleanResponse(bytes.TrimSuffix(data.Bytes(), []byte{'\n'}), obj, secrets, event == "error")
 			if err != nil || ctx.Err() != nil {
 				return nil
 			}
@@ -227,4 +278,14 @@ func streamResponse(ctx context.Context, w http.ResponseWriter, res *http.Respon
 		}
 	}
 	return nil
+}
+
+func streamEvent(event string) bool {
+	switch event {
+	case "message_start", "message_delta", "message_stop", "content_block_start",
+		"content_block_delta", "content_block_stop", "ping", "error":
+		return true
+	default:
+		return false
+	}
 }

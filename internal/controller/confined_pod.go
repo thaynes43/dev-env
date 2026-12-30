@@ -95,9 +95,13 @@ func confinedConfigMount(m templates.Mount) bool {
 }
 
 func operatorTokenVolume() corev1.Volume {
-	return corev1.Volume{Name: "api-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+	return projectedTokenVolume("api-token", APITokenAudience)
+}
+
+func projectedTokenVolume(name, audience string) corev1.Volume {
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 		Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-			Audience: APITokenAudience, ExpirationSeconds: ptr.To[int64](apiTokenSeconds), Path: "token",
+			Audience: audience, ExpirationSeconds: ptr.To[int64](apiTokenSeconds), Path: "token",
 		}}},
 	}}}
 }
