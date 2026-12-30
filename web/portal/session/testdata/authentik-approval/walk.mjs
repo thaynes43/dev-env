@@ -149,6 +149,15 @@ async function withReplicaRouter(run) {
         targets[index] = await bridgeAddress(replicas[index]);
         await ready(index);
       },
+      async restartBoth(whileStopped) {
+        await compose('stop both approval-private programs', 'stop', '--timeout', '9', ...replicas);
+        await whileStopped();
+        await compose('start both approval-private programs again', 'start', ...replicas);
+        for (const index of replicas.keys()) {
+          targets[index] = await bridgeAddress(replicas[index]);
+          await ready(index);
+        }
+      },
     });
   } finally {
     agent.destroy();
@@ -625,10 +634,12 @@ async function withWalk(browser, stack, router, wire) {
 
     step = '7a';
     check(await database('save-pending', 'outage') === 'saved', 'could not copy the pending tombstone');
-    check(await database('restore', 'outage') === 'restored' && await database('status', 'outage') === 'active',
-      'could not restore the active phone before restarting both copies');
-    await router.restart(0);
-    await router.restart(1);
+    await router.restartBoth(async () => {
+      // Restore while both retry workers are stopped. On startup the copies
+      // have the active ciphertext and no memory of the unfinished removal.
+      check(await database('restore', 'outage') === 'restored' && await database('status', 'outage') === 'active',
+        'could not restore the active phone while both copies were stopped');
+    });
     await compose('start Authentik server', 'start', 'server');
     await waitFor('Authentik to be ready after the outage',
       async () => (await request('/-/health/ready/').catch(() => null))?.status === 200, 50_000, 1000);
