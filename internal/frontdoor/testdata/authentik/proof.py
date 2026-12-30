@@ -2,6 +2,7 @@
 
 from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
 from contextlib import contextmanager, ExitStack
+from datetime import datetime
 from hashlib import sha256
 import http.client
 from http.cookiejar import CookieJar
@@ -373,9 +374,9 @@ class SignIn:
         self.token_url = discovery["token_endpoint"]
         self.verifier = token_urlsafe(48)
         self.challenge = b64url(sha256(self.verifier.encode()).digest())
-        # Every credential Authentik gave out, by kind, and those that no longer work.
+        # Every credential Authentik gave out, by kind, and when each stopped working.
         self.issued = {self.client_secret: "client secret"}
-        self.dead = set()
+        self.dead = {}
 
     def authorization(self, browser, method="S256", redirect=CALLBACK):
         state = "state +%/" + token_urlsafe(16)
@@ -419,6 +420,7 @@ class SignIn:
             "client_secret": self.client_secret if secret is None else secret,
             **params,
         }
+        sent = time()
         status, _, raw = self.client.request(self.token_url, urlencode(form).encode(), {
             "Content-Type": "application/x-www-form-urlencoded",
         })
@@ -445,12 +447,16 @@ class SignIn:
                         for key in ("access_token", "refresh_token", "id_token")),
                     "token response is missing an access, refresh, or ID token")
             self.issued |= {result[key]: key for key in ("access_token", "refresh_token", "id_token")}
-            self.dead |= {params[key] for key in ("code", "refresh_token") if key in params}
+            for key in ("code", "refresh_token"):
+                if key in params:
+                    self.dead.setdefault(params[key], sent)
         return result
 
     def owner_disabled(self):
         # Authentik deletes the account's sessions, codes and refresh tokens. The cases show it.
-        self.dead |= {value for value, kind in self.issued.items() if kind in ("code", "refresh_token")}
+        for value, kind in self.issued.items():
+            if kind in ("code", "refresh_token"):
+                self.dead.setdefault(value, time())
 
     def exchange(self, code, *, verifier=None, redirect=CALLBACK, secret=None, error=None):
         return self.token({
@@ -618,29 +624,35 @@ def run_cases(signin, mcp, jwks, scratch, compose, door_with_different_owner):
         signin.exchange(code, error="invalid_grant")
 
     def no_working_credential_in_logs():
-        # Authentik logs a code or refresh token that it refuses. Only dead ones may appear.
-        logs = subprocess.run([*compose, "logs", "--no-color", "--no-log-prefix", "server", "worker"],
+        # Authentik logs a code or refresh token that it refuses. Only dead ones may appear,
+        # and only after they died: one that is dead by now may have worked when it was logged.
+        logs = subprocess.run([*compose, "logs", "--no-color", "--no-log-prefix", "--timestamps", "server", "worker"],
                               check=False, capture_output=True, text=True, timeout=45)
         require(logs.returncode == 0 and '"level"' in logs.stdout, "could not read the Authentik logs")
-        dead, working = 0, set()
-        for line in logs.stdout.splitlines():
+        dead, working = 0, {}
+        for raw in logs.stdout.splitlines():
+            stamp, _, line = raw.partition(" ")
             for value in [value for value in signin.issued if value in line]:
-                if value in signin.dead:
+                written = datetime.fromisoformat(stamp[:26].rstrip("Z") + "+00:00").timestamp()
+                if value in signin.dead and written >= signin.dead[value]:
                     dead += 1
                     continue
                 # Name the message and field, never a value.
+                fields, event = [], "a line that is not JSON"
                 try:
                     entry = json.loads(line)
                     fields = [key for key, field in entry.items() if value in json.dumps(field)]
-                    event = "event" if "event" in fields else str(entry.get("event"))[:60]
+                    event = "the event text" if "event" in fields else str(entry.get("event"))[:60]
+                    event += f" of {str(entry.get('logger'))[:60]}"
                 except (ValueError, AttributeError):
-                    fields, event = [], "a line that is not JSON"
-                working.add(f"{signin.issued[value]} in {fields} of {event} ({str(entry.get('logger'))[:60] if fields else '-'})")
-        for item in sorted(working):
-            print(f"LEAK {item}", flush=True)
+                    pass
+                item = f"{signin.issued[value]} in {fields} of {event}"
+                working[item] = working.get(item, 0) + 1
+        for item, count in sorted(working.items()):
+            print(f"LEAK {count} x {item}", flush=True)
         require(dead > 0, "the check found no refused credential, so it proves nothing")
-        require(not working, "a credential that still works is in the Authentik logs")
-        print(f"OBSERVED Authentik logs: {dead} dead credential(s), none that still works", flush=True)
+        require(not working, "a credential was in the Authentik logs while it still worked")
+        print(f"OBSERVED Authentik logs: {dead} line(s) with a dead credential, none with one that worked", flush=True)
 
     def fresh_grant():
         signin.owner.login("duet-proof-owner")
