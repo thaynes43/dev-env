@@ -4,37 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
-<title>{{if .Confirm}}Confirm approval{{else}}Request{{end}} · dev-env</title>
+<title>{{if .Finished}}{{.Title}}{{else}}Request{{end}} · dev-env</title>
 <style>/*PORTAL_STYLE*/</style>
 </head>
 <body>
 <div class="viewport">
-<div class="layout{{if .Confirm}} layout-confirm{{else if and .CanAnswer (not .Retry)}} layout-actions{{end}}">
+<div class="layout{{if and .CanAnswer (not .Retry)}} layout-actions{{end}}">
 <main tabindex="0" aria-labelledby="request-title">
 <div class="content">
 {{if .Preview}}<p class="preview">Preview · Synthetic request</p>{{end}}
 <header class="heading">
-{{if .Kind}}<p class="kind">{{.Kind}}</p>{{end}}
-<h1 id="request-title">{{if .Ask}}<bdi>{{.Title}}</bdi>{{else}}{{.Title}}{{end}}</h1>
-{{if .Confirm}}<p class="confirm-guide">Check the details below. The button to approve is at the end.</p>{{end}}
-{{if .AgentHeadline}}<p class="attribution">Agent’s words</p>{{end}}
+{{if and .Kind (not .Finished)}}<p class="kind">{{.Kind}}</p>{{end}}
+<h1 id="request-title">{{if and .Ask (not .Finished)}}<bdi>{{.Title}}</bdi>{{else}}{{.Title}}{{end}}</h1>
+{{if and (not .Finished) (or .Grant .Approval)}}<p class="attribution">Agent’s words</p>{{end}}
 </header>
 {{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}
-{{if .Confirm}}
-<dl class="facts">{{template "decision-scope" .}}</dl>
-{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
-{{if .AnswerText}}<p class="answer-text" dir="auto">{{.AnswerText}}</p>{{end}}
-{{else if eq .State "answered"}}
-<section class="outcome" aria-labelledby="outcome-title">
-<h2 id="outcome-title">{{if .Saved}}{{.Decision}}{{else}}Already answered{{end}}</h2>
-<p>{{if not .Saved}}{{.Decision}} · {{end}}{{template "decision-time" .AnsweredAt}}</p>
+{{if .Finished}}
+{{if .FinishedAt.UTC}}<p><time datetime="{{.FinishedAt.UTC}}">{{.FinishedAt.Local}}</time></p>{{end}}
+<section aria-labelledby="finished-request">
+<h2 class="kind" id="finished-request">Request</h2>
+<p><bdi>{{.Ask.Question}}</bdi></p>
+</section>
+{{if and (eq .State "answered") (not .Approval) (not .Grant)}}
 {{if .RecordedOption}}<p dir="auto">{{.RecordedOption}}</p>{{end}}
 {{if .Ask.Answer.Text}}<p class="answer-text" dir="auto">{{.Ask.Answer.Text}}</p>{{end}}
-{{if .Saved}}<p>Saved. The agent sees it when it next checks.</p>{{end}}
-</section>
-{{if .NextHref}}<p><a class="link" href="{{.NextHref}}">Next open request</a></p>{{else if .NoMore}}<p>Nothing else needs you.</p>{{end}}
-{{else if eq .State "withdrawn"}}<h2>Request withdrawn</h2>
-{{else if eq .State "expired"}}<h2>Request expired</h2>
+{{end}}
+{{if .NextHref}}<p><a class="button flow-submit" href="{{.NextHref}}">Next request</a></p>{{else if .NoMore}}<p>Nothing else needs you. You can close this page.</p>{{end}}
 {{else if eq .State "open"}}
 <dl class="facts">
 <div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
@@ -61,13 +56,10 @@
 <input type="hidden" name="askID" value="{{.Ask.ID}}">
 <input type="hidden" name="digest" value="{{.Digest}}">{{end}}
 {{if and .Retry .RetryOf (not .Preview)}}<input type="hidden" name="retryOf" value="{{.RetryOf}}">{{end}}
-{{if or .Retry .Confirm}}
+{{if .Retry}}
 <input type="hidden" name="optionId" value="{{.AnswerOption}}">
 <input type="hidden" name="text" value="{{.AnswerText}}">
-{{if .Confirm}}<input type="hidden" name="decision" value="approve">
-<input type="hidden" name="confirm" value="yes">
-{{else if .RetryDecision}}<input type="hidden" name="decision" value="{{.RetryDecision}}">
-<input type="hidden" name="confirm" value="yes">{{end}}
+{{if .RetryDecision}}<input type="hidden" name="decision" value="{{.RetryDecision}}">{{end}}
 {{else if or .Approval .Grant}}
 <input type="hidden" name="optionId" value="">
 <details class="note-entry"><summary>Add a note (optional)</summary>
@@ -85,23 +77,19 @@
 <textarea id="answer-text" dir="auto" name="text" maxlength="2000" rows="3" {{if not .Ask.Options}}required{{end}} {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea>
 {{else}}<input type="hidden" name="text" value="">{{end}}
 {{end}}
-{{if .Confirm}}
-<button class="button flow-submit" type="submit" {{if .Preview}}disabled{{end}}>{{.ConfirmLabel}}</button>
-{{else if .Retry}}
+{{if .Retry}}
 <button class="button flow-submit" type="submit" {{if .Preview}}disabled{{end}}>{{.RetryLabel}}</button>
 {{end}}
 {{if .Preview}}</div>{{else}}</form>{{end}}
 {{end}}
 {{if .RecoveryHref}}<p><a class="link" href="{{.RecoveryHref}}">{{.RecoveryLabel}}</a></p>{{end}}
-{{if and (or .Retry (not .CanAnswer)) .OpenHref}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+{{if and (or .Retry (not .CanAnswer)) .OpenHref}}<p><a{{if .Resume}} id="open-requests"{{end}} class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
 </div>
 </main>
 {{if and .CanAnswer (not .Retry)}}
 <footer class="footer"><div class="actions">
-{{if .Confirm}}
-<a class="button" href="{{.DetailHref}}">Cancel</a>
-{{else if or .Approval .Grant}}
-<button class="button" form="answer" type="submit" name="decision" value="review" {{if .Preview}}disabled{{end}}>Approve</button>
+{{if or .Approval .Grant}}
+<button class="button" form="answer" type="submit" name="decision" value="approve" {{if .Preview}}disabled{{end}}>{{.ApproveLabel}}</button>
 <button class="button" form="answer" type="submit" name="decision" value="deny" {{if .Preview}}disabled{{end}}>Deny</button>
 {{else}}
 <button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Send answer</button>
@@ -110,6 +98,7 @@
 {{end}}
 </div>
 </div>
+{{if .Resume}}<script>/*PORTAL_RESUME*/</script>{{end}}
 </body>
 </html>
 

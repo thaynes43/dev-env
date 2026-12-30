@@ -1,7 +1,9 @@
 package portal
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"strings"
@@ -17,24 +19,34 @@ var askDecisionHTML string
 //go:embed ask_decision.css
 var askDecisionStyle string
 
+//go:embed ask_decision.js
+var askDecisionResumeScript string
+
+// Keep the existing stylesheet bytes so the policy for scriptless pages stays pinned.
 var askDecisionPolicy = strings.Replace(policy(askDecisionStyle), "form-action 'none'", "form-action 'self'", 1)
 
+var askDecisionFinishedPolicy = func() string {
+	digest := sha256.Sum256([]byte(askDecisionResumeScript))
+	return strings.Replace(askDecisionPolicy, "; base-uri", "; script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'; base-uri", 1)
+}()
+
 var askDecisionTemplate = func() *template.Template {
-	t := template.Must(template.New("ask-decision").Parse(strings.Replace(askDecisionHTML, "/*PORTAL_STYLE*/", askDecisionStyle, 1)))
+	source := strings.NewReplacer("/*PORTAL_STYLE*/", askDecisionStyle, "/*PORTAL_RESUME*/", askDecisionResumeScript).Replace(askDecisionHTML)
+	t := template.Must(template.New("ask-decision").Parse(source))
 	template.Must(t.AddParseTree("ask-pod-exec-safety", asksTemplate.Lookup("ask-pod-exec-safety").Tree.Copy()))
 	return t
 }()
 
 // AskDecisionPage contains one authorized Ask and any current form state.
 type AskDecisionPage struct {
-	Ask                                              *apiv1.Ask
-	Now                                              time.Time
-	OpenHref, DetailHref, AnswerHref, NextHref       string
-	CSRF, Digest, RequestID, Notice                  string
-	AnswerOption, AnswerText, RetryDecision, RetryOf string
-	FailureTitle, RecoveryHref, RecoveryLabel        string
-	CanAnswer, Confirm, Retry, ReadOnly              bool
-	Unknown, Saved, NoMore, Preview                  bool
+	Ask                                               *apiv1.Ask
+	Now                                               time.Time
+	OpenHref, DetailHref, AnswerHref, NextHref        string
+	CSRF, Digest, Notice                              string
+	AnswerOption, AnswerText, RetryDecision, RetryOf  string
+	FailureTitle, RecoveryHref, RecoveryLabel         string
+	CanAnswer, Retry, ReadOnly                        bool
+	Unknown, Saved, AnsweredByViewer, NoMore, Preview bool
 }
 
 func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) {
@@ -43,11 +55,12 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	}
 	view := struct {
 		AskDecisionPage
-		Policy, State, Title, Kind, Decision, RecordedOption string
-		GrantDuration, ConfirmLabel, RetryLabel              string
-		ScopeExpiry, AskExpiry, AnsweredAt                   askDecisionTime
-		Grant, PodExec, Approval, AgentHeadline              bool
-	}{AskDecisionPage: page, Policy: strings.TrimSuffix(askDecisionPolicy, "; frame-ancestors 'none'")}
+		Policy, State, Title, Kind, ApproveLabel, RetryLabel string
+		GrantDuration, RecordedOption, RequestID             string
+		ScopeExpiry, AskExpiry, FinishedAt                   askDecisionTime
+		Grant, PodExec, Approval, Finished, Resume           bool
+	}{AskDecisionPage: page}
+	csp := askDecisionPolicy
 	if page.Ask == nil {
 		view.Title = "This request can’t be read right now"
 		if page.Unknown {
@@ -61,19 +74,19 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 		if apiv1.ValidateAsk(ask) != nil {
 			return nil, "", ErrUnavailable
 		}
-		view.State = string(ask.EffectiveState(page.Now))
+		state := ask.EffectiveState(page.Now)
+		view.State = string(state)
 		view.Title = ask.Question
 		view.Grant, view.Approval = ask.Grant != nil, ask.Scope != nil
-		view.AgentHeadline = view.Grant || view.Approval
 		view.Kind = "Question"
-		view.ConfirmLabel = "Confirm approval"
+		view.ApproveLabel = "Approve"
 		if view.Grant {
 			view.Kind = "Access request"
 			view.PodExec = ask.Grant.Type == apiv1.GrantTypePodExec
 			view.GrantDuration = askGrantDuration(ask.Grant.TTL)
-			view.ConfirmLabel = "Approve for " + view.GrantDuration
+			view.ApproveLabel = "Approve for " + view.GrantDuration
 			if view.PodExec {
-				view.ConfirmLabel = "Allow new shells for " + view.GrantDuration
+				view.ApproveLabel = "Allow new shells for " + view.GrantDuration
 			}
 		}
 		if view.Approval {
@@ -83,36 +96,37 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 		if !ask.ExpiresAt.IsZero() {
 			view.AskExpiry = decisionTime(ask.ExpiresAt, page.Now)
 		}
-		if answer := ask.Answer; answer != nil {
-			view.Decision, view.AnsweredAt = "Answered", decisionTime(answer.AnsweredAt, page.Now)
-			if answer.Approved != nil {
-				view.Decision = "Denied"
-				if *answer.Approved {
-					view.Decision = "Approved"
-				}
-			}
+		switch state {
+		case apiv1.AskStateAnswered:
+			answer := ask.Answer
+			view.Finished, view.FinishedAt = true, decisionTime(answer.AnsweredAt, page.Now)
+			view.Title = askDecisionReceiptTitle(answer, page.Saved && page.AnsweredByViewer)
 			for _, option := range ask.Options {
 				if option.ID == answer.OptionID {
 					view.RecordedOption = option.Label
 				}
 			}
+		case apiv1.AskStateWithdrawn:
+			view.Finished, view.Title = true, "Request withdrawn"
+		case apiv1.AskStateExpired:
+			view.Finished, view.Title, view.FinishedAt = true, "Request expired", view.AskExpiry
 		}
 	}
+	view.Resume = view.Finished && page.OpenHref != "" && !page.ReadOnly && page.Notice == "" && page.RecoveryHref == ""
+	if view.Resume {
+		csp = askDecisionFinishedPolicy
+	}
+	view.Policy = strings.TrimSuffix(csp, "; frame-ancestors 'none'")
 	view.CanAnswer = page.CanAnswer && view.State == "open" && !page.ReadOnly &&
 		(page.Preview || (page.CSRF != "" && page.Digest != ""))
-	if view.CanAnswer && !view.Preview && view.RequestID == "" {
+	if view.CanAnswer && !view.Preview {
 		id, err := newAskRequestID()
 		if err != nil {
 			return nil, "", ErrUnavailable
 		}
 		view.RequestID = id
 	}
-	view.Confirm = view.CanAnswer && page.Confirm
 	view.Retry = view.CanAnswer && page.Retry
-	if view.Confirm {
-		view.Title = "Confirm approval"
-		view.AgentHeadline = false
-	}
 	if view.Retry {
 		switch page.RetryDecision {
 		case "approve":
@@ -127,7 +141,27 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 	if err := askDecisionTemplate.Execute(body, view); err != nil {
 		return nil, "", ErrUnavailable
 	}
-	return body.Bytes(), askDecisionPolicy, nil
+	return body.Bytes(), csp, nil
+}
+
+func askDecisionReceiptTitle(answer *apiv1.AskAnswer, justAnswered bool) string {
+	switch {
+	case answer.Approved == nil:
+		if justAnswered {
+			return "You answered this request"
+		}
+		return "Already answered"
+	case *answer.Approved:
+		if justAnswered {
+			return "You approved this request"
+		}
+		return "Already approved"
+	default:
+		if justAnswered {
+			return "You denied this request"
+		}
+		return "Already denied"
+	}
 }
 
 const askDecisionZone = "America/New_York"

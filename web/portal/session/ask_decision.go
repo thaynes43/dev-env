@@ -92,7 +92,7 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 	page.Ask = &ask
 
 	if !post {
-		if ask.Answer != nil && ask.Answer.AnsweredBy.Issuer == record.Principal.Issuer && ask.Answer.AnsweredBy.Subject == record.Principal.Subject {
+		if askAnsweredByViewer(&ask, record) {
 			page.NextHref, page.NoMore = nextOpenAsk(r, c, id)
 		}
 		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
@@ -116,16 +116,16 @@ func serveAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, 
 
 	switch r.PostForm.Get("decision") {
 	case "review":
+		// Forms from before one-tap approval can still ask to reopen the page.
 		if ask.Type == apiv1.AskTypeInfo || len(r.PostForm) != 6 || page.AnswerOption != "" || binding.retryOf != "" {
 			askDecisionFormFailure(w, r, href, http.StatusForbidden, "This form could not be accepted.", true)
 			return
 		}
-		page.Confirm, page.RequestID = true, r.PostForm.Get("requestID")
 		renderAskDecision(w, r, c, key, record, page, http.StatusOK)
 		return
-	case "deny":
-		// The Deny button is itself an explicit decision. Keep the board's
-		// checkbox contract in the common answer handler.
+	case "approve", "deny":
+		// These buttons submit an explicit decision. The common handler
+		// still requires the board's checkbox on board submissions.
 		if !r.PostForm.Has("confirm") {
 			r.PostForm.Set("confirm", "yes")
 		}
@@ -264,6 +264,11 @@ func nextOpenAsk(r *http.Request, c AssemblyConfig, id string) (href string, noM
 	return "", complete
 }
 
+func askAnsweredByViewer(ask *apiv1.Ask, record Record) bool {
+	return ask.Answer != nil && ask.Answer.AnsweredBy.Issuer == record.Principal.Issuer &&
+		ask.Answer.AnsweredBy.Subject == record.Principal.Subject
+}
+
 func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record, page portal.AskDecisionPage, status int) {
 	_, username, err := freshAskAuthorization(c, r, key, record)
 	if err != nil {
@@ -281,6 +286,9 @@ func renderAskDecision(w http.ResponseWriter, r *http.Request, c AssemblyConfig,
 		return
 	}
 	page.Now = c.Now()
+	if page.Ask != nil {
+		page.AnsweredByViewer = askAnsweredByViewer(page.Ask, record)
+	}
 	if status == http.StatusConflict || status == http.StatusServiceUnavailable {
 		page.RecoveryHref, page.RecoveryLabel = page.DetailHref, reopenAskLabel
 	}

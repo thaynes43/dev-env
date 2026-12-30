@@ -250,3 +250,5 @@ The first build had two database locks, and only one went. **The one that stays*
 **Which requests it covers.** Approvals and access grants. A plain question from an agent is not shown on the phone page. Its push keeps today's link to the home portal, which opens only on the home network. The keeper sends the two kinds as separate pushes, approvals first, so that a question never stands in front of an approval (merged).
 
 The home portal forwards a push link with `?ask=<id>` to the page for that request. If sign-in is needed, the person returns to that same request.
+
+On 2026-12-30 Tom decided that Approve should save the home portal request or grant in one tap. The scope, duration and shell safety text appear on the same page as the button. The server still checks Origin, CSRF, the displayed request digest, the single-use request ID and current access before sending an answer to the operator. A finished page names the outcome first and shows the date and clock time. When it becomes visible again after more than five seconds, it opens the current list of open requests.

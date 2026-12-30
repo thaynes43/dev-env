@@ -282,24 +282,17 @@ request. If the portal needs a sign-in, it returns to that exact request after
 sign-in and checks current group membership before showing it. A link to the
 Asks board with `?ask=<ask-id>` forwards to the page for that request.
 
-The page labels each request by type and attributes the agent’s words. It
-shows the requester, task, and scope. Approve and Deny move into the page
-flow when the footer would take up too much space. Approve opens a
-confirmation that tells the person to check the details and find the button
-at the end. The submit button follows the target, access, duration or expiry,
-and any pod-exec safety text. The footer holds Cancel. The final
-grant button names the duration. Deny saves that decision directly.
+Tom decided on 2026-12-30 that one tap approves a request or grant, with the
+target, action, duration or expiry, and shell safety details above the buttons.
 Questions offer listed options and free text where the requester allows it.
 The form binds to the displayed request. The portal reads it again before
-sending the answer. A changed request needs a fresh review.
+sending the answer. A changed request must be read again.
 
-The receipt shows the recorded decision and time. The immediate receipt
-confirms the save. If access ends after a confirmed save, the portal confirms
-the save without showing request details. Opening the receipt address
-returns to the same request, with sign-in if needed. Later visits show when
-the request was answered. Times use New York’s local time and a relative
-phrase based on when the page was built, with hours and minutes for times
-under a day. If a read confirms another request is open, the receipt links to it.
+Receipts put the outcome first, use New York date and clock time, and offer
+Next request when another one is open. A finished page that becomes visible
+again after more than five seconds opens the current list of open requests.
+If access ends after a confirmed save, the portal confirms the save without
+showing request details.
 
 If sign-in ended, the page links to sign in again and return to this request.
 If access was removed, the page gives no recovery link. A refused form,
