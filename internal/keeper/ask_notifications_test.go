@@ -127,6 +127,15 @@ func (f *askNoticeFixture) add(i int, uid string) string {
 	return id
 }
 
+func (f *askNoticeFixture) addApproval(i int, uid string) string {
+	id := f.add(i, uid)
+	a := f.reader.asks[id]
+	a.Type = apiv1.AskTypeApproval
+	a.Scope = &apiv1.AskScope{Action: "Run one check", Target: "Offline fixture", ExpiresAt: a.ExpiresAt}
+	f.reader.asks[id] = a
+	return id
+}
+
 func (f *askNoticeFixture) ledger(t *testing.T) *askNotificationLedger {
 	t.Helper()
 	l, err := f.store.load(f.ctx)
@@ -164,7 +173,7 @@ func TestAskNotificationPushPayloads(t *testing.T) {
 			f := newAskNoticeFixture(t)
 			f.opts.PortalOrigin, f.opts.ApprovalOrigin = tc.portal, tc.approval
 			f.restart(t)
-			id := f.add(1, "requester-private-uid")
+			id := f.addApproval(1, "requester-private-uid")
 			malformed := f.reader.asks[id]
 			malformed.ID = id + "/answer?private=canary"
 			malformed.CreatedAt = malformed.CreatedAt.Add(-time.Second)
@@ -208,6 +217,23 @@ func TestAskNotificationPushPayloads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAskNotificationsApprovalLinkPreservesMixedCoalescing(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	f.opts.PortalOrigin, f.opts.ApprovalOrigin = "", "https://approval.example"
+	f.restart(t)
+	oldest := f.add(1, "requester")
+	f.clock.Step(time.Second)
+	approval := f.addApproval(2, "requester")
+	f.n.tick(f.ctx)
+	want := "https://approval.example" + session.AsksPath + "/" + oldest
+	if got := f.sender.notices; len(got) != 1 || got[0].URL != want {
+		t.Fatalf("want one push linking the oldest Ask at %s, got %+v", want, got)
+	}
+	if l := f.ledger(t); l.State.Seen[oldest] != oldest || l.State.Seen[approval] != oldest || len(l.Pages.Records) != 1 {
+		t.Fatal("expected both Ask types in the same recorded group")
 	}
 }
 

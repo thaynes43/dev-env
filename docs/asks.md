@@ -351,9 +351,15 @@ page.
 The phone approval link is off by default. With
 `--ask-notify-approval-origin=https://<approval-host>`, the body is
 `An agent needs your answer. Tap to approve or deny.` The `Open request`
-link opens the exact request in the phone approval app at the configured origin
-plus `/portal/projects/dev-env/environments/internal/asks/<id>`, with no query.
+link goes to the phone approval app at the configured origin plus
+`/portal/projects/dev-env/environments/internal/asks/<id>`, with no query.
 In either mode the Ask ID in the link is the only request data in the push.
+
+The phone approval app displays approval and grant Asks. If the linked Ask
+is an info Ask, the app shows `Request not found` after sign-in. An info Ask
+can be the oldest in a group that also contains approvals or grants, so that
+push links to the info Ask. The phone app's open requests list shows the
+pending approvals and grants. The home portal board also shows info Asks.
 
 Switch the keeper link last, after the approved public route and phone app
 are installed and verified. In one rollout, replace `--ask-notify-portal-origin`
