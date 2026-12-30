@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Approvals</title>
+<link rel="manifest" href="/phone/app.webmanifest">
+<link rel="icon" href="/phone/icon-192.png">
+<link rel="apple-touch-icon" href="/phone/icon-192.png">
+<style>/*PORTAL_STYLE*/</style>
+<script src="/phone/app.js" defer></script>
+</head>
+<body data-screen="{{.Screen}}" data-return="{{.ReturnTo}}" data-retry-seconds="{{.RetrySeconds}}" data-retry-decision="{{.RetryDecision}}" data-retry-wait-millis="{{.RetryWaitMillis}}">
+<div class="viewport">
+<div class="layout{{if and .CanAnswer (not .RetryDecision)}} layout-actions{{end}}">
+<main tabindex="0" aria-labelledby="phone-title">
+<div class="content">
+<header class="heading">
+{{if .Kind}}<p class="kind">{{.Kind}}</p>{{end}}
+<h1 id="phone-title"><bdi>{{.Title}}</bdi></h1>
+{{if .Ask}}<p class="attribution">Agent’s words</p>{{end}}
+</header>
+{{if .Message}}<p class="notice">{{.Message}}</p>{{end}}
+<section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title" aria-describedby="feedback-text">
+<h2 id="feedback-title"></h2>
+<p id="feedback-text"></p>
+<button type="button" class="button" id="cancel" hidden>Cancel</button>
+<button type="button" class="button" id="retry" hidden></button>
+<a class="link" id="reopen" href="{{.ReturnTo}}" hidden>Open the request again</a>
+<a class="link" id="feedback-list" href="{{.OpenHref}}" hidden>Open requests</a>
+<a class="link" id="end-grant" href="{{.AuthentikHref}}" hidden>Open Authentik</a>
+</section>
+{{if and .CanAnswer .RetryDecision}}
+<section id="pending-answer" class="outcome" aria-labelledby="retry-title">
+<h2 id="retry-title">Answer not confirmed</h2>
+<p>The operator hasn’t confirmed your answer. Wait a moment, then send the same answer again.</p>
+{{template "phone-answer-form" .}}
+</section>
+{{end}}
+<p id="activity" class="assistive" role="status"></p>
+{{if eq .Screen "unlock"}}
+<p>{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}An agent needs your answer. Use Face ID to see the request.{{end}}</p>
+<button class="button flow-submit" type="button" id="unlock" hidden>Open with Face ID</button>
+<button class="link text-button" type="button" id="sign-in" hidden>Sign in to set up this phone</button>
+<noscript><p>Turn on JavaScript to open this request with Face ID. Then open this link again.</p></noscript>
+{{else if eq .Screen "setup"}}
+<p>Anyone who adds a passkey can approve requests.</p>
+<input type="hidden" id="setup-token" value="{{.CSRF}}">
+<button class="button flow-submit" type="button" id="setup" hidden>Use Face ID on this phone</button>
+<noscript><p>Turn on JavaScript. Then return here to set up this phone.</p></noscript>
+{{else if eq .Screen "list"}}
+{{if .Items}}
+<ul class="request-list">
+{{range .Items}}<li><a href="{{.Href}}"><bdi>{{.Title}}</bdi></a></li>{{end}}
+</ul>
+{{else}}<p>{{if .NextHref}}There are no requests on this page.{{else}}Nothing needs an answer right now.{{end}}</p>{{end}}
+{{if .NextHref}}<p><a class="link" href="{{.NextHref}}">More requests</a></p>{{end}}
+{{else if eq .Screen "phone"}}
+{{if .PhoneSetupAt.UTC}}
+<dl class="facts">
+<div><dt>Set up</dt><dd>{{template "decision-time" .PhoneSetupAt}}</dd></div>
+<div><dt>Ends</dt><dd>{{template "decision-time" .PhoneEndAt}}</dd></div>
+</dl>
+{{end}}
+{{if .CanRemove}}
+<p>Remove this phone to stop it opening or answering requests. You can set it up again by signing in.</p>
+<input type="hidden" id="remove-token" value="{{.CSRF}}">
+<button class="button" type="button" id="remove" hidden>Remove this phone</button>
+<noscript><p>Turn on JavaScript to remove this phone here.</p></noscript>
+{{end}}
+{{else if .Ask}}
+{{if eq .State "answered"}}
+<section class="outcome" aria-labelledby="outcome-title">
+<h2 id="outcome-title">{{if .Saved}}{{.Decision}}{{else}}Already answered{{end}}</h2>
+<p>{{if not .Saved}}{{.Decision}} · {{end}}{{template "decision-time" .AnsweredAt}}</p>
+<p>The operator recorded the answer. The agent sees it when it next checks.</p>
+</section>
+{{else if eq .State "withdrawn"}}
+<section class="outcome"><h2>Request withdrawn</h2><p>The agent took this request back. You don’t need to answer it.</p></section>
+{{else if eq .State "expired"}}
+<section class="outcome"><h2>Request expired</h2><p>Ask the agent for a new request if it still needs an answer.</p></section>
+{{else if eq .State "open"}}
+<dl class="facts">
+<div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
+<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}Work item {{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+{{template "decision-scope" .}}
+{{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
+<div><dt>Answer before</dt><dd>{{if .AskExpiry.UTC}}{{template "decision-time" .AskExpiry}}{{else}}Open until answered or withdrawn{{end}}</dd></div>
+</dl>
+{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
+<ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
+{{if and .CanAnswer (not .RetryDecision)}}
+{{template "phone-answer-form" .}}
+<noscript><p>Turn on JavaScript to approve with Face ID. You can deny here.</p></noscript>
+{{end}}
+{{end}}
+{{end}}
+{{if eq .Screen "problem"}}
+{{if .ReturnTo}}<p><a class="link" href="{{.ReturnTo}}">Try again</a></p>
+{{else}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+{{end}}
+{{if ne .Screen "unlock"}}
+{{if or (and (eq .Screen "request") (not .CanAnswer)) (eq .Screen "phone") (eq .Screen "missing")}}
+<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>
+{{end}}
+{{if eq .Screen "list"}}<p><a class="link" href="{{.PhoneHref}}">This phone</a></p>{{end}}
+{{end}}
+</div>
+</main>
+{{if and .CanAnswer (not .RetryDecision)}}
+<footer class="footer"><div class="actions">
+<button class="button" type="button" id="approve" hidden>Approve</button>
+<button class="button" form="answer" type="submit" name="decision" id="deny" value="deny">Deny</button>
+</div></footer>
+{{end}}
+</div>
+</div>
+</body>
+</html>
+
+
+{{define "phone-answer-form"}}
+<form id="answer" method="post" action="{{.ReturnTo}}/answer">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="digest" value="{{.Digest}}">
+{{if eq .RetryDecision "deny"}}
+<input type="hidden" name="retry" value="yes">
+<button class="button flow-submit" type="submit" name="decision" value="deny" id="deny">Send Deny again</button>
+{{else if eq .RetryDecision "approve"}}
+<button class="button flow-submit" type="button" id="approve" hidden>Send Approve again</button>
+{{end}}
+</form>
+{{if eq .RetryDecision "approve"}}
+<noscript><p>Turn on JavaScript to send Approve again with Face ID.</p></noscript>
+{{end}}
+{{end}}

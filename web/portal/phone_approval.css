@@ -1,0 +1,35 @@
+[hidden] { display: none !important; }
+.assistive {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+#feedback > * + * { margin-block-start: .5rem; }
+#feedback h2 { color: var(--accent); }
+#feedback a { display: flex; inline-size: fit-content; }
+.text-button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  text-align: start;
+  cursor: pointer;
+}
+.request-list {
+  list-style: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+}
+.request-list li + li { border-block-start: 1px solid var(--line); }
+.request-list a {
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding: .75rem 1rem;
+  color: var(--accent);
+}
