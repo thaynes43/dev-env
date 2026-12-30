@@ -152,6 +152,12 @@ func (s *Server) resolveCaller(ctx context.Context, id Identity) (*caller, error
 		}
 		return s.resolvePortalApprovals(ctx, id)
 	}
+	// The reserved name has no other caller class. While approvals are on,
+	// another account in the approval namespace cannot gain one through a
+	// CallerPolicy added after startup.
+	if id.ServiceAccount == portalApprovalsAccount || (s.Policy.PortalApprovalsIssuer != "" && id.Namespace == PortalApprovalsNamespace) {
+		return nil, unknownCaller(ref)
+	}
 	switch {
 	case ref == s.Policy.Human:
 		return &caller{kind: kindHuman, identity: id, parent: ref}, nil
