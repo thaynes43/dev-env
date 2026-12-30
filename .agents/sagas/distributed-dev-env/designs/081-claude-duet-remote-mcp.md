@@ -131,6 +131,8 @@ Two differences are kept, because they take no ability away:
   operator refuses for certain, the owner and status are put back. If the outcome is unknown,
   the item stays claimed and the answer says to look at `session_list` first. An item that is
   held or has a live owner is refused with that reason.
+  The coordinator's brief then has it take the item over from `claude-duet`, at the lock it
+  read, and only from that owner. From there Meatball's close rule applies unchanged.
 
 **Message and reply.** `parent_send` returns the note's name. A coordinator's answer names it
 in `inReplyTo`, so a reply is matched by name and UID, never by order. Duet and Meatball read
