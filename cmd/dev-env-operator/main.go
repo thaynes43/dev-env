@@ -138,6 +138,7 @@ type options struct {
 	codexRCAgent                 *controller.CodexRCAgent
 	assignedTaskBudgets          map[string]string
 	sessionNamespace             string
+	ownNamespace                 string
 	templatesNamespace           string
 	policyNamespace              string
 	templatesName                string
@@ -248,7 +249,7 @@ func parseFlags(args []string) (options, error) {
 	if ownNamespace == "" {
 		ownNamespace = "dev-env-system"
 	}
-	var o options
+	o := options{ownNamespace: ownNamespace}
 	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
 	rescueOwnersFile := fs.String("rescue-incident-owners-file", "", "optional deployment-owned bounded native rescue ownership acknowledgments; notification urgency only")
 	fs.Func("original-home-binding", "default-off exact original HOME JSON tuple; restricts existing lifecycle only", func(raw string) error {
@@ -335,7 +336,7 @@ func parseFlags(args []string) (options, error) {
 	fs.BoolVar(&o.coordinatorEnabled, "enable-coordinator-callers", false, "enable configured live-bound scoped coordinator callers")
 	fs.BoolVar(&o.portalConversationUsage, "portal-conversation-usage", false, "add each interactive session's measured conversation usage to the portal reader's activity view; enable only after the portal that reads it is rolled")
 	fs.BoolVar(&o.portalReaderEnabled, "enable-portal-reader", false, "accept the dev-agents/dev-env-v2-portal ServiceAccount for paginated dev-env session summaries only")
-	portalApprovalsEnabled := fs.Bool("enable-portal-approvals", false, "accept the "+apiserver.PortalApprovalsServiceAccount+" ServiceAccount for open Ask listing, individual reads and answers only")
+	portalApprovalsEnabled := fs.Bool("enable-portal-approvals", false, "accept the "+apiserver.PortalApprovalsServiceAccount+" ServiceAccount for open Ask listing, individual reads and answers, and new phone notices")
 	fs.StringVar(&o.portalApprovalsIssuer, "portal-approvals-issuer", "", "exact HTTPS issuer reserved for answers from the approval app; requires --enable-portal-approvals")
 	fs.Func("portal-send-target", "explicit send target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalMessageTargets, v, false) })
 	fs.Func("portal-launch-repo", "repository the portal may launch a constrained claude session in; repeat for each repository", func(v string) error { return addPortalLaunchRepo(&o.portalLaunchRepos, v) })
@@ -1359,6 +1360,7 @@ func run(args []string) error {
 			LegacyGrantDelegates:       o.legacyGrantDelegates,
 			PolicyNamespace:            o.policyNamespace,
 			Asks:                       askStore,
+			PhoneNoticeNamespace:       o.ownNamespace,
 			ProviderSourceReports:      sourceReports,
 			AggregateAllowanceReports:  aggregateReports,
 			SummonCreateKinds:          o.summonCreateKinds,

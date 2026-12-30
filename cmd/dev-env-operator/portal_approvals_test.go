@@ -107,3 +107,14 @@ func TestPortalApprovalsRejectsSharingItsNamespace(t *testing.T) {
 		})
 	}
 }
+
+func TestPhoneNoticesUseOperatorPodNamespace(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "operator-own-namespace")
+	o, err := parseFlags([]string{
+		"--enable-asks", "--enable-portal-approvals", "--portal-approvals-issuer=https://issuer.example/approval/",
+		"--templates-namespace=templates-ns", "--policy-namespace=policy-ns",
+	})
+	if err != nil || o.ownNamespace != "operator-own-namespace" {
+		t.Fatalf("phone notice namespace %q, error %v", o.ownNamespace, err)
+	}
+}

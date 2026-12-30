@@ -22,6 +22,7 @@
 //	GET    /v1/portal/asks                 portal list (?state=open|all)
 //	GET    /v1/portal/asks/{id}            portal read, any state
 //	POST   /v1/portal/asks/{id}/answer     portal answer; v1 writes no inbox message
+//	POST   /v1/portal/approvals/phone-added   store a phone enrollment notice, approval app only
 //	POST   /v1/grants                      request an access grant, sessions only (D-56)
 //	GET    /v1/grants                      list, with filters
 //	GET    /v1/grants/{name}               one grant
@@ -279,6 +280,9 @@ type Server struct {
 	// Asks serves /v1/asks and /v1/portal/asks (OpenProject Epic #254). Nil leaves both
 	// unregistered. v1 does not write an inbox message when an ask is answered.
 	Asks *asks.KubeStore
+	// PhoneNoticeNamespace is the operator's pod namespace. The approval app
+	// may write notices here only while its caller and the Ask routes are on.
+	PhoneNoticeNamespace string
 	// ProviderSourceReports is one fixed current-source slot.
 	// Nil, or RouteEnabled false, leaves both methods unregistered.
 	// Selection.MaxAge does not register the route.
@@ -368,6 +372,9 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	s.registerReminders(mux)
 	s.registerScheduledWork(mux)
 	s.registerAsks(mux)
+	if s.Policy.PortalApprovalsIssuer != "" && s.Asks != nil {
+		mux.Handle(apiv1.PortalPhoneAddedPath, s.serve(route{methods: map[string]handler{http.MethodPost: s.portalPhoneAdded}}))
+	}
 	s.registerCodexHosts(mux)
 	mux.Handle(apiv1.CanariesPath+"/{id}/result", s.canaryResultRoute())
 	mux.Handle(apiv1.SessionDirectoryPath, s.serve(route{directory: true, coordinator: true, methods: map[string]handler{http.MethodGet: s.listDirectory}}))

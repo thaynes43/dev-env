@@ -137,6 +137,7 @@ type options struct {
 	notices          keeper.NoticeOptions
 	reminders        keeper.RemindersOptions
 	askNotifications keeper.AskNotificationOptions
+	phoneNotices     keeper.PhoneNoticeOptions
 	summonPages      keeper.SummonPageOptions
 	raiseNotices     bool
 	raiseKeySecret   string
@@ -277,6 +278,8 @@ func parseFlags(args []string) (options, error) {
 	fs.DurationVar(&o.reminders.Every, "reminder-poll", 30*time.Second, "how often the scheduler looks for due reminders")
 	fs.DurationVar(&o.reminders.MissGrace, "reminder-miss-grace", 6*time.Hour, "how late a recurring occurrence may still fire; older ones are recorded as missed")
 	fs.StringVar(&o.notices.StateConfigMap, "notice-state-configmap", keeper.DefaultNoticeStateConfigMap, "ConfigMap in the keeper's namespace that keeps the notice deduplication state")
+	fs.BoolVar(&o.phoneNotices.Enabled, "enable-phone-notices", false, "notify Tom about new approval phones at any hour; needs leader election, an HTTPS removal URL, and get/update on dev-env-phone-notices")
+	fs.StringVar(&o.phoneNotices.Link, "phone-notice-removal-url", "", "HTTPS link for managing approval phones; required with --enable-phone-notices")
 	fs.BoolVar(&o.askNotifications.Enabled, "enable-ask-notifications", false, "send coalesced new-Ask pushes; source only, activation awaits Q-255-02 and GitOps RBAC")
 	fs.StringVar(&o.askNotifications.PortalOrigin, "ask-notify-portal-origin", "", "HTTPS portal origin for authenticated Ask board GET links")
 	fs.StringVar(&o.askNotifications.Window, "ask-notify-window", "", "optional ALLOWED local delivery window HH:MM-HH:MM; empty permits all hours within caps")
@@ -333,6 +336,9 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("claude auth requires leader election, separate private/public namespaces, an absolute login directory and nonempty named configuration")
 	}
 	if err := o.claudeAuth.ValidateEarlyRecovery(); err != nil {
+		return o, err
+	}
+	if err := o.phoneNotices.Validate(o.notices, o.leaderElect); err != nil {
 		return o, err
 	}
 	o.askNotifications = o.askNotifications.DisableInvalid(o.notices, o.leaderElect,
@@ -416,6 +422,7 @@ func (o options) keeperOptions(userAgent string) keeper.Options {
 		Notices:          o.notices,
 		Reminders:        o.reminders,
 		AskNotifications: o.askNotifications,
+		PhoneNotices:     o.phoneNotices,
 		SummonPages:      o.summonPages,
 		RaisePages: keeper.RaisePageOptions{
 			Enabled:          o.raiseNotices,

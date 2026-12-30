@@ -160,6 +160,7 @@ func enableOptionalApprovalTestRoutes(s *Server) {
 func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 	f := newPortalApprovalsFixture(t)
 	enableOptionalApprovalTestRoutes(f.srv)
+	seedPhoneNoticeConfigMap(t, f)
 	f.h = f.srv.Handler()
 	open := f.seedAsk("route-test")
 	answer := askChoice("a")
@@ -168,6 +169,7 @@ func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 		http.MethodGet + " " + apiv1.PortalAsksPath + "?state=open": true,
 		http.MethodGet + " " + apiv1.PortalAskPath(open.ID):         true,
 		http.MethodPost + " " + apiv1.PortalAskAnswerPath(open.ID):  true,
+		http.MethodPost + " " + apiv1.PortalPhoneAddedPath:          true,
 	}
 
 	registered := make(routeInventory)
@@ -201,7 +203,11 @@ func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 			key := method + " " + target
 			t.Run(key, func(t *testing.T) {
 				readsBefore := f.storeReads
-				got := f.do(method, target, approvalsToken, answer)
+				var body any = answer
+				if target == apiv1.PortalPhoneAddedPath {
+					body = phoneAddedRequest(f.now, 1)
+				}
+				got := f.do(method, target, approvalsToken, body)
 				if want[key] {
 					if got.Code != http.StatusOK {
 						t.Fatalf("status %d, want 200: %s", got.Code, got.Body)
@@ -210,7 +216,7 @@ func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 					return
 				}
 				refusal := wantError(t, got, http.StatusForbidden, apiv1.CodeForbidden)
-				if refusal.Message != "the approval app may only list open asks, read an ask, and answer an ask" {
+				if refusal.Message != "the approval app may only list open asks, read an ask, answer an ask, and report a new phone" {
 					t.Fatal("forbidden route was not refused before dispatch")
 				}
 				if f.storeReads != readsBefore {
@@ -226,7 +232,7 @@ func TestPortalApprovalsEveryRegisteredRoute(t *testing.T) {
 	// Pin the reviewed registrations, including verbs. Even a newly denied
 	// route needs review before the inventory expectation can change.
 	slices.Sort(inventory)
-	const reviewedInventory = "714d7ca1899903a8af43a72760f7538c8970e633c41fafd9f0c459626ccbabba"
+	const reviewedInventory = "27066f3eb2b9c0ae1f8b891c366993929c31cd57df1387a2fef2c70df3ac0e2a"
 	if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(inventory, "\n")))); sum != reviewedInventory {
 		t.Fatalf("reviewed inventory changed (%d routes, digest %s):\n%s", len(inventory), sum, strings.Join(inventory, "\n"))
 	}

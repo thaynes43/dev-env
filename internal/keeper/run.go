@@ -65,6 +65,8 @@ type Options struct {
 	Reminders RemindersOptions
 	// AskNotifications is source-only/default off (DESIGN-034 lane B).
 	AskNotifications AskNotificationOptions
+	// PhoneNotices delivers new phone enrollment notices (DESIGN-082); off by default.
+	PhoneNotices PhoneNoticeOptions
 	// SummonPages pages Tom for summoned sessions (DESIGN-064 6.8, story
 	// 782); off by default. A bad option set disables only the pager.
 	SummonPages SummonPageOptions
@@ -173,6 +175,10 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 	if err != nil {
 		return err
 	}
+	phones, err := phoneNotifierFor(o, c)
+	if err != nil {
+		return err
+	}
 	mgrOpts := ctrl.Options{
 		Scheme:                        scheme,
 		Logger:                        o.Log,
@@ -276,6 +282,11 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 			return err
 		}
 		if err := mgr.Add(nf); err != nil {
+			return err
+		}
+	}
+	if phones != nil {
+		if err := mgr.Add(phones); err != nil {
 			return err
 		}
 	}
