@@ -287,8 +287,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.askNotifications.Timezone, "ask-notify-timezone", keeper.DefaultNoticeZone, "IANA timezone for the Ask delivery window; independent of login notices")
 	fs.StringVar(&o.askNotifications.StateConfigMap, "ask-notify-state-configmap", keeper.DefaultAskNotificationConfigMap, "precreated keeper-owned ConfigMap for Ask dedupe, rate timestamps and content-free page records")
 	fs.StringVar(&o.askNotifications.ApprovalPush.Mode, "approval-push-mode", "", "home approval app delivery: both, own-first, or empty to disable")
-	fs.StringVar(&o.askNotifications.ApprovalPush.OpeningKeyFile, "approval-push-opening-key-file", "", "keeper-only X25519 private key file for approval push subscriptions")
-	fs.StringVar(&o.askNotifications.ApprovalPush.VAPIDKeyFile, "approval-push-vapid-key-file", "", "keeper-only PKCS#8 P-256 signing key (PEM) for Web Push")
+	fs.StringVar(&o.askNotifications.ApprovalPush.SeedFile, "approval-push-seed-file", "", "keeper-only seed file for the approval push keys")
 	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
 	fs.StringVar(&o.askNotifications.ApprovalPush.Principal.Subject, "approval-push-subject", "", "exact home portal identity subject for approval notifications")
 	var summonPagesMalformed bool

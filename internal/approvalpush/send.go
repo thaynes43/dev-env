@@ -7,15 +7,12 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/pem"
 	"net"
 	"net/http"
 	"strconv"
@@ -25,14 +22,14 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
-	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
 
 const (
 	pushAudience   = "https://" + apiv1.ApprovalPushHost
 	pushRecordSize = 4096
 	maxRetryDelay  = 2 * time.Second
-	defaultPushTTL = 300 // seconds
+	minPushTTL     = 5 * time.Minute
+	maxPushTTL     = 24 * time.Hour
 )
 
 // Sender encrypts HTTP Web Push messages with RFC 8291/8188 and signs VAPID
@@ -45,20 +42,7 @@ type Sender struct {
 	now     func() time.Time
 }
 
-func NewSender(keyFile, origin string) (*Sender, error) {
-	raw, err := tokenfile.Read(keyFile, 4096)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	block, rest := pem.Decode(raw)
-	if block == nil || block.Type != "PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, ErrUnavailable
-	}
-	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	priv, ok := key.(*ecdsa.PrivateKey)
-	if err != nil || !ok || priv.Curve != elliptic.P256() {
-		return nil, ErrUnavailable
-	}
+func NewSender(key *ecdsa.PrivateKey, origin string) (*Sender, error) {
 	client := &http.Client{
 		Timeout:       2 * time.Second,
 		CheckRedirect: refuseRedirect,
@@ -70,7 +54,7 @@ func NewSender(keyFile, origin string) (*Sender, error) {
 			MaxIdleConns:      3,
 		},
 	}
-	return newSender(priv, origin, client, time.Now)
+	return newSender(key, origin, client, time.Now)
 }
 
 func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -80,7 +64,7 @@ func newSender(key *ecdsa.PrivateKey, origin string, client *http.Client, now fu
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{})
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithType("JWT"))
 	if err != nil {
 		return nil, ErrUnavailable
 	}
@@ -90,6 +74,8 @@ func newSender(key *ecdsa.PrivateKey, origin string, client *http.Client, now fu
 	}, nil
 }
 
+func (s *Sender) PublicKey() string { return s.public }
+
 type Delivery struct {
 	Status int // Zero means there was no definitive response.
 }
@@ -97,11 +83,11 @@ type Delivery struct {
 // Send makes at most one repeat, only after a 429 or a 5xx. A Retry-After
 // outside the bounded delay ends this attempt. A transport failure is
 // ambiguous and never retried.
-func (s *Sender) Send(ctx context.Context, sub apiv1.ApprovalPushSubscription, payload []byte) Delivery {
+func (s *Sender) Send(ctx context.Context, sub apiv1.ApprovalPushSubscription, payload []byte, deadline time.Time) Delivery {
 	if !sub.Valid() || len(payload) > pushRecordSize-103 {
 		return Delivery{}
 	}
-	status, retryAfter := s.attempt(ctx, sub, payload)
+	status, retryAfter := s.attempt(ctx, sub, payload, deadline)
 	if status != http.StatusTooManyRequests && (status < 500 || status > 599) {
 		return Delivery{Status: status}
 	}
@@ -116,7 +102,7 @@ func (s *Sender) Send(ctx context.Context, sub apiv1.ApprovalPushSubscription, p
 		return Delivery{Status: status}
 	case <-timer.C:
 	}
-	status, _ = s.attempt(ctx, sub, payload)
+	status, _ = s.attempt(ctx, sub, payload, deadline)
 	return Delivery{Status: status}
 }
 
@@ -135,7 +121,7 @@ func retryDelay(value string, now time.Time) (time.Duration, bool) {
 	return delay, err == nil && delay <= maxRetryDelay
 }
 
-func (s *Sender) attempt(ctx context.Context, sub apiv1.ApprovalPushSubscription, payload []byte) (int, string) {
+func (s *Sender) attempt(ctx context.Context, sub apiv1.ApprovalPushSubscription, payload []byte, deadline time.Time) (int, string) {
 	phone, auth, ok := sub.Keys()
 	if !ok {
 		return 0, ""
@@ -152,8 +138,9 @@ func (s *Sender) attempt(ctx context.Context, sub apiv1.ApprovalPushSubscription
 	if err != nil {
 		return 0, ""
 	}
+	now := s.now()
 	token, err := jwt.Signed(s.signer).Claims(jwt.Claims{
-		Audience: jwt.Audience{pushAudience}, Expiry: jwt.NewNumericDate(s.now().Add(time.Hour)), Subject: s.subject,
+		Audience: jwt.Audience{pushAudience}, Expiry: jwt.NewNumericDate(now.Add(time.Hour)), Subject: s.subject,
 	}).Serialize()
 	if err != nil {
 		return 0, ""
@@ -165,7 +152,12 @@ func (s *Sender) attempt(ctx context.Context, sub apiv1.ApprovalPushSubscription
 	req.GetBody = nil
 	req.Header.Set("Content-Encoding", "aes128gcm")
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("TTL", strconv.Itoa(defaultPushTTL))
+	ttl := maxPushTTL
+	if !deadline.IsZero() {
+		ttl = min(maxPushTTL, max(minPushTTL, deadline.Sub(now)))
+	}
+	req.Header.Set("TTL", strconv.FormatInt(int64(ttl/time.Second), 10))
+	req.Header.Set("Urgency", "high")
 	req.Header.Set("Authorization", "vapid t="+token+", k="+s.public)
 	resp, err := s.client.Do(req)
 	if err != nil {

@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"crypto/hpke"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -22,10 +23,9 @@ const (
 )
 
 type ApprovalPushOptions struct {
-	Mode           string // empty, both, own-first
-	OpeningKeyFile string
-	VAPIDKeyFile   string
-	Principal      approvalpush.Principal
+	Mode      string // empty, both, own-first
+	SeedFile  string
+	Principal approvalpush.Principal
 }
 
 type approvalPushStore interface {
@@ -34,7 +34,7 @@ type approvalPushStore interface {
 }
 
 type approvalPushSender interface {
-	Send(context.Context, apiv1.ApprovalPushSubscription, []byte) approvalpush.Delivery
+	Send(context.Context, apiv1.ApprovalPushSubscription, []byte, time.Time) approvalpush.Delivery
 }
 
 type askApprovalPush struct {
@@ -56,14 +56,25 @@ func (o ApprovalPushOptions) setup(origin string, store approvalPushStore, log l
 		log.Error(nil, "approval push disabled: invalid configuration")
 		return nil
 	}
-	key, err := approvalpush.LoadOpeningKey(o.OpeningKeyFile)
-	sender, sendErr := approvalpush.NewSender(o.VAPIDKeyFile, strings.TrimSuffix(origin, "/"))
-	if err != nil || sendErr != nil {
+	key, signing, err := approvalpush.LoadSeed(o.SeedFile)
+	if err != nil {
+		log.Error(nil, "approval push disabled: seed unavailable")
+		return nil
+	}
+	portal := strings.TrimSuffix(origin, "/")
+	sender, err := approvalpush.NewSender(signing, portal)
+	if err != nil {
 		log.Error(nil, "approval push disabled: key unavailable")
 		return nil
 	}
+	sealing := key.PublicKey().Bytes()
+	vapid, _ := base64.RawURLEncoding.DecodeString(sender.PublicKey())
+	log.Info("approval push public keys",
+		"sealingPublicKey", base64.RawURLEncoding.EncodeToString(sealing),
+		"vapidPublicKey", sender.PublicKey(),
+		"fingerprint", approvalpush.Fingerprint(sealing)+"/"+approvalpush.Fingerprint(vapid))
 	return &askApprovalPush{
-		both: o.Mode == "both", portal: strings.TrimSuffix(origin, "/"), principal: o.Principal,
+		both: o.Mode == "both", portal: portal, principal: o.Principal,
 		key: key, store: store, sender: sender, log: log,
 	}
 }
@@ -77,22 +88,17 @@ type declarativePush struct {
 	} `json:"notification"`
 }
 
-type approvalDelivery struct {
-	accepted, ambiguous bool
-	status              int
-}
-
-func (p *askApprovalPush) deliver(ctx context.Context, id string, multiple, approvalLink bool) approvalDelivery {
+func (p *askApprovalPush) deliver(ctx context.Context, id string, multiple, approvalLink bool, deadline time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, approvalPushTimeout)
 	defer cancel()
 	slots, err := p.store.Slots(ctx)
 	if err != nil {
 		p.log.Error(nil, "approval push subscription store unavailable")
-		return approvalDelivery{ambiguous: true}
+		return false
 	}
-	url := p.portal + askNoticePath
-	if !multiple {
-		url += "/" + id
+	url := p.portal + askNoticePath + "/" + id
+	if multiple {
+		url = p.portal + askNoticePath + "/open"
 	}
 	push := declarativePush{Format: 8030}
 	push.Notification.Title = askNoticeTitle
@@ -103,21 +109,20 @@ func (p *askApprovalPush) deliver(ctx context.Context, id string, multiple, appr
 	push.Notification.Navigate = url
 	payload, err := json.Marshal(push)
 	if err != nil {
-		return approvalDelivery{ambiguous: true}
+		return false
 	}
 
-	var result approvalDelivery
+	accepted := false
 	for _, slot := range slices.Sorted(maps.Keys(slots)) {
 		record, err := approvalpush.Open(p.key, slot, slots[slot])
 		if err != nil || !p.principal.Matches(record) {
 			p.log.Error(nil, "approval push subscription refused")
-			result.ambiguous = true
 			continue
 		}
-		status := p.sender.Send(ctx, *record.Subscription, payload).Status
+		status := p.sender.Send(ctx, *record.Subscription, payload, deadline).Status
 		switch {
 		case status == http.StatusCreated:
-			result.accepted = true
+			accepted = true
 			p.log.Info("approval push accepted", "status", status)
 		case status == http.StatusNotFound || status == http.StatusGone:
 			if err := p.store.RemoveExpired(ctx, slot, slots[slot]); err != nil {
@@ -125,13 +130,9 @@ func (p *askApprovalPush) deliver(ctx context.Context, id string, multiple, appr
 			}
 		case status < 300:
 			p.log.Error(nil, "approval push delivery unconfirmed", "status", status)
-			result.ambiguous = true
 		default:
 			p.log.Info("approval push refused", "status", status)
 		}
-		if result.status == 0 && status != http.StatusCreated {
-			result.status = status
-		}
 	}
-	return result
+	return accepted
 }

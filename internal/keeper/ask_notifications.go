@@ -296,6 +296,10 @@ func (n *askNotifier) tick(ctx context.Context) {
 			continue
 		}
 		approvalLink := n.usesApprovalOrigin(fresh.Type)
+		apple := n.push != nil && !seen
+		appleAfter := apple && (n.push.both || approvalLink)
+		deadline := fresh.ExpiresAt
+		multiple := false
 		if !seen {
 			// Only coalesce open Asks from this requester that use the same
 			// destination. The phone page only shows approvals and grants,
@@ -307,8 +311,12 @@ func (n *askNotifier) tick(ctx context.Context) {
 				}
 				if _, exists := ledger.State.Seen[pending.ID]; !exists && askRequesterID(pending) == requester && pending.EffectiveState(now) == apiv1.AskStateOpen {
 					batch = append(batch, pending.ID)
+					if apple && (pending.ExpiresAt.IsZero() || !deadline.IsZero() && pending.ExpiresAt.After(deadline)) {
+						deadline = pending.ExpiresAt
+					}
 				}
 			}
+			multiple = len(batch) > 1
 			if len(ledger.State.Seen)+len(batch) > askNotifyMaxIDs {
 				n.log.Error(nil, "ask notification dedupe capacity reached")
 				return
@@ -325,10 +333,13 @@ func (n *askNotifier) tick(ctx context.Context) {
 		// five minutes apart even when the ConfigMap write is slow.
 		dispatchBy := now.Add(noticeStoreTimeout)
 		reservedBy := dispatchBy
-		if n.push != nil && !seen {
+		if apple {
 			// The same rate cap must also cover the final Apple request
 			// and any Pushover fallback after the bounded Apple dispatch.
 			reservedBy = reservedBy.Add(approvalPushHorizon)
+		}
+		if appleAfter {
+			reservedBy = reservedBy.Add(noticeHTTPTimeout + noticeStoreTimeout)
 		}
 		g.Times = append(g.Times, askNotificationSecond(reservedBy))
 		g.RetryAt = 0 // write ahead: an interrupted attempt is never replayed
@@ -342,13 +353,16 @@ func (n *askNotifier) tick(ctx context.Context) {
 			return
 		}
 		outcome, status, retry := pages.OutcomeFailed, 0, true
-		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
-			var webPushOnly bool
-			outcome, status, retry, webPushOnly = n.dispatch(ctx, a.ID, approvalLink, ledger.State.Seen, seen, reservedBy)
-			if webPushOnly {
+		at := n.clock.Now()
+		ready := !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen
+		if ready {
+			if apple && !appleAfter && n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline) {
+				outcome, status, retry = pages.OutcomeSent, http.StatusCreated, false
 				if record := ledger.Pages.Find(key); record != nil {
 					record.Source = pages.SourceAskWebPush
 				}
+			} else {
+				outcome, status, retry = n.send(ctx, a.ID, approvalLink)
 			}
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
@@ -360,6 +374,11 @@ func (n *askNotifier) tick(ctx context.Context) {
 			n.log.Error(nil, "ask notification outcome unconfirmed", "id", a.ID)
 			return
 		}
+		if ready && appleAfter {
+			// Persist Pushover's outcome before starting Apple work. A
+			// scheduled Pushover retry never repeats Apple delivery.
+			n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline)
+		}
 	}
 }
 
@@ -370,33 +389,6 @@ func askNotificationSecond(t time.Time) int64 {
 		second++
 	}
 	return second
-}
-
-// dispatch uses the existing write-ahead group reservation. A scheduled
-// group retry was caused by Pushover, so it must not repeat Apple delivery.
-func (n *askNotifier) dispatch(ctx context.Context, id string, approvalLink bool, seen map[string]string, retry bool, reservedBy time.Time) (outcome pages.Outcome, status int, again, appleOnly bool) {
-	if n.push != nil && !retry {
-		multiple := false
-		for member, group := range seen {
-			if group == id && member != id {
-				multiple = true
-				break
-			}
-		}
-		delivery := n.push.deliver(ctx, id, multiple, approvalLink)
-		if !n.push.both && delivery.accepted {
-			return pages.OutcomeSent, http.StatusCreated, false, true
-		}
-		if !n.push.both && delivery.ambiguous {
-			return pages.OutcomeAmbiguous, delivery.status, false, true
-		}
-		if n.clock.Now().After(reservedBy) {
-			// Pushover was never called. Use its normal scheduled retry.
-			return pages.OutcomeFailed, 0, true, false
-		}
-	}
-	outcome, status, again = n.send(ctx, id, approvalLink)
-	return outcome, status, again, false
 }
 
 func (n *askNotifier) send(ctx context.Context, id string, approvalLink bool) (pages.Outcome, int, bool) {

@@ -2,7 +2,7 @@
   "name": "dev-env Approvals",
   "short_name": "Approvals",
   "id": "/approval-app/manifest.webmanifest",
-  "start_url": "/portal/projects/dev-env/environments/internal/asks",
+  "start_url": "/portal/projects/dev-env/environments/internal/asks/open",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f5f6f8",

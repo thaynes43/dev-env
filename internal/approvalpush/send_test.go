@@ -14,13 +14,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,14 +81,6 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "test-vapid.pem")
-	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
-		t.Fatal(err)
-	}
 
 	const owner = "https://portal.example"
 	now := time.Now().UTC().Truncate(time.Second)
@@ -101,18 +90,23 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 		codes      []int
 		retryAfter string
 		want       int
+		timeLeft   time.Duration
+		ttl        string
 	}{
-		{"accepted", []int{201}, "", 201},
-		{"not found", []int{404}, "", 404},
-		{"gone", []int{410}, "", 410},
-		{"rate limit then accepted", []int{429, 201}, "0", 201},
-		{"server error then accepted", []int{503, 201}, "0", 201},
-		{"retry bounded", []int{500, 502}, "0", 502},
-		{"long retry deferred", []int{429}, "120", 429},
-		{"other refusal", []int{403}, "", 403},
-		{"timeout", []int{0}, "", 0},
-		{"redirect to GET", []int{302}, "", 302},
-		{"redirect repeating POST", []int{307}, "", 307},
+		{"deadline below minimum", []int{201}, "", 201, 3 * time.Minute, "300"},
+		{"deadline between bounds", []int{201}, "", 201, 47 * time.Minute, "2820"},
+		{"deadline above maximum", []int{201}, "", 201, 48 * time.Hour, "86400"},
+		{"no deadline", []int{201}, "", 201, 0, "86400"},
+		{"not found", []int{404}, "", 404, 5 * time.Minute, "300"},
+		{"gone", []int{410}, "", 410, 5 * time.Minute, "300"},
+		{"rate limit then accepted", []int{429, 201}, "0", 201, 5 * time.Minute, "300"},
+		{"server error then accepted", []int{503, 201}, "0", 201, 5 * time.Minute, "300"},
+		{"retry bounded", []int{500, 502}, "0", 502, 5 * time.Minute, "300"},
+		{"long retry deferred", []int{429}, "120", 429, 5 * time.Minute, "300"},
+		{"other refusal", []int{403}, "", 403, 5 * time.Minute, "300"},
+		{"timeout", []int{0}, "", 0, 5 * time.Minute, "300"},
+		{"redirect to GET", []int{302}, "", 302, 5 * time.Minute, "300"},
+		{"redirect repeating POST", []int{307}, "", 307, 5 * time.Minute, "300"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -123,7 +117,7 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 					w.WriteHeader(400)
 					return
 				}
-				verifyPushRequest(t, r, key, phone, auth, payload, owner, now)
+				verifyPushRequest(t, r, key, phone, auth, payload, owner, now, tc.ttl)
 				code := tc.codes[call-1]
 				if code == 0 {
 					<-r.Context().Done()
@@ -137,7 +131,7 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			sender, err := NewSender(file, owner)
+			sender, err := NewSender(key, owner)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,7 +149,11 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 			}
 			defer sender.client.CloseIdleConnections()
 			sender.now = func() time.Time { return now }
-			got := sender.Send(t.Context(), sub, payload)
+			deadline := time.Time{}
+			if tc.timeLeft != 0 {
+				deadline = now.Add(tc.timeLeft)
+			}
+			got := sender.Send(t.Context(), sub, payload, deadline)
 			if got.Status != tc.want || int(calls.Load()) != len(tc.codes) {
 				t.Fatalf("status %d, %d calls, want %d and %d", got.Status, calls.Load(), tc.want, len(tc.codes))
 			}
@@ -163,10 +161,11 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 	}
 }
 
-func verifyPushRequest(t *testing.T, r *http.Request, key *ecdsa.PrivateKey, phone *ecdh.PrivateKey, auth, payload []byte, owner string, now time.Time) {
+func verifyPushRequest(t *testing.T, r *http.Request, key *ecdsa.PrivateKey, phone *ecdh.PrivateKey, auth, payload []byte, owner string, now time.Time, ttl string) {
 	t.Helper()
 	if r.Method != http.MethodPost || r.Header.Get("Content-Encoding") != "aes128gcm" ||
-		r.Header.Get("Content-Type") != "application/octet-stream" || r.Header.Get("TTL") != "300" {
+		r.Header.Get("Content-Type") != "application/octet-stream" || r.Header.Get("TTL") != ttl ||
+		r.Header.Get("Urgency") != "high" {
 		t.Error("missing HTTP Web Push headers")
 	}
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "vapid t=")
@@ -186,7 +185,8 @@ func verifyPushRequest(t *testing.T, r *http.Request, key *ecdsa.PrivateKey, pho
 		t.Error("VAPID signature not verifiable")
 		return
 	}
-	if len(claims.Audience) != 1 || claims.Audience[0] != pushAudience ||
+	if len(parsed.Headers) != 1 || parsed.Headers[0].ExtraHeaders[jose.HeaderType] != "JWT" ||
+		len(claims.Audience) != 1 || claims.Audience[0] != pushAudience ||
 		claims.Expiry == nil || !claims.Expiry.Time().Equal(now.Add(time.Hour)) || claims.Subject != owner {
 		t.Error("unexpected VAPID claims")
 	}

@@ -29,10 +29,12 @@ var askDecisionFinishedPolicy = func() string {
 	return strings.Replace(askDecisionPolicy, "; base-uri", "; script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'; base-uri", 1)
 }()
 
-// In a Home Screen app, a notification navigation takes precedence over
-// the finished page's browser resume redirect.
-var askDecisionAppResumeScript = strings.Replace(askDecisionResumeScript, "(() => {",
-	"(() => {\n  if (matchMedia(\"(display-mode: standalone)\").matches || navigator.standalone === true) return;", 1)
+//go:embed ask_decision_app.js
+var askDecisionStandaloneResumeScript string
+
+var askDecisionAppResumeScript = `if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) {
+` + askDecisionStandaloneResumeScript + `} else {
+` + askDecisionResumeScript + "}"
 var askDecisionAppFinishedPolicy = strings.Replace(askDecisionFinishedPolicy,
 	approvalScriptHash(askDecisionResumeScript), approvalScriptHash(askDecisionAppResumeScript), 1)
 

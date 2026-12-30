@@ -50,14 +50,14 @@ func TestApprovalAppOffKeepsLegacyPageBytes(t *testing.T) {
 
 func TestApprovalAppPolicyHashesRenderedBytes(t *testing.T) {
 	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
-	board, csp, err := RenderAsks(AsksPage{
-		Now: now, ApprovalApp: true, ApprovalPushKey: "fixture-public-key", ApprovalPushAction: "/fixture-action",
+	list, csp, err := RenderOpenRequests(OpenRequestsPage{
+		Now: now, ApprovalPushKey: "fixture-public-key", ApprovalPushAction: "/fixture-action",
 	}, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, resource := range []string{"script", "style"} {
-		_, after, found := strings.Cut(string(board), "<"+resource+">")
+		_, after, found := strings.Cut(string(list), "<"+resource+">")
 		raw, _, closed := strings.Cut(after, "</"+resource+">")
 		if !found || !closed || !strings.Contains(csp, resource+"-src "+approvalScriptHash(raw)) ||
 			strings.Contains(csp, "unsafe-inline") {

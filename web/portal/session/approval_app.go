@@ -13,7 +13,10 @@ import (
 	"github.com/thaynes43/dev-env/web/portal"
 )
 
-const approvalPushAction = AsksPath + "/notifications"
+const (
+	OpenRequestsPath   = AsksPath + "/open"
+	approvalPushAction = AsksPath + "/notifications"
+)
 
 type ApprovalAppConfig struct {
 	VAPIDPublicKey string
@@ -61,6 +64,44 @@ func optionalApprovalApp(root string, asks *AsksSource) (*ApprovalAppConfig, err
 		return nil, errProductionConfig
 	}
 	return &ApprovalAppConfig{VAPIDPublicKey: key, Issuer: issuer, Subject: subject}, nil
+}
+
+func serveOpenRequests(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Handle, record Record) {
+	page := portal.OpenRequestsPage{BoardHref: AsksPath}
+	status := http.StatusOK
+	token, err := c.Asks.credential()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), sessionReadTimeout)
+		defer cancel()
+		var complete bool
+		page.Asks, complete, err = c.Asks.readOpen(ctx, token)
+		if err == nil && !complete {
+			page.Notice = "The list is incomplete. More requests may need you."
+		}
+	}
+	if err != nil {
+		page.Notice = "Open requests could not be read."
+		status = http.StatusServiceUnavailable
+	}
+	if _, _, err := freshAskAuthorization(c, r, key, record); err != nil {
+		authFailure(w, err)
+		return
+	}
+	page.Now = c.Now()
+	if c.ApprovalApp.canSubscribe(record.Principal) {
+		page.ApprovalPushKey = c.ApprovalApp.VAPIDPublicKey
+		page.ApprovalPushAction = approvalPushAction
+		page.CSRF = record.CSRF
+	}
+	body, policy, err := portal.RenderOpenRequests(page, maximumResponse*7/8)
+	if err != nil {
+		authFailure(w, portal.ErrUnavailable)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", policy)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
 
 func serveApprovalAsset(w http.ResponseWriter, r *http.Request, body []byte, media string) {
@@ -120,7 +161,7 @@ func serveApprovalPush(w http.ResponseWriter, r *http.Request, c AssemblyConfig)
 		return
 	}
 	status := c.Asks.setApprovalPush(r.Context(), input)
-	if status == http.StatusNoContent || status == http.StatusConflict {
+	if status == http.StatusNoContent || status == http.StatusConflict || status == http.StatusGone {
 		w.WriteHeader(status)
 		return
 	}

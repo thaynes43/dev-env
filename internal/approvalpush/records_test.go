@@ -23,17 +23,15 @@ func TestSealedSlotsRejectWrongKeyChangesAndStaleRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	pubPath, privPath := filepath.Join(dir, "seal.pub"), filepath.Join(dir, "seal.key")
-	for path, data := range map[string][]byte{pubPath: key.PublicKey().Bytes(), privPath: key.Bytes()} {
-		if err := os.WriteFile(path, []byte(pushB64(data)+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	pubPath := filepath.Join(dir, "seal.pub")
+	if err := os.WriteFile(pubPath, []byte(pushB64(key.PublicKey().Bytes())+"\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	pub, err := LoadSealingKey(pubPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	priv, err := LoadOpeningKey(privPath)
+	priv, err := hpke.NewDHKEMPrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}

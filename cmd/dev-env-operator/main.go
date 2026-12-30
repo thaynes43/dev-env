@@ -1033,6 +1033,10 @@ func run(args []string) error {
 		"sessionNamespace", o.sessionNamespace, "templates", o.templatesNamespace+"/"+o.templatesName,
 		"summonCreateKinds", summonCreateKindsValue(o.summonCreateKinds), "summonedLanes", o.summonedLanes)
 
+	if o.approvalPush != nil {
+		log.Info("approval push sealing key", "fingerprint", approvalpush.Fingerprint(o.approvalPush.Key.Bytes()))
+	}
+
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return err

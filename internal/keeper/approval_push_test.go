@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/approvalpush"
@@ -22,11 +23,17 @@ import (
 )
 
 type approvalPushFake struct {
-	codes    []int
-	payloads []declarativePush
+	codes     []int
+	payloads  []declarativePush
+	deadlines []time.Time
+	before    func()
 }
 
-func (s *approvalPushFake) Send(_ context.Context, _ apiv1.ApprovalPushSubscription, payload []byte) approvalpush.Delivery {
+func (s *approvalPushFake) Send(_ context.Context, _ apiv1.ApprovalPushSubscription, payload []byte, deadline time.Time) approvalpush.Delivery {
+	if s.before != nil {
+		s.before()
+	}
+	s.deadlines = append(s.deadlines, deadline)
 	var push declarativePush
 	if json.Unmarshal(payload, &push) != nil {
 		return approvalpush.Delivery{}
@@ -90,62 +97,129 @@ func saveApprovalPushFixture(t *testing.T, store approvalpush.Store, public hpke
 	}
 }
 
+type approvalPushUnreadableStore struct{ approvalPushStore }
+
+func (approvalPushUnreadableStore) Slots(context.Context) (map[string]string, error) {
+	return nil, approvalpush.ErrUnavailable
+}
+
 func TestApprovalPushModesAndGoneSlots(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		both        bool
-		codes       []int
-		otherPerson bool
-		pushover    int
-		remaining   int
-		want        pages.State
-	}{
-		{"both", true, []int{201}, false, 1, 1, pages.StateSent},
-		{"own-first accepted", false, []int{201}, false, 0, 1, pages.StateSent},
-		{"no phones", false, nil, false, 1, 0, pages.StateSent},
-		{"all refused", false, []int{403, 429, 503}, false, 1, 3, pages.StateSent},
-		{"expired", false, []int{404, 410}, false, 1, 0, pages.StateSent},
-		{"one accepted", false, []int{403, 201, 410}, false, 0, 2, pages.StateSent},
-		{"unknown timeout", false, []int{0, 403}, false, 0, 2, pages.StateAmbiguous},
-		{"redirect refused", false, []int{307}, false, 1, 1, pages.StateSent},
-		{"wrong person", false, nil, true, 0, 1, pages.StateAmbiguous},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		mode := "own-first"
+		if both {
+			mode = "both"
+		}
+		for _, tc := range []struct {
+			name      string
+			codes     []int
+			remaining int
+			accepted  bool
+		}{
+			{"accepted", []int{201}, 1, true},
+			{"no phones", nil, 0, false},
+			{"store unreadable", nil, 0, false},
+			{"record unreadable", nil, 1, false},
+			{"wrong person", nil, 1, false},
+			{"403 refusal", []int{403}, 1, false},
+			{"429 refusal", []int{429}, 1, false},
+			{"5xx refusal", []int{503}, 1, false},
+			{"expired", []int{404, 410}, 0, false},
+			{"redirect refused", []int{307}, 1, false},
+			{"DNS failure", []int{0}, 1, false},
+			{"dial failure", []int{0}, 1, false},
+			{"TLS failure", []int{0}, 1, false},
+			{"timeout", []int{0}, 1, false},
+			{"unknown response", []int{202}, 1, false},
+			{"one accepted despite another failure", []int{0, 201, 410}, 2, true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				f := newAskNoticeFixture(t)
+				id := f.add(1, "one")
+				p, store, sender, public := installApprovalPushFixture(t, f, both, tc.codes...)
+				for i := range tc.codes {
+					saveApprovalPushFixture(t, store, public, p.principal, byte(i+1))
+				}
+				switch tc.name {
+				case "store unreadable":
+					p.store = approvalPushUnreadableStore{store}
+				case "record unreadable":
+					key := types.NamespacedName{Namespace: store.Namespace, Name: approvalpush.ConfigMapName}
+					var cm corev1.ConfigMap
+					if err := store.Reader.Get(f.ctx, key, &cm); err != nil {
+						t.Fatal(err)
+					}
+					cm.Data = map[string]string{"v1-AAAAAAAAAAAAAAAAAAAAAA": "invalid-ciphertext"}
+					if err := store.Writer.Update(f.ctx, &cm); err != nil {
+						t.Fatal(err)
+					}
+				case "wrong person":
+					saveApprovalPushFixture(t, store, public, approvalpush.Principal{Issuer: p.principal.Issuer, Subject: "another-person"}, 1)
+				}
+				pushover := 1
+				if !both && tc.accepted {
+					pushover = 0
+				}
+				f.n.tick(f.ctx)
+				if len(f.sender.notices) != pushover || len(sender.payloads) != len(tc.codes) {
+					t.Fatalf("delivery counts Apple=%d Pushover=%d, want Apple=%d Pushover=%d", len(sender.payloads), len(f.sender.notices), len(tc.codes), pushover)
+				}
+				for _, payload := range sender.payloads {
+					if payload.Format != 8030 || payload.Notification.Title != askNoticeTitle ||
+						payload.Notification.Body != askNoticeBody || payload.Notification.Navigate != p.portal+askNoticePath+"/"+id {
+						t.Fatal("wrong declarative navigation or notification text")
+					}
+				}
+				slots, err := store.Slots(f.ctx)
+				if err != nil || len(slots) != tc.remaining {
+					t.Fatal("wrong remaining Apple subscriptions")
+				}
+				record := f.ledger(t).Pages.Find(askNoticeKind + ":" + id)
+				if record == nil || record.State != pages.StateSent || (record.Source == pages.SourceAskWebPush) != (pushover == 0) {
+					t.Fatal("unexpected shared ledger outcome or delivery source")
+				}
+				for _, value := range []string{"private-fixture-push-address", "fixture-reader", p.portal, askNoticeBody} {
+					if strings.Contains(f.logs.String(), value) {
+						t.Fatal("Apple subscription or payload appeared in log")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestApprovalPushRecordsPushoverBeforeApple(t *testing.T) {
+	for _, kind := range []apiv1.AskType{apiv1.AskTypeInfo, apiv1.AskTypeApproval, apiv1.AskTypeGrant} {
+		t.Run(string(kind), func(t *testing.T) {
 			f := newAskNoticeFixture(t)
-			id := f.add(1, "one")
-			p, store, sender, public := installApprovalPushFixture(t, f, tc.both, tc.codes...)
-			for i := range tc.codes {
-				saveApprovalPushFixture(t, store, public, p.principal, byte(i+1))
+			f.opts.ApprovalOrigin = "https://separate-phone.example"
+			f.restart(t)
+			id := f.addApproval(1, "requester")
+			ask := f.reader.asks[id]
+			ask.Type = kind
+			if kind == apiv1.AskTypeGrant {
+				ask.ExpiresAt = time.Time{}
 			}
-			if tc.otherPerson {
-				saveApprovalPushFixture(t, store, public, approvalpush.Principal{Issuer: p.principal.Issuer, Subject: "another-person"}, 1)
+			f.reader.asks[id] = ask
+			p, store, sender, public := installApprovalPushFixture(t, f, kind == apiv1.AskTypeInfo, 201)
+			saveApprovalPushFixture(t, store, public, p.principal, 1)
+			sender.before = func() {
+				record := f.ledger(t).Pages.Find(askNoticeKind + ":" + id)
+				if len(f.sender.notices) != 1 || record == nil ||
+					record.State != pages.StateSent || record.Source != askNoticeKind {
+					t.Fatal("Apple started before Pushover was sent and recorded")
+				}
+				url := f.opts.PortalOrigin + askNoticePath + "?ask=" + id
+				if kind != apiv1.AskTypeInfo {
+					url = f.opts.ApprovalOrigin + askNoticePath + "/" + id
+				}
+				if f.sender.notices[0].URL != url {
+					t.Fatal("incorrect Pushover destination")
+				}
 			}
 			f.n.tick(f.ctx)
-			if len(f.sender.notices) != tc.pushover || len(sender.payloads) != len(tc.codes) {
-				t.Fatalf("delivery counts Apple=%d Pushover=%d", len(sender.payloads), len(f.sender.notices))
-			}
-			for _, payload := range sender.payloads {
-				if payload.Format != 8030 || payload.Notification.Title != askNoticeTitle ||
-					payload.Notification.Body != askNoticeBody || payload.Notification.Navigate != p.portal+askNoticePath+"/"+id {
-					t.Fatal("wrong declarative navigation or notification text")
-				}
-			}
-			slots, err := store.Slots(f.ctx)
-			if err != nil || len(slots) != tc.remaining {
-				t.Fatal("wrong remaining Apple subscriptions")
-			}
-			ledger, err := f.store.load(f.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			record := ledger.Pages.Find(askNoticeKind + ":" + id)
-			if record == nil || record.State != tc.want || (record.Source == pages.SourceAskWebPush) != (tc.pushover == 0) {
-				t.Fatal("unexpected shared ledger outcome or delivery source")
-			}
-			for _, value := range []string{"private-fixture-push-address", "fixture-reader", p.portal, askNoticeBody} {
-				if strings.Contains(f.logs.String(), value) {
-					t.Fatal("Apple subscription or payload appeared in log")
-				}
+			if len(f.sender.notices) != 1 || len(sender.deadlines) != 1 ||
+				!sender.deadlines[0].Equal(ask.ExpiresAt) {
+				t.Fatal("Pushover or Apple delivery missing, or wrong Apple deadline")
 			}
 		})
 	}
@@ -156,7 +230,11 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	f.opts.ApprovalOrigin = "https://separate-phone.example"
 	f.restart(t)
 	approval := f.addApproval(1, "requester")
-	f.addApproval(2, "requester")
+	later := f.addApproval(2, "requester")
+	ask := f.reader.asks[later]
+	ask.ExpiresAt = ask.ExpiresAt.Add(time.Hour)
+	ask.Scope.ExpiresAt = ask.ExpiresAt
+	f.reader.asks[later] = ask
 	p, store, sender, public := installApprovalPushFixture(t, f, true, 201, 201)
 	saveApprovalPushFixture(t, store, public, p.principal, 1)
 
@@ -165,7 +243,8 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	f.sender.err = errPushoverCredentials
 	f.n.tick(f.ctx)
 	if len(sender.payloads) != 1 || len(f.sender.notices) != 1 ||
-		sender.payloads[0].Notification.Navigate != p.portal+askNoticePath ||
+		sender.payloads[0].Notification.Navigate != p.portal+askNoticePath+"/open" ||
+		!sender.deadlines[0].Equal(ask.ExpiresAt) ||
 		sender.payloads[0].Notification.Body != askApprovalNoticeBody ||
 		f.sender.notices[0].URL != f.opts.ApprovalOrigin+askNoticePath+"/"+approval {
 		t.Fatal("group or destination order changed")
@@ -176,7 +255,7 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	p.sender = restarted
 	f.n.push = p
 	f.sender.err = nil
-	f.clock.Step(askRequesterInterval + approvalPushHorizon + 10*time.Second)
+	f.clock.Step(askRequesterInterval + approvalPushHorizon + noticeHTTPTimeout + 2*noticeStoreTimeout + time.Second)
 	f.n.tick(f.ctx)
 	if len(restarted.payloads) != 0 || len(f.sender.notices) != 2 {
 		t.Fatal("group retry should attempt Pushover only")
@@ -203,7 +282,7 @@ func TestApprovalPushOffPreservesKeeperOperations(t *testing.T) {
 	legacy := newAskNoticeFixture(t)
 	disabled := newAskNoticeFixture(t)
 	opts := ApprovalPushOptions{
-		OpeningKeyFile: "/does-not-exist", VAPIDKeyFile: "/also-does-not-exist",
+		SeedFile: "/does-not-exist",
 	}
 	disabled.n.push = opts.setup(disabled.n.portalOrigin, nil, disabled.n.log)
 	if disabled.n.push != nil {

@@ -76,7 +76,7 @@ func NewAssembly(c AssemblyConfig) http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/auth/") {
-			c.Session.ServeHTTP(w, r)
+			c.Session.serveHTTP(w, r, c.ApprovalApp != nil)
 			return
 		}
 		if r.URL.Path == "/" && r.Method == http.MethodGet && r.URL.RawQuery == "" {

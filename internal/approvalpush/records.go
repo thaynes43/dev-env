@@ -68,26 +68,6 @@ func LoadSealingKey(path string) (hpke.PublicKey, error) {
 	return pub, nil
 }
 
-func LoadOpeningKey(path string) (hpke.PrivateKey, error) {
-	raw, err := tokenfile.Read(path, 256)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	b, ok := apiv1.DecodePushBase64(strings.TrimSpace(string(raw)))
-	if !ok {
-		return nil, ErrUnavailable
-	}
-	ec, err := ecdh.X25519().NewPrivateKey(b)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	key, err := hpke.NewDHKEMPrivateKey(ec)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	return key, nil
-}
-
 func binding(id string) []byte { return []byte("dev-env approval push subscription v1:" + id) }
 
 func seal(key hpke.PublicKey, r apiv1.ApprovalPushRequest) (string, error) {

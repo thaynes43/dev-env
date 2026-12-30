@@ -24,6 +24,7 @@ import (
 
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 	"github.com/thaynes43/dev-env/web/portal"
@@ -265,6 +266,10 @@ func LoadProduction(root string) (Runtime, error) {
 		}
 	}
 	closeStore = false
+	if approvalApp != nil && approvalApp.VAPIDPublicKey != "" {
+		public, _ := apiv1.PushPublicKey(approvalApp.VAPIDPublicKey) // validated when loading the app
+		log.Printf("approval push VAPID key fingerprint=%s", approvalpush.Fingerprint(public.Bytes()))
+	}
 	return Runtime{Handler: productionGate(NewAssembly(AssemblyConfig{Session: engine, Authorizer: authorizer, Reader: portal.UnavailableReader{}, Sessions: sessions, Tasks: tasks, Pages: newPagesSource(pagesEnabled, time.Now, nil), Asks: asks, ApprovalApp: approvalApp, Claims: claims, Send: send, Launch: launchForms, FreshFor: freshFor, Now: time.Now}), productionHost), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, NextProtos: []string{"http/1.1"}}, store: store, questionAudit: questionProject}, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/web/portal"
@@ -42,9 +43,9 @@ func TestApprovalAppAssetsAndPageScope(t *testing.T) {
 	c.ApprovalApp = &ApprovalAppConfig{VAPIDPublicKey: approvalPublicKey(t), Issuer: f.e.config.Verifier.issuer, Subject: "synthetic-subject"}
 	on := NewAssembly(c)
 	detail := AsksPath + "/" + operator.items[0].ID
-	for _, path := range []string{AsksPath, detail, SessionsPath, TasksPath} {
+	for _, path := range []string{AsksPath, OpenRequestsPath, detail, SessionsPath, TasksPath} {
 		a, b, d := get(old, path, true), get(on, path, true), get(manifestOnly, path, true)
-		onAskPage := path == detail || path == AsksPath
+		onAskPage := path == detail || path == OpenRequestsPath
 		for _, enabled := range []*httptest.ResponseRecorder{b, d} {
 			body := enabled.Body.String()
 			if strings.Contains(body, portal.ApprovalAppManifest) != onAskPage ||
@@ -55,17 +56,26 @@ func TestApprovalAppAssetsAndPageScope(t *testing.T) {
 		}
 		if strings.Contains(a.Body.String(), portal.ApprovalAppManifest) ||
 			strings.Contains(d.Body.String(), approvalPushAction) ||
-			strings.Contains(b.Body.String(), approvalPushAction) != (path == AsksPath) {
+			strings.Contains(b.Body.String(), approvalPushAction) != (path == OpenRequestsPath) {
 			t.Fatalf("unexpected onboarding controls for %s", path)
 		}
-		if !onAskPage && (b.Body.String() != a.Body.String() || b.Header().Get("Content-Security-Policy") != a.Header().Get("Content-Security-Policy")) {
+		if (path == SessionsPath || path == TasksPath) && (b.Body.String() != a.Body.String() || b.Header().Get("Content-Security-Policy") != a.Header().Get("Content-Security-Policy")) {
 			t.Fatalf("non-Ask page changed on %s", path)
 		}
 	}
-	openList := get(on, AsksPath, true)
+	openList := get(on, OpenRequestsPath, true)
 	if policy := openList.Header().Get("Content-Security-Policy"); !strings.Contains(policy, "connect-src 'self'") ||
 		strings.Contains(policy, "unsafe-inline") || !strings.Contains(openList.Body.String(), "data-csrf=") {
 		t.Fatal("notification controls did not use a narrow policy")
+	}
+	if missing := get(old, OpenRequestsPath, true); missing.Code != http.StatusForbidden {
+		t.Fatalf("disabled open requests route: HTTP %d", missing.Code)
+	}
+	login := get(on, OpenRequestsPath, false)
+	loginQuery := url.Values{loginReturnParam: {OpenRequestsPath}}
+	if login.Code != http.StatusSeeOther ||
+		login.Header().Get("Location") != "/auth/login?"+loginQuery.Encode() {
+		t.Fatal("open requests did not use the Ask sign-in flow")
 	}
 	for _, asset := range []string{portal.ApprovalAppManifest, portal.ApprovalAppIcon, portal.ApprovalAppLargeIcon} {
 		a, b := get(old, asset, false), get(on, asset, false)
@@ -75,11 +85,85 @@ func TestApprovalAppAssetsAndPageScope(t *testing.T) {
 		if asset == portal.ApprovalAppManifest {
 			var manifest map[string]any
 			if json.Unmarshal(b.Body.Bytes(), &manifest) != nil || manifest["display"] != "standalone" ||
-				manifest["start_url"] != AsksPath || manifest["name"] != "dev-env Approvals" ||
+				manifest["start_url"] != OpenRequestsPath || manifest["name"] != "dev-env Approvals" ||
 				strings.Contains(b.Body.String(), c.ApprovalApp.VAPIDPublicKey) {
 				t.Fatal("unexpected manifest contents")
 			}
 		}
+	}
+}
+
+func TestOpenRequestsReadsOnlyOpenAndChecksLiveAccess(t *testing.T) {
+	f, c, _, _ := asksFixture(t)
+	c.ApprovalApp = &ApprovalAppConfig{}
+	ask := syntheticAsk(f.now)
+	ask.Question = `A long <script>alert("fixture")</script> question`
+	newest := ask
+	newest.ID, newest.Question = "ask-0123456789abcdee", "Newest request"
+	newest.CreatedAt = ask.CreatedAt.Add(time.Minute)
+	cases := []struct {
+		name, want string
+		asks       []apiv1.Ask
+		status     int
+		complete   bool
+	}{
+		{"open requests", "Newest request", []apiv1.Ask{ask, newest}, http.StatusOK, true},
+		{"empty", "Nothing needs you.", nil, http.StatusOK, true},
+		{"partial", "The list is incomplete. More requests may need you.", []apiv1.Ask{ask}, http.StatusOK, false},
+		{"partial empty", "The list is incomplete. More requests may need you.", nil, http.StatusOK, false},
+		{"unavailable", "Open requests could not be read.", nil, http.StatusServiceUnavailable, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				reads++
+				if r.URL.Path != apiv1.PortalAsksPath || r.URL.Query().Get(apiv1.AskQueryState) != apiv1.AskStateFilterOpen {
+					t.Fatal("the app read outside the open list")
+				}
+				if tc.status != http.StatusOK {
+					return askResponse(tc.status, "{}"), nil
+				}
+				body, err := json.Marshal(apiv1.AskList{Asks: append([]apiv1.Ask{}, tc.asks...), Complete: tc.complete})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return askResponse(http.StatusOK, string(body)), nil
+			})}
+			w := httptest.NewRecorder()
+			NewAssembly(c).ServeHTTP(w, f.request(http.MethodGet, OpenRequestsPath, ""))
+			body := w.Body.String()
+			if reads != 1 || w.Code != tc.status || !strings.Contains(body, tc.want) ||
+				!strings.Contains(body, `href="`+AsksPath+`">All requests and history`) {
+				t.Fatalf("open list returned HTTP %d with %d reads", w.Code, reads)
+			}
+			if tc.name != "empty" && strings.Contains(body, "Nothing needs you.") {
+				t.Fatal("an incomplete, unreadable or nonempty list looks empty")
+			}
+			if tc.name == "open requests" {
+				escaped := strings.Index(body, "A long &lt;script&gt;")
+				if escaped < 0 || strings.Contains(body, "<script>alert") ||
+					strings.Index(body, "Newest request") > escaped ||
+					!strings.Contains(body, `href="`+AsksPath+"/"+ask.ID+`"`) ||
+					!strings.Contains(body, "synthetic-agent") || !strings.Contains(body, "Question") ||
+					!strings.Contains(body, "1 hr left") {
+					t.Fatal("open rows lost their ordering, escaping or metadata")
+				}
+			}
+		})
+	}
+	probes := 0
+	c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
+		probes++
+		if probes == 2 {
+			return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
+		}
+		return userInfoResponse(currentAllow), nil
+	})
+	w := httptest.NewRecorder()
+	NewAssembly(c).ServeHTTP(w, f.request(http.MethodGet, OpenRequestsPath, ""))
+	if w.Code != http.StatusForbidden || probes != 2 || strings.Contains(w.Body.String(), "Open requests") {
+		t.Fatal("the app did not recheck live access before rendering")
 	}
 }
 
@@ -177,6 +261,10 @@ func TestApprovalPushPostAuthorizationAndMixedOperator(t *testing.T) {
 	operatorStatus = http.StatusConflict
 	if code := send(c, request()); code != http.StatusConflict {
 		t.Fatalf("full operator HTTP %d", code)
+	}
+	operatorStatus = http.StatusGone
+	if code := send(c, request()); code != http.StatusGone {
+		t.Fatalf("gone subscription HTTP %d", code)
 	}
 	operatorStatus = http.StatusNoContent
 	form.Del("endpoint")

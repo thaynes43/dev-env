@@ -390,8 +390,10 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	decisionID := askDecisionID(r.URL, r.Method == http.MethodPost)
 	boardRoute := r.URL.RawPath == "" && queryOK &&
 		(r.Method == http.MethodGet && r.URL.Path == AsksPath || r.Method == http.MethodPost && r.URL.Path == AsksPath+"/answer")
+	openRoute := c.ApprovalApp != nil && r.Method == http.MethodGet &&
+		r.URL.Path == OpenRequestsPath && r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery
 	decisionRoute := decisionID != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost)
-	if c.Now == nil || (!boardRoute && !decisionRoute) {
+	if c.Now == nil || (!boardRoute && !decisionRoute && !openRoute) {
 		authFailure(w, portal.ErrDenied)
 		return
 	}
@@ -414,6 +416,10 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	}
 	if decisionRoute {
 		serveAskDecision(w, r, c, key, record, username, decisionID)
+		return
+	}
+	if openRoute {
+		serveOpenRequests(w, r, c, key, record)
 		return
 	}
 	page := portal.AsksPage{Notice: "Asks are not connected"}
@@ -530,11 +536,6 @@ func renderAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig, key Ha
 	_, page.CanAnswer = c.Session.config.Store.(commandReceipts)
 	page.CanAnswerGrant = apiv1.ValidAskUsername(username)
 	page.ClaimsNav = c.Claims != nil
-	page.ApprovalApp = c.ApprovalApp != nil
-	if r.Method == http.MethodGet && r.URL.RawQuery == "" && c.ApprovalApp.canSubscribe(record.Principal) {
-		page.ApprovalPushKey = c.ApprovalApp.VAPIDPublicKey
-		page.ApprovalPushAction = approvalPushAction
-	}
 	body, policy, err := portal.RenderAsks(page, maximumResponse*7/8)
 	if err != nil {
 		authFailure(w, portal.ErrUnavailable)

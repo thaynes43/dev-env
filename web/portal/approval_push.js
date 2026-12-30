@@ -8,10 +8,20 @@
   const disable = panel.querySelector("[data-disable]");
   const status = panel.querySelector("[role=status]");
   const storageKey = "dev-env-approval-push";
-  let phoneID, saved = false, busy = false;
+  const hour = 60 * 60 * 1000;
+  const serverKey = panel.dataset.key;
+  let phoneID, saved = false, busy = false, replaceSubscription = false;
+  const tryAgain = "Notifications could not be confirmed. Try again.";
+  const gone = "This phone’s subscription is gone. Turn notifications on again.";
 
-  function bytes(value) {
-    return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  function encode(value) {
+    return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function messageFor(code) {
+    if (code === 409) return "Three phones are already signed up. Turn off notifications on one and try again.";
+    if (code === 410) return gone;
+    return tryAgain;
   }
 
   function show(message) {
@@ -36,6 +46,15 @@
     });
   }
 
+  function remember(at, code) {
+    localStorage.setItem(storageKey, [phoneID, "on", serverKey, at, code].join("."));
+  }
+
+  function usesCurrentKey(subscription, previousKey) {
+    const subscribedKey = subscription.options?.applicationServerKey;
+    return subscribedKey ? encode(subscribedKey) === serverKey : (!previousKey || previousKey === serverKey);
+  }
+
   enable.addEventListener("click", async () => {
     if (busy) return;
     busy = true;
@@ -43,25 +62,27 @@
     let message;
     try {
       if (!phoneID) {
-        const id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-        const value = id.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-        localStorage.setItem(storageKey, value);
-        phoneID = value;
+        phoneID = encode(crypto.getRandomValues(new Uint8Array(16)));
+        localStorage.setItem(storageKey, phoneID);
       }
-      const subscription = await manager.subscribe({
-        userVisibleOnly: true, applicationServerKey: bytes(panel.dataset.key)
-      });
+      const [, , previousKey] = (localStorage.getItem(storageKey) || "").split(".");
+      if (replaceSubscription || (previousKey && previousKey !== serverKey)) {
+        const existing = await manager.getSubscription();
+        if (existing && !await existing.unsubscribe()) throw new Error();
+        localStorage.setItem(storageKey, phoneID);
+        replaceSubscription = false;
+      }
+      const key = Uint8Array.from(atob(serverKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+      const subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const response = await save(subscription);
       if (response.status === 204) {
-        localStorage.setItem(storageKey, phoneID + ".on");
+        remember(Date.now(), 204);
         saved = true;
       } else {
-        message = response.status === 409 ?
-          "Three phones are already signed up. Turn off notifications on one and try again." :
-          "Notifications could not be turned on. Try again.";
+        message = messageFor(response.status);
       }
     } catch {
-      message = "Notifications could not be turned on. Try again.";
+      message = tryAgain;
     } finally {
       busy = false;
       show(message);
@@ -91,23 +112,43 @@
     }
   });
 
-  try {
-    const value = localStorage.getItem(storageKey) || "";
-    const [id, marker] = value.split(".");
-    if (/^[A-Za-z0-9_-]{22}$/.test(id)) {
-      phoneID = id;
-      if (marker === "on") {
-        busy = true;
-        manager.getSubscription().then(subscription => {
-          saved = !!subscription;
-        }, () => {}).finally(() => {
-          busy = false;
-          show();
-        });
+  async function refresh() {
+    busy = true;
+    show("Checking notifications…");
+    let message;
+    try {
+      const subscription = await manager.getSubscription();
+      const [, , previousKey, lastAttempt, lastCode] = (localStorage.getItem(storageKey) || "").split(".");
+      if (!subscription || !usesCurrentKey(subscription, previousKey)) {
+        replaceSubscription = !!subscription;
+        message = gone;
+        return;
       }
+      const now = Date.now();
+      if (previousKey === serverKey && lastAttempt && now - Number(lastAttempt) < hour) {
+        saved = Number(lastCode) === 204;
+        if (!saved) message = messageFor(Number(lastCode));
+        return;
+      }
+      remember(now, 0);
+      const response = await save(subscription);
+      remember(now, response.status);
+      saved = response.status === 204;
+      if (!saved) message = messageFor(response.status);
+    } catch {
+      message = tryAgain;
+    } finally {
+      busy = false;
+      show(message);
     }
+  }
+
+  try {
+    const [id, marker] = (localStorage.getItem(storageKey) || "").split(".");
+    if (/^[A-Za-z0-9_-]{22}$/.test(id)) phoneID = id;
     panel.hidden = false;
     show();
+    if (phoneID && marker === "on" && Notification.permission !== "denied") refresh();
   } catch {
   }
 })();

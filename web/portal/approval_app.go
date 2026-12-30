@@ -15,13 +15,6 @@ const (
 //go:embed approval_app.webmanifest
 var approvalAppManifest []byte
 
-const approvalPushStyle = `
-#approval-notifications[hidden], #approval-notifications [hidden] { display: none; }
-#approval-notifications .btn { min-height: 44px; }
-#approval-notifications p { color: var(--muted); margin-top: 8px; }
-#approval-notifications p:empty { margin: 0; }
-`
-
 //go:embed approval_push.js
 var approvalPushScript string
 
