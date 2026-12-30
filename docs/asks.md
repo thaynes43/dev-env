@@ -326,9 +326,10 @@ the keeper link switch, and acceptance on a phone are separate steps.
 
 The keeper adds `--enable-ask-notifications` (default false). It requires
 leader election, the existing Pushover credential files and endpoint flags,
-and exactly one of `--ask-notify-portal-origin` or `--ask-notify-approval-origin`.
-Both take an HTTPS origin with no credentials, path beyond an optional
-trailing slash, query, or fragment. It runs independently of login notices.
+and `--ask-notify-portal-origin`. The optional `--ask-notify-approval-origin`
+must be a different origin. Each must be HTTPS, with no credentials, query,
+fragment, or path beyond an optional trailing slash. Ask notifications run
+independently of login notices.
 Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved the daily window
 from 07:00 to midnight America/New_York.
 Invalid Ask notification settings log one fixed diagnostic and disable only
@@ -338,8 +339,8 @@ Every 30 seconds, the keeper reads a bounded Ask list from the API server and
 rechecks the selected Ask with GET. Only effectively open Asks can notify.
 An unreadable Ask does not block pushes for readable records. An incomplete
 scan preserves all dedupe entries because it cannot prove any Ask absent.
-The title is `An agent needs your answer` and the priority is 0. With the
-portal origin, the body is `An agent needs your answer. The link opens on
+The title is `An agent needs your answer` and the priority is 0. For a
+home portal push, the body is `An agent needs your answer. The link opens on
 your home network.` The `Open Asks` link is the portal origin plus
 `/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
 needed, the portal returns to the same Ask link after a successful sign-in and
@@ -349,30 +350,34 @@ the validated link from the login cookie and state. Otherwise it opens the Asks
 page.
 
 The phone approval link is off by default. With
-`--ask-notify-approval-origin=https://<approval-host>`, the body is
-`An agent needs your answer. Tap to approve or deny.` The `Open request`
-link goes to the phone approval app at the configured origin plus
+`--ask-notify-approval-origin=https://<approval-host>`, approval and grant Asks
+get the body `An agent needs your answer. Tap to approve or deny.` Their
+`Open request` link goes to the phone approval app at the configured origin plus
 `/portal/projects/dev-env/environments/internal/asks/<id>`, with no query.
-In either mode the Ask ID in the link is the only request data in the push.
-
-The phone approval app displays approval and grant Asks. If the linked Ask
-is an info Ask, the app shows `Request not found` after sign-in. An info Ask
-can be the oldest in a group that also contains approvals or grants, so that
-push links to the info Ask. The phone app's open requests list shows the
-pending approvals and grants. The home portal board also shows info Asks.
+Info Asks keep the home portal push. The keeper chooses the link from the
+type returned by the GET of the representative Ask. The Ask ID in the link
+is the only request data in either push.
 
 Switch the keeper link last, after the approved public route and phone app
-are installed and verified. In one rollout, replace `--ask-notify-portal-origin`
-with `--ask-notify-approval-origin`. To roll back, remove the approval origin
-and restore the prior portal origin in the same rollout. Keep the Ask
-notification ConfigMap in both directions.
+are installed and verified. Add `--ask-notify-approval-origin` alongside
+the required `--ask-notify-portal-origin`. To roll back, remove only
+`--ask-notify-approval-origin`. Keep the Ask notification ConfigMap in both
+directions. Already recorded groups, including mixed groups from before the
+switch, keep their dedupe entries and rate timestamps. Earlier pushes keep
+their original links. An eligible retry uses the current flag and the fresh
+type of the original representative. Asks without a ledger entry use the
+grouping and link rules in effect when their next slot is available.
 
 Pending Asks from the same original requester coalesce into one push linking
-the oldest pending Ask. All those IDs are marked done for notification
-purposes with their representative, including after a failed attempt. If the
-representative closes before its eligible retry, its coalesced siblings get
-no separate push; their durable questions stay visible on the board. Later
-Asks wait for an eligible slot. Caps are
+the oldest pending Ask in the group. With the phone origin set, approvals
+and grants share a group and info Asks get their own group. Each poll tries
+approval and grant groups first. An info group from the same requester
+then waits for the next eligible slot. Without the phone origin, the keeper
+groups all types together by requester and uses the oldest Ask as the link.
+All IDs in a group are deduplicated with their representative, including
+after a failed attempt. If the representative closes before its eligible
+retry, its coalesced siblings get no separate push; their durable questions
+stay visible on the board. Caps are
 one Ask push per requester per five minutes and six Ask pushes per configured
 recipient per rolling hour. Reservations, including failed attempts, consume
 slots conservatively. The keeper has one configured Pushover recipient; its

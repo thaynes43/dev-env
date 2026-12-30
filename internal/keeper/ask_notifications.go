@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -52,13 +54,32 @@ func (o AskNotificationOptions) Validate() error {
 	if !o.Enabled {
 		return nil
 	}
-	if (o.PortalOrigin != "" && o.ApprovalOrigin != "") || !httpsOrigin(cmp.Or(o.ApprovalOrigin, o.PortalOrigin)) {
-		return errors.New("ask notifications require exactly one HTTPS origin without credentials, path, query or fragment")
+	if !httpsOrigin(o.PortalOrigin) {
+		return errors.New("ask notifications require a configured HTTPS portal origin without credentials, path, query or fragment")
+	}
+	if o.ApprovalOrigin != "" {
+		if !httpsOrigin(o.ApprovalOrigin) {
+			return errors.New("ask notification approval origin must be HTTPS without credentials, path, query or fragment")
+		}
+		portalHost, portalPort := askOriginHostPort(o.PortalOrigin)
+		approvalHost, approvalPort := askOriginHostPort(o.ApprovalOrigin)
+		if strings.EqualFold(portalHost, approvalHost) && portalPort == approvalPort {
+			return errors.New("ask notification approval origin must differ from the portal origin")
+		}
 	}
 	if _, err := o.window(); err != nil {
 		return err
 	}
 	return nil
+}
+
+func askOriginHostPort(origin string) (string, string) {
+	u, _ := url.Parse(origin) // validated HTTPS origin
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
+	return host, strings.TrimLeft(cmp.Or(u.Port(), "443"), "0")
 }
 
 // DisableInvalid keeps optional notification configuration from stopping the
@@ -154,14 +175,14 @@ type askNotificationReader interface {
 // No send occurs without a confirmed write-ahead CAS of dedupe, rate and page
 // records. A recorded attempt with no outcome is Unknown and never replayed.
 type askNotifier struct {
-	reader       askNotificationReader
-	store        askNotificationStore
-	sender       NoticeSender
-	clock        clock.Clock
-	log          logr.Logger
-	origin       string
-	approvalLink bool
-	window       askNoticeWindow
+	reader         askNotificationReader
+	store          askNotificationStore
+	sender         NoticeSender
+	clock          clock.Clock
+	log            logr.Logger
+	portalOrigin   string
+	approvalOrigin string
+	window         askNoticeWindow
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -183,7 +204,8 @@ func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, stor
 	}
 	return &askNotifier{
 		reader: reader, store: store, sender: sender, clock: clk, log: log, window: w,
-		origin: strings.TrimSuffix(cmp.Or(o.ApprovalOrigin, o.PortalOrigin), "/"), approvalLink: o.ApprovalOrigin != "",
+		portalOrigin:   strings.TrimSuffix(o.PortalOrigin, "/"),
+		approvalOrigin: strings.TrimSuffix(o.ApprovalOrigin, "/"),
 	}, nil
 }
 
@@ -203,6 +225,10 @@ func (n *askNotifier) Start(ctx context.Context) error {
 func askRequesterID(a apiv1.Ask) string {
 	d := sha256.Sum256([]byte(a.Context.SessionUID))
 	return hex.EncodeToString(d[:])
+}
+
+func (n *askNotifier) usesApprovalOrigin(typ apiv1.AskType) bool {
+	return n.approvalOrigin != "" && (typ == apiv1.AskTypeApproval || typ == apiv1.AskTypeGrant)
 }
 
 func (n *askNotifier) tick(ctx context.Context) {
@@ -225,6 +251,10 @@ func (n *askNotifier) tick(ctx context.Context) {
 	// Treat a malformed record as unreadable, like a skipped record from the store.
 	incomplete = incomplete || len(asks) != count
 	sort.Slice(asks, func(i, j int) bool {
+		iApproval, jApproval := n.usesApprovalOrigin(asks[i].Type), n.usesApprovalOrigin(asks[j].Type)
+		if iApproval != jApproval {
+			return iApproval
+		}
 		if !asks[i].CreatedAt.Equal(asks[j].CreatedAt) {
 			return asks[i].CreatedAt.Before(asks[j].CreatedAt)
 		}
@@ -262,11 +292,16 @@ func (n *askNotifier) tick(ctx context.Context) {
 		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.State.room(requester, now) {
 			continue
 		}
+		approvalLink := n.usesApprovalOrigin(fresh.Type)
 		if !seen {
-			// One push links the oldest pending Ask and coalesces all pending
-			// open Asks from the same original requester in this snapshot.
-			var batch []string
+			// Only coalesce open Asks from this requester that use the same
+			// destination. The phone page only shows approvals and grants,
+			// so its push must leave info Asks pending for the home portal.
+			batch := []string{a.ID}
 			for _, pending := range asks {
+				if pending.ID == a.ID || n.usesApprovalOrigin(pending.Type) != approvalLink {
+					continue
+				}
 				if _, exists := ledger.State.Seen[pending.ID]; !exists && askRequesterID(pending) == requester && pending.EffectiveState(now) == apiv1.AskStateOpen {
 					batch = append(batch, pending.ID)
 				}
@@ -299,7 +334,7 @@ func (n *askNotifier) tick(ctx context.Context) {
 		}
 		outcome, status, retry := pages.OutcomeFailed, 0, true
 		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
-			outcome, status, retry = n.send(ctx, a.ID)
+			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
 		if retry && len(g.Times) == 1 {
@@ -322,12 +357,12 @@ func askNotificationSecond(t time.Time) int64 {
 	return second
 }
 
-func (n *askNotifier) send(ctx context.Context, id string) (pages.Outcome, int, bool) {
+func (n *askNotifier) send(ctx context.Context, id string, approvalLink bool) (pages.Outcome, int, bool) {
 	notice := Notice{Title: askNoticeTitle, Message: askNoticeBody, Priority: 0,
-		URL: n.origin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
-	if n.approvalLink {
+		URL: n.portalOrigin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+	if approvalLink {
 		notice.Message = askApprovalNoticeBody
-		notice.URL = n.origin + askNoticePath + "/" + id
+		notice.URL = n.approvalOrigin + askNoticePath + "/" + id
 		notice.URLTitle = "Open request"
 	}
 	var rc Receipt

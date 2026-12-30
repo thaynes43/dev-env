@@ -22,8 +22,8 @@ func TestAskNotificationFlags(t *testing.T) {
 	if err != nil || !o.askNotifications.Enabled || o.askNotifications.Window != "09:00-21:00" {
 		t.Fatalf("explicit flags: %+v %v", o.askNotifications, err)
 	}
-	o, err = parseFlags([]string{"--enable-ask-notifications", "--ask-notify-approval-origin=https://approval.example/"})
-	if err != nil || !o.askNotifications.Enabled || o.askNotifications.ApprovalOrigin != "https://approval.example/" || o.askNotifications.PortalOrigin != "" {
+	o, err = parseFlags([]string{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example", "--ask-notify-approval-origin=https://approval.example/"})
+	if err != nil || !o.askNotifications.Enabled || o.askNotifications.ApprovalOrigin != "https://approval.example/" || o.askNotifications.PortalOrigin != "https://portal.example" {
 		t.Fatalf("approval flags: %+v %v", o.askNotifications, err)
 	}
 	o, err = parseFlags([]string{"--ask-notify-approval-origin=https://approval.example"})
@@ -32,9 +32,10 @@ func TestAskNotificationFlags(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--enable-ask-notifications"},
-		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example", "--ask-notify-approval-origin=https://approval.example"},
-		{"--enable-ask-notifications", "--ask-notify-approval-origin=http://approval.example"},
-		{"--enable-ask-notifications", "--ask-notify-approval-origin=https://approval.example/?token=secret"},
+		{"--enable-ask-notifications", "--ask-notify-approval-origin=https://approval.example"},
+		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example", "--ask-notify-approval-origin=https://portal.example/"},
+		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example", "--ask-notify-approval-origin=http://approval.example"},
+		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example", "--ask-notify-approval-origin=https://approval.example/?token=secret"},
 		{"--enable-ask-notifications", "--ask-notify-portal-origin=http://portal.example"},
 		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://token@portal.example"},
 		{"--enable-ask-notifications", "--ask-notify-portal-origin=https://portal.example/?token=secret"},
