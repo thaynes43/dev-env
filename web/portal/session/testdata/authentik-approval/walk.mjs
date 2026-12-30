@@ -351,9 +351,10 @@ async function withWalk(browser, stack, router, wire) {
         await route.continue();
       }
     }, { times: 1 });
-    const answered = p.page.waitForResponse(res => pathname(res.url()) === path(label) + '/answer');
-    await button(p.page, choice).click();
-    const response = await answered;
+    const [response] = await Promise.all([
+      p.page.waitForResponse(res => pathname(res.url()) === path(label) + '/answer'),
+      button(p.page, choice).click(),
+    ]);
     check(payload?.csrf && payload.data.decision === choice.toLowerCase(), 'browser did not send the selected answer');
     if (!intercept) {
       check(response.status() === 200, `${choice} returned HTTP ${response.status()}`);
@@ -411,9 +412,11 @@ async function withWalk(browser, stack, router, wire) {
     const hits = p.hits.identity;
     await p.context.clearCookies({ name: approvalCookie });
     await visit(p, label, 1);
-    const blocked = p.page.waitForResponse(res => pathname(res.url()) === '/phone/open/finish');
-    await button(p.page, 'Open with Face ID').click();
-    check((await blocked).status() === 403, 'removed passkey reopened the request');
+    const [blocked] = await Promise.all([
+      p.page.waitForResponse(res => pathname(res.url()) === '/phone/open/finish'),
+      button(p.page, 'Open with Face ID').click(),
+    ]);
+    check(blocked.status() === 403, 'removed passkey reopened the request');
     check(p.hits.identity === hits, 'refused phone contacted Authentik from the browser');
   }
   async function tally() {
@@ -667,11 +670,19 @@ async function deleteFromAdmin(page, adminURL, password) {
   const table = page.locator('ak-user-oauth-refresh-token-list');
   const row = table.getByRole('row').filter({ has: page.getByRole('link', { name: 'Approvals', exact: true }) }).first();
   await row.getByRole('checkbox').check();
-  await table.getByRole('button', { name: 'Delete', exact: true }).click();
-  const deletion = page.waitForResponse(res => res.request().method() === 'DELETE' &&
-    pathname(res.url()).startsWith('/api/v3/oauth2/refresh_tokens/'));
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
-  check((await deletion).status() === 204, 'Authentik admin did not delete the selected refresh token');
+  const deletionForm = table.locator('ak-forms-delete-bulk');
+  await browserStep('open the selected refresh token’s deletion dialog', () =>
+    deletionForm.getByRole('button', { name: 'Delete', exact: true }).click());
+  // Scope the confirmation to the modal's danger button inside Authentik's
+  // spinner component. On a narrow viewport, use its keyboard activation.
+  const confirm = deletionForm.getByRole('dialog').locator('ak-spinner-button.pf-m-danger button');
+  await browserStep('find the admin confirmation button', () => confirm.waitFor({ state: 'visible' }));
+  const [deletion] = await browserStep('confirm the selected refresh token’s deletion', () => Promise.all([
+    page.waitForResponse(res => res.request().method() === 'DELETE' &&
+      new URL(res.url()).origin === identityOrigin && /\/oauth2\/refresh_tokens\/[^/]+\/?$/.test(pathname(res.url()))),
+    confirm.press('Enter'),
+  ]));
+  check(deletion.status() === 204, `Authentik admin deletion returned HTTP ${deletion.status()}`);
 }
 
 async function main() {
