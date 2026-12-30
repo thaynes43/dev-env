@@ -9,7 +9,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
 
@@ -19,15 +18,19 @@ import (
 )
 
 const (
-	modelLedgerKey   = "model-gate"
+	modelLedgerName  = "dev-env-duet-models"
+	modelLedgerKey   = "claude-duet"
 	modelLedgerBytes = 256 << 10
 	modelLedgerMax   = 1024
+	modelHoldTime    = modelgate.CallTimeout + time.Minute
+	maxLedgerSpend   = 1_001_000_000_000_000_000
 )
 
 // ModelGateConfig is the operator's deployment-owned model-gate configuration.
 type ModelGateConfig struct {
 	URL, EnabledFile string
 	Daily, Weekly    int64 // nanodollars
+	LedgerReader     client.Reader
 }
 
 func (c ModelGateConfig) enabled() bool {
@@ -35,10 +38,12 @@ func (c ModelGateConfig) enabled() bool {
 }
 
 type modelLedger struct {
-	Schema string      `json:"schema"`
-	Clock  time.Time   `json:"clock"`
-	Spend  *modelSpend `json:"spend"`
-	Calls  []modelCall `json:"calls"`
+	Schema   string                `json:"schema"`
+	Clock    time.Time             `json:"clock"`
+	Spend    *modelSpend           `json:"spend"`
+	Calls    []modelCall           `json:"calls"`
+	Last     map[string]modelInput `json:"last,omitempty"`
+	Released map[string]time.Time  `json:"released,omitempty"`
 	// A workspace mismatch stops all replicas until an operator reviews it.
 	Tripped bool `json:"tripped,omitempty"`
 }
@@ -53,18 +58,32 @@ type modelCall struct {
 	Session   string    `json:"session"`
 	At        time.Time `json:"at"`
 	Model     string    `json:"model"`
-	MaxOutput int64     `json:"maxOutput,omitempty"`
-	Count     bool      `json:"count,omitempty"`
+	MaxOutput int64     `json:"maxOutput"`
+	Reserved  int64     `json:"reserved"`
 	Tokens    int64     `json:"tokens"`
+	Deadline  time.Time `json:"deadline"`
 	Ended     time.Time `json:"ended,omitzero"`
+}
+
+type modelInput struct {
+	Tokens   int64     `json:"tokens"`
+	Deadline time.Time `json:"deadline"`
 }
 
 func modelLedgerUnavailable() *apiError {
 	return newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet model ledger is unavailable")
 }
 
+func modelGateDisabled() *apiError {
+	e := newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet model gate is disabled")
+	e.body.Reason = modelgate.ReasonDisabled
+	return e
+}
+
+func modelDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
+
 func modelWeek(t time.Time) time.Time {
-	return t.UTC().Truncate(24*time.Hour).AddDate(0, 0, -((int(t.UTC().Weekday()) + 6) % 7))
+	return modelDay(t).AddDate(0, 0, -((int(t.UTC().Weekday()) + 6) % 7))
 }
 
 func decodeModelLedger(cm *corev1.ConfigMap) (modelLedger, error) {
@@ -79,19 +98,32 @@ func decodeModelLedger(cm *corev1.ConfigMap) (modelLedger, error) {
 	strict, err := kjson.UnmarshalStrict([]byte(raw), &l)
 	if err != nil || len(strict) != 0 || l.Schema != "dev-env.duet-models.v1" || l.Clock.IsZero() ||
 		l.Spend == nil || l.Spend.Daily == nil || l.Spend.Weekly == nil || *l.Spend.Daily < 0 ||
-		*l.Spend.Weekly < *l.Spend.Daily || *l.Spend.Weekly > 1_000_000_000_999_999_999 ||
-		l.Calls == nil || len(l.Calls) > modelLedgerMax {
+		*l.Spend.Weekly < *l.Spend.Daily || *l.Spend.Weekly > maxLedgerSpend ||
+		l.Calls == nil || len(l.Calls) > modelLedgerMax || len(l.Last) > modelLedgerMax || len(l.Released) > modelLedgerMax {
 		return l, modelLedgerUnavailable()
 	}
 	seen := make(map[string]bool, len(l.Calls))
 	for _, c := range l.Calls {
-		_, tokens, ok := modelgate.WorstCase(c.Model, c.MaxOutput, c.Count)
-		if !ok || c.ID == "" || seen[c.ID] || c.Session == "" || c.At.IsZero() || c.At.After(l.Clock) ||
-			c.Tokens < 0 || c.Tokens > tokens || c.Ended.IsZero() && c.Tokens != tokens ||
-			!c.Ended.IsZero() && (c.Ended.Before(c.At) || c.Ended.After(l.Clock)) {
+		upper, ok := (modelgate.InputEstimate{Cache: true, Hour: true}).Cost(c.Model, modelgate.MaxInputTokens, c.MaxOutput)
+		_, released := l.Released[c.ID]
+		if !ok || !modelgate.ValidReservation(c.ID) || seen[c.ID] || released || c.Session == "" ||
+			c.At.IsZero() || c.At.After(l.Clock) || !c.Deadline.After(c.At) || c.Reserved <= 0 || c.Reserved > upper ||
+			c.Tokens < 0 || c.Tokens > modelgate.MaxInputTokens+c.MaxOutput ||
+			(c.Ended.IsZero() && c.Tokens < c.MaxOutput) ||
+			(!c.Ended.IsZero() && (c.Ended.Before(c.At) || c.Ended.After(l.Clock))) {
 			return l, modelLedgerUnavailable()
 		}
 		seen[c.ID] = true
+	}
+	for session, input := range l.Last {
+		if session == "" || input.Tokens <= 0 || input.Tokens > modelgate.MaxInputTokens || !input.Deadline.After(l.Clock) {
+			return l, modelLedgerUnavailable()
+		}
+	}
+	for id, at := range l.Released {
+		if !modelgate.ValidReservation(id) || at.IsZero() || at.After(l.Clock) {
+			return l, modelLedgerUnavailable()
+		}
 	}
 	return l, nil
 }
@@ -101,7 +133,7 @@ func (l *modelLedger) advance(now time.Time) {
 	if !now.After(l.Clock) {
 		return
 	}
-	if !now.Truncate(24 * time.Hour).Equal(l.Clock.UTC().Truncate(24 * time.Hour)) {
+	if !modelDay(now).Equal(modelDay(l.Clock)) {
 		*l.Spend.Daily = 0
 	}
 	if !modelWeek(now).Equal(modelWeek(l.Clock)) {
@@ -110,60 +142,114 @@ func (l *modelLedger) advance(now time.Time) {
 	l.Clock = now
 	l.Calls = slices.DeleteFunc(l.Calls, func(c modelCall) bool {
 		if !c.Ended.IsZero() {
-			return now.Sub(c.Ended) >= time.Minute
+			return now.Sub(c.Ended) >= time.Minute && now.Sub(c.At) >= time.Minute
 		}
-		return now.Sub(c.At) >= modelgate.CallTimeout+15*time.Second
+		if now.Sub(c.At) < modelHoldTime {
+			return false
+		}
+		l.charge(c.At, c.Reserved)
+		return true
 	})
+	for uid, input := range l.Last {
+		if !now.Before(input.Deadline) {
+			delete(l.Last, uid)
+		}
+	}
+	for id, at := range l.Released {
+		if now.Sub(at) >= time.Minute {
+			delete(l.Released, id)
+		}
+	}
+}
+
+func (l *modelLedger) charge(at time.Time, cost int64) {
+	if modelDay(at).Equal(modelDay(l.Clock)) {
+		*l.Spend.Daily += cost
+	}
+	if modelWeek(at).Equal(modelWeek(l.Clock)) {
+		*l.Spend.Weekly += cost
+	}
 }
 
 func (l modelLedger) checkBudget(c ModelGateConfig, price int64) error {
 	if l.Tripped {
-		return modelLedgerUnavailable()
+		return modelGateDisabled()
 	}
-	if c.Daily-*l.Spend.Daily < price || c.Daily <= *l.Spend.Daily {
-		return tooManyRequests("Claude Duet daily model budget is spent or cannot cover the reservation")
+	daily, weekly := c.Daily-*l.Spend.Daily, c.Weekly-*l.Spend.Weekly
+	for _, limit := range []struct {
+		name string
+		left int64
+	}{{"daily", daily}, {"weekly", weekly}} {
+		if limit.left < price {
+			e := tooManyRequests("Claude Duet %s model budget is spent or cannot cover this call", limit.name)
+			e.body.Reason = modelgate.ReasonSpent
+			return e
+		}
 	}
-	if c.Weekly-*l.Spend.Weekly < price || c.Weekly <= *l.Spend.Weekly {
-		return tooManyRequests("Claude Duet weekly model budget is spent or cannot cover the reservation")
+	var reserved int64
+	for _, call := range l.Calls {
+		if call.Ended.IsZero() {
+			reserved += call.Reserved
+		}
+	}
+	if min(daily, weekly)-reserved < price {
+		return tooManyRequests("Claude Duet model budget is held by open calls")
 	}
 	return nil
 }
 
-func (s *Server) checkDuetStartSpend(ctx context.Context, cm *corev1.ConfigMap, p v1alpha1.CallerPolicySpec, agent string, now time.Time) error {
+func (s *Server) checkDuetStartSpend(ctx context.Context, p v1alpha1.CallerPolicySpec, agent, model string, now time.Time) error {
 	if agent != "claude" {
 		return s.checkDuetAllowance(ctx, p, agent, now)
 	}
 	if !s.ModelGate.enabled() {
-		return modelLedgerUnavailable()
+		return modelGateDisabled()
 	}
-	l, err := decodeModelLedger(cm)
+	price, ok := modelgate.TypicalCost(model)
+	if !ok {
+		return forbidden("Claude Duet model is not priced")
+	}
+	var stamp time.Time
+	_, l, err := s.readModelLedger(context.WithValue(ctx, modelClockKey{}, &stamp))
 	if err != nil {
 		return err
 	}
-	l.advance(now)
-	return l.checkBudget(s.ModelGate, 0)
+	billingTime, err := s.modelLedgerTime(l, stamp)
+	if err != nil {
+		return err
+	}
+	l.advance(billingTime)
+	return l.checkBudget(s.ModelGate, price)
 }
 
 func (s *Server) readModelLedger(ctx context.Context) (*corev1.ConfigMap, modelLedger, error) {
-	// Share the resourceVersion with start charges. Moving these keys into
-	// separate objects would let a start race past a newly spent budget.
 	var cm corev1.ConfigMap
-	key := client.ObjectKey{Namespace: callerPolicyNamespace, Name: duetLedgerName}
-	if s.Live == nil || s.Client == nil || s.Live.Get(ctx, key, &cm) != nil {
+	key := client.ObjectKey{Namespace: callerPolicyNamespace, Name: modelLedgerName}
+	reader := s.ModelGate.LedgerReader
+	if reader == nil {
+		reader = s.Live
+	}
+	if reader == nil || s.Client == nil || reader.Get(ctx, key, &cm) != nil {
 		return nil, modelLedger{}, modelLedgerUnavailable()
 	}
 	l, err := decodeModelLedger(&cm)
 	return &cm, l, err
 }
 
-func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger) error) error {
+func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger) (bool, error)) error {
 	for range duetLedgerRetries {
-		cm, l, err := s.readModelLedger(ctx)
+		var stamp time.Time
+		cm, l, err := s.readModelLedger(context.WithValue(ctx, modelClockKey{}, &stamp))
 		if err != nil {
 			return err
 		}
-		l.advance(s.now())
-		if err := update(&l); err != nil {
+		billingTime, err := s.modelLedgerTime(l, stamp)
+		if err != nil {
+			return err
+		}
+		l.advance(billingTime)
+		changed, err := update(&l)
+		if err != nil || !changed {
 			return err
 		}
 		raw, err := json.Marshal(l)
@@ -176,8 +262,6 @@ func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger
 			continue
 		}
 		if err != nil {
-			// An unconfirmed reservation never permits a call. It may have
-			// been persisted, in which case the budget holds the whole amount.
 			return modelLedgerUnavailable()
 		}
 		return nil
@@ -185,29 +269,39 @@ func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger
 	return modelLedgerUnavailable()
 }
 
-func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorization, req modelgate.OperatorRequest) (string, error) {
-	cost, tokens, ok := modelgate.WorstCase(req.Model, req.MaxOutput, req.Count)
-	if !ok {
-		return "", forbidden("Claude Duet model reservation is not priced")
+func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorization, req modelgate.OperatorRequest) error {
+	if !modelgate.ValidReservation(req.Reservation) || !req.Estimate.Valid() {
+		return forbidden("invalid Claude Duet model reservation")
 	}
-	id := string(uuid.NewUUID())
-	err := s.updateModelLedger(ctx, func(l *modelLedger) error {
-		if !s.ModelGate.enabled() || !s.now().Before(auth.Deadline) || l.Clock.After(s.now().UTC().Add(5*time.Second)) {
-			return modelLedgerUnavailable()
+	return s.updateModelLedger(ctx, func(l *modelLedger) (bool, error) {
+		if !s.ModelGate.enabled() || l.Tripped {
+			return false, modelGateDisabled()
+		}
+		if !l.Clock.Before(auth.Deadline) {
+			return false, forbidden("the Claude Duet session has ended")
+		}
+		input := req.Estimate.Tokens(l.Last[auth.SessionUID].Tokens)
+		cost, ok := req.Estimate.Cost(req.Model, input, req.MaxOutput)
+		if !ok {
+			return false, forbidden("Claude Duet model reservation is not priced")
 		}
 		if err := l.checkBudget(s.ModelGate, cost); err != nil {
-			return err
+			return false, err
 		}
 		inFlight, requests, used := 0, 0, int64(0)
+		if _, released := l.Released[req.Reservation]; released {
+			return false, forbidden("Claude Duet model reservation already ended")
+		}
 		for _, c := range l.Calls {
+			if c.ID == req.Reservation {
+				return false, forbidden("Claude Duet model reservation already exists")
+			}
 			if auth.SessionUID != c.Session {
 				continue
 			}
 			if c.Ended.IsZero() {
 				inFlight++
 			}
-			// Hold the rate reservation while the stream can still generate
-			// tokens, even if it began in an earlier minute.
 			if l.Clock.Sub(c.At) < time.Minute {
 				requests++
 			}
@@ -215,53 +309,61 @@ func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorizat
 				used += c.Tokens
 			}
 		}
+		tokens := input + req.MaxOutput
 		if len(l.Calls) >= modelLedgerMax || inFlight >= modelgate.MaxInFlight ||
 			requests >= modelgate.RequestsPerMin || used+tokens > modelgate.TokensPerMin {
-			return tooManyRequests("Claude Duet model call limit is reached")
+			return false, tooManyRequests("Claude Duet model call limit is reached")
 		}
-		*l.Spend.Daily += cost
-		*l.Spend.Weekly += cost
 		l.Calls = append(l.Calls, modelCall{
-			ID: id, Session: auth.SessionUID, At: l.Clock, Model: req.Model,
-			MaxOutput: req.MaxOutput, Count: req.Count, Tokens: tokens,
+			ID: req.Reservation, Session: auth.SessionUID, At: l.Clock, Model: req.Model,
+			MaxOutput: req.MaxOutput, Reserved: cost, Tokens: tokens, Deadline: auth.Deadline,
 		})
-		return nil
+		return true, nil
 	})
-	return id, err
 }
 
 func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequest) error {
-	return s.updateModelLedger(ctx, func(l *modelLedger) error {
+	return s.updateModelLedger(ctx, func(l *modelLedger) (bool, error) {
 		for i := range l.Calls {
 			c := &l.Calls[i]
-			if c.ID != req.Reservation || !c.Ended.IsZero() {
+			if c.ID != req.Reservation {
 				continue
 			}
+			if !c.Ended.IsZero() {
+				return false, nil
+			}
 			c.Ended = l.Clock
-			if req.Usage == nil {
-				return nil // A broken call keeps its reservation.
+			cost := c.Reserved
+			if req.Usage != nil {
+				if actual, ok := modelgate.ActualCost(c.Model, c.MaxOutput, *req.Usage); ok {
+					cost = actual
+					c.Tokens = req.Usage.RateTokens()
+					if input := req.Usage.TotalInput(); input > 0 && c.Deadline.After(l.Clock) {
+						if l.Last == nil {
+							l.Last = make(map[string]modelInput)
+						}
+						l.Last[c.Session] = modelInput{Tokens: input, Deadline: c.Deadline}
+					}
+				}
 			}
-			reserved, _, _ := modelgate.WorstCase(c.Model, c.MaxOutput, c.Count)
-			actual, ok := modelgate.ActualCost(c.Model, c.MaxOutput, c.Count, *req.Usage)
-			if !ok || actual > reserved {
-				return nil
-			}
-			refund := reserved - actual
-			sameDay := c.At.UTC().Truncate(24 * time.Hour).Equal(l.Clock.UTC().Truncate(24 * time.Hour))
-			sameWeek := modelWeek(c.At).Equal(modelWeek(l.Clock))
-			if sameDay && refund > *l.Spend.Daily || sameWeek && refund > *l.Spend.Weekly {
-				return modelLedgerUnavailable()
-			}
-			if sameDay {
-				*l.Spend.Daily -= refund
-			}
-			if sameWeek {
-				*l.Spend.Weekly -= refund
-			}
-			c.Tokens = req.Usage.TotalInput() + req.Usage.Output
-			return nil
+			l.charge(c.At, cost)
+			return true, nil
 		}
-		// An already settled or expired ID cannot issue a second refund.
-		return nil
+		// A cancellation before upstream dispatch can race the reserve write.
+		// Record it under the same resourceVersion to fence a delayed reserve.
+		if !req.CancelReserve {
+			return false, nil
+		}
+		if _, released := l.Released[req.Reservation]; released {
+			return false, nil
+		}
+		if len(l.Released) >= modelLedgerMax {
+			return false, modelLedgerUnavailable()
+		}
+		if l.Released == nil {
+			l.Released = make(map[string]time.Time)
+		}
+		l.Released[req.Reservation] = l.Clock
+		return true, nil
 	})
 }

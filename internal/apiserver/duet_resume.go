@@ -33,7 +33,7 @@ func (s *Server) patchDuetResume(ctx context.Context, c *caller, orig, next *v1a
 				newError(http.StatusConflict, apiv1.CodeConflict, "Claude Duet session changed during resume admission"))
 		}
 
-		if err := s.checkDuetStartSpend(ctx, cm, policy.Spec, string(current.Spec.Agent), s.now()); err != nil {
+		if err := s.checkDuetStartSpend(ctx, policy.Spec, string(current.Spec.Agent), current.Spec.Model, s.now()); err != nil {
 			return err
 		}
 		entry.observe(sessions, s.now().UTC())

@@ -20,8 +20,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -59,14 +61,25 @@ func TestDuetSpentOrMissingModelBudgetRefusesUnchargedStarts(t *testing.T) {
 		configure func(*testing.T, *fixture)
 	}{
 		{"daily", 429, func(t *testing.T, f *fixture) { spendDuetBudget(t, f, f.srv.ModelGate.Daily, f.srv.ModelGate.Daily) }},
+		{"below-typical", 429, func(t *testing.T, f *fixture) {
+			typical, _ := modelgate.TypicalCost(proofModel)
+			spent := f.srv.ModelGate.Daily - typical + 1
+			spendDuetBudget(t, f, spent, spent)
+		}},
 		{"weekly", 429, func(t *testing.T, f *fixture) { spendDuetBudget(t, f, 0, f.srv.ModelGate.Weekly) }},
 		{"missing", 503, func(t *testing.T, f *fixture) {
-			cm, _ := currentDuetLedger(t, f)
+			cm, _, err := f.srv.readModelLedger(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			delete(cm.Data, modelLedgerKey)
 			f.mustUpdate(cm)
 		}},
 		{"unreadable", 503, func(t *testing.T, f *fixture) {
-			cm, _ := currentDuetLedger(t, f)
+			cm, _, err := f.srv.readModelLedger(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			cm.Data[modelLedgerKey] = `{"schema":"dev-env.duet-models.v1"}`
 			f.mustUpdate(cm)
 		}},
@@ -116,6 +129,9 @@ type modelProof struct {
 	gate                         *httptest.Server
 	transport                    http.RoundTripper
 	upCalls                      atomic.Int64
+	rechecks                     atomic.Int64
+	poll                         time.Duration
+	duetToken                    string
 	ended                        chan struct{}
 	ownToken, tokenFile, keyFile string
 }
@@ -127,7 +143,7 @@ func newModelProof(t *testing.T) *modelProof {
 	local := now.In(duetLocation)
 	policy.Spec.StartWindow.From, policy.Spec.StartWindow.To = local.Add(-time.Hour).Format("15:04"), local.Add(time.Hour).Format("15:04")
 	f := liveDuetFixture(t, policy)
-	p := &modelProof{f: f, ended: make(chan struct{}, 2)}
+	p := &modelProof{f: f, ended: make(chan struct{}, 8)}
 	f.now = now
 	p.clock.Store(now.Unix())
 	f.srv.Now = func() time.Time { return time.Unix(p.clock.Load(), 0) }
@@ -136,7 +152,7 @@ func newModelProof(t *testing.T) *modelProof {
 		t.Fatal(err)
 	}
 	l := &live{t: t, cs: k8s}
-	for _, ref := range []string{f.srv.Policy.SessionNamespace + "/" + controller.ServiceAccountName, modelgate.ServiceAccount} {
+	for _, ref := range []string{f.srv.Policy.SessionNamespace + "/" + controller.ServiceAccountName, modelgate.ServiceAccount, duetAccount} {
 		ns, name, _ := strings.Cut(ref, "/")
 		account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 		if err := f.c.Create(t.Context(), account); err != nil {
@@ -157,11 +173,14 @@ func newModelProof(t *testing.T) *modelProof {
 		pod := modelProofPod(t, f, sess.Namespace, sess.Name, controller.ServiceAccountName, &sess, true)
 		p.sessions = append(p.sessions, &sess)
 		p.pods = append(p.pods, pod)
-		p.tokens = append(p.tokens, l.token(sess.Namespace+"/"+controller.ServiceAccountName, []string{apiv1.TokenAudience}, pod))
+		p.tokens = append(p.tokens, l.token(sess.Namespace+"/"+controller.ServiceAccountName, []string{modelgate.PodAudience}, pod))
 	}
 	ns, name, _ := strings.Cut(modelgate.ServiceAccount, "/")
 	pod := modelProofPod(t, f, ns, "proof-model-gate-"+f.srv.Policy.SessionNamespace, name, nil, false)
 	p.ownToken = l.token(modelgate.ServiceAccount, []string{apiv1.TokenAudience}, pod)
+	duetNamespace, duetSA, _ := strings.Cut(duetAccount, "/")
+	duetPod := modelProofPod(t, f, duetNamespace, "proof-duet-"+f.srv.Policy.SessionNamespace, duetSA, nil, false)
+	p.duetToken = l.token(duetAccount, []string{apiv1.TokenAudience}, duetPod)
 	dir := t.TempDir()
 	p.tokenFile, p.keyFile = filepath.Join(dir, "operator.token"), filepath.Join(dir, "claude.key")
 	if err := os.WriteFile(p.tokenFile, []byte(p.ownToken), 0o600); err != nil {
@@ -222,20 +241,36 @@ func modelProofPod(t *testing.T, f *fixture, ns, name, account string, owner *v1
 
 func (p *modelProof) startGate(t *testing.T, srv *Server) *httptest.Server {
 	t.Helper()
-	operator := httptest.NewTLSServer(srv.Handler())
+	handler := srv.Handler()
+	operator := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == modelgate.OperatorPath {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error("read operator request in proof")
+				w.WriteHeader(500)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var call modelgate.OperatorRequest
+			if json.Unmarshal(body, &call) == nil && call.Operation == modelgate.OpAuthorize && call.Model != "" {
+				p.rechecks.Add(1)
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(operator.Close)
 	caFile := filepath.Join(t.TempDir(), "operator.crt")
 	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: operator.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	handler, err := modelgate.New(modelgate.Config{
+	gateHandler, err := modelgate.New(modelgate.Config{
 		EnabledFile: srv.ModelGate.EnabledFile, WorkspaceID: proofWorkspace, APIKeyFile: p.keyFile,
-		OperatorURL: operator.URL, OperatorCAFile: caFile, OperatorTokenFile: p.tokenFile, UpstreamTransport: p.transport,
+		OperatorURL: operator.URL, OperatorCAFile: caFile, OperatorTokenFile: p.tokenFile, UpstreamTransport: p.transport, PollInterval: p.poll,
 	}, &p.audit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := httptest.NewTLSServer(handler)
+	gate := httptest.NewTLSServer(gateHandler)
 	t.Cleanup(gate.Close)
 	return gate
 }
@@ -257,6 +292,9 @@ func (p *modelProof) upstream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, _ := io.ReadAll(r.Body)
+	if r.URL.Path == modelgate.MessagesPath && !bytes.Contains(body, []byte(`"service_tier":"standard_only"`)) {
+		p.f.t.Error("Messages request did not force standard tier")
+	}
 	if bytes.Contains(body, []byte(`"metadata"`)) {
 		p.f.t.Error("caller-provided model attribution reached the provider")
 	}
@@ -267,6 +305,9 @@ func (p *modelProof) upstream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://example.invalid/redirect")
 		w.WriteHeader(http.StatusTemporaryRedirect)
 		return
+	}
+	if bytes.Contains(body, []byte("missing-header-fixture")) {
+		w.Header().Del("Anthropic-Workspace-Id")
 	}
 	if bytes.Contains(body, []byte("workspace-fixture")) {
 		w.Header().Set("Anthropic-Workspace-Id", "wrkspc_wrong_fixture")
@@ -286,7 +327,11 @@ func (p *modelProof) upstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	_, _ = io.WriteString(w, fixtureStreamStart)
+	start := fixtureStreamStart
+	if bytes.Contains(body, []byte("broken-fixture")) {
+		start = strings.Replace(start, "input_tokens\":12", "input_tokens\":6000", 1)
+	}
+	_, _ = io.WriteString(w, start)
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
@@ -357,7 +402,7 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordinaryPod := modelProofPod(t, f, ordinary.Namespace, ordinary.Name, controller.ServiceAccountName, ordinary, false)
-	ordinaryToken := l.token(sa, []string{apiv1.TokenAudience}, ordinaryPod)
+	ordinaryToken := l.token(sa, []string{modelgate.PodAudience}, ordinaryPod)
 	foreignNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "model-proof-foreign-"}}
 	if err := f.c.Create(t.Context(), foreignNS); err != nil {
 		t.Fatal(err)
@@ -373,13 +418,15 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreignPod := modelProofPod(t, f, foreign.Namespace, foreign.Name, account.Name, foreign, true)
-	foreignToken := l.token(foreign.Namespace+"/"+account.Name, []string{apiv1.TokenAudience}, foreignPod)
+	foreignToken := l.token(foreign.Namespace+"/"+account.Name, []string{modelgate.PodAudience}, foreignPod)
 	wrongAudience := l.token(sa, []string{"different-operator"}, p.pods[0])
+	ordinaryAudience := l.token(sa, []string{apiv1.TokenAudience}, p.pods[0])
+	bothAudiences := l.token(sa, []string{modelgate.PodAudience, apiv1.TokenAudience}, p.pods[0])
 	for _, tc := range []struct {
 		token  string
 		status int
 	}{
-		{"", 401}, {"forged-pod-fixture", 403}, {ordinaryToken, 403}, {foreignToken, 403}, {wrongAudience, 403},
+		{"", 401}, {"forged-pod-fixture", 403}, {ordinaryToken, 403}, {foreignToken, 403}, {wrongAudience, 403}, {ordinaryAudience, 403}, {bothAudiences, 403},
 	} {
 		p.want(t, http.MethodPost, modelgate.MessagesPath, tc.token, goodModelBody, nil, tc.status)
 	}
@@ -398,23 +445,51 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 	if !strings.Contains(reply, "synthetic-answer [redacted]") || !strings.Contains(reply, "message_stop") {
 		t.Fatal("gate did not relay the complete scrubbed stream")
 	}
-	_, ledger, err := f.srv.readModelLedger(t.Context())
-	if err != nil || len(ledger.Calls) != 1 || ledger.Calls[0].Session != string(p.sessions[0].UID) || ledger.Calls[0].Ended.IsZero() {
+	ledger := p.waitSettled(t, 1)
+	if len(ledger.Calls) != 1 || ledger.Calls[0].Session != string(p.sessions[0].UID) || ledger.Calls[0].Ended.IsZero() {
 		t.Fatal("model call was not settled under the authenticated pod's session")
 	}
 	if !strings.Contains(p.audit.String(), p.sessions[0].Name) || strings.Contains(p.audit.String(), p.sessions[1].Name) ||
 		strings.Contains(p.audit.String(), "synthetic-answer") {
 		t.Fatal("audit carried the caller-selected session or a response fragment")
 	}
+	before, _, err := f.srv.readModelLedger(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startBefore, _ := currentDuetLedger(t, f)
+	for range modelgate.CountPerMin {
+		p.want(t, http.MethodPost, modelgate.CountPath, p.tokens[0],
+			`{"model":"claude-opus-5-6","messages":[{"role":"user","content":"fixture"}]}`, nil, 200)
+	}
 	p.want(t, http.MethodPost, modelgate.CountPath, p.tokens[0],
-		`{"model":"claude-opus-5-6","messages":[{"role":"user","content":"fixture"}]}`, nil, 200)
+		`{"model":"claude-opus-5-6","messages":[{"role":"user","content":"fixture"}]}`, nil, 429)
+	after, _, err := f.srv.readModelLedger(t.Context())
+	if err != nil || before.ResourceVersion != after.ResourceVersion {
+		t.Fatal("token counting wrote the model ledger")
+	}
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], strings.Replace(goodModelBody, proofModel, "claude-sonnet-5-6", 1), nil, 403)
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0],
 		strings.Replace(goodModelBody, "{", `{"model":"claude-sonnet-5-6",`, 1), nil, 400)
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], goodModelBody,
 		http.Header{"Authorization": {"Bearer ambiguous-fixture"}}, 401)
-	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], strings.Replace(goodModelBody, "fixture", "error-fixture", 1), nil, 400)
+	errorBody := p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], strings.Replace(goodModelBody, "fixture", "error-fixture", 1), nil, 400)
+	if !strings.Contains(errorBody, "[redacted]") {
+		t.Fatal("the provider error was not scrubbed")
+	}
+	afterError := p.waitSettled(t, 2)
+	if *afterError.Spend.Daily != *ledger.Spend.Daily || afterError.Calls[1].Tokens != 0 {
+		t.Fatal("a complete provider error charged the model budget")
+	}
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], strings.Replace(goodModelBody, "fixture", "redirect-fixture", 1), nil, 502)
+	unknown := p.waitSettled(t, 3)
+	if *unknown.Spend.Daily != *afterError.Spend.Daily+unknown.Calls[2].Reserved {
+		t.Fatal("a call with unknown usage lost its estimate")
+	}
+	startAfter, _ := currentDuetLedger(t, f)
+	if startBefore.ResourceVersion != startAfter.ResourceVersion {
+		t.Fatal("model calls wrote the start ledger")
+	}
 	for _, path := range []string{"/v1/models", "/v1/%6dessages", "/v1%2fmessages", "/v1//messages", "/v1/messages/", "/v1/messages?target=value"} {
 		p.want(t, http.MethodPost, path, p.tokens[0], goodModelBody, nil, 404)
 	}
@@ -424,7 +499,9 @@ func TestModelGateEnvtestIdentityAndStream(t *testing.T) {
 	op := httptest.NewTLSServer(f.srv.Handler())
 	defer op.Close()
 	check := &live{t: t, base: op.URL, http: op.Client()}
-	check.want(http.MethodPost, modelgate.OperatorPath, p.tokens[0], modelgate.OperatorRequest{Operation: modelgate.OpTrip}, 403)
+	check.want(http.MethodPost, modelgate.OperatorPath, p.tokens[0], modelgate.OperatorRequest{Operation: modelgate.OpTrip}, 401)
+	check.want(http.MethodPost, modelgate.OperatorPath, ordinaryAudience, modelgate.OperatorRequest{Operation: modelgate.OpTrip}, 403)
+	check.want(http.MethodGet, apiv1.SessionsPath, p.tokens[0], nil, 401)
 	check.want(http.MethodGet, apiv1.SessionsPath, p.ownToken, nil, 403)
 
 	// A signed token minted for a hold, a stopped session, an expired
@@ -502,7 +579,18 @@ func TestModelGateEnvtestStopSwitchAndWorkspace(t *testing.T) {
 	if err := os.WriteFile(switchFile, []byte("true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	p.waitSettled(t, 2)
+	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], strings.Replace(goodModelBody, "fixture", "missing-header-fixture", 1), nil, 502)
+	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], goodModelBody, nil, 200)
+	p.waitSettled(t, 4)
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], strings.Replace(goodModelBody, "fixture", "workspace-fixture", 1), nil, 502)
+	p.waitSettled(t, 5)
+	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, l, err := f.srv.readModelLedger(ctx)
+		return l.Tripped, err
+	}); err != nil {
+		t.Fatal("workspace mismatch did not persist its latch")
+	}
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], goodModelBody, nil, 503)
 	restarted := secondDuetReplica(f)
 	p.gate = p.startGate(t, restarted.srv)
@@ -513,7 +601,10 @@ func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
 	for _, which := range []string{"daily", "weekly"} {
 		t.Run(which, func(t *testing.T) {
 			p := newModelProof(t)
-			cost, _, _ := modelgate.WorstCase(proofModel, 32, false)
+			body := strings.Replace(goodModelBody, "fixture", "broken-fixture", 1)
+			estimate := modelgate.InputEstimate{}
+			cost, _ := estimate.Cost(proofModel, int64(len(body)+2)/3+5000, 32)
+			actual, _ := modelgate.ActualCost(proofModel, 32, modelgate.Usage{Input: 6000, Output: 32})
 			if which == "daily" {
 				p.f.srv.ModelGate.Daily = cost
 			} else {
@@ -527,7 +618,6 @@ func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
 			for i, gate := range []*httptest.Server{first, second} {
 				go func() {
 					<-start
-					body := strings.Replace(goodModelBody, "fixture", "broken-fixture", 1)
 					res, err := modelProofRequest(t.Context(), gate, http.MethodPost, modelgate.MessagesPath, p.tokens[i], body, nil)
 					if err != nil {
 						statuses <- 0
@@ -543,12 +633,164 @@ func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
 			if min(a, b) != http.StatusOK || max(a, b) != http.StatusTooManyRequests || p.upCalls.Load() != 1 {
 				t.Fatalf("last-budget race yielded HTTP %d and %d with %d upstream calls", a, b, p.upCalls.Load())
 			}
-			_, entry, err := p.f.srv.readModelLedger(t.Context())
-			if err != nil || *entry.Spend.Daily != cost || *entry.Spend.Weekly != cost || len(entry.Calls) != 1 || entry.Calls[0].Ended.IsZero() {
-				t.Fatal("the broken stream did not keep its whole reservation")
+			entry := p.waitSettled(t, 1)
+			if *entry.Spend.Daily != actual || *entry.Spend.Weekly != actual || len(entry.Calls) != 1 || entry.Calls[0].Ended.IsZero() {
+				t.Fatal("the broken stream did not settle at measured input and requested output")
 			}
 			p.gate = p.startGate(t, secondDuetReplica(p.f).srv)
 			p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[0], goodModelBody, nil, 429)
 		})
+	}
+}
+
+func (p *modelProof) waitSettled(t *testing.T, calls int) modelLedger {
+	t.Helper()
+	var ledger modelLedger
+	err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, current, err := p.f.srv.readModelLedger(ctx)
+		if err != nil {
+			return false, err
+		}
+		ledger = current
+		if len(ledger.Calls) != calls {
+			return false, nil
+		}
+		for _, c := range ledger.Calls {
+			if c.Ended.IsZero() {
+				return false, nil
+			}
+		}
+		audit := p.audit.String()
+		return strings.Count(audit, `"outcome":"settled"`)+strings.Count(audit, `"outcome":"reservation_retained"`) >= calls, nil
+	})
+	if err != nil {
+		t.Fatalf("expected %d settled calls: %v", calls, err)
+	}
+	return ledger
+}
+
+func TestModelGateEnvtestRefreshesThreeLeasesAndCutsAllStops(t *testing.T) {
+	const poll = 300 * time.Millisecond
+	for _, action := range []string{"suspend", "tree", "switch", "policy"} {
+		t.Run(action, func(t *testing.T) {
+			p := newModelProof(t)
+			f := p.f
+			root := p.sessions[0]
+			token := p.tokens[0]
+			p.poll = poll
+			p.gate = p.startGate(t, f.srv)
+			if action == "tree" {
+				k8s, err := kubernetes.NewForConfig(envConfig(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				live := &live{t: t, cs: k8s}
+				account := root.Namespace + "/" + controller.ServiceAccountName
+				operatorToken := live.token(account, []string{apiv1.TokenAudience}, p.pods[0])
+				child := createConfinedWorker(t, f, operatorToken)
+				sess := storedDuetSession(t, f, child.Name)
+				pod := modelProofPod(t, f, sess.Namespace, sess.Name, controller.ServiceAccountName, sess, true)
+				token = live.token(account, []string{modelgate.PodAudience}, pod)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			reply, err := modelProofRequest(ctx, p.gate, http.MethodPost, modelgate.MessagesPath, token,
+				strings.Replace(goodModelBody, "fixture", "hold-fixture", 1), nil)
+			if err != nil || reply.StatusCode != http.StatusOK {
+				t.Fatal("could not start the stream under test")
+			}
+			defer func() { _ = reply.Body.Close() }()
+			started := time.Now()
+			if err := wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+				select {
+				case <-p.ended:
+					return false, fmt.Errorf("stream ended while still authorized")
+				default:
+					return time.Since(started) >= 3*(2*poll+poll/5) && p.rechecks.Load() >= 6, nil
+				}
+			}); err != nil {
+				t.Fatalf("operator did not keep the stream alive for three leases: %v", err)
+			}
+			switch action {
+			case "suspend", "tree":
+				wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(root.Name), p.duetToken, nil), http.StatusAccepted)
+			case "switch":
+				if err := os.WriteFile(f.srv.ModelGate.EnabledFile, []byte("false\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "policy":
+				var policy v1alpha1.CallerPolicy
+				if err := f.c.Get(ctx, client.ObjectKey{Namespace: callerPolicyNamespace, Name: "claude-duet"}, &policy); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.c.Delete(ctx, &policy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Allow a local Kubernetes round trip beyond the poll interval.
+			select {
+			case <-p.ended:
+			case <-time.After(poll + 200*time.Millisecond):
+				t.Fatal("stream did not cancel after the next authorization poll")
+			}
+			body, _ := io.ReadAll(reply.Body)
+			if !bytes.Contains(body, []byte("message_start")) || bytes.Contains(body, []byte("message_stop")) {
+				t.Fatal("stream did not start cleanly and stop before completion")
+			}
+			p.waitSettled(t, 1)
+		})
+	}
+}
+
+func TestModelGateEnvtestKubernetesClockFencesFastReplica(t *testing.T) {
+	p := newModelProof(t)
+	f := p.f
+	reader, err := NewModelLedgerReader(envConfig(t), testScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.ModelGate.LedgerReader = reader
+	f.srv.Now = time.Now
+	fast := secondDuetReplica(f)
+	fast.srv.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	before, _, err := f.srv.readModelLedger(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := modelgate.Authorization{SessionUID: "clock-fixture", Deadline: time.Now().Add(26 * time.Hour)}
+	req := modelLedgerRequest(proofModel, 32, 20)
+	modelLedgerRefusal(t, fast.srv.reserveModelCall(t.Context(), auth, req), http.StatusServiceUnavailable, "")
+	after, _, err := f.srv.readModelLedger(t.Context())
+	if err != nil || before.ResourceVersion != after.ResourceVersion {
+		t.Fatal("fast replica wrote the shared ledger")
+	}
+	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+		t.Fatalf("healthy replica could not reserve after the fast replica: %v", err)
+	}
+	_, l, err := f.srv.readModelLedger(t.Context())
+	if err != nil || !modelDay(l.Clock).Equal(modelDay(time.Now())) {
+		t.Fatal("the ledger's day is ahead of the Kubernetes clock")
+	}
+}
+
+func TestModelGateEnvtestTemporaryLiveReadIsRetryable(t *testing.T) {
+	p := newModelProof(t)
+	f := p.f
+	f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && key == client.ObjectKeyFromObject(p.pods[0]) {
+				return context.DeadlineExceeded
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	reply, err := modelProofRequest(t.Context(), p.gate, http.MethodPost, modelgate.MessagesPath, p.tokens[0], goodModelBody, nil)
+	if err != nil {
+		t.Fatal("could not run the transient operator proof")
+	}
+	defer func() { _ = reply.Body.Close() }()
+	if reply.StatusCode != 529 || reply.Header.Get("X-Should-Retry") != "true" || reply.Header.Get("Retry-After") == "" ||
+		p.upCalls.Load() != 0 {
+		t.Fatal("a temporary operator read error did not give a retryable refusal")
 	}
 }

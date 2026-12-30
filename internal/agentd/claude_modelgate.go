@@ -16,5 +16,5 @@ func applyConfinedClaudeSettings(s Settings, sess protocol.Session, l *Launch, a
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 	l.Env = append(l.Env, modelgate.ClaudeEnv(s.Getenv(modelgate.AnthropicBaseURL), s.APICAFile, sess.Model)...)
-	return append(argv, "--settings", modelgate.ClaudeSettings(s.APITokenFile))
+	return append(argv, "--settings", modelgate.ClaudeSettings(modelgate.PodTokenFile))
 }

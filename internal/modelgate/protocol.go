@@ -8,39 +8,59 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/thaynes43/dev-env/internal/tokenfile"
 )
 
 const (
 	ServiceAccount = "dev-env-system/dev-env-model-gate"
+	PodAudience    = "dev-env-model-gate"
+	PodTokenDir    = "/var/run/secrets/dev-env-model-gate"
+	PodTokenFile   = PodTokenDir + "/token"
 	OperatorPath   = "/v1/model-gate"
 	MessagesPath   = "/v1/messages"
 	CountPath      = "/v1/messages/count_tokens"
 
-	OpAuthorize = "authorize"
-	OpReserve   = "reserve"
-	OpSettle    = "settle"
-	OpTrip      = "trip"
+	OpAuthorize    = "authorize"
+	OpReserve      = "reserve"
+	OpSettle       = "settle"
+	OpTrip         = "trip"
+	ReasonDisabled = "model_gate_disabled"
+	ReasonSpent    = "model_budget_spent"
 
 	AnthropicBaseURL = "ANTHROPIC_BASE_URL"
-	CallTimeout      = 5 * time.Minute
-	MaxInFlight      = 2
+	CallTimeout      = 15 * time.Minute
+	ReadTimeout      = 15 * time.Second
+	WriteTimeout     = 3 * time.Second
+	RetryAfter       = "2"
+	StatusOverloaded = 529
+	MaxInFlight      = 4
 	RequestsPerMin   = 60
-	TokensPerMin     = 2_256_000
+	CountPerMin      = 12
+	TokensPerMin     = 2_000_000
 	MaxInputTokens   = 1_000_000
-	MaxOutputTokens  = 128_000
+	MaxOutputTokens  = 64_000
+	ClaudeMaxOutput  = 32_000
+	TypicalInput     = 200_000
 )
 
 // OperatorRequest goes only over the HTTPS connection to the operator. A worker
 // never supplies a session name, and an opaque reservation ID identifies settlement.
 type OperatorRequest struct {
-	Operation   string `json:"operation"`
-	PodToken    string `json:"podToken,omitempty"`
-	Model       string `json:"model,omitempty"`
-	MaxOutput   int64  `json:"maxOutput,omitempty"`
-	Count       bool   `json:"count,omitempty"`
-	Reservation string `json:"reservation,omitempty"`
-	Usage       *Usage `json:"usage,omitempty"`
+	Operation     string        `json:"operation"`
+	PodToken      string        `json:"podToken,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	MaxOutput     int64         `json:"maxOutput,omitempty"`
+	Reservation   string        `json:"reservation,omitempty"`
+	Estimate      InputEstimate `json:"estimate,omitzero"`
+	Usage         *Usage        `json:"usage,omitempty"`
+	CancelReserve bool          `json:"cancelReserve,omitempty"`
+}
+
+func ValidReservation(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.Version() == 4 && parsed.String() == id
 }
 
 type Authorization struct {
@@ -57,9 +77,11 @@ type Usage struct {
 	CacheWrite int64 `json:"cacheWrite"`
 	CacheRead  int64 `json:"cacheRead"`
 	HourWrites int64 `json:"hourWrites"`
+	US         bool  `json:"us,omitempty"`
 }
 
 func (u Usage) TotalInput() int64 { return u.Input + u.CacheWrite + u.CacheRead }
+func (u Usage) RateTokens() int64 { return u.Input + u.CacheWrite + u.Output }
 
 // Price is in nanodollars per token, equivalent to dollars per million tokens
 // multiplied by 1000. The table uses Claude API standard global on-demand rates.
@@ -79,30 +101,56 @@ func ModelPrice(model string) (Price, bool) {
 	}
 }
 
-func WorstCase(model string, maxOutput int64, count bool) (cost, tokens int64, ok bool) {
-	p, ok := ModelPrice(model)
-	if !ok || maxOutput < 0 || maxOutput > MaxOutputTokens || count != (maxOutput == 0) {
-		return 0, 0, false
-	}
-	if count {
-		// The token-counting endpoint is free. Its count is still rate limited.
-		return 0, MaxInputTokens, true
-	}
-	return p.HourWrite*MaxInputTokens + p.Output*maxOutput, MaxInputTokens + maxOutput, true
+// InputEstimate describes the request, independently of the session's last use.
+type InputEstimate struct {
+	BodyTokens int64 `json:"bodyTokens"`
+	Images     int64 `json:"images"`
+	Cache      bool  `json:"cache,omitempty"`
+	Hour       bool  `json:"hour,omitempty"`
 }
 
-func ActualCost(model string, maxOutput int64, count bool, u Usage) (int64, bool) {
+func (e InputEstimate) Tokens(lastInput int64) int64 {
+	return min(MaxInputTokens, max(e.BodyTokens, lastInput)+4784*e.Images+5000)
+}
+
+func (e InputEstimate) Valid() bool {
+	return e.BodyTokens > 0 && e.BodyTokens <= (maxBody+2)/3 &&
+		e.Images >= 0 && e.Images <= maxBody && (!e.Hour || e.Cache)
+}
+
+func (e InputEstimate) Cost(model string, input, output int64) (int64, bool) {
+	p, ok := ModelPrice(model)
+	if !ok || input <= 0 || input > MaxInputTokens || output <= 0 || output > MaxOutputTokens {
+		return 0, false
+	}
+	rate := p.Input
+	if e.Cache {
+		rate = p.FiveMinuteWrite
+	}
+	if e.Hour {
+		rate = p.HourWrite
+	}
+	return (rate*input + p.Output*output) * 11 / 10, true
+}
+
+func TypicalCost(model string) (int64, bool) {
+	p, ok := ModelPrice(model)
+	return p.FiveMinuteWrite*TypicalInput + p.Output*ClaudeMaxOutput, ok
+}
+
+func ActualCost(model string, maxOutput int64, u Usage) (int64, bool) {
 	p, ok := ModelPrice(model)
 	if !ok || u.Input < 0 || u.Input > MaxInputTokens || u.CacheWrite < 0 || u.CacheWrite > MaxInputTokens ||
 		u.CacheRead < 0 || u.CacheRead > MaxInputTokens || u.TotalInput() > MaxInputTokens ||
 		u.Output < 0 || u.Output > maxOutput || u.HourWrites < 0 || u.HourWrites > u.CacheWrite {
 		return 0, false
 	}
-	if count {
-		return 0, u.CacheWrite == 0 && u.CacheRead == 0 && u.Output == 0
+	cost := u.Input*p.Input + u.Output*p.Output + (u.CacheWrite-u.HourWrites)*p.FiveMinuteWrite +
+		u.HourWrites*p.HourWrite + u.CacheRead*p.Read
+	if u.US {
+		cost = cost * 11 / 10
 	}
-	return u.Input*p.Input + u.Output*p.Output + (u.CacheWrite-u.HourWrites)*p.FiveMinuteWrite +
-		u.HourWrites*p.HourWrite + u.CacheRead*p.Read, true
+	return cost, true
 }
 
 // ParseDollars accepts a positive decimal with up to nine places, without

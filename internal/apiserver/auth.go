@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 )
 
 // The extra keys the API server puts in a TokenReview's user info for a token
@@ -70,8 +71,12 @@ type TokenReviewer struct {
 
 // Authenticate implements Authenticator.
 func (t TokenReviewer) Authenticate(ctx context.Context, token string) (Identity, error) {
+	return t.authenticate(ctx, token, apiv1.TokenAudience, []string{apiv1.TokenAudience})
+}
+
+func (t TokenReviewer) authenticate(ctx context.Context, token, audience string, reviewAudiences []string) (Identity, error) {
 	tr := &authenticationv1.TokenReview{
-		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{apiv1.TokenAudience}},
+		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: reviewAudiences},
 	}
 	if err := t.Client.Create(ctx, tr); err != nil {
 		// The error is the API server's, about the review; it never holds the
@@ -79,10 +84,11 @@ func (t TokenReviewer) Authenticate(ctx context.Context, token string) (Identity
 		return Identity{}, fromKubeError(err, "token review")
 	}
 	if !tr.Status.Authenticated {
-		return Identity{}, unauthenticated("the token was not accepted for audience %s", apiv1.TokenAudience)
+		return Identity{}, unauthenticated("the token was not accepted for audience %s", audience)
 	}
-	if !slices.Contains(tr.Status.Audiences, apiv1.TokenAudience) {
-		return Identity{}, unauthenticated("the token is not for audience %s", apiv1.TokenAudience)
+	if !slices.Contains(tr.Status.Audiences, audience) ||
+		audience == modelgate.PodAudience && slices.Contains(tr.Status.Audiences, apiv1.TokenAudience) {
+		return Identity{}, unauthenticated("the token is not for audience %s", audience)
 	}
 	return identityFrom(tr.Status.User), nil
 }

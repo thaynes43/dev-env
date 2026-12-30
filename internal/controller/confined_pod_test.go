@@ -14,6 +14,7 @@ import (
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/modelgate"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
@@ -29,6 +30,7 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 	if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
 		t.Fatal("confined pod can automount a Kubernetes token")
 	}
+	hasGate := envOf(pod.Spec.Containers[0], modelgate.AnthropicBaseURL) != nil
 	wantMounts := map[string]string{
 		"home": "/home/dev", "scratch": "/home/dev/.shared", "tmp": "/tmp",
 		"rescue": path.Join("/home/dev/.shared/rescue", pod.Name),
@@ -36,6 +38,9 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 	configPaths := map[string]string{
 		"config-claude": "/opt/dev-env/config/claude", "config-codex": "/opt/dev-env/config/codex",
 		"scripts": "/opt/dev-env/scripts", "codex-requirements": "/etc/codex", "api-ca": "/opt/dev-env/api-ca",
+	}
+	if hasGate {
+		wantMounts["model-gate-token"] = modelgate.PodTokenDir
 	}
 	for _, volume := range pod.Spec.Volumes {
 		switch volume.Name {
@@ -64,6 +69,15 @@ func assertConfinedPod(t *testing.T, pod *corev1.Pod) {
 				t.Fatal("confined pod needs exactly the operator-audience token")
 			}
 
+		case "model-gate-token":
+			if !hasGate || isHoldPod(pod) || volume.Projected == nil || len(volume.Projected.Sources) != 1 {
+				t.Fatal("unexpected projected model token")
+			}
+			token := volume.Projected.Sources[0].ServiceAccountToken
+			if token == nil || token.Audience != modelgate.PodAudience || token.Path != "token" ||
+				token.ExpirationSeconds == nil || *token.ExpirationSeconds != apiTokenSeconds {
+				t.Fatal("model credential did not use the gate audience")
+			}
 		default:
 			mount, ok := configPaths[volume.Name]
 			if !ok || volume.ConfigMap == nil || volume.ConfigMap.Name != "dev-env-"+volume.Name {
@@ -355,6 +369,7 @@ func TestConfinedModelGateURLIsExecutorOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertConfinedPod(t, hold)
 	if envOf(hold.Spec.Containers[0], "ANTHROPIC_BASE_URL") != nil {
 		t.Fatal("a hold pod received a model gate URL")
 	}

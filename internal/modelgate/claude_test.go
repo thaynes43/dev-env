@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,24 +25,21 @@ type smokeRoundTrip func(*http.Request) (*http.Response, error)
 
 func (fn smokeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
-// CI runs this inside the agent image with --network none. Native mode only
-// uses the loopback fixture. A local developer can opt into the rejecting
-// loopback proxy when a network namespace is unavailable.
+// CI runs the pinned image with --network none. The proxy mode also works
+// with the pinned binary in a developer pod without a separate namespace.
 func TestClaudeCodeModelGate(t *testing.T) {
 	mode := os.Getenv("DUET_CLAUDE_SMOKE")
 	if mode != "isolated" && mode != "proxy" {
-		t.Skip("run with the real Claude binary in an isolated network namespace")
+		t.Skip("run with the pinned Claude binary and a loopback fixture")
 	}
 	bin, err := exec.LookPath("claude")
 	if err != nil {
 		t.Fatal("Claude binary is missing")
 	}
-	const model = "claude-sonnet-5-6"
-	const operatorToken = "fixture.operator.token"
-	const firstToken = "fixture.pod.one"
-	const secondToken = "fixture.pod.two"
-	const apiKey = "sk-ant-api03-SYNTHETIC-CONSOLE-KEY"
-	const workspace = "wrkspc_cli_fixture"
+	const opus, sonnet = "claude-opus-5-6", "claude-sonnet-5-6"
+	const operatorToken, firstToken, secondToken = "fixture.operator.token", "fixture.pod.one", "fixture.pod.two"
+	const apiKey, workspace = "sk-ant-api03-SYNTHETIC-CONSOLE-KEY", "wrkspc_cli_fixture"
+	const answer, fileText = "mock-gateway-answer", "claude-tool-round-trip-fixture"
 	dir := t.TempDir()
 	write := func(name, value string) string {
 		t.Helper()
@@ -56,9 +54,10 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		return write(name, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})))
 	}
 	tokenFile := write("projected.token", firstToken+"\n")
+	fixtureFile := write("fixture.txt", fileText+"\n")
 	enabled, key, gateToken := write("enabled", "true\n"), write("key", apiKey), write("gate.token", operatorToken)
 	var tokens sync.Map
-	var settled atomic.Int32
+	var settled, overloads atomic.Int32
 	operator := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != OperatorPath || r.Header.Get("Authorization") != "Bearer "+operatorToken {
 			t.Error("unexpected operator route or credential")
@@ -73,21 +72,26 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		}
 		switch req.Operation {
 		case OpAuthorize, OpReserve:
-			if req.PodToken != firstToken && req.PodToken != secondToken || req.Model != "" && req.Model != model {
+			if (req.PodToken != firstToken && req.PodToken != secondToken) ||
+				(req.Model != "" && req.Model != opus && req.Model != sonnet) {
 				t.Error("Claude did not use the projected token or pinned model")
 				w.WriteHeader(403)
 				return
 			}
-			auth := Authorization{Session: "duet-fixture", SessionUID: "fixture-uid", Models: []string{model}, Deadline: time.Now().Add(time.Minute)}
+			auth := Authorization{Session: "duet-fixture", SessionUID: "fixture-uid", Models: []string{opus, sonnet}, Deadline: time.Now().Add(time.Minute)}
 			if req.Operation == OpReserve {
+				if req.Model == opus && overloads.CompareAndSwap(0, 1) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				tokens.Store(req.PodToken, true)
-				auth.Reservation = "fixture-reservation"
+				auth.Reservation = req.Reservation
 			}
 			if err := json.NewEncoder(w).Encode(auth); err != nil {
 				t.Error("could not write fixture authorization")
 			}
 		case OpSettle:
-			if req.Usage != nil {
+			if req.Usage != nil && req.Usage.TotalInput() > 0 {
 				settled.Add(1)
 			}
 			w.WriteHeader(204)
@@ -97,35 +101,63 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		}
 	}))
 	defer operator.Close()
-	var calls atomic.Int32
+
+	starts := make(chan string, 2)
+	parallel := make(chan struct{})
+	var blockedCalls, maxRetry atomic.Int32
 	transport := smokeRoundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != upstreamURL+MessagesPath || r.Header.Get("X-Api-Key") != apiKey ||
 			r.Header.Get("Authorization") != "" {
-			t.Error("Claude request did not cross the credential boundary correctly")
+			t.Error("Claude request crossed the wrong credential boundary")
 		}
-		calls.Add(1)
-		const response = `event: message_start
-data: {"type":"message_start","message":{"id":"msg_fixture","type":"message","role":"assistant","content":[],"model":"claude-sonnet-5-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":4,"output_tokens":0}}}
-
-event: content_block_start
-data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
-
-event: content_block_delta
-data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"mock-gateway-answer"}}
-
-event: content_block_stop
-data: {"type":"content_block_stop","index":0}
-
-event: message_delta
-data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}
-
-event: message_stop
-data: {"type":"message_stop"}
-
-`
+		body, err := io.ReadAll(r.Body)
+		obj, ok := decodeObject(body)
+		if err != nil || !ok || obj["service_tier"] != "standard_only" {
+			t.Error("invalid Messages request at the provider")
+		}
+		model, _ := obj["model"].(string)
+		output, _ := obj["max_tokens"].(int64)
+		effort, _ := obj["output_config"].(map[string]any)
+		if output <= 0 || output > MaxOutputTokens || model == opus && effort["effort"] != "xhigh" ||
+			model == sonnet && effort["effort"] != "high" {
+			t.Errorf("unexpected request model, effort or output limit: %s %v %d", model, effort["effort"], output)
+		}
+		hasResult := bytes.Contains(body, []byte(fileText))
+		stop := "end_turn"
+		var block map[string]any
+		if !hasResult {
+			if output != ClaudeMaxOutput {
+				t.Errorf("Claude's initial output limit was %d", output)
+			}
+			if blockedCalls.Add(1) <= 2 {
+				starts <- model
+				select {
+				case <-parallel:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
+			stop = "tool_use"
+			block = map[string]any{"type": "tool_use", "id": "toolu_fixture", "name": "Read", "input": map[string]string{"file_path": fixtureFile}}
+		} else if model == opus && maxRetry.CompareAndSwap(0, 1) {
+			stop = "max_tokens"
+			block = map[string]any{"type": "text", "text": "fixture truncated answer"}
+		} else {
+			if model == opus {
+				maxRetry.Store(int32(output))
+			}
+			block = map[string]any{"type": "text", "text": answer}
+		}
+		if obj["stream"] != true {
+			raw, _ := json.Marshal(map[string]any{"id": "msg_fixture", "model": model, "type": "message", "role": "assistant",
+				"stop_reason": stop, "content": []any{block}, "usage": map[string]int{"input_tokens": 4, "output_tokens": 3}})
+			return &http.Response{StatusCode: 200, Header: http.Header{
+				"Content-Type": {"application/json"}, "Anthropic-Workspace-Id": {workspace},
+			}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+		}
 		return &http.Response{StatusCode: 200, Header: http.Header{
 			"Content-Type": {"text/event-stream"}, "Anthropic-Workspace-Id": {workspace},
-		}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}, Body: io.NopCloser(strings.NewReader(smokeStream(model, stop, block)))}, nil
 	})
 	handler, err := New(Config{
 		EnabledFile: enabled, APIKeyFile: key, WorkspaceID: workspace,
@@ -137,23 +169,16 @@ data: {"type":"message_stop"}
 	}
 	var observed sync.Map
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Record only capability names and JSON keys on test failure. These
-		// help qualify each CLI pin without printing prompts or credentials.
 		if r.Method == http.MethodPost && r.URL.Path == MessagesPath {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 			if err == nil {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				obj, _ := decodeObject(body)
-				for name := range obj {
-					observed.Store("body:"+name, true)
-				}
+				observed.Store(fmt.Sprintf("request model=%v max_tokens=%v stream=%v", obj["model"], obj["max_tokens"], obj["stream"]), true)
 			}
-			for _, v := range r.Header.Values("Anthropic-Beta") {
-				observed.Store("beta:"+v, true)
-			}
-			// The helper sends both forms. The gate only uses the bearer.
+			// apiKeyHelper sends both forms. The gate only uses the bearer.
 			if r.Header.Get("X-Api-Key") == "" || r.Header.Get("X-Api-Key") != podBearer(r) {
-				t.Error("Claude did not use the documented helper headers")
+				t.Error("Claude did not use the helper's credentials")
 			}
 		}
 		handler.ServeHTTP(w, r)
@@ -165,49 +190,107 @@ data: {"type":"message_stop"}
 	}))
 	defer blocked.Close()
 
-	run := func() {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	type result struct {
+		model, out string
+		err        error
+	}
+	run := func(model, effort, name string) result {
+		ctx, cancel := context.WithTimeout(t.Context(), 22*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "--model", model, "--effort", "high", "--settings", ClaudeSettings(tokenFile),
-			"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", "1", "-p")
+		home := filepath.Join(dir, name)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			return result{model: model, err: err}
+		}
+		cmd := exec.CommandContext(ctx, bin, "--model", model, "--effort", effort, "--settings", ClaudeSettings(tokenFile),
+			"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", "4",
+			"--permission-mode", "dontAsk", "--allowedTools", "Read", "-p")
 		cmd.Dir = dir
 		cmd.Env = append([]string{
-			"HOME=" + dir, "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, ".claude"),
-			"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb",
-			"CI=true", "API_TIMEOUT_MS=8000",
+			"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"),
+			"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb", "CI=true",
 		}, ClaudeEnv(gateway.URL, ca, model)...)
 		if mode == "proxy" {
 			cmd.Env = append(cmd.Env, "HTTPS_PROXY="+blocked.URL, "HTTP_PROXY="+blocked.URL,
 				"ALL_PROXY="+blocked.URL, "NO_PROXY=127.0.0.1,localhost")
 		}
-		cmd.Stdin = strings.NewReader("Reply with the test answer.\n")
+		cmd.Stdin = strings.NewReader("Read the fixture file and report the test answer.\n")
 		out, err := cmd.CombinedOutput()
 		clean := credentialredact.Scrub(string(out), operatorToken, firstToken, secondToken, apiKey)
-		if err != nil || !strings.Contains(clean, "mock-gateway-answer") {
+		return result{model: model, out: clean, err: err}
+	}
+	finished := make(chan result, 2)
+	go func() { finished <- run(opus, "xhigh", "opus") }()
+	go func() { finished <- run(sonnet, "high", "sonnet") }()
+	var first, second string
+	select {
+	case first = <-starts:
+	case <-time.After(15 * time.Second):
+	}
+	select {
+	case second = <-starts:
+	case <-time.After(7 * time.Second):
+	}
+	close(parallel)
+	check := func(r result) {
+		t.Helper()
+		if r.err != nil || !strings.Contains(r.out, answer) {
 			observed.Range(func(k, _ any) bool { t.Log(k); return true })
-			if len(clean) > 1200 {
-				clean = clean[:1200]
-			}
-			t.Fatalf("Claude did not complete via the model gate: %v: %s", err, clean)
+			t.Fatalf("%s did not complete its tool round trip: %v: %.1200s", r.model, r.err, r.out)
 		}
 	}
-	run()
+	check(<-finished)
+	check(<-finished)
+	if first == "" || second == "" || first == second || overloads.Load() != 1 {
+		t.Fatal("the two CLI calls did not overlap across an overload retry")
+	}
+	limit := maxRetry.Load()
+	if limit < ClaudeMaxOutput || limit > MaxOutputTokens {
+		t.Fatalf("the CLI's output-limit retry did not stay inside the gate: %d", limit)
+	}
+	t.Logf("pinned CLI requested %d tokens after max_tokens stop (initial limit %d)", limit, ClaudeMaxOutput)
 	replacement := write("next.token", secondToken+"\n")
 	if err := os.Rename(replacement, tokenFile); err != nil {
 		t.Fatal(err)
 	}
-	run()
+	check(run(sonnet, "high", "rotated"))
 	for _, token := range []string{firstToken, secondToken} {
 		if _, ok := tokens.Load(token); !ok {
 			t.Fatal("the helper did not read a newly projected token")
 		}
 	}
-	if calls.Load() < 2 || settled.Load() < 2 {
-		t.Fatal("the CLI did not complete two settled streams")
+	deadline := time.Now().Add(2 * time.Second)
+	for settled.Load() < 7 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if settled.Load() < 7 {
+		t.Fatal("the CLI's tool loops did not settle")
 	}
 }
 
+func smokeStream(model, stop string, block map[string]any) string {
+	var stream strings.Builder
+	event := func(kind string, fields map[string]any) {
+		fields["type"] = kind
+		data, _ := json.Marshal(fields)
+		_, _ = fmt.Fprintf(&stream, "event: %s\ndata: %s\n\n", kind, data)
+	}
+	event("message_start", map[string]any{"message": map[string]any{"id": "msg_fixture", "type": "message", "role": "assistant",
+		"content": []any{}, "model": model, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 4, "output_tokens": 0}}})
+	if block["type"] == "tool_use" {
+		event("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
+			"type": "tool_use", "id": block["id"], "name": block["name"], "input": map[string]any{},
+		}})
+		input, _ := json.Marshal(block["input"])
+		event("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input)}})
+	} else {
+		event("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		event("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": block["text"]}})
+	}
+	event("content_block_stop", map[string]any{"index": 0})
+	event("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 3}})
+	event("message_stop", map[string]any{})
+	return stream.String()
+}
 func TestModelGatePriceAndRequestValidation(t *testing.T) {
 	for _, tc := range []struct {
 		dollars string
@@ -221,7 +304,7 @@ func TestModelGatePriceAndRequestValidation(t *testing.T) {
 		}
 	}
 	usage := Usage{Input: 12, Output: 7, CacheWrite: 23, HourWrites: 3, CacheRead: 8}
-	cost, ok := ActualCost("claude-opus-5-6", 32, false, usage)
+	cost, ok := ActualCost("claude-opus-5-6", 32, usage)
 	if !ok || cost != 313_600 {
 		t.Fatalf("wrong cache-aware cost %d, valid=%t", cost, ok)
 	}

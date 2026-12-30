@@ -34,3 +34,26 @@ func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
 	f.srv.Client = f.c
 	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(name), tokHuman, nil), http.StatusAccepted)
 }
+
+func TestDuetStartAndResumeUseTheSelectedModelsTypicalCost(t *testing.T) {
+	policy := duetPolicy()
+	const sonnet = "claude-sonnet-5-6"
+	policy.Spec.Models = []string{proofModel, sonnet}
+	f := readyDuetFixture(t, policy)
+	opus := createDuet(t, f, duetRequest()).Name
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(opus), tokDuet, nil), 202)
+	const sonnetPrice = 820_000_000
+	spend := f.srv.ModelGate.Daily - sonnetPrice
+	spendDuetBudget(t, f, spend, spend)
+	before, _ := currentDuetLedger(t, f)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(opus), tokHuman, nil), 429)
+	after, _ := currentDuetLedger(t, f)
+	if before.ResourceVersion != after.ResourceVersion {
+		t.Fatal("refusing an unfunded resume took a start ledger hold")
+	}
+	req := duetRequest()
+	req.Model = sonnet
+	child := createDuet(t, f, req).Name
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(child), tokDuet, nil), 202)
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionResumePath(child), tokHuman, nil), 202)
+}

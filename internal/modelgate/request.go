@@ -1,6 +1,7 @@
 package modelgate
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -19,8 +20,8 @@ type requestOptions struct {
 	maxOutput int64
 	stream    bool
 	count     bool
-	metadata  bool
 	betas     string
+	estimate  InputEstimate
 }
 
 func modelPath(r *http.Request) (string, bool) {
@@ -60,19 +61,21 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	if err != nil || len(strict) != 0 || !utf8.Valid(raw) || len(obj) == 0 {
 		return requestOptions{}, errInvalidRequest
 	}
-	opts := requestOptions{count: path == CountPath}
+	opts := requestOptions{count: path == CountPath, estimate: InputEstimate{BodyTokens: int64(len(raw)+2) / 3}}
 	opts.model, _ = obj["model"].(string)
 	if !validCredential(opts.model, 128) {
 		return requestOptions{}, errInvalidRequest
 	}
 	for key, value := range obj {
 		switch key {
-		case "model", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice", "cache_control":
+		case "model", "stop_sequences", "temperature", "top_p", "top_k", "thinking", "tool_choice":
 			// These do not enable new upstream services or change pricing.
+		case "cache_control":
+			opts.estimate.observeCache(value)
 		case "metadata":
-			opts.metadata = true
+			// Stripped before forwarding.
 		case "system":
-			if !validSystem(value) {
+			if !validSystem(value, &opts.estimate) {
 				return requestOptions{}, errInvalidRequest
 			}
 		case "max_tokens":
@@ -88,11 +91,11 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 			}
 			opts.stream = stream
 		case "messages":
-			if !validMessages(value) {
+			if !validMessages(value, &opts.estimate) {
 				return requestOptions{}, errInvalidRequest
 			}
 		case "tools":
-			if !clientTools(value) {
+			if !clientTools(value, &opts.estimate) {
 				return requestOptions{}, errInvalidRequest
 			}
 		case "output_config":
@@ -101,7 +104,7 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 				return requestOptions{}, errInvalidRequest
 			}
 		case "service_tier":
-			if tier, ok := value.(string); !ok || tier != "standard_only" {
+			if opts.count || value != "standard_only" {
 				return requestOptions{}, errInvalidRequest
 			}
 		default:
@@ -120,6 +123,25 @@ func requestBody(raw []byte, path string, header http.Header) (requestOptions, e
 	return opts, nil
 }
 
+func (e *InputEstimate) observeCache(raw any) {
+	if control, ok := raw.(map[string]any); ok {
+		e.Cache = true
+		e.Hour = e.Hour || control["ttl"] == "1h"
+	}
+}
+
+func upstreamBody(raw []byte, count bool) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "metadata")
+	if !count {
+		fields["service_tier"] = json.RawMessage(`"standard_only"`)
+	}
+	return json.Marshal(fields)
+}
+
 func onlyKeys(obj map[string]any, allowed ...string) bool {
 	for key := range obj {
 		if !slices.Contains(allowed, key) {
@@ -129,7 +151,7 @@ func onlyKeys(obj map[string]any, allowed ...string) bool {
 	return true
 }
 
-func clientTools(value any) bool {
+func clientTools(value any, estimate *InputEstimate) bool {
 	tools, ok := value.([]any)
 	if !ok {
 		return false
@@ -139,6 +161,7 @@ func clientTools(value any) bool {
 		if !ok || !onlyKeys(tool, "type", "name", "description", "input_schema", "cache_control") {
 			return false
 		}
+		estimate.observeCache(tool["cache_control"])
 		if kind, present := tool["type"]; present {
 			if name, ok := kind.(string); !ok || name != "custom" {
 				return false
@@ -148,7 +171,7 @@ func clientTools(value any) bool {
 	return true
 }
 
-func validSystem(value any) bool {
+func validSystem(value any, estimate *InputEstimate) bool {
 	switch blocks := value.(type) {
 	case string:
 		return true
@@ -158,6 +181,7 @@ func validSystem(value any) bool {
 			if !ok || block["type"] != "text" || !onlyKeys(block, "type", "text", "cache_control") {
 				return false
 			}
+			estimate.observeCache(block["cache_control"])
 		}
 		return true
 	default:
@@ -165,21 +189,21 @@ func validSystem(value any) bool {
 	}
 }
 
-func validMessages(value any) bool {
+func validMessages(value any, estimate *InputEstimate) bool {
 	messages, ok := value.([]any)
 	if !ok {
 		return false
 	}
 	for _, raw := range messages {
 		message, ok := raw.(map[string]any)
-		if !ok || !validContent(message["content"], false) {
+		if !ok || !onlyKeys(message, "role", "content") || !validContent(message["content"], false, estimate) {
 			return false
 		}
 	}
 	return true
 }
 
-func validContent(raw any, nested bool) bool {
+func validContent(raw any, nested bool, estimate *InputEstimate) bool {
 	switch v := raw.(type) {
 	case string:
 		return true
@@ -189,19 +213,20 @@ func validContent(raw any, nested bool) bool {
 			if !ok {
 				return false
 			}
+			estimate.observeCache(block["cache_control"])
 			switch block["type"] {
 			case "text", "thinking", "redacted_thinking", "tool_use":
 			case "tool_result":
-				if nested || block["content"] != nil && !validContent(block["content"], true) {
+				if nested || block["content"] != nil && !validContent(block["content"], true, estimate) {
 					return false
 				}
-			case "image", "document":
-				// Permit inline content. An upstream file ID or URL would
-				// allow the caller to use the workspace key for another resource.
+			case "image":
 				source, ok := block["source"].(map[string]any)
-				if !ok || (source["type"] != "base64" && source["type"] != "text") {
+				if !ok || source["type"] != "base64" || !onlyKeys(source, "type", "media_type", "data") ||
+					!onlyKeys(block, "type", "source", "cache_control") {
 					return false
 				}
+				estimate.Images++
 			default:
 				return false
 			}
