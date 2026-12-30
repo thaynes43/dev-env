@@ -275,16 +275,23 @@ wins.
 After a complete scan, the sweeper checks the requester of each open info or
 approval Ask. It can withdraw the Ask if the live Session matches its stored
 name and UID, is in task mode, has a final result, and reports that the agent
-has exited.
+has exited. Summoned and Cursor tasks qualify. An ordinary private Claude
+or Codex task qualifies if the operator would set the retention latch at the
+next boot and any running executor already has it. Shared tasks and tasks that
+can still boot or restart without the latch keep their own deadlines.
 The recorded task finish must follow the Ask's creation. An Ask from the
 same second or later keeps its deadline. The sweeper rechecks the Session
 before writing and checks whether its pod could be running a continuation.
+For a private Claude task with a running pod, the sweeper waits for evidence
+that the supervised Remote Control continuation has also exited.
 If the exact Session UID is gone, the sweeper waits for two live observations
 at least one minute apart. An incomplete scan clears that evidence.
 The history keeps the Ask with the recorded closure time and the reason
 `requester-ended`. The portal shows “The agent has finished. This request no
 longer needs an answer.” A late answer gets HTTP 409. The keeper checks
 the selected Ask again before sending a reserved push.
+If the API drops the closure fields from the status response, the sweeper
+logs the error and pauses requester closures until the operator restarts.
 
 Label repair uses an optimistic CAS patch. A crash after the status write
 leaves a label the next pass can repair. With the flag off, the operator
@@ -394,7 +401,8 @@ slots conservatively. The keeper has one configured Pushover recipient; its
 Ask ledger applies across credential rotation. Login notices use their own
 existing policy.
 
-A reservation allows at most five seconds for the ConfigMap write. Caps use
+A reservation allows at most five seconds for the ConfigMap write and the
+final Ask read combined. Caps use
 the rounded-up latest permitted dispatch time, so slow storage cannot shorten
 the intervals. A late write, closed window or expired selected Ask prevents
 dispatch after the reservation. Cap intervals include that five-second budget
@@ -405,7 +413,10 @@ keeper's namespace, is selected by `--ask-notify-state-configmap`; it must
 differ from the login-notice ConfigMap.
 `state.json` holds only Ask/group IDs, SHA-256 requester UID IDs and UTC
 Unix-second attempt/retry timestamps, plus a schema version. It retains at
-most 4096 Ask IDs and groups, with at most two attempts per group. Entries for
+most 4096 Ask IDs and groups, with at most two reservation timestamps per
+group. A separate bounded ConfigMap key carries any displaced timestamps
+from confirmed no-dispatch attempts for the remainder of their rate window.
+Older keepers can still read the state and page keys. Entries for
 existing Asks remain deduplicated; an absent Ask's entry can be removed only
 after a complete authoritative scan and the one-hour rate window. Size bounds
 are 896 KiB for state and 960 KiB for state plus page records. Capacity, ledger/list read,
@@ -419,10 +430,10 @@ State, rate reservation and the `recorded` page commit in one CAS before the
 send. Confirmed Pushover acceptance becomes `sent`; it proves neither phone
 delivery nor reading. A transport timeout, 5xx, unconfirmed 2xx or lost outcome
 is Unknown (`ambiguous`, or `recorded` when no outcome was saved), and is never
-automatically repeated. Missing credential files or dispatch refused before
-the sender call (late reservation/window boundary) mean definitely no request;
-that failure may retry once after at least five minutes, while the selected
-Ask is still open and all caps/windows allow. Other 4xx responses are `failed` without an
+automatically repeated. A late reservation, closed delivery window or a failed
+final Ask read can defer dispatch again after at least five minutes while the
+selected Ask is still open and the caps and window allow. Missing credentials
+at the sender keep the existing one-retry limit. Other 4xx responses are `failed` without an
 automatic retry. The existing pages lookup is not extended to this separate
 ConfigMap by lane B.
 

@@ -193,12 +193,24 @@ type answerBeforeExpiryStatus struct {
 }
 
 func (s *answerBeforeExpiryStatus) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	s.before(obj)
+	return s.countConflict(s.SubResourceWriter.Update(ctx, obj, opts...))
+}
+
+func (s *answerBeforeExpiryStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	s.before(obj)
+	return s.countConflict(s.SubResourceWriter.Patch(ctx, obj, patch, opts...))
+}
+
+func (s *answerBeforeExpiryStatus) before(obj client.Object) {
 	if obj.GetName() == s.parent.id && s.parent.answer != nil {
 		fn := s.parent.answer
 		s.parent.answer = nil
 		fn()
 	}
-	err := s.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func (s *answerBeforeExpiryStatus) countConflict(err error) error {
 	if apierrors.IsConflict(err) {
 		s.parent.conflicts++
 	}

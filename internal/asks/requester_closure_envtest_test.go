@@ -2,6 +2,7 @@ package asks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -59,11 +60,14 @@ func TestEnvtestRequesterClosure(t *testing.T) {
 	t.Run("finish time and agent state", f.finishEvidence)
 	t.Run("continued task", f.continuedTask)
 	t.Run("executor evidence", f.executorEvidence)
+	t.Run("resume eligibility", f.resumeEligibility)
+	t.Run("managed child decisions", f.managedChildDecisions)
 	t.Run("deleted and replaced requesters", f.absence)
 	t.Run("indeterminate reads reset absence", f.indeterminate)
 	t.Run("result appears after Ask scan", f.resultDuringSweep)
 	t.Run("continuation starts after the first read", f.continuationDuringSweep)
 	t.Run("answer races in both orders", f.answerRaces)
+	t.Run("stale Ask schema", f.staleAskSchema)
 }
 
 type requesterClosureFixture struct {
@@ -76,7 +80,17 @@ func (f *requesterClosureFixture) store() KubeStore {
 	return KubeStore{Client: f.client, Live: f.client, Namespace: Namespace}
 }
 
+func (f *requesterClosureFixture) sweeper() Sweeper {
+	r := &controller.Reconciler{TerminalTaskPodReclaim: true, PrivateTerminalRecord: true, PrivateExecutorStop: true}
+	return Sweeper{Enabled: true, Store: f.store(), Clock: clocktesting.NewFakeClock(f.now), PrivateTaskResumeLatched: r.PrivateTaskResumeLatched}
+}
+
 func (f *requesterClosureFixture) session(t *testing.T, name string, mode v1alpha1.SessionMode, phase v1alpha1.SessionPhase, result v1alpha1.TaskResultState) *v1alpha1.AgentSession {
+	t.Helper()
+	return f.sessionWithSpec(t, name, mode, phase, result, nil)
+}
+
+func (f *requesterClosureFixture) sessionWithSpec(t *testing.T, name string, mode v1alpha1.SessionMode, phase v1alpha1.SessionPhase, result v1alpha1.TaskResultState, edit func(*v1alpha1.AgentSessionSpec)) *v1alpha1.AgentSession {
 	t.Helper()
 	s := &v1alpha1.AgentSession{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace},
@@ -87,8 +101,18 @@ func (f *requesterClosureFixture) session(t *testing.T, name string, mode v1alph
 	if mode == v1alpha1.ModeTask {
 		s.Spec.Prompt = "Synthetic task"
 	}
+	if edit != nil {
+		edit(&s.Spec)
+	}
 	if err := f.client.Create(f.ctx, s); err != nil {
 		t.Fatal(err)
+	}
+	if mode == v1alpha1.ModeTask && s.Spec.Workspace == nil {
+		s.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{
+			Version: 1, SessionUID: string(s.UID), HomeClaim: controller.HomeClaimName(s.Name), HomeUID: "fixture-home",
+			BindingGeneration: s.Generation, Admission: "Started", ExecutorAttempted: true, ExecutorIntent: "fixture-intent",
+			Provider: string(s.Spec.Agent), StopState: "Unknown",
+		}
 	}
 	if result != "" {
 		s.Status.TaskResult = &v1alpha1.TaskResultStatus{State: result}
@@ -192,7 +216,8 @@ func (f *requesterClosureFixture) results(t *testing.T) {
 	var logs []string
 	store := f.store()
 	store.Log = funcr.New(func(_, log string) { logs = append(logs, log) }, funcr.Options{})
-	sw := Sweeper{Enabled: true, Store: store, Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
+	sw.Store = store
 	counter := Closed.WithLabelValues(apiv1.AskClosureRequesterEnded)
 	var before, after dto.Metric
 	if err := counter.Write(&before); err != nil {
@@ -226,7 +251,7 @@ func (f *requesterClosureFixture) results(t *testing.T) {
 func (f *requesterClosureFixture) grantLabels(t *testing.T) {
 	session := f.session(t, "grant-owner", v1alpha1.ModeTask, v1alpha1.PhaseFailed, v1alpha1.TaskResultFailed)
 	req := Requester{Namespace: Namespace, Name: session.Name, UID: string(session.UID)}
-	sw := Sweeper{Enabled: true, Store: f.store(), Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
 	for _, tc := range []struct{ name, id, label string }{
 		{"missing", "ask-9876543210abcdef", ""},
 		{"wrong", "ask-9876543210abcdee", "expired"},
@@ -271,7 +296,8 @@ func (f *requesterClosureFixture) incompleteScan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := clocktesting.NewFakeClock(f.now)
 			reader := &closureReader{Reader: f.client}
-			sw := Sweeper{Enabled: true, Store: f.store(), Clock: clock}
+			sw := f.sweeper()
+			sw.Clock = clock
 			sw.Store.Live = reader
 			gone := f.session(t, "gone-"+tc.name, v1alpha1.ModeTask, v1alpha1.PhaseRunning, "")
 			absent := f.ask(t, gone, apiv1.AskTypeInfo)
@@ -353,7 +379,7 @@ func (f *requesterClosureFixture) finishEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			ask := f.askAt(t, s, apiv1.AskTypeInfo, "finish-evidence", created)
-			sw := Sweeper{Enabled: true, Store: f.store(), Clock: clocktesting.NewFakeClock(f.now)}
+			sw := f.sweeper()
 			sw.Sweep(f.ctx)
 			if tc.closed {
 				f.closed(t, ask, f.now)
@@ -366,17 +392,39 @@ func (f *requesterClosureFixture) finishEvidence(t *testing.T) {
 
 func (f *requesterClosureFixture) runningPod(t *testing.T, s *v1alpha1.AgentSession, started time.Time) *corev1.Pod {
 	t.Helper()
+	return f.executorPod(t, s, corev1.PodRunning, started, true, false)
+}
+
+func (f *requesterClosureFixture) executorPod(t *testing.T, s *v1alpha1.AgentSession, phase corev1.PodPhase, started time.Time, latched, childDecisions bool) *corev1.Pod {
+	t.Helper()
+	doc := protocol.Session{SessionUID: string(s.UID), Name: s.Name, Repo: s.Spec.Repo, Agent: string(s.Spec.Agent),
+		Mode: string(s.Spec.Mode), Model: s.Spec.Model, Prompt: s.Spec.Prompt, Caller: s.Spec.Caller, PrivateHistoryRetained: latched}
+	if s.Spec.Workspace != nil {
+		doc.Workspace = &protocol.WorkspaceBinding{ID: s.Spec.Workspace.ID, SessionUID: string(s.UID)}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: s.Name, Namespace: s.Namespace,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s, v1alpha1.GroupVersion.WithKind("AgentSession"))},
 		},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: controller.ContainerName, Image: "fixture"}}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: controller.ContainerName, Image: "fixture", Env: []corev1.EnvVar{
+			{Name: protocol.SessionEnv, Value: string(raw)},
+			{Name: protocol.SessionFileEnv},
+		}}}},
+	}
+	if childDecisions {
+		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env,
+			corev1.EnvVar{Name: "AGENTD_ENABLE_CODEX_TASKS", Value: "true"},
+			corev1.EnvVar{Name: "AGENTD_ENABLE_CHILD_DECISIONS", Value: "true"})
 	}
 	if err := f.client.Create(f.ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status.Phase = corev1.PodRunning
+	pod.Status.Phase = phase
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name:  controller.ContainerName,
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(started)}},
@@ -396,7 +444,7 @@ func (f *requesterClosureFixture) continuedTask(t *testing.T) {
 	}
 	old := f.ask(t, s, apiv1.AskTypeInfo)
 	newAsk := f.askAt(t, s, apiv1.AskTypeInfo, "after-continuation", f.now.Add(-time.Second))
-	sw := Sweeper{Enabled: true, Store: f.store(), Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
 	// Explicit Claude continuation can start on this same pod before it reports anything.
 	sw.Sweep(f.ctx)
 	f.unchanged(t, old)
@@ -431,7 +479,8 @@ func (f *requesterClosureFixture) executorEvidence(t *testing.T) {
 	old := f.ask(t, s, apiv1.AskTypeInfo)
 	pod := f.runningPod(t, s, f.now.Add(-time.Second))
 	clock := clocktesting.NewFakeClock(f.now)
-	sw := Sweeper{Enabled: true, Store: f.store(), Clock: clock}
+	sw := f.sweeper()
+	sw.Clock = clock
 	sw.Sweep(f.ctx) // New pod before its first heartbeat.
 	f.unchanged(t, old)
 
@@ -468,6 +517,95 @@ func (f *requesterClosureFixture) executorEvidence(t *testing.T) {
 	f.closed(t, old, clock.Now())
 }
 
+func (f *requesterClosureFixture) resumeEligibility(t *testing.T) {
+	const running, suspended = v1alpha1.OperatingModeRunning, v1alpha1.OperatingModeSuspended
+	for _, tc := range []struct {
+		name                        string
+		agent                       v1alpha1.AgentKind
+		operating                   v1alpha1.OperatingMode
+		pod                         corev1.PodPhase
+		shared, caller              bool
+		bootLatch, podLatch, closed bool
+	}{
+		{"reclaimed", v1alpha1.AgentCodex, suspended, "", false, false, true, true, true},
+		{"reclaimed-flag-off", v1alpha1.AgentCodex, suspended, "", false, false, false, true, false},
+		{"shared-suspended", v1alpha1.AgentClaude, suspended, "", true, false, true, false, false},
+		{"shared-finished", v1alpha1.AgentCodex, running, corev1.PodSucceeded, true, false, true, false, false},
+		{"private-unlatched-finished", v1alpha1.AgentClaude, running, corev1.PodFailed, false, false, false, false, false},
+		{"private-old-running", v1alpha1.AgentCodex, running, corev1.PodRunning, false, false, true, false, false},
+		{"private-running-flag-off", v1alpha1.AgentCodex, running, corev1.PodRunning, false, false, false, true, false},
+		{"private-running-latched", v1alpha1.AgentCodex, running, corev1.PodRunning, false, false, true, true, true},
+		{"private-legacy-pod-finished", v1alpha1.AgentClaude, running, corev1.PodSucceeded, false, false, true, false, true},
+		{"summoned-running", v1alpha1.AgentClaude, running, corev1.PodRunning, false, true, false, false, true},
+		{"cursor-finished", v1alpha1.AgentCursor, running, corev1.PodSucceeded, false, false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase := v1alpha1.PhaseRunning
+			if tc.operating == suspended {
+				phase = v1alpha1.PhaseSuspended
+			}
+			s := f.sessionWithSpec(t, "resume-"+tc.name, v1alpha1.ModeTask, phase, v1alpha1.TaskResultSucceeded, func(spec *v1alpha1.AgentSessionSpec) {
+				spec.Agent, spec.OperatingMode = tc.agent, tc.operating
+				switch tc.agent {
+				case v1alpha1.AgentCodex:
+					spec.Model = "gpt-6.1-sol"
+				case v1alpha1.AgentCursor:
+					spec.Model = "grok-code-fast-1"
+				}
+				if tc.shared {
+					spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "fixture"}
+				}
+				if tc.caller {
+					spec.Caller, spec.Lane, spec.Profile = "fixture-caller", v1alpha1.LaneCuration, "ops"
+					spec.Summon = &v1alpha1.SessionSummon{DispatchID: "fixture-dispatch", Priority: v1alpha1.SummonPriorityNormal,
+						FallbackModel: "claude-opus-5", OnUnreported: v1alpha1.SummonOnUnreportedFailed, MaxHold: "20m"}
+				}
+			})
+			if tc.pod != "" {
+				pod := f.executorPod(t, s, tc.pod, f.now.Add(-10*time.Minute), tc.podLatch, false)
+				s.Status.Agent.PodUID = string(pod.UID)
+			}
+			if strings.HasPrefix(tc.name, "reclaimed") {
+				s.Status.Conditions = []metav1.Condition{
+					{Type: controller.ConditionPrivateHistory, Status: metav1.ConditionTrue, Reason: "ExecutorEnded",
+						Message: "The executor ended and its history is retained", LastTransitionTime: metav1.NewTime(f.now), ObservedGeneration: s.Generation},
+					{Type: controller.ConditionTerminalTaskReclaim, Status: metav1.ConditionFalse, Reason: "Reclaimed",
+						Message: "The terminal executor pod was reclaimed", LastTransitionTime: metav1.NewTime(f.now), ObservedGeneration: s.Generation},
+				}
+			}
+			if err := f.client.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			ask := f.ask(t, s, apiv1.AskTypeInfo)
+			r := &controller.Reconciler{TerminalTaskPodReclaim: tc.bootLatch, PrivateTerminalRecord: true, PrivateExecutorStop: true}
+			sw := f.sweeper()
+			sw.PrivateTaskResumeLatched = r.PrivateTaskResumeLatched
+			sw.Sweep(f.ctx)
+			if tc.closed {
+				f.closed(t, ask, f.now)
+			} else {
+				f.unchanged(t, ask)
+			}
+		})
+	}
+}
+
+func (f *requesterClosureFixture) managedChildDecisions(t *testing.T) {
+	s := f.sessionWithSpec(t, "managed-child-can-continue", v1alpha1.ModeTask, v1alpha1.PhaseRunning, v1alpha1.TaskResultSucceeded, func(spec *v1alpha1.AgentSessionSpec) {
+		spec.Agent, spec.Model, spec.OperatingMode = v1alpha1.AgentCodex, "gpt-6.1-sol", v1alpha1.OperatingModeRunning
+		spec.Workspace = &v1alpha1.WorkspaceSpec{ID: "fixture"}
+	})
+	pod := f.executorPod(t, s, corev1.PodRunning, f.now.Add(-10*time.Minute), false, true)
+	s.Status.Agent.PodUID = string(pod.UID)
+	if err := f.client.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	ask := f.ask(t, s, apiv1.AskTypeInfo)
+	sw := f.sweeper()
+	sw.Sweep(f.ctx)
+	f.unchanged(t, ask)
+}
+
 func (f *requesterClosureFixture) absence(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		name := "deleted"
@@ -487,7 +625,8 @@ func (f *requesterClosureFixture) absence(t *testing.T) {
 				}
 			}
 			clock := clocktesting.NewFakeClock(f.now)
-			sw := Sweeper{Enabled: true, Store: f.store(), Clock: clock}
+			sw := f.sweeper()
+			sw.Clock = clock
 			sw.Sweep(f.ctx)
 			clock.Step(59 * time.Second)
 			sw.Sweep(f.ctx)
@@ -548,7 +687,8 @@ func (f *requesterClosureFixture) indeterminate(t *testing.T) {
 	}
 	reader := &closureReader{Reader: f.client}
 	clock := clocktesting.NewFakeClock(f.now)
-	sw := Sweeper{Enabled: true, Store: f.store(), Clock: clock}
+	sw := f.sweeper()
+	sw.Clock = clock
 	sw.Store.Live = reader
 	sw.Sweep(f.ctx)
 	clock.Step(time.Minute)
@@ -623,7 +763,8 @@ func (f *requesterClosureFixture) resultDuringSweep(t *testing.T) {
 		}
 		return nil
 	}}
-	sw := Sweeper{Enabled: true, Store: store, Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
+	sw.Store = store
 	sw.Sweep(f.ctx)
 	f.closed(t, ask, f.now)
 	if !reflect.DeepEqual(reads, []string{"session", "ask", "session"}) {
@@ -643,7 +784,8 @@ func (f *requesterClosureFixture) continuationDuringSweep(t *testing.T) {
 			}
 		}
 	}}
-	sw := Sweeper{Enabled: true, Store: store, Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
+	sw.Store = store
 	sw.Sweep(f.ctx)
 	f.unchanged(t, ask)
 }
@@ -653,7 +795,8 @@ func (f *requesterClosureFixture) answerRaces(t *testing.T) {
 	yes := true
 	answer := apiv1.AskAnswerRequest{Approved: &yes, Actor: apiv1.AskActor{Issuer: "https://portal.example", Subject: "fixture-human"}}
 	base := f.store()
-	sw := Sweeper{Enabled: true, Store: base, Clock: clocktesting.NewFakeClock(f.now)}
+	sw := f.sweeper()
+	sw.Store = base
 	t.Run("answer commits first", func(t *testing.T) {
 		ask := f.ask(t, s, apiv1.AskTypeApproval)
 		writer := &answerBeforeExpiryClient{Client: f.client, id: ask.Name, answer: func() {
@@ -680,4 +823,85 @@ func (f *requesterClosureFixture) answerRaces(t *testing.T) {
 		}
 		f.closed(t, ask, f.now)
 	})
+}
+
+type pruningClosureClient struct {
+	client.Client
+}
+
+func (c pruningClosureClient) Status() client.SubResourceWriter {
+	return pruningClosureStatus{c.Client.Status()}
+}
+
+type pruningClosureStatus struct {
+	client.SubResourceWriter
+}
+
+func (s pruningClosureStatus) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if ask, ok := obj.(*coord.Ask); ok {
+		ask.Status.Closure = nil
+	}
+	return s.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func (s pruningClosureStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	data, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	var fields map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	delete(fields["status"], "closure")
+	data, err = json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return s.SubResourceWriter.Patch(ctx, obj, client.RawPatch(patch.Type(), data), opts...)
+}
+
+func (f *requesterClosureFixture) staleAskSchema(t *testing.T) {
+	s := f.session(t, "schema-prunes-closure", v1alpha1.ModeTask, v1alpha1.PhaseFailed, v1alpha1.TaskResultSucceeded)
+	first := f.ask(t, s, apiv1.AskTypeInfo)
+	second := f.askAt(t, s, apiv1.AskTypeInfo, "other-schema-candidate", f.now.Add(-2*time.Minute))
+	if second.Name < first.Name {
+		first, second = second, first
+	}
+	counter := Closed.WithLabelValues(apiv1.AskClosureRequesterEnded)
+	var before, after dto.Metric
+	if err := counter.Write(&before); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	sw := f.sweeper()
+	sw.Store.Client = pruningClosureClient{f.client}
+	sw.Store.Log = funcr.New(func(_, log string) { logs = append(logs, log) }, funcr.Options{})
+	sw.Sweep(f.ctx)
+	got, err := f.store().load(f.ctx, first.Name)
+	if err != nil || got.Status.State != "withdrawn" || got.Status.Closure != nil || got.Labels[StateLabel] != "withdrawn" {
+		t.Fatalf("unexpected pruned status or label: %v, %v", got, err)
+	}
+	f.unchanged(t, second)
+	// Recovering the schema while the operator is running does not re-enable
+	// closure. Expiry continues and a new sweeper can close with the new schema.
+	expired := f.askAt(t, s, apiv1.AskTypeInfo, "before-prune", f.now.Add(-time.Hour))
+	sw.Store.Client = f.client
+	sw.Sweep(f.ctx)
+	sw.Sweep(f.ctx)
+	f.unchanged(t, second)
+	got, err = f.store().load(f.ctx, expired.Name)
+	if err != nil || got.Status.State != "expired" {
+		t.Fatalf("expiry interrupted: %v, %v", got, err)
+	}
+	if err := counter.Write(&after); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "status update dropped closure") || strings.Contains(logs[0], first.Spec.Question) ||
+		before.GetCounter().GetValue() != after.GetCounter().GetValue() {
+		t.Fatalf("pruned closure was counted, logged with content, or logged more than once: %v", logs)
+	}
+	restart := f.sweeper()
+	restart.Sweep(f.ctx)
+	f.closed(t, second, f.now)
 }

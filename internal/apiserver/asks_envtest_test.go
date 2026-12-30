@@ -328,10 +328,16 @@ func (a *askAPI) checkRequesterClosure(ctx context.Context, portal string) {
 		Status: protocol.AgentExited, PodUID: string(pod.UID), LastHeartbeat: &finished,
 		Task: &v1alpha1.TaskStatus{FinishedAt: finished},
 	}
+	session.Status.PrivateHistory = &v1alpha1.PrivateHistoryStatus{
+		Version: 1, SessionUID: string(session.UID), HomeClaim: controller.HomeClaimName(session.Name), HomeUID: "fixture-home",
+		BindingGeneration: session.Generation, Admission: "Started", ExecutorAttempted: true, ExecutorIntent: "fixture-intent",
+		Provider: string(session.Spec.Agent), StopState: "Unknown",
+	}
 	if err := a.k8s.Status().Update(ctx, &session); err != nil {
 		a.t.Fatal(err)
 	}
-	sw := asks.Sweeper{Enabled: true, Store: *a.srv.Asks, Clock: clocktesting.NewFakeClock(a.now)}
+	r := &controller.Reconciler{TerminalTaskPodReclaim: true, PrivateTerminalRecord: true, PrivateExecutorStop: true}
+	sw := asks.Sweeper{Enabled: true, Store: *a.srv.Asks, Clock: clocktesting.NewFakeClock(a.now), PrivateTaskResumeLatched: r.PrivateTaskResumeLatched}
 	sw.Sweep(ctx)
 
 	late := wantError(a.t, a.do(http.MethodPost, apiv1.PortalAskAnswerPath(ask.ID), portal, askDecision(true)), http.StatusConflict, apiv1.CodeConflict)

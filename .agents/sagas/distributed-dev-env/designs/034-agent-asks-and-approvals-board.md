@@ -664,7 +664,8 @@ in `dev-agents` and verifies its UID. It accepts two proofs:
    present, no later than the sweep time, and after the Ask's creation.
    Both times have whole-second precision. An Ask stamped in the finish
    second may have come after the finish, so it keeps its deadline.
-   The sweeper also checks the current executor as described below.
+   The sweeper must also prove the conversation cannot continue using
+   the current executor and the operator's boot settings.
 2. The live API reports the named AgentSession object missing, or returns
    that name with a different nonempty UID. The same Ask must see this
    absence on two sweeps at least one minute apart. A failed list or
@@ -678,17 +679,26 @@ Ask open. Local and remote sessions with the exact UID keep their Ask open
 in every phase. Grant Ask status follows ADR-021. The existing expiry rule
 still applies to info and approval Asks.
 
-Agentd can keep reporting the original result after `BuildResume` opens a
-TUI for an eligible older task. A replacement pod can start before its first
-heartbeat. A restart in the same pod can also leave the last `exited`
-report in place. The sweeper reads the pod by the Session name using the
-operator's existing pod read access. For a running pod, it requires a ready
-heartbeat from that pod's UID, newer than the start of its current agent
-container and at most two minutes old. An executor that is absent or whose
-pod is terminal cannot host a continuation at that observation. Compute
-reclaim can retain the Session and its exit after removing compute.
-An archived Session cannot resume through the API. Once its UID is gone,
-the two-observation rule applies.
+Summoned tasks and Cursor tasks have no conversation resume path. Ordinary
+Claude and Codex tasks qualify only when the controller would put the private
+history retention latch into their next provider pod. The sweeper uses that
+same predicate and the operator's current flags. A shared task or a private
+task eligible to boot without the latch keeps its Ask until expiry or UID
+absence. This includes a private task whose latch flag has since been disabled.
+Agentd can retain its original result across a TUI resume, even while the
+task is suspended or its pod is gone.
+
+The sweeper reads the pod by Session name with existing pod read access. For
+a running pod, it requires a ready heartbeat from that pod's UID, newer than
+the start of its current agent container and at most two minutes old. For an
+ordinary private task it also verifies the latch in that pod's bound session
+input. A pod started before the latch was enabled may still resume in the
+same container and keeps its Ask. Codex child-decision restarts need a shared
+workspace and go through `BuildResume` before starting the provider. A confirmed
+terminal pod or an exact pod NotFound cannot host a continuation at that
+observation. Reclaimed private tasks can still qualify when the latch would
+apply at the next boot. Once an archived Session's UID is gone, the
+two-observation rule applies.
 
 Retained private tasks block automatic provider resume. Supervised explicit
 Claude continuation can start on the same pod before the heartbeat shows
@@ -715,6 +725,9 @@ The spec and original times are retained. The state label follows the status
 and can be repaired after an interrupted write. Each successful closure logs
 the Ask ID and reason and adds one to
 `dev_env_asks_closed_total{reason="requester-ended"}`.
+If the status update response lacks the closure, the operator logs that
+failure once without request content, skips the counter and disables further
+requester closures until restart. Expiry and label repair still run.
 
 Portal Ask GETs opt into the optional `closure` object with
 `X-Dev-Env-Ask-Closure: 1`. The default response and session API keep
@@ -723,8 +736,11 @@ new portal accepts a response without `closure`. The portal shows
 “The agent has finished. This request no longer needs an answer.” on the
 request and in history, including after a late answer. The keeper reads
 the selected Ask again after saving its push reservation, immediately
-before dispatch. A withdrawn Ask skips dispatch even if the scan and
-reservation saw it open.
+before dispatch, within the time left in the reservation. A withdrawn Ask skips
+dispatch even if the scan and reservation saw it open. When a late save or failed
+recheck prevents dispatch, the keeper can reserve again while the Ask stays
+open, within the same window and rate caps. Each reservation still occupies
+its rate slot. A send with an unknown outcome keeps its existing no-replay behavior.
 
 For a separately authorized installation, first copy the generated Ask
 CRD into haynes-ops and wait for it to be established. Install the portal

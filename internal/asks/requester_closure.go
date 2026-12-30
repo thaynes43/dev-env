@@ -68,12 +68,12 @@ func (o sessionObservation) absent(uid string) bool {
 	return o.gone || (o.session != nil && string(o.session.UID) != uid)
 }
 
-func (o sessionObservation) taskEndedFor(ask *coord.Ask) bool {
-	s := o.session
-	if s == nil || string(s.UID) != ask.Spec.Context.SessionUID || s.Spec.Mode != v1alpha1.ModeTask {
+func (s *Sweeper) taskEndedFor(o sessionObservation, ask *coord.Ask) bool {
+	session := o.session
+	if session == nil || string(session.UID) != ask.Spec.Context.SessionUID || session.Spec.Mode != v1alpha1.ModeTask {
 		return false
 	}
-	r, a := s.Status.TaskResult, s.Status.Agent
+	r, a := session.Status.TaskResult, session.Status.Agent
 	if r == nil || a == nil || a.Status != protocol.AgentExited || a.Task == nil {
 		return false
 	}
@@ -85,10 +85,14 @@ func (o sessionObservation) taskEndedFor(ask *coord.Ask) bool {
 	}
 	switch r.State {
 	case v1alpha1.TaskResultSucceeded, v1alpha1.TaskResultFailed, v1alpha1.TaskResultTimedOut, v1alpha1.TaskResultUnknown:
-		return true
 	default:
 		return false
 	}
+	if session.Spec.Caller != "" || session.Spec.Agent == v1alpha1.AgentCursor {
+		return true // BuildResume refuses a summoned session or a Cursor task.
+	}
+	return (session.Spec.Agent == v1alpha1.AgentClaude || session.Spec.Agent == v1alpha1.AgentCodex) &&
+		s.PrivateTaskResumeLatched != nil && s.PrivateTaskResumeLatched(session)
 }
 
 // The Session can retain an exited heartbeat while its next executor starts.
@@ -107,6 +111,9 @@ func (s *Sweeper) executorMatchesExit(ctx context.Context, session *v1alpha1.Age
 	}
 	a := session.Status.Agent
 	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil || a.PodUID != string(pod.UID) || a.Boot != protocol.BootReady {
+		return false
+	}
+	if session.Spec.Caller == "" && session.Spec.Agent != v1alpha1.AgentCursor && !controller.PodPrivateTaskResumeLatched(session, &pod) {
 		return false
 	}
 	now, heartbeat := s.now(), a.LastHeartbeat
@@ -147,7 +154,7 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 		if observation.at.Sub(first) < time.Minute {
 			return nil
 		}
-	} else if !observation.taskEndedFor(listed) {
+	} else if !s.taskEndedFor(observation, listed) {
 		return nil
 	}
 
@@ -175,7 +182,7 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 			delete(s.absentSince, listed.UID)
 			return nil
 		}
-	} else if !latest.taskEndedFor(fresh) || !s.executorMatchesExit(ctx, latest.session) {
+	} else if !s.taskEndedFor(latest, fresh) || !s.executorMatchesExit(ctx, latest.session) {
 		return nil
 	}
 	now := s.now()
@@ -184,18 +191,31 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 		return nil
 	}
 	const reason = apiv1.AskClosureRequesterEnded
+	stored := fresh.DeepCopy()
 	fresh.Status.State = string(apiv1.AskStateWithdrawn)
 	fresh.Status.Closure = &coord.AskClosure{Reason: reason, At: metav1.NewTime(whole(now))}
-	if err := s.Store.Client.Status().Update(ctx, fresh); err != nil {
+	patch := client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})
+	data, err := patch.Data(fresh)
+	if err != nil {
+		return err
+	}
+	// Decode into a target without the desired closure. A stale CRD can
+	// prune it from the response, and decoding cannot clear an omitted field.
+	if err := s.Store.Client.Status().Patch(ctx, fresh, client.RawPatch(patch.Type(), data), client.WithSubResourceBody(stored)); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return nil // another writer won; the next sweep starts with a live scan
 		}
 		return err
 	}
 	delete(s.absentSince, listed.UID)
-	s.Store.log().Info("ask closed", "id", fresh.Name, "reason", reason)
+	if c := stored.Status.Closure; c == nil || c.Reason != reason || !c.At.Equal(&fresh.Status.Closure.At) {
+		s.closureDisabled = true
+		s.Store.log().Error(nil, "ask status update dropped closure; requester closures disabled until operator restart")
+		return s.repairClosureLabel(ctx, stored)
+	}
+	s.Store.log().Info("ask closed", "id", stored.Name, "reason", reason)
 	Closed.WithLabelValues(reason).Inc()
-	return s.repairClosureLabel(ctx, fresh)
+	return s.repairClosureLabel(ctx, stored)
 }
 
 func (s *Sweeper) repairClosureLabel(ctx context.Context, obj *coord.Ask) error {

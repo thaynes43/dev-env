@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
@@ -22,8 +23,13 @@ type Sweeper struct {
 	Clock   clock.Clock
 	Every   time.Duration
 
+	// PrivateTaskResumeLatched is the controller's boot decision for a new
+	// provider pod under the current flags.
+	PrivateTaskResumeLatched func(*v1alpha1.AgentSession) bool
+
 	// Only the leader's sweep loop owns these observations.
-	absentSince map[types.UID]time.Time
+	absentSince     map[types.UID]time.Time
+	closureDisabled bool
 }
 
 func (*Sweeper) NeedLeaderElection() bool { return true }
@@ -66,6 +72,9 @@ func (s *Sweeper) Sweep(ctx context.Context) {
 	}
 	sessions := make(map[string]sessionObservation)
 	for _, obj := range candidates {
+		if s.closureDisabled {
+			break
+		}
 		if err := s.closeIfEnded(ctx, obj, sessions, previous[obj.UID]); err != nil {
 			s.Store.log().Error(nil, "ask requester closure failed", "id", obj.Name, "reason", expiryErrorReason(err))
 		}
@@ -109,7 +118,7 @@ func (s *Sweeper) sweepPages(ctx context.Context, now time.Time) ([]*coord.Ask, 
 				s.Store.log().Error(nil, "ask expiry or label repair failed", "id", obj.Name, "reason", expiryErrorReason(err))
 				continue
 			}
-			if canCloseForRequester(obj, now) {
+			if !s.closureDisabled && canCloseForRequester(obj, now) {
 				candidates = append(candidates, obj)
 			}
 		}

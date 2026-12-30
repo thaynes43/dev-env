@@ -1239,7 +1239,7 @@ func run(args []string) error {
 		var askStore *asks.KubeStore
 		if o.asksEnabled {
 			askStore = &asks.KubeStore{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Namespace: o.sessionNamespace, Log: ctrl.Log.WithName("asks")}
-			if err := mgr.Add(&asks.Sweeper{Enabled: true, Store: *askStore}); err != nil {
+			if err := mgr.Add(&asks.Sweeper{Enabled: true, Store: *askStore, PrivateTaskResumeLatched: r.PrivateTaskResumeLatched}); err != nil {
 				return err
 			}
 			if err := asks.RegisterMetrics(ctrlmetrics.Registry); err != nil {
