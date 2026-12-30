@@ -35,14 +35,14 @@ func TestModelLedgerInFlightAndRateIgnoreCacheReads(t *testing.T) {
 	reserve := func(auth modelgate.Authorization, body int64) string {
 		t.Helper()
 		req := modelLedgerRequest(proofModel, 32_000, body)
-		if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+		if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 			t.Fatal(err)
 		}
 		return req.Reservation
 	}
 	settle := func(id string, u *modelgate.Usage) {
 		t.Helper()
-		if err := f.srv.settleModelCall(t.Context(), modelgate.OperatorRequest{Reservation: id, Usage: u}); err != nil {
+		if err := f.srv.settleModelCall(t.Context(), modelgate.OperatorRequest{Reservation: id, Usage: u}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +51,7 @@ func TestModelLedgerInFlightAndRateIgnoreCacheReads(t *testing.T) {
 		ids = append(ids, reserve(auth, 195_000))
 	}
 	req := modelLedgerRequest(proofModel, 32_000, 1)
-	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req), http.StatusTooManyRequests, "")
+	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusTooManyRequests, "")
 	settle(reserve(other, 195_000), &modelgate.Usage{Input: 5, Output: 10})
 	for _, id := range ids {
 		settle(id, &modelgate.Usage{Input: 10_000, CacheRead: 190_000, Output: 1000})
@@ -68,11 +68,11 @@ func TestModelLedgerInFlightAndRateIgnoreCacheReads(t *testing.T) {
 	for i := 16; i < modelgate.RequestsPerMin; i++ {
 		settle(reserve(auth, 1), &modelgate.Usage{})
 	}
-	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req), http.StatusTooManyRequests, "")
+	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusTooManyRequests, "")
 	f.now = f.now.Add(time.Minute)
 	req = modelLedgerRequest(proofModel, 32_000, 1)
 	req.Estimate.Images, req.Estimate.Hour = 2, true
-	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatal(err)
 	}
 	_, l, err = f.srv.readModelLedger(t.Context())
@@ -88,13 +88,13 @@ func TestModelLedgerSettlesAboveEstimateAndDistinguishesOpenMoney(t *testing.T) 
 	req := modelLedgerRequest(proofModel, 32, 20)
 	estimate, _ := req.Estimate.Cost(req.Model, 5020, req.MaxOutput)
 	f.srv.ModelGate.Daily, f.srv.ModelGate.Weekly = estimate, 2*estimate
-	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatal(err)
 	}
 	next := modelLedgerRequest(req.Model, req.MaxOutput, 20)
-	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, next), http.StatusTooManyRequests, "")
+	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, next, modelGatePod{}), http.StatusTooManyRequests, "")
 	settle := modelgate.OperatorRequest{Reservation: req.Reservation, Usage: &modelgate.Usage{Input: 21_000, Output: 7, US: true}}
-	if err := f.srv.settleModelCall(t.Context(), settle); err != nil {
+	if err := f.srv.settleModelCall(t.Context(), settle, nil); err != nil {
 		t.Fatal(err)
 	}
 	actual, _ := modelgate.ActualCost(req.Model, req.MaxOutput, *settle.Usage)
@@ -103,9 +103,9 @@ func TestModelLedgerSettlesAboveEstimateAndDistinguishesOpenMoney(t *testing.T) 
 		if err != nil || actual <= estimate || *l.Spend.Daily != actual || *l.Spend.Weekly != actual {
 			t.Fatal("ledger did not record measured overspend exactly once")
 		}
-		modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, next), http.StatusTooManyRequests, modelgate.ReasonSpent)
+		modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, next, modelGatePod{}), http.StatusTooManyRequests, modelgate.ReasonSpent)
 		settle.Usage = &modelgate.Usage{}
-		if err := f.srv.settleModelCall(t.Context(), settle); err != nil {
+		if err := f.srv.settleModelCall(t.Context(), settle, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,21 +113,32 @@ func TestModelLedgerSettlesAboveEstimateAndDistinguishesOpenMoney(t *testing.T) 
 
 func TestModelLedgerSettlementAfterMidnight(t *testing.T) {
 	f := readyDuetFixture(t, duetPolicy())
-	f.now = time.Date(2026, 10, 6, 23, 59, 59, 0, time.UTC)
+	f.now = time.Date(2026, 10, 4, 23, 59, 59, 0, time.UTC) // Sunday, one second before both resets.
 	auth := modelgate.Authorization{SessionUID: "fixture-a", Deadline: f.now.Add(time.Hour)}
 	req := modelLedgerRequest("claude-sonnet-5-6", 32, 20)
-	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(2 * time.Second)
 	u := &modelgate.Usage{Input: 12, Output: 8}
-	if err := f.srv.settleModelCall(t.Context(), modelgate.OperatorRequest{Reservation: req.Reservation, Usage: u}); err != nil {
+	if err := f.srv.settleModelCall(t.Context(), modelgate.OperatorRequest{Reservation: req.Reservation, Usage: u}, nil); err != nil {
 		t.Fatal(err)
 	}
 	cost, _ := modelgate.ActualCost(req.Model, req.MaxOutput, *u)
 	_, ledger, err := f.srv.readModelLedger(t.Context())
-	if err != nil || *ledger.Spend.Daily != 0 || *ledger.Spend.Weekly != cost {
-		t.Fatal("settlement changed a fresh day or lost the week's cost")
+	if err != nil || *ledger.Spend.Daily != cost || *ledger.Spend.Weekly != cost {
+		t.Fatal("settlement lost the charge across the day and week rollover")
+	}
+}
+
+func TestModelLedgerChargesExpiredReservationsAfterRollover(t *testing.T) {
+	var daily, weekly int64 = 10, 20
+	sunday := time.Date(2026, 10, 4, 23, 59, 59, 0, time.UTC)
+	l := modelLedger{Clock: sunday, Spend: &modelSpend{Daily: &daily, Weekly: &weekly},
+		Calls: []modelCall{{At: sunday, Reserved: 30}}}
+	l.advance(sunday.Add(modelHoldTime))
+	if len(l.Calls) != 0 || daily != 30 || weekly != 30 {
+		t.Fatal("rollover lost the estimate on an expired reservation")
 	}
 }
 
@@ -136,10 +147,10 @@ func TestModelLedgerCancellationFencesALateReservation(t *testing.T) {
 	auth := modelgate.Authorization{SessionUID: "fixture-a", Deadline: f.now.Add(time.Hour)}
 	req := modelLedgerRequest(proofModel, 32, 20)
 	cancel := modelgate.OperatorRequest{Reservation: req.Reservation, Usage: &modelgate.Usage{}, CancelReserve: true}
-	if err := f.srv.settleModelCall(t.Context(), cancel); err != nil {
+	if err := f.srv.settleModelCall(t.Context(), cancel, nil); err != nil {
 		t.Fatal(err)
 	}
-	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req), http.StatusForbidden, "")
+	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusForbidden, "")
 	_, ledger, err := f.srv.readModelLedger(t.Context())
 	if err != nil || len(ledger.Calls) != 0 || *ledger.Spend.Daily != 0 {
 		t.Fatal("late reservation survived cancellation")
@@ -167,9 +178,9 @@ func TestModelLedgerDoesNotOpenTheNextDayOrWeekFromLocalTime(t *testing.T) {
 	f.now = f.now.Add(3 * time.Second) // Monday locally, within the skew tolerance.
 	auth := modelgate.Authorization{SessionUID: "clock-fixture", Deadline: f.now.Add(time.Hour)}
 	req := modelLedgerRequest(proofModel, 32, 20)
-	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req), http.StatusTooManyRequests, modelgate.ReasonSpent)
+	modelLedgerRefusal(t, f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusTooManyRequests, modelgate.ReasonSpent)
 	reader.now = f.now
-	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatalf("the new UTC day and week did not open after Kubernetes reached Monday: %v", err)
 	}
 }

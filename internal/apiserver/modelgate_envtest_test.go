@@ -127,6 +127,7 @@ type modelProof struct {
 	pods                         []*corev1.Pod
 	audit                        modelAudit
 	gate                         *httptest.Server
+	gatePod                      *corev1.Pod
 	transport                    http.RoundTripper
 	upCalls                      atomic.Int64
 	rechecks                     atomic.Int64
@@ -176,8 +177,8 @@ func newModelProof(t *testing.T) *modelProof {
 		p.tokens = append(p.tokens, l.token(sess.Namespace+"/"+controller.ServiceAccountName, []string{modelgate.PodAudience}, pod))
 	}
 	ns, name, _ := strings.Cut(modelgate.ServiceAccount, "/")
-	pod := modelProofPod(t, f, ns, "proof-model-gate-"+f.srv.Policy.SessionNamespace, name, nil, false)
-	p.ownToken = l.token(modelgate.ServiceAccount, []string{apiv1.TokenAudience}, pod)
+	p.gatePod = modelProofPod(t, f, ns, "proof-model-gate-"+f.srv.Policy.SessionNamespace, name, nil, false)
+	p.ownToken = l.token(modelgate.ServiceAccount, []string{apiv1.TokenAudience}, p.gatePod)
 	duetNamespace, duetSA, _ := strings.Cut(duetAccount, "/")
 	duetPod := modelProofPod(t, f, duetNamespace, "proof-duet-"+f.srv.Policy.SessionNamespace, duetSA, nil, false)
 	p.duetToken = l.token(duetAccount, []string{apiv1.TokenAudience}, duetPod)
@@ -597,6 +598,104 @@ func TestModelGateEnvtestStopSwitchAndWorkspace(t *testing.T) {
 	p.want(t, http.MethodPost, modelgate.MessagesPath, p.tokens[1], goodModelBody, nil, 503)
 }
 
+func TestModelGateEnvtestTerminatingGateCanOnlyDrainItsOwnReservation(t *testing.T) {
+	p := newModelProof(t)
+	f := p.f
+	p.poll = 200 * time.Millisecond
+	p.gate = p.startGate(t, f.srv)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	var terminating atomic.Bool
+	f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if err == nil && terminating.Load() && key == client.ObjectKeyFromObject(p.gatePod) {
+				if pod, ok := obj.(*corev1.Pod); ok {
+					at := metav1.NewTime(time.Now().Add(4 * time.Minute))
+					pod.DeletionTimestamp = &at
+				}
+			}
+			return err
+		},
+	})
+	stream, err := modelProofRequest(ctx, p.gate, http.MethodPost, modelgate.MessagesPath, p.tokens[0],
+		strings.Replace(goodModelBody, "fixture", "hold-fixture", 1), nil)
+	if err != nil || stream.StatusCode != 200 {
+		t.Fatal("could not open an in-flight stream")
+	}
+	defer func() { _ = stream.Body.Close() }()
+	_, l, err := f.srv.readModelLedger(ctx)
+	if err != nil || len(l.Calls) != 1 {
+		t.Fatal("could not read the stream reservation")
+	}
+	call := l.Calls[0]
+	// Simulate a different incarnation of the gate with the same pod name.
+	auth, err := f.srv.modelGateIdentity(ctx, p.tokens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := modelLedgerRequest(proofModel, 32, 20)
+	if err := f.srv.reserveModelCall(ctx, auth, foreign, modelGatePod{Name: p.gatePod.Name, UID: "different-gate-uid"}); err != nil {
+		t.Fatal(err)
+	}
+	terminating.Store(true)
+	check := modelgate.OperatorRequest{Operation: modelgate.OpAuthorize, Reservation: call.ID, PodToken: p.tokens[0], Model: proofModel}
+	endpoint := func(req modelgate.OperatorRequest, status int) {
+		t.Helper()
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, modelgate.OperatorPath, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+p.ownToken)
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, r)
+		wantStatus(t, w, status)
+	}
+	endpoint(check, 200)
+	foreign.PodToken = p.tokens[0]
+	endpoint(foreign, 503)
+	wrong := check
+	wrong.Reservation = ""
+	endpoint(wrong, 503)
+	wrong.Reservation = foreign.Reservation
+	endpoint(wrong, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: foreign.Reservation}, 403)
+	wrong = check
+	wrong.PodToken = p.tokens[1]
+	endpoint(wrong, 403)
+	wrong = check
+	wrong.Model = "claude-sonnet-5-6"
+	endpoint(wrong, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpTrip}, 403)
+	start := time.Now()
+	if err := wait.PollUntilContextTimeout(ctx, 20*time.Millisecond, 4*time.Second, true, func(context.Context) (bool, error) {
+		select {
+		case <-p.ended:
+			return false, fmt.Errorf("stream ended while its gate was draining")
+		default:
+			return time.Since(start) >= time.Second && p.rechecks.Load() >= 4, nil
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(p.sessions[0].Name), p.duetToken, nil), 202)
+	select {
+	case <-p.ended:
+	case <-time.After(p.poll + 400*time.Millisecond):
+		t.Fatal("session stop did not cut a draining stream at its next recheck")
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 20*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, l, err := f.srv.readModelLedger(ctx)
+		return err == nil && !l.Calls[0].Ended.IsZero(), err
+	}); err != nil {
+		t.Fatal("the draining gate did not settle its stream")
+	}
+	endpoint(check, 403)
+	endpoint(modelgate.OperatorRequest{Operation: modelgate.OpSettle, Reservation: call.ID}, 403)
+}
+
 func TestModelGateEnvtestBudgetsRaceAndSurviveRestart(t *testing.T) {
 	for _, which := range []string{"daily", "weekly"} {
 		t.Run(which, func(t *testing.T) {
@@ -759,12 +858,12 @@ func TestModelGateEnvtestKubernetesClockFencesFastReplica(t *testing.T) {
 	}
 	auth := modelgate.Authorization{SessionUID: "clock-fixture", Deadline: time.Now().Add(26 * time.Hour)}
 	req := modelLedgerRequest(proofModel, 32, 20)
-	modelLedgerRefusal(t, fast.srv.reserveModelCall(t.Context(), auth, req), http.StatusServiceUnavailable, "")
+	modelLedgerRefusal(t, fast.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}), http.StatusServiceUnavailable, "")
 	after, _, err := f.srv.readModelLedger(t.Context())
 	if err != nil || before.ResourceVersion != after.ResourceVersion {
 		t.Fatal("fast replica wrote the shared ledger")
 	}
-	if err := f.srv.reserveModelCall(t.Context(), auth, req); err != nil {
+	if err := f.srv.reserveModelCall(t.Context(), auth, req, modelGatePod{}); err != nil {
 		t.Fatalf("healthy replica could not reserve after the fast replica: %v", err)
 	}
 	_, l, err := f.srv.readModelLedger(t.Context())
@@ -789,7 +888,7 @@ func TestModelGateEnvtestTemporaryLiveReadIsRetryable(t *testing.T) {
 		t.Fatal("could not run the transient operator proof")
 	}
 	defer func() { _ = reply.Body.Close() }()
-	if reply.StatusCode != 529 || reply.Header.Get("X-Should-Retry") != "true" || reply.Header.Get("Retry-After") == "" ||
+	if reply.StatusCode != 503 || reply.Header.Get("X-Should-Retry") != "true" || reply.Header.Get("Retry-After") == "" ||
 		p.upCalls.Load() != 0 {
 		t.Fatal("a temporary operator read error did not give a retryable refusal")
 	}

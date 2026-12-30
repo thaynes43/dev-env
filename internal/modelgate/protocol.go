@@ -33,8 +33,7 @@ const (
 	CallTimeout      = 15 * time.Minute
 	ReadTimeout      = 15 * time.Second
 	WriteTimeout     = 3 * time.Second
-	RetryAfter       = "2"
-	StatusOverloaded = 529
+	RetryAfter       = "5"
 	MaxInFlight      = 4
 	RequestsPerMin   = 60
 	CountPerMin      = 12
@@ -69,6 +68,7 @@ type Authorization struct {
 	Models      []string  `json:"models"`
 	Deadline    time.Time `json:"deadline"`
 	Reservation string    `json:"reservation,omitempty"`
+	PodUID      string    `json:"-"` // Known only to the operator.
 }
 
 type Usage struct {

@@ -27,6 +27,7 @@ func ClaudeEnv(baseURL, caFile, model string) []string {
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL=" + model,
 		"CLAUDE_CODE_API_KEY_HELPER_TTL_MS=5000",
 		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=" + strconv.Itoa(ClaudeMaxOutput),
+		"CLAUDE_CODE_MAX_RETRIES=15",
 		"API_TIMEOUT_MS=" + timeout,
 		"CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS=" + timeout,
 		"CLAUDE_STREAM_IDLE_TIMEOUT_MS=" + timeout,

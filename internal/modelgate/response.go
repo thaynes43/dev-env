@@ -184,6 +184,12 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 	}
 	var usage *Usage
 	providerError := isProviderError(obj)
+	if res.StatusCode >= http.StatusBadRequest && !providerError {
+		if ctx.Err() == nil {
+			proxyError(w, http.StatusBadGateway, "invalid model provider error")
+		}
+		return http.StatusBadGateway, nil
+	}
 	success := res.StatusCode == http.StatusOK && !providerError
 	if success {
 		if opts.count {
@@ -194,7 +200,7 @@ func plainResponse(ctx context.Context, w http.ResponseWriter, res *http.Respons
 			usage = &u
 		}
 	} else if providerError {
-		// The caller verified the workspace and read the complete error.
+		// The complete error came from the fixed TLS upstream.
 		usage = &Usage{}
 	}
 	if ctx.Err() != nil {

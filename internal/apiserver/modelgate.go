@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -54,15 +55,26 @@ func (s *Server) modelGateRequest(ctx context.Context, w http.ResponseWriter, r 
 	if err != nil || decodeErr != nil || len(strict) != 0 {
 		return 0, nil, forbidden("invalid model gate request")
 	}
+	gate := modelGatePod{Name: pod.Name, UID: string(pod.UID)}
+	draining := !pod.DeletionTimestamp.IsZero()
 	switch req.Operation {
 	case modelgate.OpAuthorize, modelgate.OpReserve:
-		return s.modelGateAuthorize(ctx, req)
+		if draining && (req.Operation != modelgate.OpAuthorize || req.Reservation == "") {
+			return 0, nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "Claude Duet model gate pod is draining")
+		}
+		return s.modelGateAuthorize(ctx, req, gate)
 	case modelgate.OpSettle:
 		if !modelgate.ValidReservation(req.Reservation) {
 			return 0, nil, forbidden("invalid model reservation")
 		}
-		return http.StatusNoContent, nil, s.settleModelCall(ctx, req)
+		if draining {
+			return http.StatusNoContent, nil, s.settleModelCall(ctx, req, &gate)
+		}
+		return http.StatusNoContent, nil, s.settleModelCall(ctx, req, nil)
 	case modelgate.OpTrip:
+		if draining {
+			return 0, nil, forbidden("a draining model gate may only recheck or settle its open calls")
+		}
 		return http.StatusNoContent, nil, s.updateModelLedger(ctx, func(l *modelLedger) (bool, error) {
 			if l.Tripped {
 				return false, nil
@@ -88,13 +100,13 @@ func (s *Server) liveModelPod(ctx context.Context, id Identity) (*corev1.Pod, er
 		return nil, modelLedgerUnavailable()
 	}
 	if err != nil || string(pod.UID) != id.PodUID || pod.Spec.ServiceAccountName != id.ServiceAccount ||
-		pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
+		pod.Status.Phase != corev1.PodRunning {
 		return nil, nil
 	}
 	return &pod, nil
 }
 
-func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorRequest) (int, any, error) {
+func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorRequest, gate modelGatePod) (int, any, error) {
 	if !s.ModelGate.enabled() {
 		return 0, nil, modelGateDisabled()
 	}
@@ -106,7 +118,7 @@ func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorR
 		return 0, nil, forbidden("the model is not allowed by CallerPolicy")
 	}
 	if req.Operation == modelgate.OpReserve {
-		if err := s.reserveModelCall(ctx, auth, req); err != nil {
+		if err := s.reserveModelCall(ctx, auth, req, gate); err != nil {
 			return 0, nil, err
 		}
 		auth.Reservation = req.Reservation
@@ -117,6 +129,22 @@ func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorR
 		}
 		if l.Tripped {
 			return 0, nil, modelGateDisabled()
+		}
+		if req.Reservation != "" {
+			i := slices.IndexFunc(l.Calls, func(c modelCall) bool { return c.ID == req.Reservation })
+			if i < 0 || !l.Calls[i].openFor(gate) || l.Calls[i].Session != auth.SessionUID ||
+				l.Calls[i].ExecutorUID != auth.PodUID || l.Calls[i].Model != req.Model {
+				return 0, nil, forbidden("the model reservation is not open for this gate, session, pod and model")
+			}
+			call := l.Calls[i]
+			for _, deadline := range []time.Time{call.Deadline, call.At.Add(modelgate.CallTimeout)} {
+				if deadline.Before(auth.Deadline) {
+					auth.Deadline = deadline
+				}
+			}
+			if !s.now().Before(auth.Deadline) {
+				return 0, nil, forbidden("the Claude Duet model reservation has ended")
+			}
 		}
 	}
 	return http.StatusOK, auth, nil
@@ -147,7 +175,7 @@ func (s *Server) modelGateIdentity(ctx context.Context, raw string) (modelgate.A
 	if err != nil {
 		return modelgate.Authorization{}, err
 	}
-	if pod == nil || pod.Labels[v1alpha1.LabelHold] == "true" || !legacyDuetExecutor(pod) ||
+	if pod == nil || !pod.DeletionTimestamp.IsZero() || pod.Labels[v1alpha1.LabelHold] == "true" || !legacyDuetExecutor(pod) ||
 		!slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
 			return c.Name == controller.ContainerName && c.State.Running != nil
 		}) {
@@ -176,7 +204,7 @@ func (s *Server) modelGateIdentity(ctx context.Context, raw string) (modelgate.A
 		}
 		return deny()
 	}
-	auth := modelgate.Authorization{Session: sess.Name, SessionUID: string(sess.UID), Deadline: sess.ConfinedDeadline()}
+	auth := modelgate.Authorization{Session: sess.Name, SessionUID: string(sess.UID), PodUID: string(pod.UID), Deadline: sess.ConfinedDeadline()}
 	for _, name := range policy.Spec.Models {
 		if _, ok := modelgate.ModelPrice(name); ok {
 			auth.Models = append(auth.Models, name)

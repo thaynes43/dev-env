@@ -54,15 +54,26 @@ type modelSpend struct {
 }
 
 type modelCall struct {
-	ID        string    `json:"id"`
-	Session   string    `json:"session"`
-	At        time.Time `json:"at"`
-	Model     string    `json:"model"`
-	MaxOutput int64     `json:"maxOutput"`
-	Reserved  int64     `json:"reserved"`
-	Tokens    int64     `json:"tokens"`
-	Deadline  time.Time `json:"deadline"`
-	Ended     time.Time `json:"ended,omitzero"`
+	ID          string        `json:"id"`
+	Session     string        `json:"session"`
+	At          time.Time     `json:"at"`
+	Model       string        `json:"model"`
+	MaxOutput   int64         `json:"maxOutput"`
+	Reserved    int64         `json:"reserved"`
+	Tokens      int64         `json:"tokens"`
+	Deadline    time.Time     `json:"deadline"`
+	Ended       time.Time     `json:"ended,omitzero"`
+	Gate        *modelGatePod `json:"gate,omitempty"`
+	ExecutorUID string        `json:"executorUID,omitempty"`
+}
+
+type modelGatePod struct {
+	Name string `json:"name"`
+	UID  string `json:"uid"`
+}
+
+func (c modelCall) openFor(gate modelGatePod) bool {
+	return c.Ended.IsZero() && c.Gate != nil && *c.Gate == gate
 }
 
 type modelInput struct {
@@ -107,6 +118,7 @@ func decodeModelLedger(cm *corev1.ConfigMap) (modelLedger, error) {
 		upper, ok := (modelgate.InputEstimate{Cache: true, Hour: true}).Cost(c.Model, modelgate.MaxInputTokens, c.MaxOutput)
 		_, released := l.Released[c.ID]
 		if !ok || !modelgate.ValidReservation(c.ID) || seen[c.ID] || released || c.Session == "" ||
+			(c.Gate != nil && (c.Gate.Name == "" || c.Gate.UID == "" || c.ExecutorUID == "")) ||
 			c.At.IsZero() || c.At.After(l.Clock) || !c.Deadline.After(c.At) || c.Reserved <= 0 || c.Reserved > upper ||
 			c.Tokens < 0 || c.Tokens > modelgate.MaxInputTokens+c.MaxOutput ||
 			(c.Ended.IsZero() && c.Tokens < c.MaxOutput) ||
@@ -147,7 +159,7 @@ func (l *modelLedger) advance(now time.Time) {
 		if now.Sub(c.At) < modelHoldTime {
 			return false
 		}
-		l.charge(c.At, c.Reserved)
+		l.charge(c.Reserved)
 		return true
 	})
 	for uid, input := range l.Last {
@@ -162,13 +174,9 @@ func (l *modelLedger) advance(now time.Time) {
 	}
 }
 
-func (l *modelLedger) charge(at time.Time, cost int64) {
-	if modelDay(at).Equal(modelDay(l.Clock)) {
-		*l.Spend.Daily += cost
-	}
-	if modelWeek(at).Equal(modelWeek(l.Clock)) {
-		*l.Spend.Weekly += cost
-	}
+func (l *modelLedger) charge(cost int64) {
+	*l.Spend.Daily += cost
+	*l.Spend.Weekly += cost
 }
 
 func (l modelLedger) checkBudget(c ModelGateConfig, price int64) error {
@@ -269,7 +277,7 @@ func (s *Server) updateModelLedger(ctx context.Context, update func(*modelLedger
 	return modelLedgerUnavailable()
 }
 
-func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorization, req modelgate.OperatorRequest) error {
+func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorization, req modelgate.OperatorRequest, gate modelGatePod) error {
 	if !modelgate.ValidReservation(req.Reservation) || !req.Estimate.Valid() {
 		return forbidden("invalid Claude Duet model reservation")
 	}
@@ -314,20 +322,28 @@ func (s *Server) reserveModelCall(ctx context.Context, auth modelgate.Authorizat
 			requests >= modelgate.RequestsPerMin || used+tokens > modelgate.TokensPerMin {
 			return false, tooManyRequests("Claude Duet model call limit is reached")
 		}
-		l.Calls = append(l.Calls, modelCall{
+		call := modelCall{
 			ID: req.Reservation, Session: auth.SessionUID, At: l.Clock, Model: req.Model,
 			MaxOutput: req.MaxOutput, Reserved: cost, Tokens: tokens, Deadline: auth.Deadline,
-		})
+		}
+		if gate.UID != "" {
+			call.Gate = &gate
+			call.ExecutorUID = auth.PodUID
+		}
+		l.Calls = append(l.Calls, call)
 		return true, nil
 	})
 }
 
-func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequest) error {
+func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequest, drainingGate *modelGatePod) error {
 	return s.updateModelLedger(ctx, func(l *modelLedger) (bool, error) {
 		for i := range l.Calls {
 			c := &l.Calls[i]
 			if c.ID != req.Reservation {
 				continue
+			}
+			if drainingGate != nil && !c.openFor(*drainingGate) {
+				return false, forbidden("a draining model gate may only settle its own open calls")
 			}
 			if !c.Ended.IsZero() {
 				return false, nil
@@ -346,11 +362,14 @@ func (s *Server) settleModelCall(ctx context.Context, req modelgate.OperatorRequ
 					}
 				}
 			}
-			l.charge(c.At, cost)
+			l.charge(cost)
 			return true, nil
 		}
 		// A cancellation before upstream dispatch can race the reserve write.
 		// Record it under the same resourceVersion to fence a delayed reserve.
+		if drainingGate != nil {
+			return false, forbidden("a draining model gate may only settle its own open calls")
+		}
 		if !req.CancelReserve {
 			return false, nil
 		}

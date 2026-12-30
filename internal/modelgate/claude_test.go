@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +59,11 @@ func TestClaudeCodeModelGate(t *testing.T) {
 	enabled, key, gateToken := write("enabled", "true\n"), write("key", apiKey), write("gate.token", operatorToken)
 	var tokens sync.Map
 	var settled, overloads atomic.Int32
+	var recovery, opusToolSent atomic.Bool
+	var outageCalls atomic.Int32
+	var outageAt atomic.Int64
+	outageStarted := make(chan struct{})
+	const outageDuration = 60 * time.Second
 	operator := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != OperatorPath || r.Header.Get("Authorization") != "Bearer "+operatorToken {
 			t.Error("unexpected operator route or credential")
@@ -68,6 +74,15 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			t.Error("bad operator request")
 			w.WriteHeader(400)
+			return
+		}
+		now := time.Now()
+		if opusToolSent.Load() && req.Operation == OpReserve && req.Model == opus && outageAt.CompareAndSwap(0, now.UnixNano()) {
+			close(outageStarted)
+		}
+		if at := outageAt.Load(); at != 0 && now.Sub(time.Unix(0, at)) < outageDuration {
+			outageCalls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		switch req.Operation {
@@ -139,6 +154,9 @@ func TestClaudeCodeModelGate(t *testing.T) {
 			}
 			stop = "tool_use"
 			block = map[string]any{"type": "tool_use", "id": "toolu_fixture", "name": "Read", "input": map[string]string{"file_path": fixtureFile}}
+			if recovery.Load() && model == opus {
+				opusToolSent.Store(true)
+			}
 		} else if model == opus && maxRetry.CompareAndSwap(0, 1) {
 			stop = "max_tokens"
 			block = map[string]any{"type": "text", "text": "fixture truncated answer"}
@@ -159,31 +177,46 @@ func TestClaudeCodeModelGate(t *testing.T) {
 			"Content-Type": {"text/event-stream"}, "Anthropic-Workspace-Id": {workspace},
 		}, Body: io.NopCloser(strings.NewReader(smokeStream(model, stop, block)))}, nil
 	})
-	handler, err := New(Config{
+	config := Config{
 		EnabledFile: enabled, APIKeyFile: key, WorkspaceID: workspace,
 		OperatorURL: operator.URL, OperatorCAFile: trust("operator.pem", operator), OperatorTokenFile: gateToken,
 		UpstreamTransport: transport,
-	}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
 	}
 	var observed sync.Map
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == MessagesPath {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-			if err == nil {
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				obj, _ := decodeObject(body)
-				observed.Store(fmt.Sprintf("request model=%v max_tokens=%v stream=%v", obj["model"], obj["max_tokens"], obj["stream"]), true)
+	startGate := func(addr string) *httptest.Server {
+		t.Helper()
+		handler, err := New(config, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == MessagesPath {
+				body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+				if err == nil {
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					obj, _ := decodeObject(body)
+					observed.Store(fmt.Sprintf("request model=%v max_tokens=%v stream=%v", obj["model"], obj["max_tokens"], obj["stream"]), true)
+				}
+				// apiKeyHelper sends both forms. The gate only uses the bearer.
+				if r.Header.Get("X-Api-Key") == "" || r.Header.Get("X-Api-Key") != podBearer(r) {
+					t.Error("Claude did not use the helper's credentials")
+				}
 			}
-			// apiKeyHelper sends both forms. The gate only uses the bearer.
-			if r.Header.Get("X-Api-Key") == "" || r.Header.Get("X-Api-Key") != podBearer(r) {
-				t.Error("Claude did not use the helper's credentials")
+			handler.ServeHTTP(w, r)
+		}))
+		if addr != "" {
+			_ = gateway.Listener.Close()
+			gateway.Listener, err = net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
-		handler.ServeHTTP(w, r)
-	}))
+		gateway.StartTLS()
+		return gateway
+	}
+	gateway := startGate("")
 	defer gateway.Close()
+	gateURL := gateway.URL
 	ca := trust("gate.pem", gateway)
 	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -195,7 +228,11 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		err        error
 	}
 	run := func(model, effort, name string) result {
-		ctx, cancel := context.WithTimeout(t.Context(), 22*time.Second)
+		timeout := 22 * time.Second
+		if name == "recovery" {
+			timeout = outageDuration + 35*time.Second
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
 		home := filepath.Join(dir, name)
 		if err := os.MkdirAll(home, 0o700); err != nil {
@@ -208,7 +245,7 @@ func TestClaudeCodeModelGate(t *testing.T) {
 		cmd.Env = append([]string{
 			"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"),
 			"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb", "CI=true",
-		}, ClaudeEnv(gateway.URL, ca, model)...)
+		}, ClaudeEnv(gateURL, ca, model)...)
 		if mode == "proxy" {
 			cmd.Env = append(cmd.Env, "HTTPS_PROXY="+blocked.URL, "HTTP_PROXY="+blocked.URL,
 				"ALL_PROXY="+blocked.URL, "NO_PROXY=127.0.0.1,localhost")
@@ -264,6 +301,32 @@ func TestClaudeCodeModelGate(t *testing.T) {
 	}
 	if settled.Load() < 7 {
 		t.Fatal("the CLI's tool loops did not settle")
+	}
+
+	recovery.Store(true)
+	go func() { finished <- run(opus, "xhigh", "recovery") }()
+	select {
+	case <-outageStarted:
+	case <-time.After(15 * time.Second):
+		t.Fatal("running Opus task did not reach the operator outage")
+	}
+	select {
+	case r := <-finished:
+		t.Fatalf("Opus stopped during the operator outage: %v: %.800s", r.err, r.out)
+	case <-time.After(2*operatorTimeout + 5*time.Second):
+	}
+	addr := gateway.Listener.Addr().String()
+	gateway.Close()
+	select {
+	case r := <-finished:
+		t.Fatalf("Opus stopped while the gate listener was down: %v: %.800s", r.err, r.out)
+	case <-time.After(8 * time.Second):
+	}
+	restarted := startGate(addr)
+	defer restarted.Close()
+	check(<-finished)
+	if outageCalls.Load() < 4 || time.Since(time.Unix(0, outageAt.Load())) < outageDuration {
+		t.Fatal("Opus did not complete across the full operator outage and gate restart")
 	}
 }
 

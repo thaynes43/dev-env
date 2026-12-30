@@ -40,7 +40,7 @@ type Config struct {
 	PollInterval time.Duration
 }
 
-type gate struct {
+type Gate struct {
 	cfg       Config
 	operator  operatorClient
 	upstream  http.RoundTripper
@@ -48,6 +48,8 @@ type gate struct {
 	incoming  chan struct{}
 	settling  chan struct{}
 	mu        sync.Mutex
+	draining  bool
+	pending   sync.WaitGroup
 	bySession map[string]int
 	bySource  map[string]int
 	positive  map[[sha256.Size]byte]cachedAuthorization
@@ -73,7 +75,7 @@ type auditCall struct {
 	Outcome    string `json:"outcome"`
 }
 
-func New(cfg Config, audit io.Writer) (http.Handler, error) {
+func New(cfg Config, audit io.Writer) (*Gate, error) {
 	operator, err := newOperatorClient(cfg.OperatorURL, cfg.OperatorCAFile, cfg.OperatorTokenFile)
 	if err != nil {
 		return nil, err
@@ -85,7 +87,7 @@ func New(cfg Config, audit io.Writer) (http.Handler, error) {
 	return newGate(cfg, operator, upstream, audit)
 }
 
-func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, audit io.Writer) (*gate, error) {
+func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, audit io.Writer) (*Gate, error) {
 	if cfg.EnabledFile == "" || cfg.APIKeyFile == "" || !strings.HasPrefix(cfg.WorkspaceID, "wrkspc_") ||
 		!validCredential(cfg.WorkspaceID, 128) || cfg.WorkspaceID == "wrkspc_" {
 		return nil, errors.New("model gate requires the enable switch, Console key file, and workspace ID")
@@ -97,7 +99,7 @@ func newGate(cfg Config, operator operatorClient, upstream http.RoundTripper, au
 	if poll <= 0 || poll > defaultPoll {
 		poll = defaultPoll
 	}
-	return &gate{
+	return &Gate{
 		cfg: cfg, operator: operator, upstream: upstream, audit: log.New(audit, "", 0),
 		incoming: make(chan struct{}, 32), settling: make(chan struct{}, 128), bySession: make(map[string]int), poll: poll,
 		bySource: make(map[string]int), positive: make(map[[sha256.Size]byte]cachedAuthorization),
@@ -114,7 +116,7 @@ func readAPIKey(path string) (string, error) {
 	return key, nil
 }
 
-func (g *gate) enabled() bool {
+func (g *Gate) enabled() bool {
 	return !g.tripped.Load() && Enabled(g.cfg.EnabledFile)
 }
 
@@ -131,8 +133,6 @@ func writeProxyError(w http.ResponseWriter, status int, message string, retry bo
 		kind = "permission_error"
 	case http.StatusTooManyRequests:
 		kind = "rate_limit_error"
-	case StatusOverloaded:
-		kind = "overloaded_error"
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusMethodNotAllowed, http.StatusNotFound:
 		kind = "invalid_request_error"
 	}
@@ -149,7 +149,32 @@ func writeProxyError(w http.ResponseWriter, status int, message string, retry bo
 	})
 }
 
-func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// Shutdown drains HTTP requests and waits for reserved calls to settle. The
+// request context is independent of SIGTERM so live stop checks keep running.
+func (g *Gate) Shutdown(srv *http.Server, cancelRequests context.CancelFunc, grace time.Duration) {
+	g.mu.Lock()
+	g.draining = true
+	g.mu.Unlock()
+	drain, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if srv.Shutdown(drain) != nil {
+		cancelRequests()
+		_ = srv.Close()
+	}
+	g.pending.Wait()
+}
+
+func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	if g.draining {
+		g.mu.Unlock()
+		writeProxyError(w, http.StatusServiceUnavailable, "Claude Duet model gate is draining", true)
+		return
+	}
+	g.pending.Add(1)
+	g.mu.Unlock()
+	defer g.pending.Done()
+
 	start := time.Now()
 	audit := auditCall{Status: http.StatusServiceUnavailable, Outcome: "refused"}
 	var finishAudit func(auditCall)
@@ -178,7 +203,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case reply.status == http.StatusTooManyRequests:
 			retry(http.StatusTooManyRequests, "Claude Duet model capacity is in use. Try again shortly.")
 		case reply.status == http.StatusServiceUnavailable:
-			retry(StatusOverloaded, "Claude Duet model operator is temporarily unavailable")
+			retry(http.StatusServiceUnavailable, "Claude Duet model operator is temporarily unavailable")
 		default:
 			fail(reply.status, "This session or model is no longer authorized for Claude Duet")
 		}
@@ -239,7 +264,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case g.incoming <- struct{}{}:
 		defer func() { <-g.incoming }()
 	default:
-		retry(StatusOverloaded, "Claude Duet model gate is busy")
+		retry(http.StatusServiceUnavailable, "Claude Duet model gate is busy")
 		return
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(minTime(start.Add(ReadTimeout), auth.Deadline))
@@ -272,8 +297,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := readAPIKey(g.cfg.APIKeyFile)
-	if err != nil || !g.enabled() {
+	if !g.enabled() {
 		fail(http.StatusServiceUnavailable, "model gate unavailable")
+		return
+	}
+	if err != nil {
+		retry(http.StatusServiceUnavailable, "model gate key is temporarily unavailable")
 		return
 	}
 	var usage *Usage
@@ -299,7 +328,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case g.settling <- struct{}{}:
 		default:
-			retry(StatusOverloaded, "Claude Duet model settlement is busy")
+			retry(http.StatusServiceUnavailable, "Claude Duet model settlement is busy")
 			return
 		}
 		id := uuid.NewString()
@@ -312,7 +341,9 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// started an upstream request.
 			usage = &Usage{}
 			finishAudit = func(audit auditCall) {
+				g.pending.Add(1)
 				go func() {
+					defer g.pending.Done()
 					defer func() { <-g.settling }()
 					g.settle(ctx, audit, opts, id, usage, dispatched)
 				}()
@@ -328,6 +359,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auth = held.auth
+		check.Reservation = id
 	}
 
 	ctx, stop := context.WithDeadline(ctx, auth.Deadline)
@@ -395,12 +427,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	audit.Status, usage = plainResponse(ctx, w, res, opts, secrets)
 }
 
-func (g *gate) logCall(audit auditCall) {
+func (g *Gate) logCall(audit auditCall) {
 	data, _ := json.Marshal(audit)
 	g.audit.Print(string(data))
 }
 
-func (g *gate) settle(ctx context.Context, audit auditCall, opts requestOptions, id string, usage *Usage, dispatched bool) {
+func (g *Gate) settle(ctx context.Context, audit auditCall, opts requestOptions, id string, usage *Usage, dispatched bool) {
 	if usage != nil {
 		if _, valid := ActualCost(opts.model, opts.maxOutput, *usage); valid {
 			audit.Input, audit.Output = usage.TotalInput(), usage.Output
@@ -421,7 +453,7 @@ func (g *gate) settle(ctx context.Context, audit auditCall, opts requestOptions,
 	g.logCall(audit)
 }
 
-func (g *gate) acquire(slots map[string]int, key string) func() {
+func (g *Gate) acquire(slots map[string]int, key string) func() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if slots[key] >= MaxInFlight {
@@ -438,7 +470,7 @@ func (g *gate) acquire(slots map[string]int, key string) func() {
 	}
 }
 
-func (g *gate) authorize(ctx context.Context, check OperatorRequest) operatorReply {
+func (g *Gate) authorize(ctx context.Context, check OperatorRequest) operatorReply {
 	key := sha256.Sum256([]byte(check.PodToken))
 	start := time.Now()
 	g.mu.Lock()
@@ -463,7 +495,7 @@ func (g *gate) authorize(ctx context.Context, check OperatorRequest) operatorRep
 	return reply
 }
 
-func (g *gate) allowCount(uid string) bool {
+func (g *Gate) allowCount(uid string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
@@ -484,7 +516,7 @@ func (g *gate) allowCount(uid string) bool {
 	return true
 }
 
-func (g *gate) finish(ctx context.Context, request OperatorRequest) bool {
+func (g *Gate) finish(ctx context.Context, request OperatorRequest) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	delay := 250 * time.Millisecond
@@ -514,19 +546,22 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (g *gate) leaseDuration() time.Duration {
+func (g *Gate) leaseDuration() time.Duration {
 	return 2*g.poll + g.poll/5
 }
 
-func (g *gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
+func (g *Gate) workspaceAllowed(ctx context.Context, res *http.Response) bool {
 	ids := res.Header.Values("Anthropic-Workspace-Id")
+	if len(ids) == 0 && res.StatusCode >= http.StatusBadRequest {
+		return true // Only a complete provider error can settle at zero.
+	}
 	if len(ids) == 1 && ids[0] == g.cfg.WorkspaceID {
 		return true
 	}
 	// Missing or repeated matching headers are ambiguous for this call.
 	if slices.ContainsFunc(ids, func(id string) bool { return id != g.cfg.WorkspaceID }) &&
 		g.tripped.CompareAndSwap(false, true) {
-		go func() { _ = g.finish(ctx, OperatorRequest{Operation: OpTrip}) }()
+		g.pending.Go(func() { _ = g.finish(ctx, OperatorRequest{Operation: OpTrip}) })
 	}
 	return false
 }
@@ -535,7 +570,7 @@ func sameAuthorization(first, next Authorization, model string) bool {
 	return first.SessionUID == next.SessionUID && first.Session == next.Session && slices.Contains(next.Models, model)
 }
 
-func (g *gate) watch(ctx context.Context, stop context.CancelFunc, lease *time.Timer, held Authorization, req OperatorRequest) {
+func (g *Gate) watch(ctx context.Context, stop context.CancelFunc, lease *time.Timer, held Authorization, req OperatorRequest) {
 	ticker := time.NewTicker(g.poll)
 	defer ticker.Stop()
 	for {
@@ -549,6 +584,9 @@ func (g *gate) watch(ctx context.Context, stop context.CancelFunc, lease *time.T
 			}
 			started := time.Now()
 			reply := g.operator.call(ctx, req)
+			if reply.status == http.StatusServiceUnavailable && reply.reason != ReasonDisabled || reply.status == http.StatusTooManyRequests {
+				continue // A transient failure cannot renew the lease.
+			}
 			if reply.status != http.StatusOK || !sameAuthorization(held, reply.auth, req.Model) ||
 				!lease.Reset(time.Until(minTime(started.Add(g.leaseDuration()), reply.auth.Deadline))) {
 				stop()

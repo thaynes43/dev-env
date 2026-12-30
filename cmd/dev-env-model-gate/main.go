@@ -24,6 +24,8 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+const streamDrain = 3 * time.Minute
+
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "version" {
 		if _, err := fmt.Fprintln(stdout, version.Get().String("dev-env-model-gate")); err != nil {
@@ -62,9 +64,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	requests, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
 		Addr: *addr, Handler: handler, ErrorLog: log.New(io.Discard, "", 0),
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		BaseContext: func(net.Listener) context.Context { return requests },
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -82,12 +86,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		defer close(drained)
 		select {
 		case <-ctx.Done():
-			drain, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			if srv.Shutdown(drain) != nil {
-				_ = srv.Close()
-			}
+			handler.Shutdown(srv, cancelRequests, streamDrain)
 		case <-finished:
+			handler.Shutdown(srv, cancelRequests, 0)
 		}
 	}()
 	err = srv.ListenAndServeTLS("", "")
