@@ -4,14 +4,16 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/inbox"
 )
 
@@ -119,6 +121,7 @@ func TestDuetParentNoteIsolationAndReplies(t *testing.T) {
 	if err := f.c.Create(ctx, newPolicy); err != nil {
 		t.Fatal(err)
 	}
+	wantError(t, f.do(http.MethodGet, apiv1.SessionPath("duet-child"), tokDuet, nil), http.StatusForbidden, apiv1.CodeForbidden)
 	for _, note := range []apiv1.InboxMetadata{dNote, dReply, plain, reply} {
 		wantError(t, f.do(http.MethodGet, apiv1.ParentNotesPath+"/"+note.Name, tokDuet, nil), http.StatusNotFound, apiv1.CodeNotFound)
 	}
@@ -189,7 +192,19 @@ func TestDuetStartedSessionExchangesParentNotes(t *testing.T) {
 	req := meatballRequest()
 	req.Project = "dev-env"
 	started := createDuet(t, f, req)
-	child := f.sessionPod(started.Name, "dev", 0)
+	session := f.session(started.Name)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: session.Namespace, Name: session.Name, UID: uuid.NewUUID(),
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(session, v1alpha1.GroupVersion.WithKind("AgentSession"))}},
+		Spec: corev1.PodSpec{ServiceAccountName: controller.ServiceAccountName, Containers: []corev1.Container{{Name: "agent", Image: "fixture"}}},
+	}
+	if err := f.c.Create(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	id := saIdentity(sessionNS + "/" + controller.ServiceAccountName)
+	id.PodName, id.PodUID = pod.Name, string(pod.UID)
+	const child = "test-duet-child"
+	f.auth[child] = id
 
 	read := func(token, name, wantText string) apiv1.InboxMessage {
 		t.Helper()

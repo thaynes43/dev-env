@@ -49,12 +49,22 @@ func (h *handler) closeCoordinatorItem(ctx context.Context, id int64, evidence s
 	if owner == nil || owner[1] != owner[2] {
 		return refuse("the execution owner does not name a session in opwork's format")
 	}
-	out, lookupErr := agentrun.ExecuteCoordinatorStatus(ctx, h.op, agentrun.CoordinatorStatusInput{Item: id})
+	var out agentrun.CoordinatorOutcome
+	var lookupErr error
+	if h.oauth == nil {
+		out, lookupErr = agentrun.ExecuteCoordinatorStatus(ctx, h.op, agentrun.CoordinatorStatusInput{Item: id})
+	} else {
+		out.Session, lookupErr = h.duetCoordinatorForClose(ctx, id)
+	}
 	if lookupErr != nil {
 		return refuse("the operator could not prove this caller has one coordinator for the item")
 	}
 	sess := out.Session
-	if sess.Name != owner[1] || sess.IdempotencyKey != "coordinator-"+item {
+	matches := sess.Name == owner[1] && sess.IdempotencyKey == "coordinator-"+item
+	if h.oauth != nil {
+		matches = ownsDuetSession(sess, owner[1]) && sessionForItem(sess, id)
+	}
+	if !matches {
 		return refuse("the caller's coordinator for the item does not match the execution owner")
 	}
 	if sess.Mode != "task" || sess.AgentStatus == nil || sess.AgentStatus.State != "exited" || sess.AgentStatus.Task == nil || sess.AgentStatus.Task.FinishedAt.IsZero() {
@@ -94,6 +104,35 @@ func (h *handler) closeCoordinatorItem(ctx context.Context, id int64, evidence s
 		return h.closeReadBack(ctx, item, text, fmt.Errorf("the claim succeeded; completion was not confirmed: %w", err))
 	}
 	return claimText + "\n" + text, nil
+}
+
+// Prove one retained coordinator by its claimed-item key, then read it fresh.
+func (h *handler) duetCoordinatorForClose(ctx context.Context, id int64) (apiv1.Session, error) {
+	list, err := h.op.ListMine(ctx)
+	if err != nil {
+		return apiv1.Session{}, err
+	}
+	var picked apiv1.Session
+	for _, session := range list.Sessions {
+		if !ownsDuetSession(session, session.Name) || !sessionForItem(session, id) {
+			continue
+		}
+		if picked.Name != "" {
+			return apiv1.Session{}, errors.New("multiple coordinators match the item")
+		}
+		picked = session
+	}
+	if picked.Name == "" {
+		return apiv1.Session{}, errors.New("no coordinator matches the item")
+	}
+	session, err := h.op.Get(ctx, picked.Name)
+	if err != nil {
+		return apiv1.Session{}, err
+	}
+	if session.UID != picked.UID || !ownsDuetSession(session, picked.Name) || !sessionForItem(session, id) {
+		return apiv1.Session{}, errors.New("the coordinator changed during lookup")
+	}
+	return session, nil
 }
 
 // A mutation may already have landed. Read only, report the actual state and

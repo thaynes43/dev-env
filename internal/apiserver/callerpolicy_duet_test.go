@@ -19,7 +19,9 @@ func duetPolicy() *v1alpha1.CallerPolicy {
 
 func bindDuetFixture(t *testing.T, f *fixture) {
 	t.Helper()
-	f.auth[tokDuet] = saIdentity(duetAccount)
+	id := saIdentity(duetAccount)
+	id.PodName, id.PodUID = "duet-front-door", "duet-front-door-pod"
+	f.auth[tokDuet] = id
 }
 
 func createDuet(t *testing.T, f *fixture, req apiv1.CreateSessionRequest) apiv1.Session {
