@@ -107,28 +107,42 @@ async function withReplicaRouter(run) {
     server.listen(9443, '127.0.0.1', resolve);
   });
   const select = index => { selected = index; };
+  function api(path, { method = 'GET', headers = {}, data } = {}) {
+    const body = data === undefined ? undefined : JSON.stringify(data);
+    return new Promise((resolve, reject) => {
+      const r = httpsRequest(appOrigin + path, {
+        hostname: '127.0.0.1', servername: 'app.approval.test', ca: cert, method, timeout: 20_000,
+        headers: {
+          ...headers, Host: new URL(appOrigin).host,
+          ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
+        },
+      }, async res => {
+        try {
+          const chunks = [];
+          for await (const chunk of res) chunks.push(chunk);
+          const raw = Buffer.concat(chunks).toString();
+          resolve({ status: res.statusCode, replica: res.headers['x-proof-replica'], json: () => JSON.parse(raw) });
+        } catch (error) {
+          reject(error);
+        }
+      });
+      r.on('error', reject);
+      r.on('timeout', () => r.destroy());
+      r.end(body);
+    });
+  }
   async function ready(index) {
     select(index);
     await waitFor(replicas[index], async () => {
-      return new Promise(resolve => {
-        const r = httpsRequest(appOrigin + '/healthz', {
-          hostname: '127.0.0.1', servername: 'app.approval.test', ca: cert,
-          headers: { Host: new URL(appOrigin).host }, timeout: 2000,
-        }, res => {
-          res.resume();
-          resolve(res.statusCode === 200 && res.headers['x-proof-replica'] === replicas[index]);
-        });
-        r.on('error', () => resolve(false));
-        r.on('timeout', () => r.destroy());
-        r.end();
-      });
+      const response = await api('/healthz').catch(() => null);
+      return response?.status === 200 && response.replica === replicas[index];
     });
   }
   try {
     await ready(0);
     await ready(1);
     await run({
-      select,
+      select, api,
       async restart(index) {
         await compose('restart ' + replicas[index], 'restart', '--timeout', '9', replicas[index]);
         targets[index] = await bridgeAddress(replicas[index]);
@@ -284,29 +298,34 @@ async function withWalk(browser, stack, router, wire) {
     await button(p.page, 'Open with Face ID').click();
     await onRequest(p, label);
   }
-  async function pageJSON(p, label, replica) {
+  async function sessionCookie(p) {
+    const cookie = (await p.context.cookies(appOrigin)).find(item => item.name === approvalCookie);
+    check(cookie, 'the browser did not have an approval session');
+    return approvalCookie + '=' + cookie.value;
+  }
+  async function pageJSON(p, label, replica, cookie) {
     router.select(replica);
-    const response = await p.context.request.get(absolute(path(label)), {
-      headers: { Accept: 'application/json' }, maxRedirects: 0,
+    const response = await router.api(path(label), {
+      headers: { Accept: 'application/json', Cookie: cookie ?? await sessionCookie(p) },
     });
-    check(response.headers()['x-proof-replica'] === replicas[replica], 'API read did not reach the selected copy');
+    check(response.replica === replicas[replica], 'API read did not reach the selected copy');
     return response;
   }
   async function answerInput(p, label, replica) {
     await sleep(550);
     const response = await pageJSON(p, label, replica);
-    check(response.status() === 200, `could not prepare the synthetic ${label} answer (HTTP ${response.status()})`);
-    const { digest, csrf } = await response.json();
+    check(response.status === 200, `could not prepare the synthetic ${label} answer (HTTP ${response.status})`);
+    const { digest, csrf } = response.json();
     check(typeof digest === 'string' && typeof csrf === 'string', 'approval page lacked its answer fields');
     return { label, csrf, data: { digest, decision: 'deny' } };
   }
   async function send(p, saved, replica, cookie) {
     router.select(replica);
-    const response = await p.context.request.post(absolute(path(saved.label) + '/answer'), {
-      data: saved.data, maxRedirects: 0,
-      headers: { Origin: appOrigin, [css]: saved.csrf, ...(cookie ? { Cookie: cookie } : {}) },
+    const response = await router.api(path(saved.label) + '/answer', {
+      method: 'POST', data: saved.data,
+      headers: { Origin: appOrigin, [css]: saved.csrf, Cookie: cookie ?? await sessionCookie(p) },
     });
-    check(response.headers()['x-proof-replica'] === replicas[replica], 'answer did not reach the selected copy');
+    check(response.replica === replicas[replica], 'answer did not reach the selected copy');
     return response;
   }
   async function answer(p, label, choice, intercept = false) {
@@ -356,23 +375,17 @@ async function withWalk(browser, stack, router, wire) {
     }
   }
   async function preRemoval(p, label) {
-    const data = await answerInput(p, label, 0);
-    const session = (await p.context.cookies(appOrigin)).find(cookie => cookie.name === approvalCookie);
-    check(session, 'setup did not leave an approval session');
-    return { data, cookie: approvalCookie + '=' + session.value };
+    return { data: await answerInput(p, label, 0), cookie: await sessionCookie(p) };
   }
   async function refused(label, p, saved, kind = 'authorization') {
     const before = await control('counts');
     for (const replica of [0, 1]) {
       await sleep(550);
-      router.select(replica);
-      const headers = { Accept: 'application/json', ...(saved.cookie ? { Cookie: saved.cookie } : {}) };
-      const read = await p.context.request.get(absolute(path(label)), { headers, maxRedirects: 0 });
+      const read = await pageJSON(p, label, replica, saved.cookie);
       const write = await send(p, saved.data, replica, saved.cookie);
       const expected = kind === 'outage' ? [403, 503] : [403];
-      check(read.headers()['x-proof-replica'] === replicas[replica], 'refused read did not hit the selected copy');
-      check(expected.includes(read.status()) && expected.includes(write.status()),
-        `${kind} on ${replicas[replica]} returned read HTTP ${read.status()} and answer HTTP ${write.status()}`);
+      check(expected.includes(read.status) && expected.includes(write.status),
+        `${kind} on ${replicas[replica]} returned read HTTP ${read.status} and answer HTTP ${write.status}`);
     }
     const after = await control('counts');
     check(before.reads === after.reads && JSON.stringify(before.writes) === JSON.stringify(after.writes),
@@ -464,9 +477,9 @@ async function withWalk(browser, stack, router, wire) {
     // Cold opens rotated the app cookie. Replay the used approval against the
     // original cookie so the test exercises the spent challenge itself.
     const original = approvalCookie + '=' + sessionBeforeRestart;
-    check((await send(trial, approved, 1, original)).status() === 403, 'used Approve assertion was accepted again');
+    check((await send(trial, approved, 1, original)).status === 403, 'used Approve assertion was accepted again');
     const repeated = await send(trial, denied, 0, original);
-    check([200, 403, 409].includes(repeated.status()), 'repeated Deny did not return a receipt or refusal');
+    check([200, 403, 409].includes(repeated.status), 'repeated Deny did not return a receipt or refusal');
     await onRequest(trial, 'stale');
     const stale = await answer(trial, 'stale', 'Approve', true);
     const staleAt = Date.now();
@@ -475,14 +488,14 @@ async function withWalk(browser, stack, router, wire) {
     await visit(trial, 'changed', 0);
     const changed = await answer(trial, 'changed', 'Approve', true);
     await control('change', 'POST');
-    check((await send(trial, changed, 1)).status() === 403, 'changed request accepted an earlier approval');
+    check((await send(trial, changed, 1)).status === 403, 'changed request accepted an earlier approval');
     await visit(trial, 'borrowed', 0);
     const borrowed = await answer(trial, 'borrowed', 'Approve', true);
     const receiver = await answerInput(second, 'borrowed', 1);
-    check((await send(second, { ...borrowed, csrf: receiver.csrf }, 1)).status() === 403,
+    check((await send(second, { ...borrowed, csrf: receiver.csrf }, 1)).status === 403,
       'a different enrolled phone used the first phone’s assertion');
     await sleep(Math.max(0, 122_000 - (Date.now() - staleAt)));
-    check((await send(trial, stale, 1)).status() === 403, 'stale passkey challenge was accepted');
+    check((await send(trial, stale, 1)).status === 403, 'stale passkey challenge was accepted');
     await tally();
     pass(4, 'Used approval, changed request, a challenge held beyond two minutes, another phone’s assertion, and a repeated send made zero extra operator writes.');
 
@@ -492,7 +505,7 @@ async function withWalk(browser, stack, router, wire) {
     check((await fixture('remove-group', { user })).removed, 'could not remove the fixture group');
     await refused('restricted', second, gate, 'group removal');
     await fixture('add-group', { user });
-    check((await pageJSON(second, 'restricted', 0)).status() === 200, 'restoring the group did not restore the read control');
+    check((await pageJSON(second, 'restricted', 0)).status === 200, 'restoring the group did not restore the read control');
     check((await fixture('set-active', { user, active: false })).active === false, 'could not disable the fixture account');
     await refused('restricted', second, gate, 'account disabled');
     check((await fixture('set-active', { user, active: true })).active === true, 'could not restore the fixture account for later steps');
@@ -612,6 +625,9 @@ async function deleteFromAdmin(page, adminURL, password) {
   await page.goto(adminURL);
   await enterPassword(page, 'admin', password);
   await page.waitForURL(url => isPath(url.href, identityOrigin, '/if/admin/'));
+  const expand = button(page, 'Expand navigation');
+  await expand.waitFor();
+  await expand.click();
   const directory = page.getByText('Directory', { exact: true });
   await directory.waitFor({ state: 'visible' });
   const users = page.getByRole('link', { name: 'Users', exact: true });
