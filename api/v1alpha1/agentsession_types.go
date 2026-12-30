@@ -1606,7 +1606,9 @@ type AgentStatus struct {
 	Boot string `json:"boot,omitempty"`
 
 	// Problems are the boot steps that warned or failed, each as
-	// "<step>: <state>", with its first note when it has one.
+	// "<step>: <state>", followed by its first note when present. A failed
+	// step shows its last note (the error), except project-bootstrap, which
+	// uses its first note for the reason summary.
 	// +listType=atomic
 	// +optional
 	Problems []string `json:"problems,omitempty"`

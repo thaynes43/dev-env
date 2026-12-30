@@ -36,23 +36,31 @@ const (
 // resolvePortalReader accepts only a pod-bound token for the portal ServiceAccount.
 // The pod does not have to be an AgentSession. A missing or replaced pod is refused.
 func (s *Server) resolvePortalReader(ctx context.Context, id Identity) (*caller, error) {
-	if id.Username != serviceAccountPrefix+portalReaderNamespace+":"+portalReaderAccount || id.Namespace != portalReaderNamespace || id.ServiceAccount != portalReaderAccount {
-		return nil, forbidden("the portal reader identity is not the portal ServiceAccount")
+	pod, err := s.portalCallerPod(ctx, id, portalReaderNamespace, portalReaderAccount, "portal reader", "portal")
+	if err != nil {
+		return nil, err
+	}
+	return &caller{kind: kindPortalReader, identity: id, parent: portalReaderRef, pod: pod}, nil
+}
+
+func (s *Server) portalCallerPod(ctx context.Context, id Identity, namespace, account, callerLabel, accountLabel string) (*corev1.Pod, error) {
+	if id.Username != serviceAccountPrefix+namespace+":"+account || id.Namespace != namespace || id.ServiceAccount != account {
+		return nil, forbidden("the %s identity is not the %s ServiceAccount", callerLabel, accountLabel)
 	}
 	if id.PodName == "" || id.PodUID == "" || len(validation.IsDNS1123Subdomain(id.PodName)) != 0 {
-		return nil, forbidden("the portal reader calls with its pod's projected token")
+		return nil, forbidden("the %s calls with its pod's projected token", callerLabel)
 	}
 	if s.Live == nil {
-		return nil, forbidden("the portal reader's pod evidence is unavailable")
+		return nil, forbidden("the %s's pod evidence is unavailable", callerLabel)
 	}
 	var pod corev1.Pod
-	if err := s.Live.Get(ctx, types.NamespacedName{Namespace: portalReaderNamespace, Name: id.PodName}, &pod); err != nil {
-		return nil, forbidden("the portal reader's pod evidence is unavailable")
+	if err := s.Live.Get(ctx, types.NamespacedName{Namespace: namespace, Name: id.PodName}, &pod); err != nil {
+		return nil, forbidden("the %s's pod evidence is unavailable", callerLabel)
 	}
-	if pod.DeletionTimestamp != nil || string(pod.UID) != id.PodUID || pod.Namespace != portalReaderNamespace || pod.Spec.ServiceAccountName != portalReaderAccount {
-		return nil, forbidden("the portal reader token is not bound to its current pod")
+	if pod.DeletionTimestamp != nil || string(pod.UID) != id.PodUID || pod.Namespace != namespace || pod.Spec.ServiceAccountName != account {
+		return nil, forbidden("the %s token is not bound to its current pod", callerLabel)
 	}
-	return &caller{kind: kindPortalReader, identity: id, parent: portalReaderRef, pod: &pod}, nil
+	return &pod, nil
 }
 
 func (s *Server) listPortalSessions(ctx context.Context, r *http.Request) (int, any, error) {

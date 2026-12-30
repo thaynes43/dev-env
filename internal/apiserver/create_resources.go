@@ -52,6 +52,9 @@ func (s *Server) createRetry(ctx context.Context, key string, candidate *v1alpha
 	if err != nil || existing == nil {
 		return existing, err
 	}
+	if candidate.Spec.Parent == duetAccount && existing.Annotations[duetPolicyUID] != candidate.Annotations[duetPolicyUID] {
+		return nil, newError(http.StatusConflict, apiv1.CodeConflict, "idempotency key is unavailable")
+	}
 	if existing.Annotations[v1alpha1.AnnotationRequestHash] != candidate.Annotations[v1alpha1.AnnotationRequestHash] {
 		return nil, newError(http.StatusConflict, apiv1.CodeConflict,
 			"idempotency key %q already created session %s with a different request", key, existing.Name)

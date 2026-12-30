@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
@@ -20,10 +21,9 @@ import (
 // one spec field a client changes (D-39), and the reconciler does the rest:
 // a suspend rescues the pod and deletes it, keeping the volume (D-51); a
 // resume marks the last rescue superseded and starts a new pod on the volume,
-// whose agentd resumes the conversation (D-58). Any caller may suspend or
-// resume any session, as any caller may reap one (D-46): no work is lost
-// either way. The one exception: a summoned session (spec.caller) is never
-// resumed, by anyone (DESIGN-064 5.9, N3, OP779).
+// whose agentd resumes the conversation (D-58). Coordinator hosts and policy
+// callers have route and ownership checks. A summoned session (spec.caller)
+// is never resumed, by anyone (DESIGN-064 5.9, N3, OP779).
 
 func (s *Server) suspendSession(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	return s.setOperatingMode(ctx, r, c, v1alpha1.OperatingModeSuspended)
@@ -42,11 +42,18 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 	ctx = withCodexHostAdmission(ctx)
 	key, err := s.sessionKey(r)
 	if err != nil {
+		if c.kind == kindPolicy {
+			return 0, nil, policyCallerDenied(c)
+		}
 		return 0, nil, err
 	}
+	var policyTarget types.UID
 	for range 5 {
 		var sess v1alpha1.AgentSession
 		if err := s.Live.Get(ctx, key, &sess); err != nil {
+			if c.kind == kindPolicy {
+				return 0, nil, policyCallerDenied(c)
+			}
 			if c.kind == kindCoordinator {
 				return 0, nil, coordinatorDenied()
 			}
@@ -54,6 +61,12 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		}
 		if _, err := s.authorizeLifecycleMutation(ctx, &sess, c); err != nil {
 			return 0, nil, err
+		}
+		if c.kind == kindPolicy {
+			if policyTarget != "" && sess.UID != policyTarget {
+				return 0, nil, policyCallerDenied(c)
+			}
+			policyTarget = sess.UID
 		}
 		if mode == v1alpha1.OperatingModeRunning {
 			if err := s.admitCodexHost(ctx, &sess, nil, false); err != nil {
@@ -116,7 +129,7 @@ func (s *Server) setOperatingMode(ctx context.Context, r *http.Request, c *calle
 		var bounded *caller
 		if mode == v1alpha1.OperatingModeRunning {
 			var err error
-			if bounded, err = s.callerForBoundedResume(ctx, &sess); err != nil {
+			if bounded, err = s.callerForBoundedResume(ctx, &sess, c.kind == kindHuman); err != nil {
 				return 0, nil, err
 			}
 		}

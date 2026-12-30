@@ -339,6 +339,18 @@ type route struct {
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.registerRoutes(mux)
+	if s.Policy.PortalApprovalsIssuer != "" {
+		return s.fencePortalApprovals(mux)
+	}
+	return mux
+}
+
+type routeRegistrar interface {
+	Handle(pattern string, handler http.Handler)
+}
+
+func (s *Server) registerRoutes(mux routeRegistrar) {
 	if len(s.PortalConversationTargets) > 0 {
 		mux.Handle(apiv1.PortalConversationPrefix+"{uid}/conversation", s.serve(route{methods: map[string]handler{http.MethodGet: s.portalConversation}}))
 	}
@@ -498,10 +510,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle(ProviderAllowanceReportsPath, s.serve(route{methods: methods}))
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, notFound("no route %s %s", r.Method, publicRequestPath(r.URL.Path)))
-	})
-	return mux
+	}))
 }
 
 // serve authenticates, classifies and dispatches a request, writes the answer
@@ -523,11 +534,7 @@ func (s *Server) serve(rt route) http.Handler {
 				w.Header().Set("Allow", allow)
 				return http.StatusMethodNotAllowed, newError(http.StatusMethodNotAllowed, apiv1.CodeMethodNotAllowed, "%s takes %s", publicRequestPath(r.URL.Path), allow)
 			}
-			tok, err := bearerToken(r)
-			if err != nil {
-				return 0, err
-			}
-			id, err := s.Auth.Authenticate(r.Context(), tok)
+			id, err := s.authenticateRequest(r)
 			if err != nil {
 				return 0, err
 			}

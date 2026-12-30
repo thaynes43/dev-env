@@ -78,7 +78,7 @@ spec:
                 type: object
               callerRecipient:
                 description: |-
-                  CallerRecipient is set when the parent is the Meatball account. Exactly
+                  CallerRecipient is set when the parent is a front-door account. Exactly
                   one of recipient and callerRecipient is set.
                 properties:
                   policyUID:
@@ -89,6 +89,7 @@ spec:
                   serviceAccount:
                     enum:
                     - dev-env-system/dev-env-meatball
+                    - dev-env-system/dev-env-claude-duet
                     maxLength: 317
                     type: string
                 required:
@@ -97,7 +98,7 @@ spec:
                 type: object
               callerSender:
                 description: |-
-                  CallerSender is set when the Meatball account writes. Exactly one of
+                  CallerSender is set when a front-door account writes. Exactly one of
                   sender and callerSender is set.
                 properties:
                   policyUID:
@@ -108,6 +109,7 @@ spec:
                   serviceAccount:
                     enum:
                     - dev-env-system/dev-env-meatball
+                    - dev-env-system/dev-env-claude-duet
                     maxLength: 317
                     type: string
                 required:

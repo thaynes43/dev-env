@@ -1,10 +1,15 @@
-# Meatball's front door
+# Dev Env MCP front door
 
-`dev-env-frontdoor` is the MCP server Meatball calls. It serves streamable HTTP
-at `POST /mcp` and speaks JSON-RPC. This page is the behaviour. The design is
+`dev-env-frontdoor` serves streamable HTTP at `POST /mcp`. Run a separate
+instance for each caller. `--caller=meatball` is the default and uses a bearer
+token on the home network. `--caller=claude-duet` uses Authentik OAuth over
+HTTPS. Each instance has its own operator account, tracker credential and
+standing-authority file.
+
+## Meatball
+
+The bearer instance follows
 [DESIGN-060](../.agents/sagas/distributed-dev-env/designs/060-meatball-front-door.md).
-This repository does not install the cluster objects below, does not create
-a secret, and does not install the standing-authority text.
 
 The process accepts one bearer token. A request without that exact token gets
 401 and an empty body, on every path, including `OPTIONS *`, with no
@@ -336,3 +341,88 @@ haynes-ops installs these. This repository does not.
 The image is `ghcr.io/thaynes43/dev-env-frontdoor`. `publish.yml` tags it
 `sha-<short>` from main and signs that digest. A pull request builds the image
 and does not push it.
+
+
+## Claude Duet
+
+The OAuth instance follows
+[DESIGN-081](../.agents/sagas/distributed-dev-env/designs/081-claude-duet-remote-mcp.md).
+It uses the shared flags for listen address, operator connection, opwork,
+project and tracker token. The two sets of authentication and authority
+flags are exclusive. Duet uses the `haynes-engineering` tracker project and
+a tracker credential for the `claude-duet` user.
+
+| Flag | Required | Value |
+|---|---|---|
+| `--caller=claude-duet` | yes | Selects OAuth mode. |
+| `--oauth-resource-url` | yes | Exact public HTTPS URL ending in `/mcp`. |
+| `--oauth-issuer` | yes | Exact Authentik issuer URL. |
+| `--oauth-client-id` | yes | The pre-registered confidential client's ID. |
+| `--oauth-scope` | yes | `dev-env-duet`. |
+| `--oauth-jwks-file` | yes | Local file containing the allowed RS256 public keys. |
+| `--oauth-subject-sha256` | yes | SHA-256 of the allowed Authentik subject. |
+| `--oauth-client-ranges` | yes | Comma-separated CIDRs for Claude connector traffic. |
+| `--enabled-file` | yes | Mount the `enabled` key from `dev-env-duet-switch`. |
+| `--duet-authority-file` | no | Standing instruction for this caller. The same file rules apply as above. |
+
+A missing or disabled switch answers 503 before authentication. Claude
+discovers the protected resource at
+`/.well-known/oauth-protected-resource/mcp`. The server requires an allowed
+Cloudflare client address on `/mcp` and a signed access token with this issuer,
+client, resource audience, subject and scope. The server uses local public
+keys and has no OAuth client secret. The Authentik proof in CI signs in
+against a disposable Authentik 2026.8.5 loaded with the real blueprint.
+
+Duet offers all Meatball tools. It also offers `backlog_comment(id, text)`,
+`backlog_status(id, status)` and `session_list()`. Status can move an item
+among Ungroomed, In progress and In review. It preserves holds. Ungroomed
+releases Duet's claim once its coordinator is gone. `backlog_show` includes
+comment excerpts and takes an optional comment number to read in full.
+It redacts complete item text before cutting it to fit. Large replies keep
+the lock, owner and status and mark the cut with `[truncated]`.
+The shared OpenProject client accepts response bodies up to 8 MiB.
+Groom and order can edit another owner's item. Both use the lock from the
+front door's read and name the owner in the result. Groom also accepts an
+optional previous lock to detect changes since `backlog_show`.
+
+`coordinator_start` checks the item, claims it with the current lock and
+then requests a session. The create key includes the resulting claim lock.
+A confirmed refusal restores the prior owner and status if the claim is
+still at that lock. An uncertain result keeps the claim and directs Duet
+to `session_list`. A held item or an active or unverified owner blocks start.
+To take over from a previous coordinator, it must be suspended or archived.
+If its task ended, the operator must report exactly one `TerminalTaskPodReclaim`
+condition with reason `Reclaimed`. If that proof is unavailable after archival,
+a person can release the item. `coordinator_start` has `idempotentHint: false`
+for Duet.
+
+The coordinator reads the current owner, status and lock with
+`opwork show --history`. When Duet still owns the item and the item is
+free of holds, the brief authorizes transfer to the coordinator with
+`opwork claim --force --expect-lock=<lock>`. After a conflict it reads
+again and repeats the check once. A different owner, a hold or a second
+conflict calls for a parent note and a stop. `backlog_close` follows the
+same completion and takeover rules as Meatball. A takeover after transfer
+requires Duet's own finished coordinator and proof that its pod was
+reclaimed after its workers stopped.
+
+`session_stop` asks for suspension. The operator saves the work and keeps
+the volume. The reply says `stopping` after the operator acknowledges the
+request. Use `session_status` for the result. Both callers have their own
+sessions and parent notes. Duet matches replies to `parent_send` by the
+original note's name and UID.
+
+Duet has four call slots, a 90-second tool deadline and 240 write and message
+calls per hour. A stop bypasses these limits. Its optional tracker comment
+requires a free slot and write budget. The reply says when the comment was
+skipped. The server logs one JSON audit entry per request and
+scrubs returned credentials. Request diagnostics carry the audit ID.
+
+Install a separate `dev-env-system/dev-env-claude-duet` account and
+`dev-env-system/claude-duet` CallerPolicy. The policy has the same `dev`
+profile, model IDs, time and worker limits as Meatball's policy. Both launch
+ordinary sessions. Duet's operator account can suspend its own sessions.
+After policy replacement, a person's resume uses the current policy's
+capacity. Duet's own session view stays bound to the original policy UID.
+The deployment, public route, Authentik application, network policies and
+switch are installed through haynes-ops.

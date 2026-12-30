@@ -252,6 +252,10 @@ shared Authentik secret-safe logging, proxy/isolation and Gate A remain held.
 
 ## Default-off portal action source configuration
 
+These session actions use the home portal's operator account. The phone
+approval app has a separate operator account limited to three Ask operations.
+See [the Ask routes](asks.md#routes) for its flags and issuer rule.
+
 Source may optionally read `config/session-actions.json` under the existing
 portal root. Absence leaves send and private history disabled. The object may
 contain `send` and/or `history`; each names only resources: exactly one key,

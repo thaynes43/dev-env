@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,26 @@ func TestHeartbeat(t *testing.T) {
 	wantError(t, f.do(http.MethodPost, path, tokHuman, status(name)), http.StatusForbidden, apiv1.CodeForbidden)
 	wantError(t, f.do(http.MethodPost, path, tok, status("haynes-ops-1006-100001")), http.StatusUnprocessableEntity, apiv1.CodeInvalid)
 	wantError(t, f.do(http.MethodPost, path, "", status(name)), http.StatusUnauthorized, apiv1.CodeUnauthenticated)
+}
+
+func TestHeartbeatProblemLines(t *testing.T) {
+	const bootstrapSummary = "catalog bootstrap outcome Failed: CatalogUnconfirmed"
+	st := status("s")
+	st.Problems = []protocol.Step{
+		{Name: "repo", State: "fail", Notes: []string{"refreshed origin/main", "a pre-made folder blocked the first start"}},
+		{Name: "project-bootstrap", State: "fail", Notes: []string{bootstrapSummary, "private project bootstrap is incomplete; inspect its private report"}},
+		{Name: "mcp", State: "warn", Notes: []string{"vexa: timed out", "registered another server"}},
+		{Name: "other", State: "ok", Notes: []string{"first note", "second note"}},
+	}
+	want := []string{
+		"repo: fail: a pre-made folder blocked the first start",
+		"project-bootstrap: fail: " + bootstrapSummary,
+		"mcp: warn: vexa: timed out",
+		"other: ok: first note",
+	}
+	if got := agentStatus(st, metav1.Now()).Problems; !slices.Equal(got, want) {
+		t.Errorf("problem lines = %q, want %q", got, want)
+	}
 }
 
 func TestHeartbeatCaps(t *testing.T) {

@@ -62,7 +62,7 @@ const (
 	codexLeaseConflict
 )
 
-func (s *Server) registerCodexHosts(mux *http.ServeMux) {
+func (s *Server) registerCodexHosts(mux routeRegistrar) {
 	if s.CodexHosts == nil {
 		return
 	}

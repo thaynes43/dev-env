@@ -345,7 +345,13 @@ func agentStatus(st protocol.Status, now metav1.Time) *v1alpha1.AgentStatus {
 		}
 		line := p.Name + ": " + p.State
 		if len(p.Notes) > 0 {
-			line += ": " + p.Notes[0]
+			note := p.Notes[0]
+			// agentd appends the error last. Project bootstrap puts its
+			// reason-code summary first and appends a generic error (DESIGN-006).
+			if p.State == protocol.StepFail && p.Name != protocol.StepProjectBootstrap {
+				note = p.Notes[len(p.Notes)-1]
+			}
+			line += ": " + note
 		}
 		a.Problems = append(a.Problems, clip(line, maxProblem))
 	}

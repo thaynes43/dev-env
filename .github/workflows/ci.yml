@@ -43,6 +43,7 @@ jobs:
       agent_image: ${{ steps.filter.outputs.agent_image }}
       git_wait_image: ${{ steps.filter.outputs.git_wait_image }}
       memory_guard: ${{ steps.filter.outputs.memory_guard }}
+      frontdoor_authentik: ${{ steps.filter.outputs.frontdoor_authentik }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,9 @@ jobs:
         with:
           base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
+            frontdoor_authentik:
+              - 'internal/frontdoor/**'
+              - 'cmd/dev-env-frontdoor/**'
             memory_guard:
               - 'internal/agentd/memory_guard_*.go'
               - 'internal/agentd/runagent.go'
@@ -668,6 +672,31 @@ jobs:
     name: Portal PostgreSQL gate
     uses: ./.github/workflows/portal-session-postgres.yml
 
+  frontdoor-authentik:
+    name: Front door with Authentik 2026.8.5
+    needs: changes
+    if: needs.changes.outputs.frontdoor_authentik == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the front-door binary
+        env:
+          GOMAXPROCS: '2'
+          GOTOOLCHAIN: local
+        run: nice -n 19 go build -p 2 -o "$RUNNER_TEMP/dev-env-frontdoor" ./cmd/dev-env-frontdoor
+      - name: Exercise the disposable issuer and front door
+        run: |
+          env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+            bash internal/frontdoor/testdata/authentik/run.sh "$RUNNER_TEMP/dev-env-frontdoor"
+
   # The one required check. Skipped optional image jobs are permitted.
   success:
     name: CI - Success
@@ -675,6 +704,7 @@ jobs:
     needs:
       - changes
       - portal-postgres
+      - frontdoor-authentik
       - lint
       - test
       - memory-guard

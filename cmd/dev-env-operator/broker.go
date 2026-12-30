@@ -11,6 +11,7 @@ import (
 	"github.com/go-logr/logr"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/thaynes43/dev-env/internal/apiserver"
 	"github.com/thaynes43/dev-env/internal/broker"
 	"github.com/thaynes43/dev-env/internal/controller"
 	"github.com/thaynes43/dev-env/internal/grantattest"
@@ -99,7 +100,7 @@ func parseBrokerFlags(args []string) (brokerOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	refused := []string{o.maintenanceHuman, o.sessionNamespace + "/" + templates.WorkbenchServiceAccount, "dev-agents/dev-env-v2-portal"}
+	refused := []string{o.maintenanceHuman, o.sessionNamespace + "/" + templates.WorkbenchServiceAccount, "dev-agents/dev-env-v2-portal", apiserver.PortalApprovalsServiceAccount}
 	if len(o.legacyGrantDelegates) == 0 {
 		refused = append(refused, o.sessionNamespace+"/"+controller.ServiceAccountName)
 	}
