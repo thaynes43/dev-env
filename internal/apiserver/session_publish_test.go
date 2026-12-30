@@ -14,16 +14,25 @@ import (
 )
 
 type publishProbe struct {
-	repo     string
-	validate func(apiv1.PublishRequest) error
-	write    func(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
+	repo        string
+	validate    func(apiv1.PublishRequest) error
+	checkGitHub func() error
+	write       func(context.Context, string, string, string, apiv1.PublishRequest, func(context.Context) error) (apiv1.PublishResult, error)
 }
 
 func (p publishProbe) Allows(repo string) bool { return repo == p.repo }
 
-func (p publishProbe) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, admit, auth func(context.Context) error) (apiv1.PublishResult, error) {
+func (p publishProbe) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, beforeGitHub, admit, auth func(context.Context) error) (apiv1.PublishResult, error) {
 	if p.validate != nil {
 		if err := p.validate(req); err != nil {
+			return apiv1.PublishResult{}, err
+		}
+	}
+	if err := beforeGitHub(ctx); err != nil {
+		return apiv1.PublishResult{}, err
+	}
+	if p.checkGitHub != nil {
+		if err := p.checkGitHub(); err != nil {
 			return apiv1.PublishResult{}, err
 		}
 	}
@@ -233,7 +242,48 @@ func TestConfinedPublishRefusalsSpendNoLedgerChargeAndAreBounded(t *testing.T) {
 	}
 	wantStatus(t, f.do(http.MethodPost, path, token, apiv1.PublishRequest{Title: "Fixture"}), http.StatusTooManyRequests)
 	_, ledger := currentDuetLedger(t, f)
-	if attempts != 6 || len(ledger.Publishes) != 0 {
-		t.Fatalf("refused publishes were unbounded or spent a charge: attempts=%d charges=%d", attempts, len(ledger.Publishes))
+	if attempts != 6 || len(ledger.Publishes) != 0 || len(ledger.PublishAttempts) != 0 {
+		t.Fatalf("local refusals were unbounded or spent a charge: calls=%d writes=%d GitHub attempts=%d", attempts, len(ledger.Publishes), len(ledger.PublishAttempts))
+	}
+}
+
+func TestConfinedGitHubPublishAttemptsShareARollingHourAcrossReplicas(t *testing.T) {
+	f, root, token := confinedFixture(t)
+	other := secondDuetReplica(f)
+	first := f.now
+	reads := 0
+	probe := publishProbe{
+		repo: "thaynes43/actual-source",
+		checkGitHub: func() error {
+			reads++
+			return sessionpublish.ErrInput // The tree-dependent plan refused this intent.
+		},
+	}
+	f.srv.SessionPublisher, other.srv.SessionPublisher = probe, probe
+	path := apiv1.SessionPublishPath(root.Name)
+	for i := range 30 {
+		f.now = first.Add(time.Duration(i) * 10 * time.Second)
+		other.now = f.now
+		replica := []*fixture{f, other}[i%2]
+		wantStatus(t, replica.do(http.MethodPost, path, token, apiv1.PublishRequest{}), http.StatusUnprocessableEntity)
+	}
+	f.now = first.Add(59 * time.Minute)
+	other.now = f.now
+	for _, replica := range []*fixture{f, other} {
+		reply := replica.do(http.MethodPost, path, token, apiv1.PublishRequest{})
+		wantStatus(t, reply, http.StatusTooManyRequests)
+		if !strings.Contains(reply.Body.String(), "30 publish attempts to GitHub per hour") {
+			t.Fatalf("the global attempt limit did not refuse the request: %s", reply.Body)
+		}
+	}
+	_, ledger := currentDuetLedger(t, f)
+	if reads != 30 || len(ledger.PublishAttempts) != 30 || len(ledger.Publishes) != 0 {
+		t.Fatalf("unexpected shared counts: GitHub=%d attempts=%d writes=%d", reads, len(ledger.PublishAttempts), len(ledger.Publishes))
+	}
+	f.now, other.now = first.Add(time.Hour), first.Add(time.Hour)
+	wantStatus(t, other.do(http.MethodPost, path, token, apiv1.PublishRequest{}), http.StatusUnprocessableEntity)
+	wantStatus(t, f.do(http.MethodPost, path, token, apiv1.PublishRequest{}), http.StatusTooManyRequests)
+	if reads != 31 {
+		t.Fatalf("exactly one attempt expired: GitHub calls=%d", reads)
 	}
 }

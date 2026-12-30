@@ -67,13 +67,14 @@ type duetResume struct {
 }
 
 type duetLedger struct {
-	Schema        string              `json:"schema"`
-	Clock         time.Time           `json:"clock"`
-	Charges       []duetCharge        `json:"charges"`
-	Resumes       []duetResume        `json:"resumes"`
-	WorkerCharges []duetWorkerCharge  `json:"workerCharges,omitempty"`
-	Workers       []duetWorkerHold    `json:"workers,omitempty"`
-	Publishes     []duetPublishCharge `json:"publishes,omitempty"`
+	Schema          string              `json:"schema"`
+	Clock           time.Time           `json:"clock"`
+	Charges         []duetCharge        `json:"charges"`
+	Resumes         []duetResume        `json:"resumes"`
+	WorkerCharges   []duetWorkerCharge  `json:"workerCharges,omitempty"`
+	Workers         []duetWorkerHold    `json:"workers,omitempty"`
+	Publishes       []duetPublishCharge `json:"publishes,omitempty"`
+	PublishAttempts []time.Time         `json:"publishAttempts,omitempty"`
 }
 
 var duetRequestHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -137,6 +138,14 @@ func decodeDuetLedger(raw string) (duetLedger, error) {
 	}
 	for _, ch := range entry.Publishes {
 		if !duetRequestHash.MatchString(ch.Run) || ch.At.IsZero() || ch.At.After(entry.Clock) {
+			return entry, malformed
+		}
+	}
+	if len(entry.PublishAttempts) > duetPublishAttemptLimit {
+		return entry, malformed
+	}
+	for _, at := range entry.PublishAttempts {
+		if at.IsZero() || at.After(entry.Clock) {
 			return entry, malformed
 		}
 	}

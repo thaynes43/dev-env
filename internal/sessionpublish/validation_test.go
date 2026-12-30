@@ -132,7 +132,7 @@ func TestPublishResolvesSymlinksAndBasePaths(t *testing.T) {
 				f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: "existing", Mode: modeLink, Type: "blob", SHA: testMoved})
 				f.mu.Unlock()
 			}
-			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Symlink example", fixture.change), allow, allow)
+			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Symlink example", fixture.change), allow, allow, allow)
 			writes := f.mutations()
 			if fixture.allow {
 				if err != nil || !slices.Contains(writes, "POST /git/refs") {
@@ -151,7 +151,7 @@ func TestPublishRefusesSymlinkAtProtectedBasePath(t *testing.T) {
 	f.blobs[testMoved] = []byte("old.txt")
 	f.trees[testMainTree] = append(f.trees[testMainTree], treeEntry{Path: "AGENTS.md", Mode: modeLink, Type: "blob", SHA: testMoved})
 	f.mu.Unlock()
-	_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Update", content("old.txt", modeFile, "new content")), allow, allow)
+	_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", intent(testMain, "Update", content("old.txt", modeFile, "new content")), allow, allow, allow)
 	if !errors.Is(err, ErrInput) || len(f.mutations()) != 0 {
 		t.Fatalf("protected link target change: %v, %v", err, f.mutations())
 	}
@@ -184,7 +184,7 @@ func TestPublishChecksNamesThroughInheritedAndSubmittedSymlinks(t *testing.T) {
 							content(alias, modeLink, "notes"))
 					}
 					req := intent(testMain, "Review fixture", files...)
-					if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow); err == nil {
+					if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow, allow); err == nil {
 						t.Fatalf("publish accepted a protected alias %q", alias)
 					}
 					if len(f.mutations()) != 0 {
@@ -205,7 +205,7 @@ func TestPublishChecksNestedAliasesAndAllowsOtherAgentFiles(t *testing.T) {
 				content("nested/first-hop", modeLink, "notes"),
 				content("nested/notes/"+directory, modeLink, "../target"),
 				content("nested/target/work.txt", modeFile, "fixture"))
-			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow)
+			_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow, allow)
 			if directory == "skills" && !errors.Is(err, ErrInput) || directory == "designs" && err != nil {
 				t.Fatalf("nested alias policy for %s: %v", directory, err)
 			}
@@ -226,7 +226,7 @@ func TestPublishProtectsConfiguredCodexInstructionSource(t *testing.T) {
 		for _, dir := range []string{"", "sub/"} {
 			for _, mode := range []string{modeFile, modeLink} {
 				req := intent(testMain, "New fallback", content(dir+name, mode, "old.txt"))
-				if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow); !errors.Is(err, ErrInput) {
+				if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow, allow, allow); !errors.Is(err, ErrInput) {
 					t.Fatalf("accepted published instruction input %q, mode %s: %v", dir+name, mode, err)
 				}
 			}
@@ -253,11 +253,32 @@ func TestPublishChecksInputsAndBaseBeforeAdmission(t *testing.T) {
 		intent(testMain, "Unusable path", content("old.txt/child", modeFile, "fixture")),
 	}
 	for _, req := range cases {
-		_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req,
+		_, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", req, allow,
 			func(context.Context) error { t.Fatal("admitted an invalid publish"); return nil }, allow)
 		if !errors.Is(err, ErrInput) || len(f.mutations()) != 0 {
 			t.Fatalf("invalid publish got %v, GitHub writes %v", err, f.mutations())
 		}
+	}
+}
+
+func TestPublishAttemptIsReservedBeforeTheFirstGitHubRead(t *testing.T) {
+	f, publisher := newFakeGitHub(t)
+	refused := errors.New("fixture attempt limit")
+	attempts := 0
+	reserve := func(context.Context) error {
+		attempts++
+		if len(f.calls) != 0 {
+			t.Fatalf("GitHub was called before the attempt was reserved: %v", f.calls)
+		}
+		return refused
+	}
+	invalid := intent(testMain, "Protected path", content("CLAUDE.md", modeFile, "fixture"))
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", invalid, reserve, allow, allow); !errors.Is(err, ErrInput) || attempts != 0 {
+		t.Fatalf("local refusal spent an attempt: attempts=%d, err=%v", attempts, err)
+	}
+	valid := intent(testMain, "Allowed path", content("new.txt", modeFile, "fixture"))
+	if _, err := publisher.Publish(t.Context(), testRepo, testSession, "session-uid", valid, reserve, allow, allow); !errors.Is(err, refused) || attempts != 1 || len(f.calls) != 0 {
+		t.Fatalf("attempt refusal did not stop GitHub reads: attempts=%d, calls=%v, err=%v", attempts, f.calls, err)
 	}
 }
 
@@ -274,7 +295,7 @@ func TestBadCodexConfigRefusesPublishOnly(t *testing.T) {
 		t.Fatalf("a missing file must leave a publisher that reports it: %v", err)
 	}
 	started.root = publisher.root
-	_, err = started.Publish(context.Background(), testRepo, "duet-test", "uid", req, allow, allow)
+	_, err = started.Publish(context.Background(), testRepo, "duet-test", "uid", req, allow, allow, allow)
 	if err == nil || err.Error() != started.ConfigError().Error() {
 		t.Fatalf("publish did not refuse the missing file: %v", err)
 	}

@@ -72,11 +72,12 @@ func (p *Publisher) Allows(repo string) bool {
 }
 
 // Publish receives the repository and identity from the operator, never from
-// the request. admit is called after the read-only checks and before any
+// the request. beforeGitHub is called after local validation and before the
+// first GitHub request. admit is called after the read-only checks and before any
 // write. authorize is called again immediately before each visible write.
-func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, admit, authorize func(context.Context) error) (apiv1.PublishResult, error) {
+func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req apiv1.PublishRequest, beforeGitHub, admit, authorize func(context.Context) error) (apiv1.PublishResult, error) {
 	repo = strings.ToLower(repo)
-	if !p.Allows(repo) || !sessionName.MatchString(session) || uid == "" || admit == nil || authorize == nil {
+	if !p.Allows(repo) || !sessionName.MatchString(session) || uid == "" || beforeGitHub == nil || admit == nil || authorize == nil {
 		return apiv1.PublishResult{}, ErrRepo
 	}
 	token, err := readToken(p.tokenFile)
@@ -96,6 +97,9 @@ func (p *Publisher) Publish(ctx context.Context, repo, session, uid string, req 
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
+	if err := beforeGitHub(ctx); err != nil {
+		return apiv1.PublishResult{}, err
+	}
 	g := github{client: p.client, root: p.root, repo: repo, token: token, fallbackNames: fallbacks}
 	return g.publish(ctx, "duet/"+session, digest([]byte(uid)), req, admit, authorize)
 }

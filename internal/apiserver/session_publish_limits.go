@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	duetPublishHourLimit = 6
-	duetPublishRunLimit  = 12
+	duetPublishAttemptLimit = 30
+	duetPublishHourLimit    = 6
+	duetPublishRunLimit     = 12
 	// A confined Session has at most three hours from its creation. Retain
 	// all its charges for longer than that, even when the hourly limit resets.
 	duetPublishRetention = 4 * time.Hour
@@ -23,6 +24,34 @@ const (
 type duetPublishCharge struct {
 	Run string    `json:"run"`
 	At  time.Time `json:"at"`
+}
+
+// Reserve one attempt before any GitHub read, independently of the publish
+// charge. The same resourceVersion check covers cooperating replicas.
+func (s *Server) recordPublishAttempt(ctx context.Context) error {
+	for range duetLedgerRetries {
+		cm, ledger, err := s.readDuetLedger(ctx)
+		if err != nil {
+			return err
+		}
+		if now := s.now().UTC(); now.After(ledger.Clock) {
+			ledger.Clock = now
+		}
+		ledger.PublishAttempts = slices.DeleteFunc(ledger.PublishAttempts, func(at time.Time) bool {
+			return ledger.Clock.Sub(at) >= time.Hour
+		})
+		if len(ledger.PublishAttempts) >= duetPublishAttemptLimit {
+			return tooManyRequests("Claude Duet can send at most %d publish attempts to GitHub per hour", duetPublishAttemptLimit)
+		}
+		ledger.PublishAttempts = append(ledger.PublishAttempts, ledger.Clock)
+		if err := s.writeDuetLedger(ctx, cm, ledger); apierrors.IsConflict(err) {
+			continue
+		} else if err != nil {
+			return duetLedgerUnavailable("could not confirm the publish attempt")
+		}
+		return nil
+	}
+	return duetLedgerUnavailable("is busy")
 }
 
 func (s *Server) chargePublish(ctx context.Context, c *caller, fence publishFence) error {
