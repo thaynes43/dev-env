@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
@@ -24,25 +23,30 @@ func TestWalkDatabaseControl(t *testing.T) {
 	defer cancel()
 	read := func(name string) []byte {
 		t.Helper()
-		raw, err := os.ReadFile(PhoneApprovalRoot + "/" + name)
+		raw, err := os.ReadFile("/walk/runtime/" + name)
 		if err != nil {
 			t.Fatalf("read fixture file %s", name)
 		}
 		return raw
 	}
-	var config phoneRuntimeConfig
-	if json.Unmarshal(read("config.json"), &config) != nil {
+	mode := phoneRuntimeMode(os.Getenv("WALK_MODE") == "public")
+	config, err := mode.topology(read("config.json"))
+	if err != nil {
 		t.Fatal("read fixture config")
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(read("db-ca.crt")) {
 		t.Fatal("read fixture database CA")
 	}
-	connConfig, err := pgx.ParseConfig("postgres://postgres@approval-db:5432/dev_env_approval_private?sslmode=verify-full")
+	dbHost, tlsHost, dbName := "approval-db", "localhost", privatePhoneDBName
+	if mode == publicPhoneMode {
+		dbHost, tlsHost, dbName = publicPhoneDBHost, publicPhoneDBHost, publicPhoneDBName
+	}
+	connConfig, err := pgx.ParseConfig(fmt.Sprintf("postgres://postgres@%s:5432/%s?sslmode=verify-full", dbHost, dbName))
 	if err != nil {
 		t.Fatal("configure fixture database control")
 	}
-	connConfig.TLSConfig = &tls.Config{RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12}
+	connConfig.TLSConfig = &tls.Config{RootCAs: roots, ServerName: tlsHost, MinVersion: tls.VersionTLS12}
 	connConfig.Password = os.Getenv("WALK_DB_ADMIN")
 	if connConfig.Password == "" {
 		t.Fatal("missing fixture database control password")

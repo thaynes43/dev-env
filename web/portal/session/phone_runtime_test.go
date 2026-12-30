@@ -81,7 +81,7 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 	} {
 		write(name, content)
 	}
-	rt, err := loadPhoneRuntime(context.Background(), root, absent)
+	rt, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, absent)
 	if err != nil {
 		t.Fatal("validated disposable private config was refused")
 	}
@@ -104,7 +104,7 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		return w
 	}
 	if w := request("GET", "/auth/bootstrap", testPhoneOrigin, "", false); w.Code != http.StatusOK ||
-		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") != authPolicy ||
+		w.Header().Get("Cache-Control") != "no-store, no-transform" || w.Header().Get("Content-Security-Policy") != authPolicy ||
 		w.Header().Get("Referrer-Policy") != "same-origin" || w.Header().Get("X-Frame-Options") != "DENY" ||
 		w.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatal("private mode did not apply the existing authentication headers")
@@ -127,22 +127,22 @@ func TestPhonePrivateModeRoutesAndConfig(t *testing.T) {
 		request("GET", "/auth/bootstrap", testPhoneOrigin, "", true).Code != http.StatusForbidden {
 		t.Fatal("TLS, exact host or forwarded identity stopped being required")
 	}
-	if _, err := loadPhoneRuntime(context.Background(), root, t.TempDir()); err == nil {
+	if _, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, t.TempDir()); err == nil {
 		t.Fatal("private mode accepted an installed portal mount")
 	}
 	config.OperatorOrigin = "https://operator.dev-env.svc:8443"
 	bad, _ := json.Marshal(config)
 	write("config.json", bad)
-	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+	if _, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, absent); err == nil {
 		t.Fatal("private mode accepted a real service destination")
 	}
 	write("config.json", []byte(strings.TrimSuffix(string(valid), "}")+`,"enableLaunch":true}`))
-	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+	if _, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, absent); err == nil {
 		t.Fatal("private mode accepted a second feature's configuration field")
 	}
 	write("config.json", valid)
 	write("pages-enabled", []byte("true"))
-	if _, err := loadPhoneRuntime(context.Background(), root, absent); err == nil {
+	if _, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, absent); err == nil {
 		t.Fatal("private mode accepted a second feature's mount")
 	}
 }

@@ -25,7 +25,7 @@ AUTHORIZATION = "default-provider-authorization-explicit-consent"
 INVALIDATION = "default-provider-invalidation-flow"
 
 
-def setup(origin, app_origin=None):
+def setup(origin, app_origin=None, approval_slug="approval"):
     flows = {flow.slug: flow for flow in Flow.objects.filter(
         slug__in=(DEFAULT_AUTHENTICATION, AUTHORIZATION, INVALIDATION, "default-invalidation-flow")
     )}
@@ -102,7 +102,7 @@ return {{"preferred_username": current.username, "groups": groups{portal_claims}
             provider.save()
             app = Application.objects.create(
                 name="Approvals" if app_origin and slug == "approval" else slug,
-                slug=slug, provider=provider, policy_engine_mode="all",
+                slug=approval_slug if slug == "approval" else slug, provider=provider, policy_engine_mode="all",
             )
             PolicyBinding.objects.create(target=app, policy=pkce, order=0, failure_result=False)
             if slug == "approval":
@@ -123,7 +123,7 @@ def apply(op, args):
         return {"waiting": True}
     with tenants.get():
         if op == "setup":
-            return setup(args["origin"], args.get("app_origin"))
+            return setup(args["origin"], args.get("app_origin"), args.get("approval_slug", "approval"))
         provider = OAuth2Provider.objects.get(client_id="approval")
         if op == "passkey-enrollment":
             flow = Flow.objects.create(

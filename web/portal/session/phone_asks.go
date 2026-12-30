@@ -21,7 +21,7 @@ func (h *phoneHTTP) openAsks(w http.ResponseWriter, r *http.Request) error {
 	if !ok || id != "" {
 		return portal.ErrDenied
 	}
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ var errPhoneAskUnknown = errors.New("unknown phone approval request")
 const phoneApprovePendingMessage = "Deny can't be sent now. Open the request again to see the result."
 
 func (h *phoneHTTP) getAsk(r *http.Request, id string, csrf *string) (Handle, phoneDecision, phoneAskView, error) {
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return key, phoneDecision{}, phoneAskView{}, err
 	}
@@ -199,7 +199,7 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 	case !approved && decision != "deny":
 		return portal.ErrDenied
 	}
-	key, err := requestHandle(r, phoneAuthCookie)
+	key, err := h.gate.store.cookies.requestHandle(r, phoneAuthCookie)
 	if err != nil {
 		return err
 	}
