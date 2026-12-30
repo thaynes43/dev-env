@@ -215,3 +215,22 @@ The operator enables this account only with `--enable-portal-approvals` and `--p
 With the pair set, the operator refuses to start if its own namespace, the session namespace or any other caller or delegate uses `dev-env-approvals`. At startup it checks CallerPolicies in `dev-env-system`. A CallerPolicy cannot grant access from `dev-env-approvals` while the pair is set. The approval account can never be a CallerPolicy caller.
 
 Installation needs the `dev-env-approvals` namespace and permission for the operator to get pods there. The operator also needs to list CallerPolicies in `dev-env-system` for its startup check. Workbench stays a trusted admin session. The install needs a guard that denies every ServiceAccount in `dev-agents`, including workbench, all writes, exec, attach, port-forward and proxy in `dev-env-approvals`. The guard must also deny those accounts changes to the Flux objects that deploy the approval app. This PR supplies source and tests. The namespace, permissions, guard and Flux deployment are separate install work.
+
+## 11. What a public address needs first
+
+**Status** Proposed, 2026-12-30. Source and disposable tests only, asked for in OP219 note 15895. No address, namespace, volume, account, secret, right or push exists, and none is made before Tom's yes.
+
+**A list of allowed phones outside the database.** Two risks in section 9 have one cause: the only lasting record of a removal is in the database, and an agent can write there. So each phone also gets one small file, named with a keyed hash, on a volume that only this app mounts, in the closed namespace of section 10.
+
+- Setup writes the file before it stores the phone. A phone without its file is refused.
+- Removing a phone deletes the file first. Both copies of the server share the volume, so both refuse at once. A restored database row, a restart or an unreadable record does not bring the phone back.
+- The file is checked wherever the removed mark is checked, last under the phone's row lock. If the volume is missing, empty, slow or broken, every phone is refused. A check has a short time limit.
+- Files hold nothing secret, and go away after 31 days. The volume is not backed up, because an old copy would bring removed phones back. If it is lost, Tom sets his phones up again.
+
+This replaces the lock that told the other copy about a removal. Revoking the token at Authentik stays as it is, and the page still says when that is not finished. What remains is an answer already on its way when the removal starts.
+
+**A notice for every new phone.** The app does not hold the push keys. It tells the operator, with its own account and one more allowed route, that a phone was added. The message has an ID and a time, and no free text. The operator keeps it in one ConfigMap that GitOps ships, and the keeper sends a fixed text to Tom at once, at any hour, until the push service accepts it. If the operator does not take the notice, the phone is not added.
+
+**The public mode.** A third way to start the portal program, next to the installed and the private one. The host name, the Authentik application, the operator and the database are fixed in the code and cannot be set to anything else. It serves the same short list of paths as the private mode. It is tested under its real names on a closed test network that reaches nothing outside.
+
+**What Face ID proves.** The server asks for a verified person, and the phone decides how. That is Face ID, or the phone's passcode when Face ID fails or is off. The server cannot tell which. Apple also copies a passkey to the other devices on the same Apple account. So one entry in the list is one passkey, not one device: whoever can unlock any of those devices can approve, and removing the entry stops all of them. The pages must say so.
