@@ -73,18 +73,23 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 			if err = wait.Err(); err == nil {
 				err = op(dir)
 			}
-		} else {
+		}
+		if err == nil {
+			err = wait.Err()
+		}
+		// Keep path and OS error details out of callers.
+		if err != nil && !errors.Is(err, portal.ErrDenied) {
 			err = portal.ErrUnavailable
 		}
 		if err != nil && abandon != nil && dir != nil {
 			abandon(dir)
+			abandon = nil
 		}
 		select {
 		case done <- err:
 		case <-wait.Done():
-			// In particular, a late O_EXCL success cannot leave an allow
-			// file for an enrollment that has already failed.
-			if err == nil && abandon != nil {
+			// Clean up a creation whose success the caller could not receive.
+			if dir != nil && abandon != nil {
 				abandon(dir)
 			}
 		}
@@ -99,41 +104,33 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 
 func (a *phoneAllowFiles) check(ctx context.Context, id Handle) error {
 	name := a.name(id)
-	err := a.run(ctx, func(dir *os.File) error {
+	return a.run(ctx, func(dir *os.File) error {
 		fd := int(dir.Fd())
 		var stat unix.Stat_t
-		if err := unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return err
+		err := unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil {
+			if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+				return portal.ErrDenied
+			}
+			err = unix.Faccessat(fd, name, unix.R_OK, unix.AT_EACCESS|unix.AT_SYMLINK_NOFOLLOW)
 		}
-		if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		if errors.Is(err, unix.ENOENT) {
 			return portal.ErrDenied
 		}
-		return unix.Faccessat(fd, name, unix.R_OK, unix.AT_EACCESS|unix.AT_SYMLINK_NOFOLLOW)
+		return err
 	}, nil)
-	if ctx.Err() != nil {
-		return portal.ErrUnavailable
-	}
-	if errors.Is(err, portal.ErrDenied) || errors.Is(err, unix.ENOENT) {
-		return portal.ErrDenied
-	}
-	if err != nil {
-		return portal.ErrUnavailable
-	}
-	return nil
 }
 
 func (a *phoneAllowFiles) create(ctx context.Context, id Handle) error {
 	name := a.name(id)
 	created := false
-	err := a.run(ctx, func(dir *os.File) error {
+	return a.run(ctx, func(dir *os.File) error {
 		fd, err := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
 		if err != nil {
 			return err
 		}
 		created = true
-		syncErr := unix.Fsync(fd)
-		closeErr := unix.Close(fd)
-		if err := errors.Join(syncErr, closeErr); err != nil {
+		if err := errors.Join(unix.Fsync(fd), unix.Close(fd)); err != nil {
 			return err
 		}
 		return dir.Sync()
@@ -142,10 +139,6 @@ func (a *phoneAllowFiles) create(ctx context.Context, id Handle) error {
 			_ = unlinkPhoneAllowFile(dir, name)
 		}
 	})
-	if err != nil {
-		return portal.ErrUnavailable
-	}
-	return nil
 }
 
 func unlinkPhoneAllowFile(dir *os.File, name string) error {
@@ -159,28 +152,20 @@ func unlinkPhoneAllowFile(dir *os.File, name string) error {
 
 func (a *phoneAllowFiles) remove(ctx context.Context, id Handle) error {
 	name := a.name(id)
-	if err := a.run(ctx, func(dir *os.File) error { return unlinkPhoneAllowFile(dir, name) }, nil); err != nil {
-		return portal.ErrUnavailable
-	}
-	return nil
+	return a.run(ctx, func(dir *os.File) error { return unlinkPhoneAllowFile(dir, name) }, nil)
 }
 
 func (a *phoneAllowFiles) prune(ctx context.Context, now time.Time) {
 	_ = a.run(ctx, func(dir *os.File) error {
-		entries, err := dir.ReadDir(-1)
+		files, err := dir.Readdir(-1)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if len(entry.Name()) != sha256.Size*2 || !entry.Type().IsRegular() {
-				continue
-			}
-			if _, err := hex.DecodeString(entry.Name()); err != nil {
-				continue
-			}
-			info, err := entry.Info()
-			if err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > phoneAllowLifetime {
-				_ = unlinkPhoneAllowFile(dir, entry.Name())
+		for _, file := range files {
+			if len(file.Name()) == sha256.Size*2 && file.Mode().IsRegular() && now.Sub(file.ModTime()) > phoneAllowLifetime {
+				if _, err := hex.DecodeString(file.Name()); err == nil {
+					_ = unlinkPhoneAllowFile(dir, file.Name())
+				}
 			}
 		}
 		return nil

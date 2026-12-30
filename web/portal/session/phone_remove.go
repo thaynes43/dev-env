@@ -258,9 +258,9 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 	// The verified self or setup session can address only this generation's
 	// allow files. Unlink even if another attempt for this phone is busy.
 	if err := g.store.allow.remove(ctx, id); err != nil {
-		// A known phone still gets local refusal and a retry when all
-		// provisional slots are taken, without trusting raw IDs.
-		if !g.removals.contains(id) {
+		// Keep a known phone pending even when all provisional slots
+		// are taken. Reading the record does not change it.
+		if len(g.removals.grants(id)) == 0 {
 			if record, err := g.readPhoneForRemoval(ctx, id); err == nil {
 				g.removals.remember(id, record.Refresh)
 			}

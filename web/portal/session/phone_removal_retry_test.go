@@ -164,6 +164,9 @@ func TestPhoneRemovalJunkCookieLeavesRemovalPoolFree(t *testing.T) {
 			t.Fatal("a junk cookie waited for a removal connection")
 		}
 		release()
+		if replica.gate.store.allow.check(context.Background(), auth.phone) != nil {
+			t.Fatal("a junk cookie removed a valid phone's file")
+		}
 	}
 	if len(f.provider.calls) != 0 {
 		t.Fatal("a junk cookie reached Authentik")

@@ -184,7 +184,7 @@ func TestPhoneAllowFilesRemovalOrdering(t *testing.T) {
 			case "provider-down":
 				f.provider.mode = "down"
 			case "unreadable-row":
-				if _, err := db.admin.Exec(ctx, "UPDATE portal.approval_phones SET payload='corrupt' WHERE phone_id=$1", auth.phone[:]); err != nil {
+				if _, err := db.admin.Exec(ctx, "UPDATE portal.approval_phones SET payload=set_byte(payload, 0, (get_byte(payload, 0)+1)%256) WHERE phone_id=$1", auth.phone[:]); err != nil {
 					t.Fatal("make the disposable phone record unreadable")
 				}
 			case "deleted-row":
@@ -257,7 +257,7 @@ func TestPhoneAllowFilesFailedUnlinkRetriesBeforeMarkOrRevoke(t *testing.T) {
 		t.Fatal("substitute a directory to make unlink fail")
 	}
 	w := f.removePhone(auth)
-	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-unproven")
+	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 	if os.Remove(path) != nil || os.WriteFile(path, nil, 0600) != nil {
 		t.Fatal("restore the fixture marker for a retry")
 	}
@@ -380,4 +380,28 @@ func TestPhoneAllowFilesAnswerDispatchBoundary(t *testing.T) {
 			f.assertPhoneOperationsRefused(t, passkey, auth)
 		})
 	}
+}
+
+func TestPhoneAllowFilesFailedRemovalDoesNotRestoreAnotherPhone(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	f := db.fixture(t)
+	passkey := newSyntheticPasskey(t)
+	first := f.addPhone(t, passkey, db.now(), testPhoneRefresh)
+	second := f.addPhone(t, newSyntheticPasskey(t), db.now(), "synthetic-other-phone")
+	old := f.snapshotPhone(t, first.phone)
+	f.provider.mode = "down"
+	w := f.removePhone(first)
+	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
+
+	allow := f.replica[0].gate.store.allow
+	secondPath := filepath.Join(allow.dir, allow.name(second.phone))
+	if os.Remove(secondPath) != nil || os.Mkdir(secondPath, 0700) != nil {
+		t.Fatal("make the second phone's allow file impossible to unlink")
+	}
+	w = f.removePhone(second)
+	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
+
+	f.restorePhone(t, first.phone, old)
+	f.provider.mode = ""
+	f.assertPhoneOperationsRefused(t, passkey, first)
 }

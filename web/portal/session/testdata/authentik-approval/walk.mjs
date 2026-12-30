@@ -427,8 +427,13 @@ async function withWalk(browser, stack, router, wire) {
   async function revoked(label, p, saved) {
     await refused(label, p, saved);
     const hits = p.hits.identity;
+    const savedKey = await credentialOf(p);
     await p.context.clearCookies({ name: approvalCookie });
     for (const replica of [0, 1]) {
+      // A refused app can signal Chromium to forget the credential.
+      // Give each copy an independent assertion from the original key.
+      await p.page.close();
+      await attachPage(p, savedKey);
       await visit(p, label, replica);
       const [blocked] = await Promise.all([
         p.page.waitForResponse(res => pathname(res.url()) === '/phone/open/finish'),

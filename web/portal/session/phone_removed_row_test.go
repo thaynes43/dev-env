@@ -33,11 +33,11 @@ func TestPhoneRestoredRowRefused(t *testing.T) {
 
 func (f phoneHTTPFixture) killPhoneBackends(t *testing.T) {
 	t.Helper()
-	var killed int
-	err := f.db.admin.QueryRow(context.Background(), `SELECT count(*) FROM (
+	var total, killed int
+	err := f.db.admin.QueryRow(context.Background(), `SELECT count(*), count(*) FILTER (WHERE stopped) FROM (
 		SELECT pg_terminate_backend(pid, 2000) AS stopped FROM pg_stat_activity
-		WHERE usename='dev_env_approval_private' AND datname=current_database()) AS backends WHERE stopped`).Scan(&killed)
-	if err != nil || killed == 0 {
+		WHERE usename='dev_env_approval_private' AND datname=current_database()) AS backends`).Scan(&total, &killed)
+	if err != nil || killed == 0 || killed != total {
 		t.Fatal("did not disconnect the disposable app backends")
 	}
 	for _, store := range f.db.store {

@@ -883,11 +883,13 @@ WebKit checks layout with a seeded session.
 
 The **Portal approval sign-in proof** workflow also walks the app
 with the digest-pinned patched Authentik 2026.8.5. It starts two real
-`approval-private` processes with one disposable PostgreSQL database. Chromium
-uses a virtual passkey at 390 × 844 and sends requests through both processes
-under one browser origin. The fixture checks the exact link, Authentik session
+`approval-private` processes with one disposable PostgreSQL database and
+one shared allow directory. Chromium uses a virtual passkey at 390 × 844
+and sends requests through both processes under one browser origin. The fixture checks the exact link, Authentik session
 isolation, the operator write count, refusals, and removal with and without
-Authentik. It reseals an enrolled phone with an older setup timestamp to test
+Authentik. It also restores an active row after removal, restarts both
+copies, and verifies refusal while the Authentik grant still works.
+It reseals an enrolled phone with an older setup timestamp to test
 the app's 30-day cutoff while its Authentik grant is still valid. The job
 uploads screenshots of made-up requests only.
 
@@ -921,8 +923,8 @@ starting limit is four requests per second per visitor with a burst of 16.
 - A sign-in callback with a valid browser-bound challenge can still take an
   exchange slot. Authentik rejects invalid and previously used codes.
 - `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
-- Removal uses a best-effort `NOWAIT` mark. If marking is delayed, the
-  removal fence and Authentik revocation proof still protect the grant.
+- Removal unlinks the shared allow file first. The database mark uses
+  `NOWAIT` and can be retried along with Authentik revocation.
 
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open
