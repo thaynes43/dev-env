@@ -309,8 +309,7 @@ concurrent updates. Signing up again from the same app replaces its entry. On
 load, an installation that previously enrolled with the current VAPID key
 reposts its browser subscription in the same slot at most once an hour. The
 app shows “on” only after a confirmed enrollment and reports an expired
-subscription or a full store. Turning off on that
-phone removes the stored entry before unsubscribing in the browser. Clearing
+subscription or a full store. Turning off on that phone removes the stored entry before unsubscribing in the browser. Clearing
 the app's website data also clears its local ID. If that leaves an orphan
 behind, Apple expiry clears it, or a later approved maintenance action can
 clear the whole ConfigMap. The keeper's expiry removal compares the ciphertext
@@ -321,8 +320,8 @@ reserved Ask group. It uses RFC 8188 and 8291 for the encrypted body, and
 the existing Go JOSE dependency for RFC 8292 ES256 signing. The HTTP push has
 high urgency and a TTL of the longest time left among the grouped requests,
 clamped to five minutes through 24 hours. An access request without a deadline
-uses 24 hours. The VAPID JWT has a one-hour expiry for the Apple HTTPS origin. The VAPID signing key
-and each message's ephemeral ECDH key are separate. It uses a direct HTTPS
+uses 24 hours. The VAPID JWT has a one-hour expiry for the Apple HTTPS origin.
+The VAPID signing key and each message's ephemeral ECDH key are separate. It uses a direct HTTPS
 client, with no proxy or redirects. Subscription data and notification contents
 are excluded from logs. A 201 is acceptance by the push service. A 404 or 410
 removes that entry. For a 429 or 5xx the keeper makes one further attempt
@@ -334,10 +333,12 @@ A Pushover credential failure still takes the existing scheduled retry
 within the existing ledger caps. That retry sends Pushover alone.
 
 In `both`, and for groups routed to the separate approval origin, the keeper
-attempts Pushover first and records its outcome in the existing Pages ledger
-before it tries Apple. In other `own-first` groups, store and record read
-errors, identity mismatches, missing phones, explicit refusals and transport
-failures all fall back to Pushover unless at least one phone gets HTTP 201.
+attempts Pushover first and saves its outcome to the existing Pages ledger
+before trying Apple. If the outcome save fails, the confirmed reservation
+still covers both attempts. A lost outcome remains unknown in the ledger. In
+other `own-first` groups, store and record read errors, identity mismatches,
+missing phones, explicit refusals and transport failures all fall back to
+Pushover unless at least one phone gets HTTP 201.
 An ambiguous Apple response can produce a duplicate. A keeper restart uses
 the same group ledger and sealed slots. The reservation includes time for the
 bounded Apple work and the record retains its existing schema and meaning.

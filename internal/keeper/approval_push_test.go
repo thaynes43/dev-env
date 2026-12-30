@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/internal/pages"
+	"github.com/thaynes43/dev-env/web/portal/session"
 )
 
 type approvalPushFake struct {
@@ -225,6 +228,31 @@ func TestApprovalPushRecordsPushoverBeforeApple(t *testing.T) {
 	}
 }
 
+func TestApprovalPushUsesConfirmedReservationWhenOutcomeWriteFails(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	id := f.add(1, "requester")
+	f.n.store = &failingAskNotificationStore{askNotificationStore: f.store, failAt: 2}
+	p, store, sender, public := installApprovalPushFixture(t, f, true, 201)
+	saveApprovalPushFixture(t, store, public, p.principal, 1)
+	sender.before = func() {
+		if len(f.sender.notices) != 1 {
+			t.Fatal("Pushover must still be attempted first")
+		}
+	}
+	f.n.tick(f.ctx)
+	record := f.ledger(t).Pages.Find(askNoticeKind + ":" + id)
+	if len(sender.payloads) != 1 || record == nil || record.State != pages.StateRecorded {
+		t.Fatal("the confirmed reservation must cover Apple while the lost outcome stays unknown")
+	}
+	f.restart(t)
+	f.n.push = p
+	f.clock.Step(time.Hour)
+	f.n.tick(f.ctx)
+	if len(sender.payloads) != 1 || len(f.sender.notices) != 1 {
+		t.Fatal("an unrecorded outcome was replayed on restart")
+	}
+}
+
 func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	f := newAskNoticeFixture(t)
 	f.opts.ApprovalOrigin = "https://separate-phone.example"
@@ -243,7 +271,7 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	f.sender.err = errPushoverCredentials
 	f.n.tick(f.ctx)
 	if len(sender.payloads) != 1 || len(f.sender.notices) != 1 ||
-		sender.payloads[0].Notification.Navigate != p.portal+askNoticePath+"/open" ||
+		sender.payloads[0].Notification.Navigate != p.portal+session.OpenRequestsPath ||
 		!sender.deadlines[0].Equal(ask.ExpiresAt) ||
 		sender.payloads[0].Notification.Body != askApprovalNoticeBody ||
 		f.sender.notices[0].URL != f.opts.ApprovalOrigin+askNoticePath+"/"+approval {
@@ -275,6 +303,34 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 	slots, err := store.Slots(f.ctx)
 	if err != nil || len(slots) != 1 || len(f.sender.notices) != 4 || len(restarted.payloads) != 1 {
 		t.Fatal("legacy keeper path did not coexist with enrollment")
+	}
+}
+
+func TestApprovalPushStartupLogsPublicKeysAndFingerprint(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	// The public test vector from internal/approvalpush.
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	file := filepath.Join(t.TempDir(), "seed")
+	if err := os.WriteFile(file, seed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := ApprovalPushOptions{
+		Mode: "both", SeedFile: file,
+		Principal: approvalpush.Principal{Issuer: "https://issuer.example", Subject: "fixture-reader"},
+	}
+	if opts.setup(f.n.portalOrigin, nil, f.n.log) == nil {
+		t.Fatal("public test vector did not start Web Push")
+	}
+	var log map[string]any
+	if json.Unmarshal(f.logs.Bytes(), &log) != nil ||
+		log["sealingPublicKey"] != "s9e-DWGZFhdl5rsoiGSN8vJjKIUV75jDmhp4fYOfjSM" ||
+		log["vapidPublicKey"] != "BMMDTQZ58lw6nCJ-zHK5lUgvwryV7hdmRB_SWqB684mgXM6fNdDJt1nEFnAD6GrhPP5Dp36IAguqIw4oACT9NjM" ||
+		log["fingerprint"] != "44434ea9ef6b/a2c41761bff1" ||
+		strings.Contains(f.logs.String(), file) || strings.Contains(f.logs.String(), "fixture-reader") {
+		t.Fatal("startup log did not contain the expected public material only")
 	}
 }
 

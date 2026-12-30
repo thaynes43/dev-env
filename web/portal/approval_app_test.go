@@ -65,3 +65,45 @@ func TestApprovalAppPolicyHashesRenderedBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalAppResumeOnlyOnFinishedPage(t *testing.T) {
+	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
+	ask := apiv1.Ask{
+		ID: "ask-0000000000000001", Type: apiv1.AskTypeInfo, Question: "Which fixture should run?",
+		Context:   apiv1.AskContext{SessionName: "test-session", SessionUID: "test-uid"},
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), State: apiv1.AskStateOpen, AllowFreeText: true,
+	}
+	for _, tc := range []struct {
+		name   string
+		state  apiv1.AskState
+		retry  bool
+		script bool
+	}{
+		{"open", apiv1.AskStateOpen, false, false},
+		{"retry", apiv1.AskStateOpen, true, false},
+		{"finished", apiv1.AskStateWithdrawn, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ask.State = tc.state
+			body, csp, err := RenderAskDecision(AskDecisionPage{
+				Now: now, Ask: &ask, ApprovalApp: true, OpenHref: "/asks/open",
+				DetailHref: "/asks/" + ask.ID, AnswerHref: "/asks/" + ask.ID + "/answer",
+				Retry: tc.retry, CanAnswer: true, CSRF: "fixture", Digest: "fixture",
+			}, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, tail, script := strings.Cut(string(body), "<script>")
+			if script != tc.script {
+				t.Fatalf("resume script present = %t", script)
+			}
+			if script {
+				raw, _, closed := strings.Cut(tail, "</script>")
+				if !closed || !strings.Contains(csp, "script-src "+approvalScriptHash(raw)) ||
+					!strings.Contains(raw, "pagehide") || !strings.Contains(raw, "setTimeout") {
+					t.Fatal("app return timer or its exact policy hash was missing")
+				}
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -156,6 +157,39 @@ func TestSenderAgainstLocalAppleStandIn(t *testing.T) {
 			got := sender.Send(t.Context(), sub, payload, deadline)
 			if got.Status != tc.want || int(calls.Load()) != len(tc.codes) {
 				t.Fatalf("status %d, %d calls, want %d and %d", got.Status, calls.Load(), tc.want, len(tc.codes))
+			}
+		})
+	}
+}
+
+func TestSenderTransportFailuresAreUnconfirmed(t *testing.T) {
+	_, _, sub := newPushFixture(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"DNS", &net.DNSError{IsNotFound: true}},
+		{"dial", &net.OpError{Op: "dial", Err: ErrUnavailable}},
+		{"TLS", tls.RecordHeaderError{Msg: "fixture TLS failure"}},
+		{"timeout", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender, err := NewSender(key, "https://portal.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			sender.client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
+				calls.Add(1)
+				return nil, tc.err
+			}
+			result := sender.Send(t.Context(), sub, []byte("{}"), time.Time{})
+			if result.Status != 0 || calls.Load() != 1 {
+				t.Fatalf("transport failure returned status %d and %d attempts", result.Status, calls.Load())
 			}
 		})
 	}

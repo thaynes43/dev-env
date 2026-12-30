@@ -370,14 +370,17 @@ func (n *askNotifier) tick(ctx context.Context) {
 			g.RetryAt = max(askNotificationSecond(n.clock.Now().Add(askRequesterInterval)), g.Times[0]+int64(askRequesterInterval/time.Second))
 			ledger.State.Groups[groupID] = g
 		}
-		if err := n.store.save(ctx, ledger); err != nil {
+		err = n.store.save(ctx, ledger)
+		if err != nil {
 			n.log.Error(nil, "ask notification outcome unconfirmed", "id", a.ID)
-			return
 		}
 		if ready && appleAfter {
-			// Persist Pushover's outcome before starting Apple work. A
-			// scheduled Pushover retry never repeats Apple delivery.
+			// Try to record Pushover's outcome before starting Apple work.
+			// The confirmed reservation already covers both attempts.
 			n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline)
+		}
+		if err != nil {
+			return
 		}
 	}
 }

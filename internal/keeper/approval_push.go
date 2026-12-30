@@ -68,10 +68,10 @@ func (o ApprovalPushOptions) setup(origin string, store approvalPushStore, log l
 		return nil
 	}
 	sealing := key.PublicKey().Bytes()
-	vapid, _ := base64.RawURLEncoding.DecodeString(sender.PublicKey())
+	vapid := sender.PublicKey().Bytes()
 	log.Info("approval push public keys",
 		"sealingPublicKey", base64.RawURLEncoding.EncodeToString(sealing),
-		"vapidPublicKey", sender.PublicKey(),
+		"vapidPublicKey", base64.RawURLEncoding.EncodeToString(vapid),
 		"fingerprint", approvalpush.Fingerprint(sealing)+"/"+approvalpush.Fingerprint(vapid))
 	return &askApprovalPush{
 		both: o.Mode == "both", portal: portal, principal: o.Principal,

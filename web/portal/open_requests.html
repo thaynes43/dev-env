@@ -18,7 +18,7 @@
       {{range .Rows}}
       <li>
         <a class="request" href="{{.Href}}">
-          <span class="question">{{.Question}}</span>
+          <span class="question" dir="auto">{{.Question}}</span>
           <span class="request-meta"><span>{{.Agent}}</span><span>{{.Kind}}</span>
           {{if .Deadline}}<time datetime="{{.Deadline}}">{{.TimeLeft}}</time>{{else}}<span>{{.TimeLeft}}</span>{{end}}</span>
         </a>
@@ -29,8 +29,8 @@
     <footer>
       {{if .ApprovalPushKey}}
       <section id="approval-notifications" data-key="{{.ApprovalPushKey}}" data-action="{{.ApprovalPushAction}}" data-csrf="{{.CSRF}}" hidden aria-label="Notifications">
-        <button class="btn" type="button" data-enable hidden>Turn on notifications</button>
-        <button class="btn" type="button" data-disable hidden>Turn off on this phone</button>
+        <button class="button" type="button" data-enable hidden>Turn on notifications</button>
+        <button class="button" type="button" data-disable hidden>Turn off on this phone</button>
         <p role="status"></p>
       </section>
       {{end}}

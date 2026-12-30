@@ -36,8 +36,7 @@
 footer > * + * { margin-block-start: .5rem; }
 .quiet { color: var(--muted); font-size: .875rem; }
 #approval-notifications[hidden], #approval-notifications [hidden] { display: none; }
-#approval-notifications .btn {
-  min-height: 44px;
+#approval-notifications .button {
   padding: .375rem .75rem;
   font-size: .875rem;
 }
