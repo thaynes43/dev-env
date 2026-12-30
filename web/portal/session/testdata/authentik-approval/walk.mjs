@@ -257,43 +257,41 @@ async function withWalk(browser, stack, router, wire) {
     await heading(p.page, asks[label].question);
     check(p.page.url() === absolute(path(label)), 'the browser did not return to the original exact link');
   }
-  async function login(p, start = setupButton) {
+  async function login(p, { start = setupButton, expected = 1, label = 'signed-out setup' } = {}) {
     const previous = p.hits.starts;
     await button(p.page, start).click();
-    await enterPassword(p.page, user, setup.password);
     const consent = p.page.locator('ak-stage-consent button[type="submit"]');
-    const identification = p.page.locator('ak-stage-identification input[name="uidField"]');
+    const password = p.page.locator('ak-stage-password input[type="password"]');
+    const signIn = p.page.locator('ak-stage-identification input[name="uidField"]').or(password);
     const recovery = p.page.getByRole('heading', { name: 'Couldn’t finish sign-in', exact: true });
     const setupPage = () => p.page.waitForURL(url => isPath(url.href, appOrigin, '/phone/setup'));
-    const nextScreen = (canReauthenticate) => {
-      const screens = [
+    let passwords = 0;
+    let consented = false;
+    for (;;) {
+      const next = await browserStep('wait for consent, setup or sign-in', () => Promise.race([
         setupPage().then(() => 'setup'),
         consent.waitFor({ state: 'visible' }).then(() => 'consent'),
-        recovery.waitFor().then(() => 'recovery'),
-      ];
-      if (canReauthenticate) screens.push(identification.waitFor({ state: 'visible' }).then(() => 'identify'));
-      return browserStep('wait for consent, setup or reauthentication', () => Promise.race(screens));
-    };
-    let passwords = 1;
-    let next = await nextScreen(true);
-    // Authentik can honor prompt=login as a second authentication after the
-    // initial sign-in when an authorization starts from a signed-out browser.
-    if (next === 'identify') {
-      await enterPassword(p.page, user, setup.password);
-      passwords++;
-      next = await nextScreen(false);
-    }
-    if (next === 'consent') {
-      await consent.click();
-      next = await browserStep('wait for the approval callback after consent', () => Promise.race([
-        setupPage().then(() => 'setup'),
+        signIn.first().waitFor({ state: 'visible' }).then(() => 'password'),
         recovery.waitFor().then(() => 'recovery'),
       ]));
+      if (next === 'setup') break;
+      check(next !== 'recovery', `${label}: callback refused after ${passwords} password submissions`);
+      if (next === 'consent') {
+        check(!consented, `${label}: consent repeated after ${passwords} password submissions`);
+        await consent.click();
+        await consent.waitFor({ state: 'hidden' });
+        consented = true;
+      } else {
+        check(passwords < expected, `${label}: Authentik asked for another password after ${passwords} submissions (expected ${expected})`);
+        await enterPassword(p.page, user, setup.password);
+        passwords++;
+        await password.waitFor({ state: 'hidden' });
+      }
     }
-    check(next === 'setup', 'Authentik returned to the approval page but its callback was refused');
     await heading(p.page, 'Set up this phone');
-    check(p.hits.starts === previous + 1, 'setup started more than one approval authorization flow');
-    return passwords;
+    check(p.hits.starts === previous + 1, `${label}: setup did not start exactly one approval authorization flow`);
+    check(passwords === expected, `${label}: got ${passwords} password submissions, expected ${expected}`);
+    pass('password', `${label}: ${passwords} password submission(s), one authorization flow, setup reached.`);
   }
   async function enroll(p, label) {
     await button(p.page, 'Use Face ID on this phone').click();
@@ -434,7 +432,7 @@ async function withWalk(browser, stack, router, wire) {
     await visit(first, 'first', 0);
     await heading(first.page, 'Open your request');
     await shot(first, '01-exact-link');
-    const firstPasswords = await login(first);
+    await login(first);
     await shot(first, '01-face-id-setup');
     await enroll(first, 'first');
     await shot(first, '01-back-to-the-same-request');
@@ -442,7 +440,7 @@ async function withWalk(browser, stack, router, wire) {
     check((await authorize(initiallyUnsigned.page, attempt(identityOrigin, 'other'), { observePrompt: true })) === null,
       'the other app did not request sign-in in a separate browser immediately after setup');
     await initiallyUnsigned.context.close();
-    pass(1, `The exact request link offered Set it up. The default Authentik flow took ${firstPasswords} password submission(s), then a verified virtual passkey returned to the same URL.`);
+    pass(1, 'The exact request link offered Set it up. One password submission and a verified virtual passkey returned to the same URL.');
     step = '2 and 9';
     const beforeOpens = await loginSessions();
     check(beforeOpens.length === 1, 'the setup browser did not create one Authentik session');
@@ -625,8 +623,10 @@ async function withWalk(browser, stack, router, wire) {
     await shot(expiry, '08-thirty-day-refusal');
     // Retain the ordinary Authentik cookie and let its sign-in age past the
     // provider's max_age so this tests actual reauthentication in that browser.
-    await sleep(Math.max(0, 6000 - (Date.now() - lastSignIn)));
-    check(await login(expiry, 'Sign in again') === 1, 'expiry recovery needed more than one password submission');
+    await sleep(Math.max(0, 122_000 - (Date.now() - lastSignIn)));
+    check((await expiry.context.cookies(identityOrigin)).some(item => item.name === identityCookie),
+      'the older Authentik session lost its browser cookie before the setup attempt');
+    await login(expiry, { start: 'Sign in again', label: 'Authentik session older than 120 seconds' });
     await enroll(expiry, 'expiry');
     const { credentials } = await expiry.cdp.send('WebAuthn.getCredentials', { authenticatorId: expiry.authenticatorId });
     // The app can signal an unknown credential to Chromium. If this virtual
@@ -650,6 +650,25 @@ async function withWalk(browser, stack, router, wire) {
     await revoked('expiry', expiry, renewSaved);
     await tally();
     pass(10, 'Authentik showed Directory → Users → the account → Credentials / Tokens → OAuth Refresh Tokens. Deleting the Approvals row there refused its refresh and cut off both copies. The removal page names the same menus.');
+
+    step = 'password cases';
+    const delayed = await phone();
+    let callbacks = 0;
+    await delayed.page.route(url => isPath(url.href, appOrigin, '/auth/callback'), async route => {
+      callbacks++;
+      await sleep(10_000);
+      await route.continue();
+    }, { times: 1 });
+    await visit(delayed, 'first', 0);
+    const began = Date.now();
+    await login(delayed, { label: 'signed out with a 10-second callback delay' });
+    check(callbacks === 1, 'the callback was not delayed');
+    check(Date.now() - began < 120_000, 'the Authentik session already aged out before the warm case');
+    check((await delayed.context.cookies(identityOrigin)).some(item => item.name === identityCookie),
+      'the recent login did not establish an Authentik browser session');
+    await delayed.context.clearCookies({ domain: 'app.approval.test' });
+    await visit(delayed, 'first', 1);
+    await login(delayed, { expected: 0, label: 'Authentik session under 120 seconds' });
   } catch (error) {
     const reason = error instanceof ProofFailure ? error.message :
       error.name === 'TimeoutError' ? 'browser wait timed out' : 'unexpected operation error';

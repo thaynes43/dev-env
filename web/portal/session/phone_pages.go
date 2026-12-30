@@ -250,6 +250,10 @@ func (h *phoneHTTP) finishPhoneLoginPage(w http.ResponseWriter, r *http.Request)
 	if err == nil || !phoneWantsPage(r) {
 		return err
 	}
+	if errors.Is(err, errPhoneStaleLogin) {
+		return h.problemPage(w, http.StatusForbidden, recovery, "Couldn’t finish sign-in",
+			"Your Authentik sign-in is too old to set up this phone. Open the request again and choose Set it up to sign in.")
+	}
 	if errors.Is(err, portal.ErrDenied) {
 		return h.problemPage(w, http.StatusForbidden, recovery, "Couldn’t finish sign-in",
 			"Sign-in didn't finish. Open the request link again and sign in.")

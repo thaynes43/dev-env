@@ -60,8 +60,8 @@ func (p *phoneBrowserIdentity) serve(w http.ResponseWriter, r *http.Request) {
 	case phoneBrowserAuthorize:
 		query := r.URL.Query()
 		if query.Get("redirect_uri") != p.origin+phoneLoginCallback || query.Get("client_id") != phoneBrowserClient ||
-			query.Get("prompt") != "login" || query.Get("code_challenge_method") != "S256" ||
-			!strings.Contains(query.Get("scope"), "offline_access") || query.Get("max_age") != "5" {
+			query.Has("prompt") || query.Get("code_challenge_method") != "S256" ||
+			!strings.Contains(query.Get("scope"), "offline_access") || query.Get("max_age") != "120" {
 			http.Error(w, "Invalid fixture authorization request", http.StatusBadRequest)
 			return
 		}

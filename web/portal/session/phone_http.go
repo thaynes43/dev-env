@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -33,6 +34,8 @@ const (
 	phoneLoginExchangeWait  = 200 * time.Millisecond
 	phoneLoginRetrySeconds  = 3
 )
+
+var errPhoneStaleLogin = fmt.Errorf("phone sign-in too old: %w", portal.ErrDenied)
 
 type phoneAskSource interface {
 	open(context.Context, string) (apiv1.AskList, error)
@@ -327,7 +330,7 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	}
 	// Require the provider's signed authentication instant. A code freshly
 	// minted from an old SSO session is insufficient to add a credential.
-	authenticated, err := h.verifyPhoneLogin(r.Context(), tokens, login)
+	authenticated, err := h.verifyPhoneLogin(r.Context(), tokens, login.Nonce)
 	if err != nil {
 		return err
 	}
@@ -353,8 +356,8 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	return nil
 }
 
-func (h *phoneHTTP) verifyPhoneLogin(ctx context.Context, tokens phoneTokens, login Login) (time.Time, error) {
-	principal, err := h.verifier.Verify(ctx, tokens.id, login.Nonce)
+func (h *phoneHTTP) verifyPhoneLogin(ctx context.Context, tokens phoneTokens, nonce string) (time.Time, error) {
+	principal, err := h.verifier.Verify(ctx, tokens.id, nonce)
 	if err != nil || principal != h.gate.store.person {
 		return time.Time{}, portal.ErrDenied
 	}
@@ -369,9 +372,12 @@ func (h *phoneHTTP) verifyPhoneLogin(ctx context.Context, tokens phoneTokens, lo
 		return time.Time{}, portal.ErrDenied
 	}
 	authTime := time.Unix(claims.AuthTime, 0).UTC()
-	if authTime.Before(login.ExpiresAt.Add(-phoneSetupTTL).Truncate(time.Second)) ||
-		authTime.After(h.now()) || !h.now().Before(authTime.Add(phoneSetupTTL)) {
+	now := h.now()
+	if authTime.After(now) {
 		return time.Time{}, portal.ErrDenied
+	}
+	if now.Sub(authTime) > phoneLoginMaxAge+phoneLoginAllowance {
+		return time.Time{}, errPhoneStaleLogin
 	}
 	return authTime, nil
 }

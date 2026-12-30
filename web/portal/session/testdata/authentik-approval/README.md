@@ -58,6 +58,11 @@ the Authentik server comes back. The 30-day case uses the runtime's encoder
 to reseal a genuinely enrolled record with an older setup date and verifies
 that its Authentik grant still refreshes.
 
+The walk counts password submissions and checks that each setup starts one
+authorization. It begins signed out, recovers the expired phone with an
+Authentik session older than 120 seconds, delays a signed-out callback by
+10 seconds, and repeats setup with that recent Authentik session.
+
 The job records one observation per work-order step and uploads the made-up
 request screenshots as `approval-app-walk-screenshots`. Its input secrets,
 private fixture files and browser state are kept out of that artifact.

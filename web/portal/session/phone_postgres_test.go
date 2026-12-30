@@ -334,6 +334,7 @@ func phoneTestRequest(h http.Handler, method, path, cookieName string, auth phon
 
 func phoneTestCallback(h http.Handler, path, browser, login string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+path, nil)
+	r.Header.Set("Accept", "text/html")
 	r.AddCookie(&http.Cookie{Name: phoneBrowserCookie, Value: browser})
 	r.AddCookie(&http.Cookie{Name: phoneLoginCookie, Value: login})
 	w := httptest.NewRecorder()
@@ -931,7 +932,7 @@ func testPhoneAnswerIntent(t *testing.T, db *phoneDBFixture) {
 }
 
 func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
-	for _, name := range []string{"full-flow", "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce",
+	for _, name := range []string{"full-flow", "recent-authentication", "old-authentication", "future-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce",
 		"setup-expired", "setup-abandoned", "invalid-registration", "fourth-phone", "session-write-failed", "restored-setup"} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
@@ -969,8 +970,12 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				"iat": db.now().Unix(), "exp": db.now().Add(5 * time.Minute).Unix(), "auth_time": db.now().Unix(),
 			}
 			switch name {
+			case "recent-authentication":
+				claims["auth_time"] = db.now().Add(-123 * time.Second).Unix()
 			case "old-authentication":
-				claims["auth_time"] = db.now().Add(-6 * time.Minute).Unix()
+				claims["auth_time"] = db.now().Add(-126 * time.Second).Unix()
+			case "future-authentication":
+				claims["auth_time"] = db.now().Add(time.Second).Unix()
 			case "missing-authentication-time":
 				delete(claims, "auth_time")
 			case "wrong-subject":
@@ -982,8 +987,13 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			callback := phoneLoginCallback + "?" + url.Values{"code": {"synthetic-code"}, "state": {params.Get("state")}}.Encode()
 			finish := phoneTestCallback(f.replica[1], callback, bootAuth.text, login.Value)
 			switch name {
-			case "old-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce":
+			case "old-authentication", "future-authentication", "missing-authentication-time", "wrong-subject", "wrong-nonce":
 				f.assertRefused(t, finish)
+				if name == "old-authentication" && (finish.Code != http.StatusForbidden ||
+					!strings.Contains(finish.Body.String(), "Your Authentik sign-in is too old") ||
+					!strings.Contains(finish.Body.String(), `href="`+f.path+`">Try again</a>`)) {
+					t.Fatal("stale sign-in did not give the browser a way back to the exact request")
+				}
 				for _, cookie := range finish.Result().Cookies() {
 					if cookie.Name == phoneSetupCookie {
 						t.Fatal("failed or stale sign-in minted an enrollment session")
@@ -998,6 +1008,9 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatalf("fresh full sign-in failed with status %d", finish.Code)
 			}
 			setup := findCookie(t, finish, phoneSetupCookie)
+			if want := time.Unix(claims["auth_time"].(int64), 0).Add(phoneSetupTTL); !setup.Expires.Equal(want) {
+				t.Fatal("setup expiration was not anchored to the signed authentication time")
+			}
 			replay := phoneTestCallback(f.replica[0], callback, bootAuth.text, login.Value)
 			f.assertRefused(t, replay)
 			setupPage := phoneTestRequest(f.replica[0], "GET", "/phone/setup", phoneSetupCookie, phoneTestSession{text: setup.Value}, testPhoneOrigin, nil)

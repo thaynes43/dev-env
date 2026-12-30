@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ const (
 	phoneLoginCallback   = "/auth/callback"
 	phoneProviderTimeout = 2 * time.Second
 	phoneProviderLimit   = 128 << 10
+	phoneLoginMaxAge     = 120 * time.Second
+	phoneLoginAllowance  = 5 * time.Second
 )
 
 var errPhoneInvalidGrant = errors.New("phone refresh grant refused")
@@ -76,13 +79,11 @@ func phoneIssuerPath(path string) bool {
 }
 
 func (a *phoneAuthentik) authorization(login Login) string {
-	// Authentik 2026.8 treats max_age=0 as unset and can remember a previous
-	// prompt=login in the same browser. A positive max_age forces an older
-	// Authentik session to reauthenticate. The callback still requires signed
-	// auth_time from this login attempt.
+	// max_age lets Authentik reuse a recent full sign-in and ask once when
+	// needed. The callback independently checks the signed auth_time.
 	return a.oauth.AuthCodeURL(login.State, oauth2.SetAuthURLParam("nonce", login.Nonce),
-		oauth2.S256ChallengeOption(login.Verifier), oauth2.SetAuthURLParam("prompt", "login"),
-		oauth2.SetAuthURLParam("max_age", "5"))
+		oauth2.S256ChallengeOption(login.Verifier),
+		oauth2.SetAuthURLParam("max_age", strconv.Itoa(int(phoneLoginMaxAge/time.Second))))
 }
 
 func (a *phoneAuthentik) exchange(ctx context.Context, code, verifier string) (phoneTokens, error) {
