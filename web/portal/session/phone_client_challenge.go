@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 
@@ -66,7 +67,7 @@ func (s phoneStore) recordClientUse(ctx context.Context, kind string, proof phon
 	var repeated bool
 	err = s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		err := s.insertChallenge(ctx, tx, kind, proof.id, phone, proof.expiry, sealed)
-		repeated = err == errPhoneClientProofRepeated
+		repeated = errors.Is(err, errPhoneClientProofRepeated)
 		return err
 	})
 	if repeated {
