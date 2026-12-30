@@ -234,6 +234,9 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 		// Verify the display binding against the current operator record after
 		// checking the assertion. The operator also enforces the final state.
 		view, outcome = h.loadAskView(ctx, id, current.session.CSRF)
+		if err := h.gate.checkPhoneAllowed(ctx, current.session.Phone); err != nil {
+			return err
+		}
 		if outcome != nil {
 			return nil
 		}

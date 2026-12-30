@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sys/unix"
 
 	"github.com/thaynes43/dev-env/web/portal"
 )
@@ -48,8 +51,131 @@ func TestPhoneAllowFilesCreationAndCleanup(t *testing.T) {
 		}
 	}
 	allow.prune(ctx, now)
+	drainBy := time.Now().Add(2 * time.Second)
+	for len(allow.workers) != 0 && time.Now().Before(drainBy) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(allow.workers) != 0 {
+		t.Fatal("prune kept a worker after the deadline on healthy storage")
+	}
 	if allow.check(ctx, older) == nil || allow.check(ctx, cutoff) != nil || allow.check(ctx, fresh) != nil {
 		t.Fatal("cleanup did not remove only files strictly older than 31 days")
+	}
+}
+
+func TestPhoneAllowFilesPruneInBatches(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	allow := newPhoneAllowFiles(dir, "synthetic-sealing-key", "synthetic-generation")
+	now := time.Now()
+	old := now.Add(-phoneAllowLifetime - time.Hour)
+	const files = 96
+	for i := range files {
+		path := filepath.Join(dir, allow.name(Handle{byte(i)}))
+		if os.WriteFile(path, nil, 0600) != nil || os.Chtimes(path, old, old) != nil {
+			t.Fatal("create and age disposable allow files")
+		}
+	}
+	count := func() int {
+		t.Helper()
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal("read disposable allow directory")
+		}
+		return len(files)
+	}
+	allow.prune(ctx, now)
+	if remaining := count(); remaining == 0 || remaining == files {
+		t.Fatalf("one prune pass should remove some of %d expired files, got %d remaining", files, remaining)
+	}
+	for range files {
+		allow.prune(ctx, now)
+		if count() == 0 {
+			break
+		}
+	}
+	if count() != 0 {
+		t.Fatal("bounded prune passes did not finish deleting expired files")
+	}
+
+	// Age only the entries after a fresh prefix in directory order.
+	// Reopening at offset zero on every pass would strand these entries.
+	for i := range files {
+		if err := os.WriteFile(filepath.Join(dir, allow.name(Handle{byte(i)})), nil, 0600); err != nil {
+			t.Fatal("create disposable fresh allow files")
+		}
+	}
+	stream, err := os.Open(dir)
+	if err != nil {
+		t.Fatal("open disposable allow directory")
+	}
+	names, err := stream.Readdirnames(-1)
+	if closeErr := stream.Close(); err != nil || closeErr != nil || len(names) != files {
+		t.Fatal("read the disposable entries in directory order")
+	}
+	for _, name := range names[files/2:] {
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatal("age disposable allow files after the fresh prefix")
+		}
+	}
+	for range files {
+		allow.prune(ctx, time.Now())
+		if count() == files/2 {
+			return
+		}
+	}
+	t.Fatal("bounded prune passes did not advance past the fresh prefix")
+}
+
+// Interrupt a prune pass at a deterministic entry boundary.
+type phonePruneTestContext struct {
+	context.Context
+	cancel context.CancelFunc
+	visits int
+}
+
+func (c *phonePruneTestContext) Err() error {
+	if c.visits == 1 {
+		c.cancel()
+	}
+	c.visits++
+	return c.Context.Err()
+}
+
+func TestPhoneAllowFilesPruneResumesInterruptedBatch(t *testing.T) {
+	dir := t.TempDir()
+	allow := newPhoneAllowFiles(dir, "synthetic-sealing-key", "synthetic-generation")
+	now := time.Now()
+	for i := range 8 {
+		path := filepath.Join(dir, allow.name(Handle{byte(i)}))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal("create a disposable allow file")
+		}
+	}
+	stream, err := openPhoneAllowDir(dir)
+	if err != nil {
+		t.Fatal("open the disposable allow directory")
+	}
+	defer func() { _ = stream.Close() }()
+	names, err := stream.Readdirnames(-1)
+	if err != nil || len(names) != 8 {
+		t.Fatal("read disposable entries in directory order")
+	}
+	last := filepath.Join(dir, names[len(names)-1])
+	old := now.Add(-phoneAllowLifetime - time.Hour)
+	if err := os.Chtimes(last, old, old); err != nil {
+		t.Fatal("age only the entry after the fresh prefix")
+	}
+	for range names {
+		ctx, cancel := context.WithCancel(context.Background())
+		err := allow.pruneBatch(&phonePruneTestContext{Context: ctx, cancel: cancel}, stream, now)
+		cancel()
+		if err != nil {
+			t.Fatal("prune a disposable batch")
+		}
+	}
+	if _, err := os.Stat(last); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("interrupted prune passes got stuck at the fresh prefix")
 	}
 }
 
@@ -101,9 +227,45 @@ func TestPhoneAllowFilesBoundHungCalls(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	if allow.check(ctx, id) == nil || time.Since(start) >= phoneAllowWait ||
+	err := allow.check(ctx, id)
+	if elapsed := time.Since(start); !errors.Is(err, portal.ErrUnavailable) ||
+		elapsed < phoneAllowWait || elapsed > 500*time.Millisecond ||
 		len(allow.workers) != phoneAllowWorkers || len(exited) != 0 {
-		t.Fatal("the full worker cap did not refuse immediately")
+		t.Fatalf("the full worker cap should refuse at the deadline, took %v", elapsed)
+	}
+}
+
+func TestPhoneAllowFilesWaitForWorker(t *testing.T) {
+	ctx := context.Background()
+	allow := newPhoneAllowFiles(t.TempDir(), "synthetic-sealing-key", "synthetic-generation")
+	id := Handle{1}
+	if err := allow.create(ctx, id); err != nil {
+		t.Fatal("create the readable control file")
+	}
+	for range phoneAllowWorkers {
+		allow.workers <- struct{}{}
+	}
+	defer func() {
+		for range phoneAllowWorkers - 1 {
+			<-allow.workers
+		}
+	}()
+	result := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		result <- allow.check(ctx, id)
+	}()
+	<-started
+	select {
+	case <-result:
+		<-allow.workers
+		t.Fatal("the operation refused before a slot became free")
+	case <-time.After(30 * time.Millisecond):
+	}
+	<-allow.workers
+	if err := <-result; err != nil {
+		t.Fatal("the operation failed after a slot became free within its deadline")
 	}
 }
 
@@ -260,17 +422,16 @@ func TestPhoneAllowFilesRemovalOrdering(t *testing.T) {
 	}
 }
 
-func TestPhoneAllowFilesFailedUnlinkRetriesBeforeMarkOrRevoke(t *testing.T) {
+func TestPhoneAllowFilesFailedUnlinkMarksForOtherReplica(t *testing.T) {
 	db := newPhoneDBFixture(t)
 	f := db.fixture(t)
 	ctx := context.Background()
 	passkey := newSyntheticPasskey(t)
 	auth := f.addPhone(t, passkey, db.now(), testPhoneRefresh)
-	h := f.replica[0]
-	allow := h.gate.store.allow
+	allow := f.replica[0].gate.store.allow
 	path := filepath.Join(allow.dir, allow.name(auth.phone))
 	// unlinkat will fail on the directory. Restore the regular marker
-	// before the retry so local refusal has to work on its own.
+	// before checking refusal so both replicas can read the marker.
 	if os.Remove(path) != nil || os.Mkdir(path, 0700) != nil {
 		t.Fatal("substitute a directory to make unlink fail")
 	}
@@ -279,17 +440,86 @@ func TestPhoneAllowFilesFailedUnlinkRetriesBeforeMarkOrRevoke(t *testing.T) {
 	if os.Remove(path) != nil || os.WriteFile(path, nil, 0600) != nil {
 		t.Fatal("restore the fixture marker for a retry")
 	}
-	f.assertRefused(t, f.tryPhoneOpen(t, h, passkey, auth.phone))
-	f.assertRefused(t, phoneTestRequest(h, "GET", f.path, phoneAuthCookie, auth, testPhoneOrigin, nil))
-	f.assertRefused(t, f.deny(0, auth))
-	var marked bool
-	if err := db.admin.QueryRow(ctx, "SELECT removed FROM portal.approval_phones WHERE phone_id=$1", auth.phone[:]).Scan(&marked); err != nil ||
-		marked || len(f.provider.calls) != 0 {
-		t.Fatal("a failed unlink allowed use or reached the mark or revocation")
-	}
-	h.gate.retryPhoneRemovals(ctx, Handle{}, make(map[Handle]phoneRemovalAttempt))
-	f.assertStoredRemoval(t, auth.phone)
 	f.assertPhoneOperationsRefused(t, passkey, auth)
+	record, err := f.replica[1].gate.readPhoneForRemoval(ctx, auth.phone)
+	if err != nil || !record.Removed || record.Revoked || len(f.provider.calls) != 0 {
+		t.Fatal("a failed unlink must commit a sealed removal mark and leave revocation pending")
+	}
+	h, err := newPhoneHTTP(db.store[0], f.replica[0].provider, f.replica[0].verifier, f.operator, testPhoneOrigin)
+	if err != nil {
+		t.Fatal("restart the disposable replica that requested removal")
+	}
+	f.replica[0] = h
+	f.assertPhoneOperationsRefused(t, passkey, auth)
+	f.replica[1].gate.retryPhoneRemovals(ctx, Handle{}, make(map[Handle]phoneRemovalAttempt))
+	if !errors.Is(allow.check(ctx, auth.phone), portal.ErrDenied) || !f.provider.revoked[testPhoneRefresh] {
+		t.Fatal("the other replica did not unlink the marker and revoke the grant from the sealed mark")
+	}
+	f.assertStoredRemoval(t, auth.phone)
+}
+
+func TestPhoneAllowFilesRotationSurvivesStorageFailure(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	for _, failure := range []string{"timeout", "full-cap", "io-error"} {
+		t.Run(failure, func(t *testing.T) {
+			f := db.fixture(t)
+			passkey := newSyntheticPasskey(t)
+			auth := f.addPhone(t, passkey, db.now(), testPhoneRefresh)
+			const replacement = "synthetic-rotation-after-storage-failure"
+			f.provider.replacement[testPhoneRefresh] = replacement
+			allow := f.replica[0].gate.store.allow
+			fault := newPhoneAllowFiles(allow.dir, "synthetic-sealing-key", allow.generation)
+			fault.key = allow.key
+			f.replica[0].gate.store.allow = fault
+			blocked := make(chan struct{})
+			var calls atomic.Int32
+			fault.openDir = func(path string) (*os.File, error) {
+				check := calls.Add(1)
+				if check == 3 && failure == "timeout" {
+					<-blocked
+				}
+				if check == 4 && failure == "io-error" {
+					return nil, unix.EIO
+				}
+				return openPhoneAllowDir(path)
+			}
+			if failure == "full-cap" {
+				f.provider.onRefresh = func(_ context.Context, token string) {
+					if token == testPhoneRefresh {
+						for range phoneAllowWorkers {
+							fault.workers <- struct{}{}
+						}
+					}
+				}
+			}
+			w := f.tryPhoneOpen(t, f.replica[0], passkey, auth.phone)
+			close(blocked)
+			if failure == "full-cap" {
+				for range phoneAllowWorkers {
+					<-fault.workers
+				}
+			}
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("open during a rotation storage failure returned %d, want 503", w.Code)
+			}
+			id := auth.phone
+			record, err := f.replica[1].gate.readPhoneForRemoval(context.Background(), id)
+			if err != nil || record.Removed || record.Refresh != replacement || f.replica[0].gate.removals.contains(id) {
+				t.Error("storage failure during rotation should persist the replacement on an active phone")
+			}
+			if err := allow.check(context.Background(), id); err != nil {
+				t.Error("storage failure during rotation removed the allow file")
+			}
+			for i, replica := range f.replica {
+				if w := f.tryPhoneOpen(t, replica, passkey, id); w.Code != http.StatusOK {
+					t.Errorf("replica %d could not reopen after storage recovered, got %d", i+1, w.Code)
+				}
+			}
+			if got := f.provider.refreshes; len(got) != 3 || got[1] != replacement || got[2] != replacement {
+				t.Error("a normal open on each replica should use the persisted replacement")
+			}
+		})
+	}
 }
 
 func TestPhoneAllowFilesEnrollmentRollbackAndSlots(t *testing.T) {
@@ -328,6 +558,144 @@ func TestPhoneAllowFilesEnrollmentRollbackAndSlots(t *testing.T) {
 	f.addPhone(t, newSyntheticPasskey(t), db.now(), "synthetic-valid-fourth-row")
 }
 
+func TestPhoneAllowFilesUnconfirmedEnrollmentRevokesGrant(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	for _, scenario := range []string{"commit-response-lost", "rolled-back"} {
+		t.Run(scenario, func(t *testing.T) {
+			testPhoneAllowFilesEnrollmentCommit(t, db, scenario == "commit-response-lost")
+		})
+	}
+}
+
+func testPhoneAllowFilesEnrollmentCommit(t *testing.T, db *phoneDBFixture, committed bool) {
+	t.Helper()
+	f := db.fixture(t)
+	ctx := context.Background()
+	h := f.replica[0]
+	s := h.gate.store
+
+	// Use a pool with one connection so the pre-commit hook can commit its
+	// transaction on the wire, then surface the failure through the normal handler.
+	var conn *pgx.Conn
+	config := s.db.pool.Config()
+	config.MaxConns = 1
+	config.AfterConnect = func(_ context.Context, connected *pgx.Conn) error {
+		conn = connected
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal("open the disposable enrollment pool")
+	}
+	t.Cleanup(pool.Close)
+	store := *s.db
+	store.pool = pool
+	h.gate.store.db = &store
+	text, key, setup, err := h.preparePhoneSession(Handle{})
+	if err != nil {
+		t.Fatal("prepare the disposable setup session")
+	}
+	setup.Created, setup.Refresh, setup.SetupAccess = db.now(), testPhoneRefresh, testPhoneAccess
+	if err := store.run(ctx, func(ctx context.Context, tx pgx.Tx) error { return s.putSession(ctx, tx, key, setup, true) }); err != nil {
+		t.Fatal("seal the disposable setup session")
+	}
+	browser := phoneTestSession{text: text, csrf: setup.CSRF}
+	passkey := newSyntheticPasskey(t)
+	registration := func(replica *phoneHTTP) (Handle, map[string]any) {
+		t.Helper()
+		options := phoneOptions(t, phoneTestRequest(replica, "POST", "/phone/setup/begin", phoneSetupCookie, browser, testPhoneOrigin, nil))
+		id, ok := phoneHandle(json.RawMessage(strconv.Quote(options.Options.PublicKey.User.ID)))
+		if !ok {
+			t.Fatal("the registration did not return a phone ID")
+		}
+		return id, map[string]any{
+			"challenge": options.ID, "phone": options.Options.PublicKey.User.ID,
+			"credential": passkey.registration(t, options.Options.PublicKey.Challenge, testPhoneOrigin),
+		}
+	}
+	id, body := registration(h)
+	store.beforeCommit = func(ctx context.Context) error {
+		if s.allow.check(ctx, id) != nil {
+			return nil
+		}
+		if committed {
+			if tag, err := conn.Exec(ctx, "COMMIT"); err != nil || tag.String() != "COMMIT" {
+				t.Fatal("commit the disposable enrollment before simulating the lost result")
+			}
+		}
+		return portal.ErrUnavailable
+	}
+	w := phoneTestRequest(h, "POST", "/phone/setup/finish", phoneSetupCookie, browser, testPhoneOrigin, body)
+	store.beforeCommit = nil
+	if w.Code != http.StatusServiceUnavailable || !errors.Is(s.allow.check(ctx, id), portal.ErrDenied) {
+		t.Fatal("enrollment with an unknown commit result should refuse and remove the file")
+	}
+	if !committed {
+		newID, retry := registration(f.replica[1])
+		if w := phoneTestRequest(f.replica[1], "POST", "/phone/setup/finish", phoneSetupCookie, browser, testPhoneOrigin, retry); w.Code != http.StatusOK {
+			t.Fatalf("registration after rollback returned %d, want 200", w.Code)
+		}
+		h.gate.retryPhoneRemovals(ctx, Handle{}, make(map[Handle]phoneRemovalAttempt))
+		if f.provider.revoked[testPhoneRefresh] || f.tryPhoneOpen(t, h, passkey, newID).Code != http.StatusOK {
+			t.Fatal("removal of the rolled-back enrollment revoked the successful retry")
+		}
+		return
+	}
+	if record, err := f.replica[1].gate.readPhoneForRemoval(ctx, id); err != nil || record.Refresh != testPhoneRefresh {
+		t.Fatal("the lost result fixture did not leave the committed enrollment")
+	}
+	for i, replica := range f.replica {
+		if w := f.tryPhoneOpen(t, replica, passkey, id); !phoneAuthorizationRefused(w.Code) {
+			t.Errorf("replica %d opened an unconfirmed enrollment", i+1)
+		}
+	}
+	f.replica[1].gate.retryPhoneRemovals(ctx, Handle{}, make(map[Handle]phoneRemovalAttempt))
+	if !f.provider.revoked[testPhoneRefresh] {
+		t.Fatal("removal work did not revoke the unconfirmed enrollment's refresh grant")
+	}
+	f.assertStoredRemoval(t, id)
+}
+
+func TestPhoneAllowFilesAnswerRechecksAfterOperatorRead(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	for _, state := range []string{"open", "already-answered"} {
+		t.Run(state, func(t *testing.T) {
+			f := db.fixture(t)
+			auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
+			if state == "already-answered" {
+				if w := f.deny(1, auth); w.Code != http.StatusOK {
+					t.Fatal("set up an existing answer on the other replica")
+				}
+			}
+			f.operator.onRead = func() {
+				if err := f.replica[1].gate.store.allow.remove(context.Background(), auth.phone); err != nil {
+					t.Fatal("unlink the allow file while the operator read is in progress")
+				}
+			}
+			if w := f.deny(0, auth); w.Code != http.StatusForbidden {
+				t.Errorf("answer after unlink during the operator read returned %d, want 403", w.Code)
+			}
+			if state == "already-answered" {
+				if f.operator.writes != 1 {
+					t.Fatal("the finished answer was sent again")
+				}
+				return
+			}
+			s := f.replica[1].gate.store
+			err := s.db.run(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+				_, found, err := s.answerIntent(ctx, tx, phoneAnswerKey(f.ask.ID))
+				if found {
+					t.Error("answer reserved an intent after the allow file was removed")
+				}
+				return err
+			})
+			if err != nil || f.operator.writes != 0 {
+				t.Fatal("answer crossed the operator write boundary")
+			}
+		})
+	}
+}
+
 func TestPhoneAllowFilesAnswerDispatchBoundary(t *testing.T) {
 	db := newPhoneDBFixture(t)
 	for _, kind := range []string{"before-final-check", "after-final-check"} {
@@ -343,8 +711,9 @@ func TestPhoneAllowFilesAnswerDispatchBoundary(t *testing.T) {
 				var checks atomic.Int32
 				testAllow.openDir = func(dir string) (*os.File, error) {
 					// Each decide checks twice around the token lock and
-					// once under the row lock. The seventh is at dispatch.
-					if checks.Add(1) == 7 {
+					// once under the row lock. The first also checks after
+					// the operator read. The eighth check is at dispatch.
+					if checks.Add(1) == 8 {
 						close(entered)
 						<-release
 					}

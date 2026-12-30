@@ -258,6 +258,9 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 	// The verified self or setup session can address only this generation's
 	// allow files. Unlink even if another attempt for this phone is busy.
 	if err := g.store.allow.remove(ctx, id); err != nil {
+		// Persist refusal for the other replica when the shared mount
+		// fails here. Both replicas still need a synced unlink to revoke.
+		g.markPhoneRemoved(ctx, id)
 		// Keep a known phone pending even when all provisional slots
 		// are taken. Reading the record does not change it.
 		if len(g.removals.grants(id)) == 0 {
@@ -284,20 +287,7 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 	}
 
 	// Marking and acquiring the token lock have separate waits.
-	mark, cancelMark := context.WithTimeout(ctx, phoneRemovalDBWait)
-	_ = g.store.runRemoval(mark, func(ctx context.Context, tx pgx.Tx) error {
-		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
-		if err != nil {
-			return err
-		}
-		g.removals.remember(id, record.Refresh)
-		if record.Removed {
-			return nil
-		}
-		record.Removed = true
-		return g.store.updatePhone(ctx, tx, id, record)
-	})
-	cancelMark()
+	g.markPhoneRemoved(ctx, id)
 
 	wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
 	defer cancelWait()
@@ -317,6 +307,23 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 		return portal.ErrUnavailable
 	}
 	return nil
+}
+
+func (g phoneGate) markPhoneRemoved(ctx context.Context, id Handle) {
+	mark, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+	defer cancel()
+	_ = g.store.runRemoval(mark, func(ctx context.Context, tx pgx.Tx) error {
+		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
+		if err != nil {
+			return err
+		}
+		g.removals.remember(id, record.Refresh)
+		if record.Removed {
+			return nil
+		}
+		record.Removed = true
+		return g.store.updatePhone(ctx, tx, id, record)
+	})
 }
 
 func (g phoneGate) readPhoneForRemoval(ctx context.Context, id Handle) (phoneRecord, error) {

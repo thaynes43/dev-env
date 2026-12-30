@@ -171,7 +171,11 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 			decision = portal.ErrDenied
 		}
 		if replacement != "" {
-			return g.persistRotation(ctx, tx, id, phone, replacement)
+			fileUnavailable, err := g.persistRotation(ctx, tx, id, phone, replacement)
+			if fileUnavailable {
+				decision = portal.ErrUnavailable
+			}
+			return err
 		}
 		return nil
 	})
@@ -191,37 +195,44 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 	return phone, username, decision
 }
 
-func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) error {
+func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) (fileUnavailable bool, err error) {
 	end := before.SetupAt.Add(phoneLifetime)
 	if !g.store.db.now().Before(end) {
 		g.removals.remember(id, refresh)
-		return nil
+		return false, nil
 	}
-	deniedBefore := g.store.allow.check(ctx, id) != nil
+	fileBefore := g.store.allow.check(ctx, id)
 	latest, rowErr := g.store.getPhone(ctx, tx, id, true)
 	// Removal can unlink the file while we wait for the row lock.
-	deniedAfter := g.store.allow.check(ctx, id) != nil
+	fileAfter := g.store.allow.check(ctx, id)
 	if !g.store.db.now().Before(end) {
 		g.removals.remember(id, refresh)
-		return nil
+		return false, nil
 	}
+	deniedBefore := errors.Is(fileBefore, portal.ErrDenied)
+	deniedAfter := errors.Is(fileAfter, portal.ErrDenied)
+	// A storage outage refuses this request after the new token commits.
+	// Only a definite refusal, pending removal or sealed mark ends access.
+	fileUnavailable = (fileBefore != nil && !deniedBefore) || (fileAfter != nil && !deniedAfter)
 	removed := deniedBefore || deniedAfter || g.removals.contains(id) || latest.Removed
 	if removed {
 		// Carry the new token in the tombstone so another replica can
 		// revoke it. A failed unlink or write leaves it in memory.
 		g.removals.remember(id, refresh)
-		if err := g.store.allow.remove(ctx, id); err != nil {
-			return err
+		if !fileUnavailable {
+			if err := g.store.allow.remove(ctx, id); err != nil {
+				return false, err
+			}
 		}
 	}
 	if rowErr != nil {
-		return rowErr
+		return false, rowErr
 	}
 	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
-		return portal.ErrDenied
+		return false, portal.ErrDenied
 	}
 	latest.Refresh, latest.Removed = refresh, removed
-	return g.store.updatePhone(ctx, tx, id, latest)
+	return fileUnavailable, g.store.updatePhone(ctx, tx, id, latest)
 }
 
 // Check local removal after the filesystem wait as well. A removal request

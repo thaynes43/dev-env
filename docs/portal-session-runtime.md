@@ -658,8 +658,9 @@ A task detail always shows Execution owner and Accountable owner, each as record
 
 The `approval-private` command starts the phone approval server for disposable
 tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
-and a separate writable mount at `/etc/dev-env-approval-phones` shared by both
-replicas. The server binds TLS on IPv4 loopback. The issuer, operator and browser origins use
+and a separate writable mount at `/etc/dev-env-approval-phones`. Both replicas
+must mount the same volume there. A missing file counts as a removal.
+The server binds TLS on IPv4 loopback. The issuer, operator and browser origins use
 separate reserved `.test` names with explicit ports. The issuer, operator and
 PostgreSQL clients dial loopback and verify the configured TLS peers. Normal
 portal startup continues to use the installed portal assembly.
@@ -702,27 +703,40 @@ available. Removal uses a separate pool after session proof.
 Setup creates an empty allow file before its database transaction commits.
 The filename is a hex HMAC-SHA256 over the generation and phone ID, keyed
 with a key derived from the sealing key. The server creates the file
-exclusively and syncs it and its directory. It attempts to unlink the file
-if the transaction fails. Rows missing an allow file do not take an
-enrollment slot. A cleanup pass removes files older than 31 days. Keep this
-directory out of backups. If the directory is lost, set up the phones again.
+exclusively and syncs it and its directory. If the commit result is unknown,
+the server attempts to unlink the file and queues the phone for removal. A
+committed row supplies the grant for revocation. A rolled-back setup can retry.
+Rows missing an allow file do not take an enrollment slot. Cleanup removes
+files older than 31 days in bounded batches with one directory sync per batch
+that removes files. Keep this directory out of backups. If the directory is
+lost, set up the phones again.
 
 Removal verifies the session and CSRF, then unlinks the phone's allow file
-and syncs the directory before marking the row or calling Authentik. This
-also applies when the row cannot be read or another removal is in progress.
+and syncs the directory. When that succeeds, the server marks the row and
+starts Authentik revocation. It attempts the unlink even when the row cannot
+be read or another removal is in progress.
 A setup session can address the current owner's files for this generation.
-The server keeps local refusal and retries when unlink or sync fails.
+If unlink or sync fails, the requesting replica refuses the phone locally
+and reports that removal is unfinished. It still makes a best-effort
+database mark with `NOWAIT` and its own 250 ms deadline. The other replica
+refuses the phone once that sealed mark commits. Either replica can then
+resume after a restart and finish the removal when it can unlink and sync.
+Revocation waits for a successful unlink and directory sync.
 Each replica retains up to four IDs whose records it has yet to open.
 Those entries expire after 30 days. A self-removal can reclaim a place held
 for an unverified ID from a setup session.
 
 An open, read or answer checks the file before token refresh and again under
 the phone row lock. The server also checks around the row lock when saving a
-rotated token. A check waits up to 250 ms. It opens the file without following symlinks
-and requires a regular file with at least one link. Each replica allows four outstanding filesystem operations, including
-ones stuck in the kernel. The server refuses access if the mount, file or
-an operation slot is unavailable. It checks again just before dispatching
-an answer. An answer past that check may already be on its way.
+rotated token. A temporary storage failure during rotation preserves the new
+token and refuses the current request. The active phone can reopen once
+storage recovers. A check opens the file without following symlinks and
+requires a regular file with at least one link. Each replica allows four
+outstanding filesystem operations, including ones stuck in the kernel.
+An operation has 250 ms to acquire a slot and complete. The server refuses
+access if the mount, file or an operation slot is unavailable. It checks
+again after the operator read and just before dispatching an answer. An
+answer past the dispatch check may already be on its way.
 
 The record read, database mark and token lock each have a separate 250 ms
 wait. After the file is gone, the removal can call Authentik with a remembered
@@ -923,8 +937,8 @@ starting limit is four requests per second per visitor with a burst of 16.
 - A sign-in callback with a valid browser-bound challenge can still take an
   exchange slot. Authentik rejects invalid and previously used codes.
 - `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
-- Removal unlinks the shared allow file first. The database mark uses
-  `NOWAIT` and can be retried along with Authentik revocation.
+- Removal attempts to unlink the shared allow file first. It tries the
+  database mark with `NOWAIT` even when unlink fails.
 
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open

@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -15,19 +17,23 @@ import (
 )
 
 const (
-	phoneAllowWait     = 250 * time.Millisecond
-	phoneAllowWorkers  = 4
-	phoneAllowLifetime = 31 * 24 * time.Hour
+	phoneAllowWait       = 250 * time.Millisecond
+	phoneAllowWorkers    = 4
+	phoneAllowLifetime   = 31 * 24 * time.Hour
+	phoneAllowPruneBytes = 2 * 1024
 )
 
 // Each replica bounds outstanding filesystem calls, even if the mount
 // stops responding and the kernel cannot cancel a call.
 type phoneAllowFiles struct {
-	dir        string
-	key        [sha256.Size]byte
-	generation string
-	workers    chan struct{}
-	openDir    func(string) (*os.File, error)
+	dir         string
+	key         [sha256.Size]byte
+	generation  string
+	workers     chan struct{}
+	openDir     func(string) (*os.File, error)
+	pruneMu     sync.Mutex
+	pruneOffset int64
+	pruneNames  []string
 }
 
 func (*phoneAllowFiles) String() string     { return "[phone allow files]" }
@@ -53,15 +59,16 @@ func (a *phoneAllowFiles) name(id Handle) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, abandon func(*os.File)) error {
+func (a *phoneAllowFiles) run(ctx context.Context, op func(context.Context, *os.File) error, abandon func(*os.File)) error {
 	wait, cancel := context.WithTimeout(ctx, phoneAllowWait)
 	defer cancel()
-	if wait.Err() != nil {
-		return portal.ErrUnavailable
-	}
 	select {
 	case a.workers <- struct{}{}:
-	default:
+	case <-wait.Done():
+		return portal.ErrUnavailable
+	}
+	if wait.Err() != nil {
+		<-a.workers
 		return portal.ErrUnavailable
 	}
 	done := make(chan error)
@@ -71,7 +78,7 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 		if err == nil {
 			defer func() { _ = dir.Close() }()
 			if err = wait.Err(); err == nil {
-				err = op(dir)
+				err = op(wait, dir)
 			}
 		}
 		if err == nil {
@@ -104,7 +111,7 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 
 func (a *phoneAllowFiles) check(ctx context.Context, id Handle) error {
 	name := a.name(id)
-	return a.run(ctx, func(dir *os.File) error {
+	return a.run(ctx, func(_ context.Context, dir *os.File) error {
 		fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) {
 			return portal.ErrDenied
@@ -131,7 +138,7 @@ func checkPhoneAllowFD(fd int) error {
 func (a *phoneAllowFiles) create(ctx context.Context, id Handle) error {
 	name := a.name(id)
 	created := false
-	return a.run(ctx, func(dir *os.File) error {
+	return a.run(ctx, func(_ context.Context, dir *os.File) error {
 		fd, err := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
 		if err != nil {
 			return err
@@ -159,22 +166,69 @@ func unlinkPhoneAllowFile(dir *os.File, name string) error {
 
 func (a *phoneAllowFiles) remove(ctx context.Context, id Handle) error {
 	name := a.name(id)
-	return a.run(ctx, func(dir *os.File) error { return unlinkPhoneAllowFile(dir, name) }, nil)
+	return a.run(ctx, func(_ context.Context, dir *os.File) error {
+		return unlinkPhoneAllowFile(dir, name)
+	}, nil)
 }
 
 func (a *phoneAllowFiles) prune(ctx context.Context, now time.Time) {
-	_ = a.run(ctx, func(dir *os.File) error {
-		files, err := dir.Readdir(-1)
+	_ = a.run(ctx, func(ctx context.Context, dir *os.File) error {
+		if !a.pruneMu.TryLock() {
+			return nil
+		}
+		defer a.pruneMu.Unlock()
+		return a.pruneBatch(ctx, dir, now)
+	}, nil)
+}
+
+func (a *phoneAllowFiles) pruneBatch(ctx context.Context, dir *os.File, now time.Time) error {
+	fd := int(dir.Fd())
+	if len(a.pruneNames) == 0 {
+		if _, err := unix.Seek(fd, a.pruneOffset, io.SeekStart); err != nil {
+			a.pruneOffset = 0
+			return err
+		}
+		var entries [phoneAllowPruneBytes]byte
+		n, err := unix.ReadDirent(fd, entries[:])
 		if err != nil {
 			return err
 		}
-		for _, file := range files {
-			if len(file.Name()) == sha256.Size*2 && file.Mode().IsRegular() && now.Sub(file.ModTime()) > phoneAllowLifetime {
-				if _, err := hex.DecodeString(file.Name()); err == nil {
-					_ = unlinkPhoneAllowFile(dir, file.Name())
-				}
-			}
+		if n == 0 {
+			a.pruneOffset = 0
+			return nil
 		}
-		return nil
-	}, nil)
+		_, _, a.pruneNames = unix.ParseDirent(entries[:n], -1, nil)
+		// After processing this batch, resume at the next directory cookie.
+		a.pruneOffset, err = unix.Seek(fd, 0, io.SeekCurrent)
+		if err != nil {
+			a.pruneOffset = 0
+		}
+	}
+	changed := false
+	// Keep unvisited names for the next pass if the deadline interrupts us.
+	for len(a.pruneNames) > 0 && ctx.Err() == nil {
+		name := a.pruneNames[0]
+		a.pruneNames = a.pruneNames[1:]
+		if expiredPhoneAllowFile(fd, name, now) && unix.Unlinkat(fd, name, 0) == nil {
+			changed = true
+		}
+	}
+	if changed {
+		return dir.Sync()
+	}
+	return nil
+}
+
+func expiredPhoneAllowFile(fd int, name string, now time.Time) bool {
+	if len(name) != sha256.Size*2 {
+		return false
+	}
+	if _, err := hex.DecodeString(name); err != nil {
+		return false
+	}
+	var file unix.Stat_t
+	if err := unix.Fstatat(fd, name, &file, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false
+	}
+	return file.Mode&unix.S_IFMT == unix.S_IFREG && now.Sub(time.Unix(file.Mtim.Unix())) > phoneAllowLifetime
 }

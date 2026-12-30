@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	errPhoneUnknown   = fmt.Errorf("unknown phone: %w", portal.ErrDenied)
-	errPhoneSetupFull = fmt.Errorf("all phone slots are in use: %w", portal.ErrDenied)
+	errPhoneUnknown               = fmt.Errorf("unknown phone: %w", portal.ErrDenied)
+	errPhoneSetupFull             = fmt.Errorf("all phone slots are in use: %w", portal.ErrDenied)
+	errPhoneEnrollmentUnconfirmed = fmt.Errorf("phone enrollment commit unconfirmed: %w", portal.ErrUnavailable)
 )
 
 const (
@@ -349,6 +350,7 @@ func (s phoneStore) enroll(ctx context.Context, id Handle, save func(context.Con
 	})
 	if err != nil && created {
 		_ = s.allow.remove(context.WithoutCancel(ctx), id)
+		return errPhoneEnrollmentUnconfirmed
 	}
 	return err
 }

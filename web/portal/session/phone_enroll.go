@@ -166,6 +166,12 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		auth.Created = record.SetupAt
 		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
 	})
+	if errors.Is(err, errPhoneEnrollmentUnconfirmed) {
+		// Resolve removal through this phone's sealed row. A rollback
+		// leaves the setup grant available for a fresh registration.
+		h.gate.removals.request(id, h.now(), false)
+		h.gate.markPhoneRemoved(context.WithoutCancel(r.Context()), id)
+	}
 	if errors.Is(err, portal.ErrDenied) && refusal != "" {
 		return phoneRefusal(w, refusal)
 	}
