@@ -32,7 +32,7 @@ func LoadSeed(path string) (hpke.PrivateKey, *ecdsa.PrivateKey, error) {
 }
 
 func deriveKeys(seed []byte) (hpke.PrivateKey, *ecdsa.PrivateKey, error) {
-	if len(seed) != 32 && (!utf8.Valid(seed) || utf8.RuneCount(seed) < 43 || strings.ContainsFunc(string(seed), unicode.IsControl)) {
+	if !utf8.Valid(seed) || utf8.RuneCount(seed) < 43 || strings.ContainsFunc(string(seed), unicode.IsControl) {
 		return nil, nil, ErrUnavailable
 	}
 	prk, err := hkdf.Extract(sha256.New, seed, nil)

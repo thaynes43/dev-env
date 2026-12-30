@@ -17,7 +17,7 @@
       returning = setTimeout(() => {
         returning = undefined;
         if (!leaving && document.visibilityState === "visible") window.location.replace(openRequests.href);
-      }, 1000);
+      }, 3000);
     }
     lastSeen = now;
   }

@@ -42,7 +42,8 @@
       form.append("auth", keys.auth);
     }
     return fetch(panel.dataset.action, {
-      method: "POST", body: form, credentials: "same-origin", redirect: "error", cache: "no-store"
+      method: "POST", body: form, credentials: "same-origin", redirect: "error", cache: "no-store",
+      signal: AbortSignal.timeout(20000)
     });
   }
 
@@ -130,9 +131,8 @@
         if (!saved) message = messageFor(Number(lastCode));
         return;
       }
-      remember(now, 0);
       const response = await save(subscription);
-      remember(now, response.status);
+      if (response.status === 204 || response.status === 409) remember(now, response.status);
       saved = response.status === 204;
       if (!saved) message = messageFor(response.status);
     } catch {

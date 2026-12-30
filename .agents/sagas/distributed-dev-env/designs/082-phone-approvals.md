@@ -347,8 +347,8 @@ the Pages entry records Pushover and the keeper logs Apple by status code.
 
 The finished page links to open requests. In a browser it keeps the existing
 resume behavior. In the Home Screen app, returning to a finished page after
-more than five seconds schedules a return to the list one second later.
-Hiding or leaving the page during that second cancels the return. Browsers
+more than five seconds schedules a return to the list three seconds later.
+Hiding or leaving the page during that time cancels the return. Browsers
 with the Navigation API also cancel as soon as the next navigation starts,
 while the new request is still loading. The open list uses the same rule to load
 itself again, so a list kept in the phone's memory cannot hide a new request. Open forms, drafts and retry pages stay in place.
@@ -365,8 +365,8 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    recreation. No person or agent handles the seed. Deleting the Secret
    loses the seed and a newly created Secret will have different keys.
    Mount `seed` read-only in the keeper container only, at
-   `/etc/dev-env-keeper/approval-push/seed`. The keeper also accepts a raw
-   32-byte random seed, or a random string of at least 43 characters.
+   `/etc/dev-env-keeper/approval-push/seed`. The keeper accepts text of at
+   least 43 characters without control characters.
    HKDF-SHA256 derives separate inputs for X25519 HPKE DeriveKeyPair and
    P-256 scalar rejection sampling, under fixed versioned labels.
    Under [ADR-029](../adrs/029-raise-keys-readers.md), every controller with
@@ -383,8 +383,8 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    Allow keeper updates to remove existing slots without changing the surviving
    entries. Limit the data to three `v1-` slot keys with canonical 16-byte
    base64url IDs, each sealed value at most 8192 characters, and empty
-   `binaryData`. Configure GitOps to preserve runtime-owned `data` during
-   reconciliation. Check that reconciliation, a conflicting writer and an
+   `binaryData`. Use the Flux pattern of `dev-env-keeper-ask-notifications`
+   (`ssa: IfNotPresent` and `prune: disabled`), which keeps runtime-owned `data`. Check that reconciliation, a conflicting writer and an
    unauthorized writer cannot change a registered slot.
 3. Allow keeper egress to `web.push.apple.com:443` using Cilium `toFQDNs`
    with an exact `matchName`, as in the keeper's current rule, and the existing
@@ -409,7 +409,9 @@ itself again, so a list kept in the phone's memory cannot hide a new request. Op
    app routes and markup.
 5. Test one harmless request on an actual iPhone, on the home network. Confirm
    the separate-origin Authentik flow, a tap while the app is closed and a tap
-   while a finished receipt is open. Test removal and later delivery. Record
+   while a finished receipt is open. Test a tap that needs the sign-in first
+   and one that loads slowly: the request must stay in front of the list, since
+   iOS may not announce a navigation that a notification starts. Test removal and later delivery. Record
    handset acceptance before asking Tom whether to switch from `both` to
    `own-first`.
 6. Roll back by emptying the keeper mode first, which restores the original Ask

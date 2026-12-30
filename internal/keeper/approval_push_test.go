@@ -309,10 +309,7 @@ func TestApprovalPushSharesAskReservationAcrossRestart(t *testing.T) {
 func TestApprovalPushStartupLogsPublicKeysAndFingerprint(t *testing.T) {
 	f := newAskNoticeFixture(t)
 	// The public test vector from internal/approvalpush.
-	seed := make([]byte, 32)
-	for i := range seed {
-		seed[i] = byte(i)
-	}
+	seed := []byte("public-test-vector-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFG")
 	file := filepath.Join(t.TempDir(), "seed")
 	if err := os.WriteFile(file, seed, 0600); err != nil {
 		t.Fatal(err)
@@ -326,9 +323,9 @@ func TestApprovalPushStartupLogsPublicKeysAndFingerprint(t *testing.T) {
 	}
 	var log map[string]any
 	if json.Unmarshal(f.logs.Bytes(), &log) != nil ||
-		log["sealingPublicKey"] != "s9e-DWGZFhdl5rsoiGSN8vJjKIUV75jDmhp4fYOfjSM" ||
-		log["vapidPublicKey"] != "BMMDTQZ58lw6nCJ-zHK5lUgvwryV7hdmRB_SWqB684mgXM6fNdDJt1nEFnAD6GrhPP5Dp36IAguqIw4oACT9NjM" ||
-		log["fingerprint"] != "44434ea9ef6b/a2c41761bff1" ||
+		log["sealingPublicKey"] != "kTYPqoPI0KU_Wl-ZEicdPU5kCmyw78KA17aZbUN7ChA" ||
+		log["vapidPublicKey"] != "BCSb6NqWNoIKdb9zrxSQSmG1m1laZI9XoKUSg_IBorYex2rIL854z8E1wVpzU75nW77vu8756nXkA2TBfSdsJv4" ||
+		log["fingerprint"] != "5615c019d9de/a5dc5e08f65e" ||
 		strings.Contains(f.logs.String(), file) || strings.Contains(f.logs.String(), "fixture-reader") {
 		t.Fatal("startup log did not contain the expected public material only")
 	}
