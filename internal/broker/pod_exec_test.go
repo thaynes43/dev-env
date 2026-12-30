@@ -127,6 +127,29 @@ func TestPodExecAskDetailFitsLongestNames(t *testing.T) {
 	}
 }
 
+func TestPodExecTunnelTargetSecurity(t *testing.T) {
+	for _, account := range []string{"cloudflare-tunnel", "cloudflare-tunnel-sigoalumni"} {
+		t.Run(account, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "network", Name: "target", UID: "fixture-uid"},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: account,
+					Containers:         []corev1.Container{{Name: "app"}},
+				},
+			}
+			f := newGrantAskFixture(t, true, pod)
+			target := &v1alpha1.PodExecGrant{Namespace: pod.Namespace, Pod: pod.Name, Container: "app"}
+			if err := ResolvePodExecTarget(f.ctx, f.base, target); err != nil {
+				t.Fatal(err)
+			}
+			want := v1alpha1.PodExecTargetSecurity{PowerfulServiceAccount: true}
+			if target.Security == nil || *target.Security != want {
+				t.Fatalf("target security = %+v, want %+v", target.Security, want)
+			}
+		})
+	}
+}
+
 func replacePodExecFixture(t *testing.T, f *grantAskFixture, pod *corev1.Pod) {
 	t.Helper()
 	if err := f.base.Delete(f.ctx, pod); err != nil {

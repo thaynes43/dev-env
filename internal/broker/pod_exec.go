@@ -39,6 +39,7 @@ var podExecPowerfulServiceAccounts = []string{
 	"upgrade-agent/upgrade-health-gate", "upgrade-agent/cigar-curation",
 	"database/cloudnative-pg", "database/dragonfly-operator-controller-manager",
 	"network/multus", "network/traefik-external", "network/traefik-internal",
+	"network/cloudflare-tunnel", "network/cloudflare-tunnel-sigoalumni",
 	"observability/grafana", "observability/kube-prometheus-stack-operator",
 	"observability/kube-state-metrics", "observability/loki", "observability/promtail",
 	"rook-ceph/rook-ceph-system", "rook-ceph/objectstorage-provisioner",
