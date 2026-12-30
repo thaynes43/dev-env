@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
@@ -40,6 +41,7 @@ var podExecPowerfulServiceAccounts = []string{
 	"database/cloudnative-pg", "database/dragonfly-operator-controller-manager",
 	"network/multus", "network/traefik-external", "network/traefik-internal",
 	"network/cloudflare-tunnel", "network/cloudflare-tunnel-sigoalumni",
+	"network/external-dns-cloudflare",
 	"observability/grafana", "observability/kube-prometheus-stack-operator",
 	"observability/kube-state-metrics", "observability/loki", "observability/promtail",
 	"rook-ceph/rook-ceph-system", "rook-ceph/objectstorage-provisioner",
@@ -47,6 +49,17 @@ var podExecPowerfulServiceAccounts = []string{
 	"rook-ceph/rook-ceph-cephfs-csi-ceph-com-nodeplugin-sa",
 	"rook-ceph/rook-ceph-rbd-csi-ceph-com-ctrlplugin-sa",
 	"rook-ceph/rook-ceph-rbd-csi-ceph-com-nodeplugin-sa",
+}
+
+// Keep these aligned with protectedPodSelectors in the same Kyverno policy.
+var podExecProtectedSelectors = map[string][]labels.Selector{
+	"network": {
+		labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}),
+		labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "goauthentik.io"}),
+	},
+	"database": {
+		labels.SelectorFromSet(labels.Set{"cnpg.io/cluster": "postgres16"}),
+	},
 }
 
 // ValidatePodExecScope checks the target before any pod lookup.
@@ -71,10 +84,14 @@ func ResolvePodExecTarget(ctx context.Context, reader client.Reader, target *v1a
 		return err
 	}
 	target.PodUID = string(pod.UID)
+	protectedByLabel := slices.ContainsFunc(podExecProtectedSelectors[pod.Namespace], func(selector labels.Selector) bool {
+		return selector.Matches(labels.Set(pod.Labels))
+	})
 	target.Security = &v1alpha1.PodExecTargetSecurity{
 		Privileged: podHasPrivilegedContainer(pod),
 		HostPID:    pod.Spec.HostPID,
-		PowerfulServiceAccount: slices.Contains(podExecPowerfulServiceAccounts,
+		// The existing Ask field also flags targets protected by the policy's label selectors.
+		PowerfulServiceAccount: protectedByLabel || slices.Contains(podExecPowerfulServiceAccounts,
 			pod.Namespace+"/"+cmp.Or(pod.Spec.ServiceAccountName, "default")),
 	}
 	return nil

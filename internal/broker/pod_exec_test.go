@@ -150,6 +150,54 @@ func TestPodExecTunnelTargetSecurity(t *testing.T) {
 	}
 }
 
+func TestPodExecIdentityTargetSecurity(t *testing.T) {
+	authentikLabels := map[string]string{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}
+	for _, tc := range []struct {
+		name, namespace, account string
+		labels                   map[string]string
+		protected                bool
+	}{
+		{"authentik-server", "network", "default", authentikLabels, true},
+		{"authentik-worker", "network", "authentik", authentikLabels, true},
+		{"authentik-outpost", "network", "default", map[string]string{"app.kubernetes.io/managed-by": "goauthentik.io", "goauthentik.io/outpost-name": "fixture"}, true},
+		{"postgres16", "database", "postgres16", map[string]string{"cnpg.io/cluster": "postgres16"}, true},
+		{"external-dns-cloudflare", "network", "external-dns-cloudflare", nil, true},
+		{"no-labels", "network", "default", nil, false},
+		{"authentik-elsewhere", "frontend", "default", authentikLabels, false},
+		{"authentik-name-only", "network", "default", map[string]string{"app.kubernetes.io/name": "authentik"}, false},
+		{"authentik-instance-only", "network", "default", map[string]string{"app.kubernetes.io/instance": "authentik"}, false},
+		{"postgres16-pgvecto", "database", "postgres16-pgvecto", map[string]string{"cnpg.io/cluster": "postgres16-pgvecto"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: "target", UID: "fixture-uid", Labels: tc.labels},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: tc.account,
+					Containers:         []corev1.Container{{Name: "app"}},
+				},
+			}
+			f := newGrantAskFixture(t, true, pod)
+			target := &v1alpha1.PodExecGrant{Namespace: pod.Namespace, Pod: pod.Name, Container: "app"}
+			if err := ResolvePodExecTarget(f.ctx, f.base, target); err != nil {
+				t.Fatal(err)
+			}
+			want := v1alpha1.PodExecTargetSecurity{PowerfulServiceAccount: tc.protected}
+			if target.Security == nil || *target.Security != want {
+				t.Fatalf("target security = %+v, want %+v", target.Security, want)
+			}
+			f.g.Spec.Type, f.g.Spec.PodExec = v1alpha1.GrantPodExec, target
+			detail, fits := grantAskDetail(f.g)
+			wantStatus := "no"
+			if tc.protected {
+				wantStatus = "yes"
+			}
+			if !fits || !strings.HasSuffix(detail, "powerful ServiceAccount: "+wantStatus) {
+				t.Fatalf("Ask detail = %q, want protection status %q", detail, wantStatus)
+			}
+		})
+	}
+}
+
 func replacePodExecFixture(t *testing.T, f *grantAskFixture, pod *corev1.Pod) {
 	t.Helper()
 	if err := f.base.Delete(f.ctx, pod); err != nil {
