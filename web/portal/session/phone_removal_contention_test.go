@@ -116,7 +116,7 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	}()
 	t.Cleanup(func() {
 		stopWait()
-		_ = <-done
+		<-done
 		_ = waiter.Close(context.Background())
 	})
 	for {
