@@ -47,14 +47,15 @@ func (s phoneAsks) open(ctx context.Context, cursor string) (apiv1.AskList, erro
 }
 
 type phoneHTTP struct {
-	gate     phoneGate
-	passkeys phonePasskeys
-	provider *phoneAuthentik
-	verifier *TokenVerifier
-	asks     phoneAskSource
-	origin   string
-	login    *rate.Limiter
-	answers  *rate.Limiter
+	gate        phoneGate
+	passkeys    phonePasskeys
+	provider    *phoneAuthentik
+	verifier    *TokenVerifier
+	asks        phoneAskSource
+	origin      string
+	login       *rate.Limiter
+	answers     *rate.Limiter
+	setupNotice func(context.Context, phoneSetupNotice)
 }
 
 func newPhoneHTTP(store phoneStore, provider *phoneAuthentik, verifier *TokenVerifier, asks phoneAskSource, origin string) (*phoneHTTP, error) {
@@ -78,6 +79,7 @@ func (h *phoneHTTP) now() time.Time { return h.gate.store.db.now().UTC().Truncat
 
 func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authHeaders(w)
+	w.Header().Set("Vary", "Accept")
 	hasQueryRoute := r.URL.Path == phoneLoginCallback || (r.URL.Path == AsksPath && r.Method == http.MethodGet)
 	if r.URL.RawPath != "" || r.URL.ForceQuery || (r.URL.RawQuery != "" && !hasQueryRoute) {
 		http.NotFound(w, r)
@@ -90,28 +92,32 @@ func (h *phoneHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/auth/login":
 		post = h.startLogin
 	case phoneLoginCallback:
-		get = h.finishLogin
+		get = h.finishPhoneLoginPage
 	case "/auth/logout":
 		post = h.logout
 	case "/phone/setup":
-		get = h.setupStatus
+		get = h.setupPhonePage
 	case "/phone/setup/begin":
 		post = h.beginSetup
 	case "/phone/setup/finish":
-		post = h.finishSetup
+		post = h.finishSetupWithNotice
 	case "/phone/open/begin":
 		post = h.beginOpen
 	case "/phone/open/finish":
 		post = h.finishOpen
+	case phoneSettingsPath:
+		get = h.thisPhonePage
+	case portal.PhoneScript, portal.PhoneManifest, portal.PhoneIcon, portal.PhoneLargeIcon:
+		get = servePhoneAsset
 	case "/phone/remove":
 		post = h.removePhone
 	case AsksPath:
-		get = h.openAsks
+		get = h.listPhonePage
 	default:
 		if id := askDecisionID(r.URL, false); id != "" {
-			get = func(w http.ResponseWriter, r *http.Request) error { return h.readAsk(w, r, id) }
+			get = func(w http.ResponseWriter, r *http.Request) error { return h.readPhonePage(w, r, id) }
 		} else if id := askDecisionID(r.URL, true); id != "" {
-			post = func(w http.ResponseWriter, r *http.Request) error { return h.answerAsk(w, r, id) }
+			post = func(w http.ResponseWriter, r *http.Request) error { return h.answerPhonePage(w, r, id) }
 		} else if prefix, ok := strings.CutSuffix(r.URL.Path, "/challenge"); ok {
 			id, ok := strings.CutPrefix(prefix, AsksPath+"/")
 			if ok && apiv1.ValidAskID(id) {

@@ -650,7 +650,7 @@ Tasks failure page and leaves headroom for the existing final checks and renderi
 
 A task detail always shows Execution owner and Accountable owner, each as recorded or "Not recorded". The list keeps the short owner and shows "Owner not recorded" when both are empty. The next action is one line from the status alone: "Waiting for approval", "Waiting for an answer", "Paused: resume needs its owner", or "On hold". In progress and every other status have no next action. The detail shows "Last updated" with the age and the UTC time. A work package is a fixture only when its raw description starts with one of three exact prefixes: "Synthetic fixture", "Synthetic acceptance fixture" or "Negative authorization probe". The match is case-sensitive, the description is not trimmed, and the subject is never read. A fixture gets a Fixture badge and is listed under "Fixtures (synthetic)" after the real groups. It stays visible and is omitted from Needs attention, including that rail count. A Needs attention task's detail opens with the Needs attention panel: the status once, as the reason, then the next action when there is one. Unknown stays Unknown.
 
-## Private phone approvals (DESIGN-082 slice 4a)
+## Private phone approvals (DESIGN-082)
 
 The `approval-private` command starts the phone approval server for disposable
 tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
@@ -704,6 +704,8 @@ The server exposes these routes for the disposable client.
 | GET `/portal/projects/dev-env/environments/internal/asks[/<id>]` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
 | POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. A lost reply returns `unconfirmed` and only the identical decision can retry |
 | POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
+| GET `/phone/this` | This phone’s setup and end dates and its removal control |
+| GET `/phone/app.js`, `/phone/app.webmanifest`, `/phone/icon-192.png`, `/phone/icon-512.png` | Private web app assets |
 | GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
 
 POSTs require the exact `Origin` and the appropriate `X-CSRF-Token`. Body
@@ -714,6 +716,30 @@ verification. The exact origin and relying party must match, user verification
 is required, and approval binds the two-minute, one-use challenge to the Ask,
 digest, decision, session and phone.
 
-The existing portal PostgreSQL CI job runs the two-replica fixtures. Slice 4b
-owns the approval UI, the route's script policy, setup notifications, and the
-phone-width test with the separately proven disposable Authentik build.
+The exact list, request and setup paths serve HTML to browser navigations
+that accept `text/html`. The JSON contract is available at the same paths.
+Without a live approval session, a request page contains only the unlock
+screen. The same link is reopened after passkey verification. The full sign-in
+stores the exact list or request path on the server and returns there after
+passkey setup. An installed web app starts at the open request list.
+
+Browser pages have a same-origin script and connection policy and a hash for
+their stylesheet. They send no referrer and use `Cache-Control: no-store`.
+The app writes no browser storage and registers no service worker. With
+JavaScript disabled, a live session can read a request and submit a Deny form
+through the same origin, CSRF, digest and answer checks as the JSON endpoint.
+An unconfirmed answer offers only the original decision for retry. A
+confirmed receipt says the operator recorded it.
+
+The setup screen says that anyone who adds a passkey can approve. The
+registration route has a notice hook after successful commit. The private
+runtime leaves the hook unset. Removal shows pending proof when the server
+returns `removal-pending`, and gives steps to end access in Authentik if it
+returns `removal-unproven`. An administrator can remove the approval app’s
+refresh tokens in Authentik under Directory, Users, the account, and OAuth
+Refresh Tokens. This ends access for every approval phone whose token is
+deleted. [Authentik user administration](https://docs.goauthentik.io/users-sources/user/user_basic_operations/)
+
+The existing portal PostgreSQL CI job runs the Go integration fixtures. The
+private browser fixture uses synthetic requests and disposable loopback
+services. The walk with patched Authentik is slice 4c.
