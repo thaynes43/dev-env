@@ -256,23 +256,31 @@ whose effective state is still open. It repairs the other labels. An
 unconfirmed count is 503. At or above 80 percent of a bound the operator logs
 and increments `dev_env_asks_near_limit_total`.
 
-## Expiry sweeper
+## Ask sweeper
 
 The operator reuses `--enable-asks` for a leader-only sweeper; enabling asks
 requires leader election. Every minute it scans at most nine pages of 500
 records, without trusting the state label. It applies `EffectiveState` to the
 Ask deadline and, for approval, the scope deadline. An absent state is open.
 A grant ask is left as it is: the sweeper does not expire it because a clock
-passed. Info and approval asks still expire. The list snapshot selects only
-records needing a status or label change for
-an authoritative GET; unchanged, answered and withdrawn records need no GET.
+passed. Info and approval asks still expire. The list snapshot selects
+records needing an expiry status or label change for an authoritative GET.
 An expired open info or approval Ask becomes `expired` through a status update carrying its
 resourceVersion. On conflict it rereads, so an answer that already committed
-wins. Answered and withdrawn Asks are untouched, even after approval expiry.
+wins.
+
+The sweeper also reads the requester of each open info or approval Ask. It
+withdraws the Ask if the live Session matches its stored name and UID, is in
+task mode, and records a finished task result. If the exact Session UID is
+gone, the sweeper waits for two live observations at least one minute apart.
+The history keeps the Ask with the recorded closure time and the reason
+`requester-ended`. The portal shows “The agent has finished. This request no
+longer needs an answer.” A late answer gets HTTP 409. The keeper checks
+the selected Ask again before sending a reserved push.
 
 Label repair uses an optimistic CAS patch. A crash after the status write
-leaves a label the next pass can repair. An incorrect label on an open Ask
-is also repaired. With the flag off, no sweeper is registered and no Ask scan
+leaves a label the next pass can repair. An incorrect label on an open info
+or approval Ask is also repaired. With the flag off, no sweeper is registered and no Ask scan
 or write runs. Answer-time expiry checks still apply independently.
 
 ## Standalone decision page prototype

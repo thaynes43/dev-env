@@ -25,17 +25,26 @@ var NearLimit = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help: "Ask creates that observed a count at or above 80 percent of an ask bound. The scope label is open, requester, namespace, open-grant, or open-grant-namespace.",
 }, []string{"scope"})
 
-// RegisterMetrics registers NearLimit. A second registration is success.
+const MetricClosed = "dev_env_asks_closed_total"
+
+// Closed counts successful operator withdrawals by reason.
+var Closed = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: MetricClosed,
+	Help: "Asks withdrawn by the operator, by reason.",
+}, []string{"reason"})
+
+// RegisterMetrics registers the Ask metrics. A second registration is success.
 func RegisterMetrics(r prometheus.Registerer) error {
 	if r == nil {
 		return ErrUnavailable
 	}
-	if err := r.Register(NearLimit); err != nil {
-		var already prometheus.AlreadyRegisteredError
-		if errors.As(err, &already) {
-			return nil
+	for _, metric := range []prometheus.Collector{NearLimit, Closed} {
+		if err := r.Register(metric); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if !errors.As(err, &already) {
+				return err
+			}
 		}
-		return err
 	}
 	return nil
 }

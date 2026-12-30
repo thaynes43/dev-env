@@ -970,6 +970,37 @@ func TestAskNotificationsSlowReadsAndReservationBoundaries(t *testing.T) {
 	})
 }
 
+func TestAskNotificationsSkipEndedRequesterBeforeDispatch(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	closedID := f.add(1, "same-requester")
+	openID := f.add(2, "same-requester")
+	gets := 0
+	f.reader.beforeGet = func(id string) {
+		if id != closedID {
+			return
+		}
+		gets++
+		if gets == 2 {
+			if f.ledger(t).State.Seen[closedID] != closedID {
+				t.Fatal("closure did not occur after reservation")
+			}
+			ask := f.reader.asks[id]
+			ask.State = apiv1.AskStateWithdrawn
+			ask.Closure = &apiv1.AskClosure{Reason: apiv1.AskClosureRequesterEnded, At: f.clock.Now()}
+			f.reader.asks[id] = ask
+		}
+	}
+	f.n.tick(f.ctx)
+	if gets != 2 || len(f.sender.notices) != 0 {
+		t.Fatalf("queued closure sent a push: reads=%d sends=%d", gets, len(f.sender.notices))
+	}
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	if gets != 2 || len(f.sender.notices) != 1 || !strings.HasSuffix(f.sender.notices[0].URL, openID) {
+		t.Fatal("closed Ask was retried or another request lost its push")
+	}
+}
+
 func TestAskNotificationLedgerBoundsAndCAS(t *testing.T) {
 	f := newAskNoticeFixture(t)
 	l := f.ledger(t)

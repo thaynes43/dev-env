@@ -406,7 +406,11 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 		return h.problemPage(w, http.StatusConflict, path, "Request changed", "Open the request again and check the new details before answering.")
 	}
 	if readErr == nil && current.State != apiv1.AskStateOpen {
-		return h.writeRequestPage(w, http.StatusOK, path, current, false, phonePageAnswer{}, false)
+		status := http.StatusOK
+		if current.Ask.Closure != nil {
+			status = http.StatusConflict
+		}
+		return h.writeRequestPage(w, status, path, current, false, phonePageAnswer{}, false)
 	}
 	if result.State == "unconfirmed" && readErr == nil {
 		return h.writeRequestPage(w, http.StatusServiceUnavailable, path, current, false, phonePageAnswer{"deny", phoneAnswerRetryDelay}, false)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
@@ -288,6 +290,8 @@ func TestEnvtestAskRoutes(t *testing.T) {
 		t.Fatalf("stored labels %v", storedOrigin.Labels)
 	}
 
+	api.checkRequesterClosure(ctx, portal)
+
 	api.srv.Asks.Limits = asks.Limits{OpenPerRequester: 1, TotalPerRequester: 64, PerNamespace: 4096}
 	capTok := api.session("ask-lane-cap")
 	api.post(capTok, askInfo("request-cap1"), http.StatusCreated)
@@ -297,6 +301,90 @@ func TestEnvtestAskRoutes(t *testing.T) {
 	api.srv.Asks.Live = askCountFail{Client: k8s}
 	t.Cleanup(func() { api.srv.Asks.Live = live })
 	wantError(t, api.do(http.MethodPost, apiv1.AsksPath, capTok, askInfo("request-cap3")), http.StatusServiceUnavailable, apiv1.CodeUnavailable)
+}
+
+func (a *askAPI) checkRequesterClosure(ctx context.Context, portal string) {
+	a.t.Helper()
+	token := a.session("ask-lane-ended")
+	ask := a.post(token, askApproval("request-ended", a.now.Add(time.Hour)), http.StatusCreated)
+	var session v1alpha1.AgentSession
+	if err := a.k8s.Get(ctx, client.ObjectKey{Namespace: sessionNS, Name: ask.Context.SessionName}, &session); err != nil {
+		a.t.Fatal(err)
+	}
+	session.Status.TaskResult = &v1alpha1.TaskResultStatus{State: v1alpha1.TaskResultSucceeded}
+	if err := a.k8s.Status().Update(ctx, &session); err != nil {
+		a.t.Fatal(err)
+	}
+	sw := asks.Sweeper{Enabled: true, Store: *a.srv.Asks, Clock: clocktesting.NewFakeClock(a.now)}
+	sw.Sweep(ctx)
+
+	late := wantError(a.t, a.do(http.MethodPost, apiv1.PortalAskAnswerPath(ask.ID), portal, askDecision(true)), http.StatusConflict, apiv1.CodeConflict)
+	if late.Message != "ask is not open" {
+		a.t.Fatalf("late approval: %q", late.Message)
+	}
+	if askIDs(a.list(portal, apiv1.PortalAsksPath+"?state=open")).has(ask.ID) {
+		a.t.Fatal("withdrawn approval appeared as open")
+	}
+
+	detail, history := apiv1.PortalAskPath(ask.ID), apiv1.PortalAsksPath+"?state=all"
+	// The pre-OP1612 portal's strict Ask decoder allows these top-level keys.
+	oldKeys := strings.Fields("id type question options recommended allowFreeText context scope grant createdAt expiresAt state answer delivery")
+	for _, path := range []string{detail, history, apiv1.AskPath(ask.ID)} {
+		credential := portal
+		if path == apiv1.AskPath(ask.ID) {
+			credential = token
+		}
+		w := a.want(http.MethodGet, path, credential, nil, http.StatusOK)
+		for _, row := range closureTestRows(a.t, path == history, w.Body.Bytes()) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(row, &fields); err != nil {
+				a.t.Fatal(err)
+			}
+			for key := range fields {
+				if !slices.Contains(oldKeys, key) {
+					a.t.Fatalf("legacy decoder would refuse %q on %s", key, path)
+				}
+			}
+		}
+	}
+	for _, path := range []string{detail, history} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+portal)
+		r.Header.Set(apiv1.AskClosureHeader, "1")
+		w := httptest.NewRecorder()
+		a.h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			a.t.Fatalf("opt-in read %s: HTTP %d", path, w.Code)
+		}
+		found := false
+		for _, row := range closureTestRows(a.t, path == history, w.Body.Bytes()) {
+			var got apiv1.Ask
+			if err := json.Unmarshal(row, &got); err != nil {
+				a.t.Fatal(err)
+			}
+			if got.ID != ask.ID {
+				continue
+			}
+			found = got.State == apiv1.AskStateWithdrawn && got.Closure != nil &&
+				got.Closure.Reason == apiv1.AskClosureRequesterEnded && got.Closure.At.Equal(a.now) &&
+				got.Answer == nil && !got.ApprovalValid(a.now)
+		}
+		if !found {
+			a.t.Fatalf("opt-in read %s omitted closure", path)
+		}
+	}
+}
+
+func closureTestRows(t *testing.T, list bool, raw []byte) []json.RawMessage {
+	t.Helper()
+	if !list {
+		return []json.RawMessage{raw}
+	}
+	var response struct{ Asks []json.RawMessage }
+	if err := json.Unmarshal(raw, &response); err != nil || len(response.Asks) == 0 {
+		t.Fatalf("missing history rows: %v", err)
+	}
+	return response.Asks
 }
 
 type askAPI struct {

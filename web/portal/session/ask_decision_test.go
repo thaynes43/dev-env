@@ -213,6 +213,66 @@ func TestAskDecisionEscapesFinishedRequest(t *testing.T) {
 	}
 }
 
+func TestRequesterClosureInPortalAndLateAnswer(t *testing.T) {
+	const message = "The agent has finished. This request no longer needs an answer."
+	for _, mode := range []string{"old operator", "closed before submit", "closed during submit"} {
+		t.Run(mode, func(t *testing.T) {
+			f, c, o, _ := asksFixture(t)
+			ask := decisionApproval(f.now)
+			ask.Question = `Is <preview> & "fixture" ready?`
+			o.items[0] = ask
+			path := AsksPath + "/" + ask.ID
+			finish := func() {
+				o.items[0].State = apiv1.AskStateWithdrawn
+				if mode != "old operator" {
+					o.items[0].Closure = &apiv1.AskClosure{Reason: apiv1.AskClosureRequesterEnded, At: f.now}
+				}
+			}
+			posts := 0
+			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					posts++
+					finish()
+					return askResponse(http.StatusConflict, "{}"), nil
+				}
+				if r.Header.Get(apiv1.AskClosureHeader) != "1" {
+					t.Fatal("portal read did not opt in")
+				}
+				return o.trip(r)
+			})}
+			h := NewAssembly(c)
+			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+			form.Set("decision", "approve")
+			if mode != "closed during submit" {
+				finish()
+			}
+			late := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+			detail := decisionRequest(f, h, http.MethodGet, path, nil)
+			board := decisionRequest(f, h, http.MethodGet, AsksPath, nil)
+			if mode == "old operator" {
+				assertFinishedDecision(t, detail, http.StatusOK, "Request withdrawn", ask.Question)
+				assertDecisionCopy(t, board, http.StatusOK, "Withdrawn", html.EscapeString(ask.Question))
+				assertDecisionCopy(t, late, http.StatusConflict, "This ask is already answered or withdrawn.")
+			} else {
+				assertFinishedDecision(t, detail, http.StatusOK, "Request closed", ask.Question)
+				assertDecisionCopy(t, board, http.StatusOK, message, html.EscapeString(ask.Question))
+				assertFinishedDecision(t, late, http.StatusConflict, "Request closed", ask.Question)
+				assertDecisionCopy(t, late, http.StatusConflict, message)
+				assertDecisionCopy(t, detail, http.StatusOK, message)
+			}
+			for _, page := range []*httptest.ResponseRecorder{late, detail, board} {
+				body := page.Body.String()
+				if strings.Contains(body, "<form") || strings.Contains(body, "<preview>") {
+					t.Fatal("closed request exposed an answer form or unescaped question")
+				}
+			}
+			if (mode == "closed during submit" && posts != 1) || (mode != "closed during submit" && posts != 0) {
+				t.Fatalf("unexpected number of answer writes: %d", posts)
+			}
+		})
+	}
+}
+
 func TestAskDecisionSignInReturnsToExactRequest(t *testing.T) {
 	for _, admitted := range []bool{true, false} {
 		t.Run(strconv.FormatBool(admitted), func(t *testing.T) {

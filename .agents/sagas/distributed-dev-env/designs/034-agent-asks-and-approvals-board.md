@@ -154,7 +154,7 @@ principal labels.
 |---|---|
 | `open` | Request stored, no final answer. |
 | `answered` | The set-once human answer is durably stored. |
-| `withdrawn` | The requester withdrew the open question. |
+| `withdrawn` | The requester withdrew the open question, or the operator recorded requester closure under the 2026-12-30 amendment in §9. |
 | `expired` | The answer window ended before an answer won. |
 
 Only `open` can transition, to one of the other three states. Answer,
@@ -637,17 +637,14 @@ crosses midnight and so ends at 00:00 (`internal/keeper/ask_notifications.go`,
 `allows`), and `--ask-notify-timezone=America/New_York`. The proposal before
 it was 09:00–21:00. Default-off source/tests settle none of Q-255-01/03/04.
 
-The operator reuses default-off `--enable-asks` for its leader-only expiry
+The operator reuses default-off `--enable-asks` for its leader-only Ask
 sweeper, requiring leader election. Once per minute it lists at most nine
-pages of 500 Asks without a state-label selector, then rereads each mutation
-authoritatively. The list snapshot skips answered/withdrawn records and records
-whose effective state and label already match; only candidates for a status or
-label change require a GET. `EffectiveState` governs Ask/scope expiry; absent state is
-open. Amended 2026-11-10 (ADR-021): the sweeper does not expire a `grant`
-Ask. A missing `expiresAt` on that kind is not a lapsed clock. Info and
-approval Asks are unchanged. Status updates and label repairs use resourceVersion CAS, rereading on
-conflict. Answered/withdrawn Asks are untouched. A crash between expiry and
-label update is repaired on the next scan. Off means no runnable/Ask I/O.
+pages of 500 Asks without a state-label selector. `EffectiveState` governs
+Ask and scope expiry, and absent state is open. The sweeper rereads expiry
+mutations authoritatively and uses resourceVersion CAS for status updates
+and label repairs. The next scan repairs interrupted label writes. ADR-021
+governs grant Ask lifecycle. The following amendment adds the requester
+lifecycle check. With the flag off the sweeper performs no Ask I/O.
 
 ### Amendment 2026-12-30 · Ended requesters (OP1612)
 
@@ -683,14 +680,16 @@ can reopen a TUI through `BuildResume`. A continued agent holding the same
 session UID can still read the Ask and its history through the session API.
 An answer already saved stays readable. A withdrawn request stays closed
 through continuation. Eligibility follows the original result on that
-Session UID, including when a continued executor shares it.
+Session UID, so an Ask created by a continued executor with the same UID
+and retained result is also eligible.
 
 After the session read, the sweeper rereads the Ask live. It checks the
 same Ask UID and requester, and that the Ask is still effectively open.
 One status update with that object's resourceVersion stores `withdrawn`
 and `closure: {reason: requester-ended, at: <RFC 3339 time>}`. The
 first committed status write wins. An answer committed before the CAS
-stays recorded. A later answer gets the usual `409 ask_not_open`, and an
+stays recorded. A later answer gets the usual `409 conflict` with
+`ask is not open`, and an
 approval withdrawn this way has no approval authority. The spec and
 original times are retained. The state label follows the status and can
 be repaired after an interrupted write. Each successful closure logs
@@ -711,8 +710,8 @@ For a separately authorized installation, first copy the generated Ask
 CRD into haynes-ops and wait for it to be established. Install the portal
 and keeper, then the operator. The CRD must precede the operator so the
 API server preserves the closure reason and time. Either mixed portal
-and operator pair can still read the board. An older portal shows the
-ordinary withdrawn state until it is upgraded. The change uses existing
+and operator pair can still read the board. An older portal renders the
+ordinary withdrawn state with its existing copy. The change uses existing
 operator and keeper rights.
 
 ## 10. T4: transcripts for compatible Sessions (not v1)
