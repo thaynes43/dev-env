@@ -965,17 +965,20 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatal("malformed login URL")
 			}
 			params := location.Query()
-			claims := map[string]any{
-				"iss": cfg.Issuer, "aud": cfg.ClientID, "sub": testPhoneSubject, "nonce": params.Get("nonce"),
-				"iat": db.now().Unix(), "exp": db.now().Add(5 * time.Minute).Unix(), "auth_time": db.now().Unix(),
-			}
+			authTime := db.now().Unix()
 			switch name {
 			case "recent-authentication":
-				claims["auth_time"] = db.now().Add(-123 * time.Second).Unix()
+				authTime = db.now().Add(-123 * time.Second).Unix()
 			case "old-authentication":
-				claims["auth_time"] = db.now().Add(-126 * time.Second).Unix()
+				authTime = db.now().Add(-126 * time.Second).Unix()
 			case "future-authentication":
-				claims["auth_time"] = db.now().Add(time.Second).Unix()
+				authTime = db.now().Add(time.Second).Unix()
+			}
+			claims := map[string]any{
+				"iss": cfg.Issuer, "aud": cfg.ClientID, "sub": testPhoneSubject, "nonce": params.Get("nonce"),
+				"iat": db.now().Unix(), "exp": db.now().Add(5 * time.Minute).Unix(), "auth_time": authTime,
+			}
+			switch name {
 			case "missing-authentication-time":
 				delete(claims, "auth_time")
 			case "wrong-subject":
@@ -1008,7 +1011,7 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				t.Fatalf("fresh full sign-in failed with status %d", finish.Code)
 			}
 			setup := findCookie(t, finish, phoneSetupCookie)
-			if want := time.Unix(claims["auth_time"].(int64), 0).Add(phoneSetupTTL); !setup.Expires.Equal(want) {
+			if want := time.Unix(authTime, 0).Add(phoneSetupTTL); !setup.Expires.Equal(want) {
 				t.Fatal("setup expiration was not anchored to the signed authentication time")
 			}
 			replay := phoneTestCallback(f.replica[0], callback, bootAuth.text, login.Value)

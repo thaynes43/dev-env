@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+unset KUBECONFIG "${!KUBERNETES_@}"
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 project="approval-proof-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"

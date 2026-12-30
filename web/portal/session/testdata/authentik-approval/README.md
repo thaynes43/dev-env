@@ -67,3 +67,12 @@ The job records one observation per work-order step and uploads the made-up
 request screenshots as `approval-app-walk-screenshots`. Its input secrets,
 private fixture files and browser state are kept out of that artifact.
 GitHub's job supplies the image, run identity and screenshot directory.
+
+## Installed portal comparison
+
+The **Installed portal on migration 001** job builds the base and draft portal
+images and starts each default entrypoint on an isolated Docker network.
+It checks readiness, a real login start that writes to PostgreSQL, matching
+responses on portal and private-app paths, and a passing `db-check`. Only
+migration 001 is loaded. The runner reports both image and binary sizes and
+the added or removed image paths.

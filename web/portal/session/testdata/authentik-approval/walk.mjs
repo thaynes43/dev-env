@@ -17,6 +17,7 @@ const appOrigin = 'https://app.approval.test:9443';
 const identityOrigin = 'https://identity.approval.test:9444';
 const operatorOrigin = 'https://operator.approval.test:9445';
 const approvalCookie = '__Host-approval-session';
+const setupCookie = '__Host-approval-setup';
 const identityCookie = 'authentik_session';
 const asksPath = '/portal/projects/dev-env/environments/internal/asks';
 const replicas = ['replica-a', 'replica-b'];
@@ -663,12 +664,19 @@ async function withWalk(browser, stack, router, wire) {
     const began = Date.now();
     await login(delayed, { label: 'signed out with a 10-second callback delay' });
     check(callbacks === 1, 'the callback was not delayed');
+    const firstSetup = (await delayed.context.cookies(appOrigin)).find(item => item.name === setupCookie);
+    // A regenerated authentication timestamp would move the setup deadline.
+    await sleep(5000);
     check(Date.now() - began < 120_000, 'the Authentik session already aged out before the warm case');
     check((await delayed.context.cookies(identityOrigin)).some(item => item.name === identityCookie),
       'the recent login did not establish an Authentik browser session');
     await delayed.context.clearCookies({ domain: 'app.approval.test' });
     await visit(delayed, 'first', 1);
     await login(delayed, { expected: 0, label: 'Authentik session under 120 seconds' });
+    const reusedSetup = (await delayed.context.cookies(appOrigin)).find(item => item.name === setupCookie);
+    check(firstSetup?.expires > 0 && reusedSetup?.expires > 0 &&
+      Math.abs(firstSetup.expires - reusedSetup.expires) < 2,
+      'reusing an Authentik session moved the setup deadline');
   } catch (error) {
     const reason = error instanceof ProofFailure ? error.message :
       error.name === 'TimeoutError' ? 'browser wait timed out' : 'unexpected operation error';

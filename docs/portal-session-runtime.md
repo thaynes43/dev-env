@@ -886,6 +886,13 @@ opens use the server's grant. The walk checks session IDs and expiry before
 and after those opens. A real iPhone is needed to see the native Face ID
 prompt and the push opening the exact request outside the home network.
 
+The installed entrypoint still uses migration 001 and the existing production
+assembly. Its `db-check` runs a read-only `SELECT 1`. The private routes and
+mounts require the explicit `approval-private` command. The shared image
+contains the private app's embedded assets and WebAuthn code and licenses.
+The installed portal CI comparison starts the main and draft images with
+only migration 001, compares route responses, and reports both image sizes.
+
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open
 **OAuth Refresh Tokens**. Delete the tokens for **Approvals**.
