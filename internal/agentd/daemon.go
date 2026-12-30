@@ -276,8 +276,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.S.PrivateProjectBootstrap {
 		progress("bootstrapping projects: reading catalog")
 		report, err := refreshPrivateProjects(ctx, d.R, d.S, d.ProjectCatalog, progress)
-		// Keep the summary in the boot notes and publish the individual codes
-		// in status.agent.projectBootstrap.
+		// The first note is the code summary status.agent.problems carries;
+		// the codes themselves go to status.agent.projectBootstrap.
 		steps = append(steps, newStep("project-bootstrap", []string{report.summary()}, err))
 		rec.ProjectBootstrap = report.published()
 	}

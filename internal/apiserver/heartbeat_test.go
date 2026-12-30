@@ -99,14 +99,17 @@ func TestHeartbeat(t *testing.T) {
 }
 
 func TestHeartbeatProblemLines(t *testing.T) {
+	const bootstrapSummary = "catalog bootstrap outcome Failed: CatalogUnconfirmed"
 	st := status("s")
 	st.Problems = []protocol.Step{
 		{Name: "repo", State: "fail", Notes: []string{"refreshed origin/main", "a pre-made folder blocked the first start"}},
+		{Name: "project-bootstrap", State: "fail", Notes: []string{bootstrapSummary, "private project bootstrap is incomplete; inspect its private report"}},
 		{Name: "mcp", State: "warn", Notes: []string{"vexa: timed out", "registered another server"}},
 		{Name: "other", State: "ok", Notes: []string{"first note", "second note"}},
 	}
 	want := []string{
 		"repo: fail: a pre-made folder blocked the first start",
+		"project-bootstrap: fail: " + bootstrapSummary,
 		"mcp: warn: vexa: timed out",
 		"other: ok: first note",
 	}

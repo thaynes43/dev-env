@@ -385,7 +385,8 @@ func TestPrivateCatalogBootstrapReportsFailureAsSeparateBootStep(t *testing.T) {
 	if !slices.ContainsFunc(record.Steps, func(step Step) bool { return step.Name == "project-bootstrap" && step.State == StepFail }) || !slices.ContainsFunc(record.Steps, func(step Step) bool { return step.Name == "repo" && step.State == StepOK }) {
 		t.Fatalf("bootstrap and task outcomes conflated: %+v", record.Steps)
 	}
-	// The boot record and heartbeat carry both the codes and their summary.
+	// The boot record, and so the heartbeat, carries the codes; the step's
+	// first note, which status.agent.problems copies, summarises them.
 	i := slices.IndexFunc(record.Steps, func(step Step) bool { return step.Name == "project-bootstrap" })
 	if record.Steps[i].Notes[0] != "catalog bootstrap outcome Failed: CatalogUnconfirmed" || record.ProjectBootstrap == nil || record.ProjectBootstrap.State != protocol.BootstrapFailed || record.ProjectBootstrap.Reason != protocol.ReasonCatalogUnconfirmed {
 		t.Fatalf("bootstrap codes not recorded: %+v %+v", record.Steps[i], record.ProjectBootstrap)
