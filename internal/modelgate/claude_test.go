@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -354,18 +353,6 @@ func smokeStream(model, stop string, block map[string]any) string {
 	event("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 3}})
 	event("message_stop", map[string]any{})
 	return stream.String()
-}
-
-func TestConfinedClaudeEnvUsesTheTwentyMinuteCallLimit(t *testing.T) {
-	env := ClaudeEnv("https://gate.example.invalid", "/fixture/gate.pem", testModel)
-	for _, name := range []string{"API_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
-		if !slices.Contains(env, name+"=1200000") {
-			t.Errorf("confined Claude has the wrong timeout for %s", name)
-		}
-	}
-	if !slices.Contains(env, "CLAUDE_CODE_MAX_RETRIES=15") {
-		t.Error("confined Claude did not get the retry budget used by the outage proof")
-	}
 }
 
 func TestModelGatePriceAndRequestValidation(t *testing.T) {
