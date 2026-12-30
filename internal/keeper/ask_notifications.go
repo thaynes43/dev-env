@@ -332,20 +332,18 @@ func (n *askNotifier) tick(ctx context.Context) {
 			n.log.Error(nil, "ask notification reservation unconfirmed", "id", a.ID)
 			return
 		}
-		outcome, status, retry := pages.OutcomeFailed, 0, true
+		outcome, status := pages.OutcomeFailed, 0
 		// The Ask may have closed after the first read while the durable
 		// reservation was being saved. Check again at dispatch.
-		if rechecked, retryCheck := n.askDispatchReady(ctx, fresh, dispatchBy); rechecked {
+		ready, retry := n.askDispatchReady(ctx, fresh, dispatchBy)
+		if ready {
 			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
-		} else {
-			retry = retryCheck
-			if !retry {
-				// The selected Ask closed before dispatch. Let other Asks
-				// in its batch be considered for their own notification.
-				for id, group := range ledger.State.Seen {
-					if group == groupID && id != a.ID {
-						delete(ledger.State.Seen, id)
-					}
+		} else if !retry {
+			// The selected Ask closed before dispatch. Let other Asks
+			// in its batch be considered for their own notification.
+			for id, group := range ledger.State.Seen {
+				if group == groupID && id != a.ID {
+					delete(ledger.State.Seen, id)
 				}
 			}
 		}

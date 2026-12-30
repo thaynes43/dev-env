@@ -556,11 +556,12 @@ func (s askIDSet) has(id string) bool { return s[id] }
 func deleteAskFixtures(k8s client.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	sessions := []string{"ask-lane-owner", "ask-lane-other", "ask-lane-cap", "ask-lane-ended"}
 	var asks coord.AskList
 	if err := k8s.List(ctx, &asks, client.InNamespace(sessionNS)); err == nil {
 		for i := range asks.Items {
 			name := asks.Items[i].Spec.Context.SessionName
-			if name == "ask-lane-owner" || name == "ask-lane-other" || name == "ask-lane-cap" || name == "other-session" {
+			if slices.Contains(sessions, name) || name == "other-session" {
 				_ = k8s.Delete(ctx, &asks.Items[i])
 			}
 		}
@@ -568,10 +569,10 @@ func deleteAskFixtures(k8s client.Client) {
 	for _, name := range []string{"ask-0123456789aaa001", "ask-0123456789aaa002", "ask-0123456789aaa003"} {
 		_ = k8s.Delete(ctx, &coord.Ask{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sessionNS}})
 	}
-	for _, name := range []string{"ask-lane-owner", "ask-lane-other", "ask-lane-cap", "ask-lane-portal"} {
+	for _, name := range append(sessions, "ask-lane-portal") {
 		_ = k8s.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sessionNS}})
 	}
-	for _, name := range []string{"ask-lane-owner", "ask-lane-other", "ask-lane-cap"} {
+	for _, name := range sessions {
 		_ = k8s.Delete(ctx, &v1alpha1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sessionNS}})
 	}
 }
