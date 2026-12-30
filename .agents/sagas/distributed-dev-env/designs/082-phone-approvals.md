@@ -81,7 +81,7 @@ With Face ID (stage 3), the server makes a random challenge, keeps it with the A
 | 1. Honest link | The push says it opens on the home network. A failed sign-in leads back to the same request | No |
 | 2. Decision page | The page in section 4 without Face ID, on the current host and sign-in. The push link opens it | No new authority or route. Normal review and release |
 | 3. Fluid away from home, without a VPN | The page opens anywhere, with Face ID instead of a login screen, and Face ID on Approve | Yes, section 7 A, B and C |
-| 4. Own push | The web app on the Home Screen sends its own push. Pushover stays as the fallback until the phone test passes | Yes, section 7 D |
+| 4. Own push | The web app on the Home Screen sends its own push. Pushover stays as the fallback until the phone test passes | Yes, section 7 D and section 12 |
 | 5. Native app | Approve on the notification | Yes. Only if stage 4 is not enough |
 
 ## 7. Held for Tom
@@ -141,7 +141,7 @@ What it costs: a new long-lived secret on the server. This service is its only o
 
 **C. Face ID on Approve.** Each approval needs a new signature from the same passkey. The signature covers a random challenge, and the server keeps which request that challenge belongs to, so it counts for that request only. What the screen shows depends on the page being delivered unchanged (section 11, who is trusted). Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. Only three things in a phone's record may change, and each change seals it again: the removed mark, a new token if Authentik gives one, and the passkey's use counter and flags, which the phone reports with every signature. The passkey's key and the setup time never change. Replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
 
-**D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
+**D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service. Section 12 has the exact proposal.
 
 ## 8. Proof
 
@@ -206,7 +206,7 @@ Not shown: a real iPhone, Face ID, a real push, and the notice Tom gets when a p
 
 The approval app and its pods use `dev-env-approvals/dev-env-v2-approvals`. The operator reads the pod directly from the Kubernetes API. The token must name a live pod with the same UID and ServiceAccount. The operator refuses an unreadable pod or a pod being deleted.
 
-The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access; section 11 proposes one more route, to report a new phone. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
+The operator checks the account's route list before dispatch. The account can list open asks, read one ask by ID and post its answer. It gets no other operator access; section 11 proposes one more route, to report a new phone, and section 12 another, to sign a phone up for push. The broker refuses it as a grant delegate. This keeps the home portal's wider rights away from the approval app.
 
 Each answer from the approval app must carry its configured HTTPS issuer, exactly as set. The home portal cannot send an answer with that issuer. These rules keep the two services from answering in each other's name.
 
@@ -252,3 +252,42 @@ The first build had two database locks, and only one went. **The one that stays*
 The home portal forwards a push link with `?ask=<id>` to the page for that request. If sign-in is needed, the person returns to that same request.
 
 On 2026-12-30 Tom decided that Approve should save the home portal request or grant in one tap. The scope, duration and shell safety text appear on the same page as the button. The server still checks Origin, CSRF, the displayed request digest, the single-use request ID and current access before sending an answer to the operator. A finished page names the outcome first and shows the date and clock time. When it becomes visible again after more than five seconds, it opens the current list of open requests.
+
+## 12. The app's own push
+
+**Status** Proposed, 2026-12-30. This is stage 4, brought forward by Tom's test on his iPhone. Nothing in this section exists: no key, no network opening, no push.
+
+**What the test showed.** The first push opened the right request and he approved it. The second push brought Pushover to the front with the old finished page still over it. He had to close that page to reach the new request, although he had closed it before. His words on 2026-12-30:
+
+> "Approve should close it and I shouldn't have to confirm it should behave like Claude code"
+
+One tap is done (dev-env #1462). Closing is not possible from the page: Pushover opens the browser window over itself, and only Pushover can close it. Developer reports say so, and no Apple document was found. So the push has to come from our own app on the Home Screen.
+
+**What changes for him.** The push carries the app's own name and icon. A tap opens the app on that request. Approve saves it, and the app shows that nothing else waits, or the next request. A later push shows the new request in the same app, so there is no old window to close.
+
+**How it works.**
+
+| Part | Proposal |
+| --- | --- |
+| Turning it on | Tom adds the page to the Home Screen, opens it, signs in and taps "Turn on notifications". iOS allows the question only after a tap, and only in an app on the Home Screen |
+| Format | Declarative web push, iOS 18.4 and later. The push itself names the page to open (`navigate`), and no service worker is needed. The older way, where a script opens the page, opened the start page instead for some people on iOS 17. Two people could not repeat it on iOS 26 and 27, and the report is still open ([263687](https://bugs.webkit.org/show_bug.cgi?id=263687)) |
+| Content | A fixed text and the link with the random Ask ID, as in the Pushover message. No question, target or agent name, because it can show on a locked screen |
+| Sender | The keeper, which already decides when an Ask push goes out. The same limits and order apply |
+| Key | One new signing key for web push, in a Secret that only the keeper mounts. Only its holder can send to a phone that signed up with it |
+| Sign-up record | The portal passes the sign-up to the operator with Tom's identity, as section 11 does for a new phone. It has three fields: the push address, the phone's public key (`p256dh`) and a shared secret (`auth`), which encrypt each push. This is one new operator route, for the home portal's account first. The approval account of section 10 gets it only with the phone page. The operator checks that the address is on `web.push.apple.com`, so the record can never make the keeper call another host. At most three; a fourth is refused until he removes one. An address that Apple reports as gone (404 or 410) is deleted |
+| Network | The keeper may also reach `web.push.apple.com`, port 443. Nothing else opens |
+| Fallback | Pushover sends too until Tom says the app works. After that, Pushover sends only if no phone is signed up or Apple refused the push |
+
+**What it does not change.** A push never approves anything. The page, its checks and the sign-in stay the same. Whoever got hold of a phone's push address could not send to it without the key.
+
+**Home first, then away.** The sender and the sign-up are the same code for the home portal and for the phone page of section 9. The trial runs on the home portal, because that needs no public address. On the home network it answers the open questions below. The phone page brings Face ID and use away from home later. It has another address, so Tom would add its icon and turn on notifications once more.
+
+**Only a real iPhone can show:**
+
+- that a tap opens the exact request when the app is closed, in the background, or showing an old page;
+- how long the sign-in lasts in the app. It has its own cookies, apart from Safari and Pushover, and Authentik's session ends with the browser. If iOS closes the app, he may have to sign in again. Face ID in the phone page removes that; a longer sign-in at home would be a separate question to him;
+- that pushes keep arriving after days without use.
+
+**To settle in the build:** where the sign-up record is kept. Agents can read ConfigMaps, so all three fields would be visible to them there. Without the signing key they cannot send to the phone. They also cannot read a captured push, because that needs the phone's own private key, which never leaves it. But the address identifies the phone, and `auth` is meant to stay secret. A Secret needs a new right for the operator. The build proposes one, with its admission rule, and gets an independent review.
+
+**Order.** Source and tests, off by default. Then one question to Tom with the exact key, network opening and rollback. Then the trial with harmless requests. Undo: turn the sender off; Pushover goes on as today.
