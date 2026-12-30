@@ -290,8 +290,8 @@ The history keeps the Ask with the recorded closure time and the reason
 `requester-ended`. The portal shows “The agent has finished. This request no
 longer needs an answer.” A late answer gets HTTP 409. The keeper checks
 the selected Ask again before sending a reserved push.
-If the API drops the closure fields from the status response, the sweeper
-logs the error and pauses requester closures until the operator restarts.
+The sweeper reads the Ask back after the write. If the stored Ask lacks the
+closure fields, it logs the error and pauses requester closures until the operator restarts.
 
 Label repair uses an optimistic CAS patch. A crash after the status write
 leaves a label the next pass can repair. With the flag off, the operator

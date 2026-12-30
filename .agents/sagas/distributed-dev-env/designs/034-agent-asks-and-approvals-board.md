@@ -725,8 +725,9 @@ The spec and original times are retained. The state label follows the status
 and can be repaired after an interrupted write. Each successful closure logs
 the Ask ID and reason and adds one to
 `dev_env_asks_closed_total{reason="requester-ended"}`.
-If the status update response lacks the closure, the operator logs that
-failure once without request content, skips the counter and disables further
+The write is an update of `asks/status`, the only status verb in the
+operator's Role. The operator then reads the Ask back. If the stored Ask
+lacks the closure (a stale CRD), it logs that failure once without request content, skips the counter and disables further
 requester closures until restart. Expiry and label repair still run.
 
 Portal Ask GETs opt into the optional `closure` object with

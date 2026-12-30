@@ -191,23 +191,22 @@ func (s *Sweeper) closeIfEnded(ctx context.Context, listed *coord.Ask, sessions 
 		return nil
 	}
 	const reason = apiv1.AskClosureRequesterEnded
-	stored := fresh.DeepCopy()
 	fresh.Status.State = string(apiv1.AskStateWithdrawn)
 	fresh.Status.Closure = &coord.AskClosure{Reason: reason, At: metav1.NewTime(whole(now))}
-	patch := client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})
-	data, err := patch.Data(fresh)
-	if err != nil {
-		return err
-	}
-	// Decode into a target without the desired closure. A stale CRD can
-	// prune it from the response, and decoding cannot clear an omitted field.
-	if err := s.Store.Client.Status().Patch(ctx, fresh, client.RawPatch(patch.Type(), data), client.WithSubResourceBody(stored)); err != nil {
+	// The operator's Role allows update on asks/status and not patch.
+	if err := s.Store.Client.Status().Update(ctx, fresh); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return nil // another writer won; the next sweep starts with a live scan
 		}
 		return err
 	}
 	delete(s.absentSince, listed.UID)
+	// Read the Ask back. A stale CRD drops the closure, and decoding the
+	// update's response into the same object would hide that.
+	stored, err := s.Store.load(ctx, fresh.Name)
+	if err != nil {
+		return err
+	}
 	if c := stored.Status.Closure; c == nil || c.Reason != reason || !c.At.Equal(&fresh.Status.Closure.At) {
 		s.closureDisabled = true
 		s.Store.log().Error(nil, "ask status update dropped closure; requester closures disabled until operator restart")

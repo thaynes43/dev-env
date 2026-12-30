@@ -12,11 +12,14 @@ import (
 	"github.com/go-logr/logr/funcr"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -39,7 +42,7 @@ func TestEnvtestRequesterClosure(t *testing.T) {
 		}
 	})
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, coord.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, coord.AddToScheme, v1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +56,8 @@ func TestEnvtestRequesterClosure(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace}}); err != nil {
 		t.Fatal(err)
 	}
-	f := &requesterClosureFixture{ctx: ctx, client: c, now: time.Date(2026, 12, 30, 19, 0, 0, 0, time.UTC)}
+	operator := operatorAskClient(t, ctx, env.Config, c)
+	f := &requesterClosureFixture{ctx: ctx, client: c, operator: operator, now: time.Date(2026, 12, 30, 19, 0, 0, 0, time.UTC)}
 	t.Run("exact task results and incomplete lifecycle", f.results)
 	t.Run("grant labels", f.grantLabels)
 	t.Run("incomplete scan", f.incompleteScan)
@@ -71,13 +75,55 @@ func TestEnvtestRequesterClosure(t *testing.T) {
 }
 
 type requesterClosureFixture struct {
-	ctx    context.Context
-	client client.Client
-	now    time.Time
+	ctx      context.Context
+	client   client.Client
+	operator client.Client
+	now      time.Time
+}
+
+// operatorAskClient acts with the operator's installed Ask rights (haynes-ops
+// dev-env-system/rbac/app/asks.yaml). In particular, asks/status has no patch.
+func operatorAskClient(t *testing.T, ctx context.Context, config *rest.Config, admin client.Client) client.Client {
+	t.Helper()
+	const user = "fixture-operator"
+	name := metav1.ObjectMeta{Name: user, Namespace: Namespace}
+	role := &rbacv1.Role{ObjectMeta: name, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{coord.GroupVersion.Group}, Resources: []string{"asks"}, Verbs: []string{"get", "list", "create", "patch"}},
+		{APIGroups: []string{coord.GroupVersion.Group}, Resources: []string{"asks/status"}, Verbs: []string{"update"}},
+		{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"agentsessions"}, Verbs: []string{"get"}},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}},
+	}}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: name, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: user},
+		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+	}
+	for _, obj := range []client.Object{role, binding} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config = rest.CopyConfig(config)
+	config.Impersonate.UserName = user
+	c, err := client.New(config, client.Options{Scheme: admin.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if err := c.List(ctx, &coord.AskList{}, client.InNamespace(Namespace)); err == nil {
+			break
+		} else if !apierrors.IsForbidden(err) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+	denied := &coord.Ask{ObjectMeta: metav1.ObjectMeta{Name: "ask-0000000000000000", Namespace: Namespace}}
+	if err := c.Status().Patch(ctx, denied, client.RawPatch(types.MergePatchType, []byte(`{}`))); !apierrors.IsForbidden(err) {
+		t.Fatalf("the fixture operator can patch asks/status: %v", err)
+	}
+	return c
 }
 
 func (f *requesterClosureFixture) store() KubeStore {
-	return KubeStore{Client: f.client, Live: f.client, Namespace: Namespace}
+	return KubeStore{Client: f.operator, Live: f.operator, Namespace: Namespace}
 }
 
 func (f *requesterClosureFixture) sweeper() Sweeper {
@@ -749,7 +795,7 @@ func (f *requesterClosureFixture) resultDuringSweep(t *testing.T) {
 	ask := f.ask(t, s, apiv1.AskTypeInfo)
 	store := f.store()
 	var reads []string
-	store.Live = &closureReader{Reader: f.client, get: func(obj client.Object) error {
+	store.Live = &closureReader{Reader: f.operator, get: func(obj client.Object) error {
 		switch obj.(type) {
 		case *v1alpha1.AgentSession:
 			reads = append(reads, "session")
@@ -767,7 +813,7 @@ func (f *requesterClosureFixture) resultDuringSweep(t *testing.T) {
 	sw.Store = store
 	sw.Sweep(f.ctx)
 	f.closed(t, ask, f.now)
-	if !reflect.DeepEqual(reads, []string{"session", "ask", "session"}) {
+	if !reflect.DeepEqual(reads, []string{"session", "ask", "session", "ask"}) {
 		t.Fatalf("live reads after Ask list: %v", reads)
 	}
 }
@@ -776,7 +822,7 @@ func (f *requesterClosureFixture) continuationDuringSweep(t *testing.T) {
 	s := f.session(t, "continuation-during-sweep", v1alpha1.ModeTask, v1alpha1.PhaseRunning, v1alpha1.TaskResultSucceeded)
 	ask := f.ask(t, s, apiv1.AskTypeInfo)
 	store := f.store()
-	store.Live = &closureReader{Reader: f.client, afterGet: func(obj client.Object) {
+	store.Live = &closureReader{Reader: f.operator, afterGet: func(obj client.Object) {
 		if a, ok := obj.(*coord.Ask); ok && a.Name == ask.Name {
 			s.Status.Agent.Status = protocol.AgentBusy
 			if err := f.client.Status().Update(f.ctx, s); err != nil {
@@ -799,7 +845,7 @@ func (f *requesterClosureFixture) answerRaces(t *testing.T) {
 	sw.Store = base
 	t.Run("answer commits first", func(t *testing.T) {
 		ask := f.ask(t, s, apiv1.AskTypeApproval)
-		writer := &answerBeforeExpiryClient{Client: f.client, id: ask.Name, answer: func() {
+		writer := &answerBeforeExpiryClient{Client: f.operator, id: ask.Name, answer: func() {
 			if _, err := base.Answer(f.ctx, ask.Name, answer, f.now); err != nil {
 				t.Fatal(err)
 			}
@@ -813,8 +859,8 @@ func (f *requesterClosureFixture) answerRaces(t *testing.T) {
 	})
 	t.Run("closure commits first", func(t *testing.T) {
 		ask := f.ask(t, s, apiv1.AskTypeApproval)
-		sw.Store.Client = f.client
-		writer := &answerBeforeExpiryClient{Client: f.client, id: ask.Name, answer: func() { sw.Sweep(f.ctx) }}
+		sw.Store.Client = f.operator
+		writer := &answerBeforeExpiryClient{Client: f.operator, id: ask.Name, answer: func() { sw.Sweep(f.ctx) }}
 		racingStore := base
 		racingStore.Client = writer
 		_, err := racingStore.Answer(f.ctx, ask.Name, answer, f.now)
@@ -837,28 +883,16 @@ type pruningClosureStatus struct {
 	client.SubResourceWriter
 }
 
+// Update stores the Ask without its closure. The caller's object keeps it, as
+// it does after decoding a response that omits a pruned field.
 func (s pruningClosureStatus) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-	if ask, ok := obj.(*coord.Ask); ok {
-		ask.Status.Closure = nil
-	}
-	return s.SubResourceWriter.Update(ctx, obj, opts...)
-}
-
-func (s pruningClosureStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-	data, err := patch.Data(obj)
-	if err != nil {
+	pruned := obj.DeepCopyObject().(*coord.Ask)
+	pruned.Status.Closure = nil
+	if err := s.SubResourceWriter.Update(ctx, pruned, opts...); err != nil {
 		return err
 	}
-	var fields map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	delete(fields["status"], "closure")
-	data, err = json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	return s.SubResourceWriter.Patch(ctx, obj, client.RawPatch(patch.Type(), data), opts...)
+	obj.SetResourceVersion(pruned.ResourceVersion)
+	return nil
 }
 
 func (f *requesterClosureFixture) staleAskSchema(t *testing.T) {
@@ -875,7 +909,7 @@ func (f *requesterClosureFixture) staleAskSchema(t *testing.T) {
 	}
 	var logs []string
 	sw := f.sweeper()
-	sw.Store.Client = pruningClosureClient{f.client}
+	sw.Store.Client = pruningClosureClient{f.operator}
 	sw.Store.Log = funcr.New(func(_, log string) { logs = append(logs, log) }, funcr.Options{})
 	sw.Sweep(f.ctx)
 	got, err := f.store().load(f.ctx, first.Name)
@@ -886,7 +920,7 @@ func (f *requesterClosureFixture) staleAskSchema(t *testing.T) {
 	// Recovering the schema while the operator is running does not re-enable
 	// closure. Expiry continues and a new sweeper can close with the new schema.
 	expired := f.askAt(t, s, apiv1.AskTypeInfo, "before-prune", f.now.Add(-time.Hour))
-	sw.Store.Client = f.client
+	sw.Store.Client = f.operator
 	sw.Sweep(f.ctx)
 	sw.Sweep(f.ctx)
 	f.unchanged(t, second)
