@@ -29,6 +29,7 @@ func TestPortalApprovalsFlags(t *testing.T) {
 		{name: "empty issuer alone", args: []string{"--portal-approvals-issuer=", asks}, fail: "must be used together"},
 		{name: "pair without asks", args: []string{enable, set}, fail: "requires --enable-asks"},
 		{name: "pair in foreign namespace", args: []string{enable, set, asks, "--session-namespace=other"}, fail: "requires --session-namespace=dev-agents"},
+		{name: "pair in approval namespace", args: []string{enable, set, asks, "--session-namespace=dev-env-approvals"}, fail: "requires --session-namespace=dev-agents"},
 		{name: "pair without API", args: []string{enable, set, asks, "--api-bind-address=0"}, fail: "--enable-asks requires the API"},
 		{name: "empty issuer", args: []string{enable, asks, "--portal-approvals-issuer="}, fail: "must be an HTTPS URL"},
 		{name: "non-HTTPS", args: []string{enable, asks, "--portal-approvals-issuer=http://issuer.example/"}, fail: "must be an HTTPS URL"},
@@ -54,7 +55,7 @@ func TestPortalApprovalsFlags(t *testing.T) {
 }
 
 func TestPortalApprovalsFlagCallerOverlapsAndBroker(t *testing.T) {
-	const account = "dev-agents/dev-env-v2-approvals"
+	const account = "dev-env-approvals/dev-env-v2-approvals"
 	for _, tc := range []struct {
 		name string
 		arg  string
@@ -76,5 +77,33 @@ func TestPortalApprovalsFlagCallerOverlapsAndBroker(t *testing.T) {
 	}
 	if _, err := parseBrokerFlags([]string{"--grant-delegates=" + account}); err == nil {
 		t.Fatal("broker accepted the approval app as a grant delegate")
+	}
+}
+
+func TestPortalApprovalsRejectsSharingItsNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		fail string
+	}{
+		{name: "operator", args: []string{"--templates-namespace=other", "--policy-namespace=other"}, fail: "cannot run the operator in dev-env-approvals"},
+		{name: "human", args: []string{"--human-service-account=dev-env-approvals/human"}, fail: "namespace dev-env-approvals overlaps"},
+		{name: "client", args: []string{"--client-service-accounts=elsewhere/workbench,dev-env-approvals/client"}, fail: "namespace dev-env-approvals overlaps"},
+		{name: "coordinator", args: []string{`--coordinator-hosts=[{"serviceAccount":"dev-env-approvals/coordinator","hostID":"host","podName":"pod"}]`}, fail: "namespace dev-env-approvals overlaps"},
+		{name: "delegate", args: []string{"--grant-delegates=dev-env-approvals/delegate"}, fail: "--grant-delegates may not name an account in the approval app namespace"},
+		{name: "policy delegate", args: []string{"--grant-delegates=dev-env-approvals/delegate", "--grant-policy-delegates=dev-env-approvals/delegate"}, fail: "--grant-delegates may not name an account in the approval app namespace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "operator" {
+				t.Setenv("POD_NAMESPACE", "dev-env-approvals")
+			}
+			if _, err := parseFlags(tc.args); err != nil {
+				t.Fatalf("configuration with approvals off failed: %v", err)
+			}
+			args := append([]string{"--enable-portal-approvals", "--portal-approvals-issuer=https://issuer.example/approval/", "--enable-asks"}, tc.args...)
+			if _, err := parseFlags(args); err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Fatalf("got %v, want error containing %q", err, tc.fail)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package apiserver
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/asks"
 	"github.com/thaynes43/dev-env/internal/inbox"
@@ -43,7 +45,7 @@ type portalApprovalsFixture struct {
 func newPortalApprovalsFixture(t *testing.T) *portalApprovalsFixture {
 	t.Helper()
 	approvalPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "approval-app", Namespace: asks.Namespace, UID: "approval-pod-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: "approval-app", Namespace: PortalApprovalsNamespace, UID: "approval-pod-uid"},
 		Spec:       corev1.PodSpec{ServiceAccountName: portalApprovalsAccount},
 	}
 	homePod := &corev1.Pod{
@@ -236,29 +238,47 @@ func TestPortalApprovalsNeedsCurrentPodEvidence(t *testing.T) {
 		change func(*Identity, *corev1.Pod)
 	}{
 		{"pod deleted", func(_ *Identity, pod *corev1.Pod) { pod.Name = "missing" }},
-		{"pod deleting", func(_ *Identity, pod *corev1.Pod) { now := metav1.Now(); pod.DeletionTimestamp = &now }},
+		{"pod deleting", func(_ *Identity, pod *corev1.Pod) {
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+			pod.Finalizers = []string{"test.keep"}
+		}},
+		{"pod in session namespace", func(_ *Identity, pod *corev1.Pod) { pod.Namespace = sessionNS }},
 		{"pod replaced", func(_ *Identity, pod *corev1.Pod) { pod.UID = "new-pod-uid" }},
 		{"unbound token", func(id *Identity, _ *corev1.Pod) { id.PodName, id.PodUID = "", "" }},
 		{"no pod UID", func(id *Identity, _ *corev1.Pod) { id.PodUID = "" }},
 		{"different token account", func(id *Identity, _ *corev1.Pod) {
-			id.Username, id.ServiceAccount = serviceAccountPrefix+asks.Namespace+":different", "different"
+			id.Username, id.ServiceAccount = serviceAccountPrefix+PortalApprovalsNamespace+":different", "different"
 		}},
 		{"different pod account", func(_ *Identity, pod *corev1.Pod) { pod.Spec.ServiceAccountName = portalReaderAccount }},
-		{"same account name in another namespace", func(id *Identity, _ *corev1.Pod) {
-			id.Username, id.Namespace = serviceAccountPrefix+"other:"+portalApprovalsAccount, "other"
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPortalApprovalsFixture(t)
 			id, pod := f.auth[approvalsToken], f.pod.DeepCopy()
 			tc.change(&id, pod)
-			f.auth[approvalsToken], f.srv.Live = id, &portalLive{pod: pod}
+			f.auth[approvalsToken] = id
+			f.srv.Live = fake.NewClientBuilder().WithScheme(testScheme).WithObjects(pod).Build()
 			wantError(t, f.do(http.MethodGet, apiv1.PortalAsksPath+"?state=open", approvalsToken, nil), http.StatusForbidden, apiv1.CodeForbidden)
 			if f.storeReads != 0 {
 				t.Fatal("invalid pod evidence reached the Ask store")
 			}
 		})
 	}
+	t.Run("unreadable pod", func(t *testing.T) {
+		f := newPortalApprovalsFixture(t)
+		f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); !ok || key != client.ObjectKeyFromObject(f.pod) {
+					t.Fatalf("expected an API read of the approval pod, got %v (%T)", key, obj)
+				}
+				return errors.New("pod read denied")
+			},
+		})
+		refused := wantError(t, f.do(http.MethodGet, apiv1.PortalAsksPath+"?state=open", approvalsToken, nil), http.StatusForbidden, apiv1.CodeForbidden)
+		if refused.Message != "the approval app's pod evidence is unavailable" || f.storeReads != 0 {
+			t.Fatalf("unreadable pod reached the Ask store or got the wrong refusal: %s", refused.Message)
+		}
+	})
 }
 
 func TestPortalApprovalsCallerClassOverlaps(t *testing.T) {
@@ -268,8 +288,12 @@ func TestPortalApprovalsCallerClassOverlaps(t *testing.T) {
 	}{
 		{"human", func(p *Policy) { p.Human = PortalApprovalsServiceAccount }},
 		{"client", func(p *Policy) { p.Clients = []string{PortalApprovalsServiceAccount} }},
-		{"session", func(p *Policy) { p.SessionServiceAccount = portalApprovalsAccount }},
-		{"workbench", func(p *Policy) { p.WorkbenchServiceAccount = portalApprovalsAccount }},
+		{"session", func(p *Policy) {
+			p.SessionNamespace, p.SessionServiceAccount = PortalApprovalsNamespace, portalApprovalsAccount
+		}},
+		{"workbench", func(p *Policy) {
+			p.SessionNamespace, p.WorkbenchServiceAccount = PortalApprovalsNamespace, portalApprovalsAccount
+		}},
 		{"coordinator", func(p *Policy) { p.Coordinators = []CoordinatorHost{{ServiceAccount: PortalApprovalsServiceAccount}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,6 +306,79 @@ func TestPortalApprovalsCallerClassOverlaps(t *testing.T) {
 				f.srv.Policy.PortalApprovalsIssuer = issuer
 				f.h = f.srv.Handler()
 				wantError(t, f.do(http.MethodGet, apiv1.PortalAsksPath+"?state=open", approvalsToken, nil), http.StatusForbidden, apiv1.CodeForbidden)
+			}
+		})
+	}
+}
+
+func TestPortalApprovalsCallerPolicies(t *testing.T) {
+	f := newPortalApprovalsFixture(t)
+	if err := f.c.Create(t.Context(), summonTestPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePortalApprovalsCallerPolicies(t.Context(), f.srv.Live); err != nil {
+		t.Fatalf("unrelated CallerPolicy blocked startup: %v", err)
+	}
+	for _, account := range []string{PortalApprovalsServiceAccount, PortalApprovalsNamespace + "/other-caller"} {
+		t.Run(account, func(t *testing.T) {
+			f := newPortalApprovalsFixture(t)
+			p := summonTestPolicy()
+			p.Name, p.Spec.Summon.ServiceAccount = strings.ReplaceAll(account, "/", "."), account
+			if err := f.c.Create(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidatePortalApprovalsCallerPolicies(t.Context(), f.srv.Live); err == nil || !strings.Contains(err.Error(), p.Name) {
+				t.Fatalf("startup check accepted CallerPolicy %s: %v", p.Name, err)
+			}
+			if account == PortalApprovalsServiceAccount {
+				c, err := f.srv.resolveCaller(t.Context(), f.auth[approvalsToken])
+				if err != nil || c.kind != kindPortalApprovals {
+					t.Fatalf("enabled account did not resolve as approval-only: %v, %v", c, err)
+				}
+				f.srv.Policy.PortalApprovalsIssuer = ""
+				f.h = f.srv.Handler()
+			} else {
+				f.auth[approvalsToken] = saIdentity(account)
+			}
+			refused := wantError(t, f.do(http.MethodGet, apiv1.SessionsPath, approvalsToken, nil), http.StatusForbidden, apiv1.CodeForbidden)
+			if refused.Message != unknownCaller(account).body.Message {
+				t.Fatalf("CallerPolicy did not get the unknown-account refusal: %s", refused.Message)
+			}
+		})
+	}
+	t.Run("unreadable policies", func(t *testing.T) {
+		readErr := errors.New("CallerPolicy list denied")
+		live := interceptor.NewClient(f.c, interceptor.Funcs{
+			List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				lo := (&client.ListOptions{}).ApplyOptions(opts)
+				if _, ok := list.(*v1alpha1.CallerPolicyList); !ok || lo.Namespace != callerPolicyNamespace {
+					t.Fatalf("expected a CallerPolicy list in %s, got %T in %s", callerPolicyNamespace, list, lo.Namespace)
+				}
+				return readErr
+			},
+		})
+		if err := ValidatePortalApprovalsCallerPolicies(t.Context(), live); !errors.Is(err, readErr) {
+			t.Fatalf("startup check did not refuse unreadable policies: %v", err)
+		}
+	})
+}
+
+func TestPortalApprovalsSameAccountNameInOtherNamespaces(t *testing.T) {
+	for _, namespace := range []string{"dev-agents", "other"} {
+		t.Run(namespace, func(t *testing.T) {
+			f := newPortalApprovalsFixture(t)
+			account := namespace + "/" + portalApprovalsAccount
+			pod := f.pod.DeepCopy()
+			pod.Namespace, pod.UID, pod.ResourceVersion = namespace, "other-pod-uid", ""
+			if err := f.c.Create(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			id := saIdentity(account)
+			id.PodName, id.PodUID = pod.Name, string(pod.UID)
+			f.auth[approvalsToken] = id
+			refused := wantError(t, f.do(http.MethodGet, apiv1.PortalAsksPath+"?state=open", approvalsToken, nil), http.StatusForbidden, apiv1.CodeForbidden)
+			if refused.Message != unknownCaller(account).body.Message || f.storeReads != 0 {
+				t.Fatalf("same-name account was not refused as unknown: %s", refused.Message)
 			}
 		})
 	}

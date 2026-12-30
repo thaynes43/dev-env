@@ -132,15 +132,17 @@ principal the portal authenticated.
 | GET | `/v1/portal/asks/{id}` | portal reader or approval app, any state | 200 |
 | POST | `/v1/portal/asks/{id}/answer` | portal reader or approval app, while open and unexpired | 200 |
 
-The approval app uses `dev-agents/dev-env-v2-approvals`. The operator verifies
-the pod-bound token against the live pod's UID and ServiceAccount and refuses a
-pod being deleted. The account is reserved against other caller classes and
-grant delegation. It gets 403 for every route or method outside its three
+The approval app uses `dev-env-approvals/dev-env-v2-approvals`. The operator
+reads the pod directly from the Kubernetes API and checks the token against its
+UID and ServiceAccount. An unreadable pod or a pod being deleted is refused.
+The account is reserved against other caller classes and grant delegation.
+It gets 403 for every route or method outside its three
 entries above, including listing asks with `state=all` or no state.
 
 The account is off by default. To enable it, the operator requires
 `--enable-portal-approvals`, `--portal-approvals-issuer`, `--enable-asks`
-and `--session-namespace=dev-agents`. The issuer is an exact HTTPS URL with
+and `--session-namespace=dev-agents`. Asks and the home portal stay in
+`dev-agents`. The issuer is an exact HTTPS URL with
 no user information, query or fragment. The approval app can only answer
 with that exact issuer. While it is configured, the home portal cannot
 answer with it. Both checks run before the store.
