@@ -136,7 +136,8 @@ func newPhoneDBFixture(t *testing.T) *phoneDBFixture {
 			t.Fatal("configure disposable removal pool")
 		}
 		t.Cleanup(removalPool.Close)
-		f.store[i] = phoneStore{db: store, person: testPhonePerson, removalPool: removalPool}
+		f.store[i] = phoneStore{db: store, person: testPhonePerson, removalPool: removalPool,
+			fenceSecret: newPhoneFenceSecret(base64.StdEncoding.EncodeToString(make([]byte, 32)))}
 	}
 	return f
 }

@@ -89,7 +89,7 @@ func (g phoneGate) withActivePhone(ctx context.Context, id Handle, checked phone
 			!bytes.Equal(record.Credential, checked.Credential) {
 			return portal.ErrDenied
 		}
-		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
 			return err
 		}
 		return action(ctx, tx, record)
@@ -116,7 +116,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !before.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
-		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := lockPhoneToken(ctx, tx, id); err != nil {
@@ -129,7 +129,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !phone.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
-		if err := checkPhoneRemovalFence(ctx, tx, id); err != nil {
+		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
 			return err
 		}
 		tokens, err := g.identity.refresh(ctx, phone.Refresh)
@@ -162,7 +162,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 			g.removals.remember(id, replacement)
 			wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
 			defer cancel()
-			g.removals.fence.pin(wait, g.store.removalPool, id)
+			g.removals.fence.pin(wait, g.store, id)
 		}
 		return phoneRecord{}, "", err
 	}
@@ -178,7 +178,7 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 		g.removals.remember(id, refresh)
 		return nil
 	}
-	fencedBefore, err := phoneRemovalFenced(ctx, tx, id)
+	fencedBefore, err := g.store.removalFenced(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	// A remover can pin the fence while we wait for the row lock. Check
 	// again under the lock before treating a restored ciphertext as active.
 	// Even if the row was deleted, a live fence still protects the grant.
-	fencedAfter, err := phoneRemovalFenced(ctx, tx, id)
+	fencedAfter, err := g.store.removalFenced(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 		g.removals.remember(id, refresh)
 		wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
 		defer cancel()
-		g.removals.fence.pin(wait, g.store.removalPool, id)
+		g.removals.fence.pin(wait, g.store, id)
 	}
 	if rowErr != nil {
 		return rowErr
@@ -214,8 +214,8 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	return g.store.updatePhone(ctx, tx, id, latest)
 }
 
-func checkPhoneRemovalFence(ctx context.Context, tx pgx.Tx, id Handle) error {
-	fenced, err := phoneRemovalFenced(ctx, tx, id)
+func (s phoneStore) checkRemovalFence(ctx context.Context, tx pgx.Tx, id Handle) error {
+	fenced, err := s.removalFenced(ctx, tx, id)
 	if err != nil {
 		return err
 	}

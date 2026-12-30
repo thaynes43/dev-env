@@ -183,7 +183,7 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		db.Close()
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool}, provider, verifier, asks, c.Origin)
+	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool, fenceSecret: newPhoneFenceSecret(key)}, provider, verifier, asks, c.Origin)
 	if err != nil {
 		removalPool.Close()
 		db.Close()

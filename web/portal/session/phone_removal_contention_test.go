@@ -78,6 +78,9 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	switch kind {
 	case "exclusive-fence":
 		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1,$2)", hi, lo)
+	case "both-fences":
+		privateHi, privateLo := db.store[0].fenceSecret.key(id)
+		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1,$2), pg_advisory_xact_lock($3,$4)", hi, lo, privateHi, privateLo)
 	case "waiting-fence":
 		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1,$2)", hi, lo)
 	case "token":
@@ -113,7 +116,7 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	}()
 	t.Cleanup(func() {
 		stopWait()
-		<-done
+		_ = <-done
 		_ = waiter.Close(context.Background())
 	})
 	for {
@@ -130,9 +133,11 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	// Isolate the waiter in the production predicate. In a stable snapshot of
 	// pg_locks the waiter also has a conflicting holder on the same key.
 	onlyWaiter := strings.Replace(phoneRemovalFenceQuery, "FROM pg_catalog.pg_locks",
-		"FROM (SELECT * FROM pg_catalog.pg_locks WHERE pid=$3) AS waiting_locks", 1)
+		"FROM (SELECT * FROM pg_catalog.pg_locks WHERE pid=$5) AS waiting_locks", 1)
+	privateHi, privateLo := db.store[0].fenceSecret.key(id)
 	var fenced bool
-	if db.admin.QueryRow(ctx, onlyWaiter, int64(uint32(hi)), int64(uint32(lo)), waiterID).Scan(&fenced) != nil || !fenced {
+	if db.admin.QueryRow(ctx, onlyWaiter, int64(uint32(hi)), int64(uint32(lo)),
+		int64(uint32(privateHi)), int64(uint32(privateLo)), waiterID).Scan(&fenced) != nil || !fenced {
 		t.Fatal("the waiting advisory lock did not count as a fence")
 	}
 	return func() {
@@ -155,7 +160,7 @@ func TestPhoneRemovalFenceSurvivesAnotherFailedPin(t *testing.T) {
 	w := f.removePhone(first)
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 
-	release := db.holdPhoneLock(t, "exclusive-fence", second.phone)
+	release := db.holdPhoneLock(t, "both-fences", second.phone)
 	w = f.removePhone(second)
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 	release()
@@ -189,6 +194,15 @@ func TestPhoneRemovalReportsMissingGrant(t *testing.T) {
 
 func TestPhoneRemovalRevokesWhileReplacementIsInFlight(t *testing.T) {
 	db := newPhoneDBFixture(t)
+	for _, name := range []string{"token-lock", "token-and-exclusive-fence"} {
+		t.Run(name, func(t *testing.T) {
+			testPhoneRemovalWithInFlightReplacement(t, db, name == "token-and-exclusive-fence")
+		})
+	}
+}
+
+func testPhoneRemovalWithInFlightReplacement(t *testing.T, db *phoneDBFixture, holdFence bool) {
+	t.Helper()
 	f := db.fixture(t)
 	servers := f.tlsServers(t)
 	auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
@@ -218,6 +232,10 @@ func TestPhoneRemovalRevokesWhileReplacementIsInFlight(t *testing.T) {
 		<-read
 		t.Fatal("refresh never issued a replacement")
 	}
+	var releaseFence func()
+	if holdFence {
+		releaseFence = db.holdPhoneLock(t, "exclusive-fence", auth.phone)
+	}
 	w := f.removePhone(auth)
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 	if !f.provider.sentRevoke(testPhoneRefresh) {
@@ -226,6 +244,9 @@ func TestPhoneRemovalRevokesWhileReplacementIsInFlight(t *testing.T) {
 		t.Fatal("in-flight refresh suppressed the revoke call")
 	}
 	f.restorePhone(t, auth.phone, old)
+	if holdFence {
+		releaseFence()
+	}
 	close(deliver)
 	if status := <-read; status < 400 {
 		t.Fatalf("in-flight read served after the removal, status=%d", status)

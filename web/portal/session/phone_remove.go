@@ -159,8 +159,33 @@ func (g phoneGate) retryRemovals(ctx context.Context) {
 }
 
 func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempts map[Handle]phoneRemovalAttempt) Handle {
-	// Recover database-backed tombstones after a process restart. Awaiting
-	// work remembered locally still runs if the database list was rolled back.
+	seen := make(map[Handle]bool)
+	retry := func(id Handle) {
+		if ctx.Err() != nil || seen[id] {
+			return
+		}
+		seen[id] = true
+		attempt := attempts[id]
+		if g.store.db.now().Before(attempt.due) {
+			// Keep or recover the shared fence while backing off Authentik.
+			if g.removals.contains(id) {
+				wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+				defer cancel()
+				g.removals.fence.pin(wait, g.store, id)
+			}
+			return
+		}
+		if err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
+			attempts[id] = attempt.retryAt(g.store.db.now())
+		} else {
+			delete(attempts, id)
+		}
+	}
+	// Locally remembered grants need no database scan before retrying.
+	for _, id := range g.removals.ids() {
+		retry(id)
+	}
+	// Also pick up sealed tombstones after a process restart.
 	dbCtx, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
 	ids, err := g.store.pendingPhoneIDs(dbCtx, after)
 	cancel()
@@ -169,31 +194,8 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 		if len(ids) == 16 {
 			after = ids[len(ids)-1]
 		}
-	}
-	seen := make(map[Handle]bool, len(ids))
-	for _, id := range append(ids, g.removals.ids()...) {
-		if ctx.Err() != nil {
-			break
-		}
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		attempt := attempts[id]
-		if g.store.db.now().Before(attempt.due) {
-			// Keep or recover the shared fence while backing off Authentik
-			// requests. This is a bounded PostgreSQL operation only.
-			if g.removals.contains(id) {
-				lockCtx, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-				g.removals.fence.pin(lockCtx, g.store.removalPool, id)
-				cancel()
-			}
-			continue
-		}
-		if err := g.proveRemoval(ctx, id); err != nil && g.removals.contains(id) {
-			attempts[id] = attempt.retryAt(g.store.db.now())
-		} else {
-			delete(attempts, id)
+		for _, id := range ids {
+			retry(id)
 		}
 	}
 	for id := range attempts {
@@ -226,7 +228,7 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 		}
 	}
 
-	g.removals.fence.pin(wait, g.store.removalPool, id)
+	g.removals.fence.pin(wait, g.store, id)
 	_ = g.store.runRemoval(wait, func(ctx context.Context, tx pgx.Tx) error {
 		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
 		if err != nil {
@@ -251,7 +253,7 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle) error {
 	if err != nil {
 		recoverFence, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
 		defer cancel()
-		g.removals.fence.pin(recoverFence, g.store.removalPool, id)
+		g.removals.fence.pin(recoverFence, g.store, id)
 		return err
 	}
 	g.removals.finish(id)

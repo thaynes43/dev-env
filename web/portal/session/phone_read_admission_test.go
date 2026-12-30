@@ -14,8 +14,9 @@ func TestPhoneReadLimitIsPerSession(t *testing.T) {
 	auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
 	other := f.addSession(t, db.store[0], auth.phone, db.now())
 	var offset atomic.Int64
+	start := db.now()
 	for _, store := range db.store {
-		store.db.admissionNow = func(real time.Time) time.Time { return real.Add(time.Duration(offset.Load())) }
+		store.db.admissionNow = func(time.Time) time.Time { return start.Add(time.Duration(offset.Load())) }
 	}
 	get := func(replica int, path string, session phoneTestSession) int {
 		return phoneTestRequest(f.replica[replica], "GET", path, phoneAuthCookie, session, testPhoneOrigin, nil).Code

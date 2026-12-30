@@ -694,8 +694,11 @@ Authentik until they expire. The app needs a fresh refresh token check
 before it reads or dispatches.
 
 Other replicas refuse a phone when any granted or waiting advisory lock
-exists on its fence key. A removal uses a nonblocking shared fence on a
-separate connection for that phone. The refresh path retains an in-flight
+exists on either fence key. A removal tries shared locks on the phone's
+public key and a second key derived from the app's sealing key. It keeps
+its locks on a separate connection for that phone. The second key
+protects the in-flight refresh when a conflicting public lock is released.
+The refresh path retains an in-flight
 replacement for revocation if removal wins or if its write cannot be
 confirmed. Unfinished removals are retried with delays that double from
 five seconds to five minutes. A pending grant or its completed proof

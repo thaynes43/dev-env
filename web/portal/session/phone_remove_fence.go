@@ -2,13 +2,13 @@ package session
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/thaynes43/dev-env/web/portal"
 )
@@ -31,6 +31,24 @@ type phoneFenceConnection struct {
 func removalFenceKey(id Handle) (int32, int32) {
 	hash := sha256.Sum256(append([]byte("approval/unfinished-removal/"), id[:]...))
 	return int32(binary.BigEndian.Uint32(hash[:4])), int32(binary.BigEndian.Uint32(hash[4:8]))
+}
+
+type phoneFenceSecret [sha256.Size]byte
+
+func (phoneFenceSecret) String() string     { return "[phone fence key]" }
+func (s phoneFenceSecret) GoString() string { return s.String() }
+
+func newPhoneFenceSecret(sealingKey string) phoneFenceSecret {
+	mac := hmac.New(sha256.New, []byte(sealingKey))
+	_, _ = mac.Write([]byte("dev-env/approval/removal-fence/v1"))
+	return phoneFenceSecret(mac.Sum(nil))
+}
+
+func (s phoneFenceSecret) key(id Handle) (int32, int32) {
+	mac := hmac.New(sha256.New, s[:])
+	_, _ = mac.Write(id[:])
+	sum := mac.Sum(nil)
+	return int32(binary.BigEndian.Uint32(sum[:4])), int32(binary.BigEndian.Uint32(sum[4:8]))
 }
 
 // reserve returns a locked entry. Database operations on it do not occupy
@@ -59,7 +77,7 @@ func (f *phoneRemovalFence) reserve(id Handle) *phoneFenceConnection {
 	return entry
 }
 
-func (f *phoneRemovalFence) pin(ctx context.Context, pool *pgxpool.Pool, id Handle) {
+func (f *phoneRemovalFence) pin(ctx context.Context, store phoneStore, id Handle) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -75,11 +93,16 @@ func (f *phoneRemovalFence) pin(ctx context.Context, pool *pgxpool.Pool, id Hand
 		_ = entry.conn.Close(ctx)
 		entry.conn = nil
 	}
-	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	conn, err := pgx.ConnectConfig(ctx, store.removalPool.Config().ConnConfig)
 	if err == nil {
 		hi, lo := removalFenceKey(id)
-		var held bool
-		if err := conn.QueryRow(ctx, "SELECT pg_catalog.pg_try_advisory_lock_shared($1,$2)", hi, lo).Scan(&held); err == nil && held {
+		privateHi, privateLo := store.fenceSecret.key(id)
+		var held, privateHeld bool
+		// The private key keeps a fence in our own session when a user
+		// holds the public key exclusively and later releases it. That
+		// release cannot let a pre-removal refresh persist as active.
+		if err := conn.QueryRow(ctx, `SELECT pg_catalog.pg_try_advisory_lock_shared($1,$2),
+			pg_catalog.pg_try_advisory_lock_shared($3,$4)`, privateHi, privateLo, hi, lo).Scan(&privateHeld, &held); err == nil && (held || privateHeld) {
 			entry.conn = conn
 			return
 		}
@@ -137,13 +160,15 @@ const phoneRemovalFenceQuery = `SELECT EXISTS (
 	SELECT 1 FROM pg_catalog.pg_locks
 	WHERE locktype='advisory' AND objsubid=2
 	  AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
-	  AND classid=($1::bigint)::oid AND objid=($2::bigint)::oid
+	  AND (classid,objid) IN ((($1::bigint)::oid,($2::bigint)::oid), (($3::bigint)::oid,($4::bigint)::oid))
 )`
 
-func phoneRemovalFenced(ctx context.Context, tx pgx.Tx, id Handle) (bool, error) {
+func (s phoneStore) removalFenced(ctx context.Context, tx pgx.Tx, id Handle) (bool, error) {
 	hi, lo := removalFenceKey(id)
+	privateHi, privateLo := s.fenceSecret.key(id)
 	var fenced bool
-	err := tx.QueryRow(ctx, phoneRemovalFenceQuery, int64(uint32(hi)), int64(uint32(lo))).Scan(&fenced)
+	err := tx.QueryRow(ctx, phoneRemovalFenceQuery, int64(uint32(hi)), int64(uint32(lo)),
+		int64(uint32(privateHi)), int64(uint32(privateLo))).Scan(&fenced)
 	if err != nil {
 		return false, portal.ErrUnavailable
 	}

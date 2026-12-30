@@ -27,6 +27,7 @@ type phoneStore struct {
 	db          *PostgresStore
 	person      portal.Principal
 	removalPool *pgxpool.Pool
+	fenceSecret phoneFenceSecret
 }
 
 type phoneRecord struct {
