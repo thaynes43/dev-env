@@ -1,6 +1,10 @@
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thaynes43/dev-env/api/coordination"
+)
 
 // InboxMessage is durable API content. It has no Session owner reference,
 // status controller, expiry or provider-delivery side effect.
@@ -19,16 +23,22 @@ type InboxMessageList struct {
 	Items           []InboxMessage `json:"items"`
 }
 
-// MeatballServiceAccount is the only caller account a parent note stores.
-// The kubebuilder enum on InboxCaller.ServiceAccount repeats this value;
-// markers cannot reference a Go constant.
-const MeatballServiceAccount = "dev-env-system/dev-env-meatball"
+// Parent-note caller accounts. The schema enum repeats these values.
+const (
+	MeatballServiceAccount = coordination.MeatballServiceAccount
+	DuetServiceAccount     = coordination.DuetServiceAccount
+)
 
-// InboxCaller is the Meatball account and the CallerPolicy that admitted it.
+// IsParentCallerAccount reports whether the account can be a parent-note party.
+func IsParentCallerAccount(account string) bool {
+	return coordination.IsParentCallerAccount(account)
+}
+
+// InboxCaller is a front-door account and the CallerPolicy that admitted it.
 // The server sets both fields. serviceAccount is namespace/name, at most 317
 // characters, and policyUID is the CallerPolicy UID, at most 128 characters.
 type InboxCaller struct {
-	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball"
+	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball";"dev-env-system/dev-env-claude-duet"
 	// +kubebuilder:validation:MaxLength=317
 	ServiceAccount string `json:"serviceAccount"`
 	// +kubebuilder:validation:MinLength=1
@@ -56,7 +66,7 @@ type InboxMessageSpec struct {
 	// is set.
 	// +optional
 	Sender SessionIdentity `json:"sender,omitzero"`
-	// CallerSender is set when the Meatball account writes. Exactly one of
+	// CallerSender is set when a front-door account writes. Exactly one of
 	// sender and callerSender is set.
 	// +optional
 	CallerSender *InboxCaller `json:"callerSender,omitempty"`
@@ -64,7 +74,7 @@ type InboxMessageSpec struct {
 	// is set.
 	// +optional
 	Recipient SessionIdentity `json:"recipient,omitzero"`
-	// CallerRecipient is set when the parent is the Meatball account. Exactly
+	// CallerRecipient is set when the parent is a front-door account. Exactly
 	// one of recipient and callerRecipient is set.
 	// +optional
 	CallerRecipient *InboxCaller    `json:"callerRecipient,omitempty"`

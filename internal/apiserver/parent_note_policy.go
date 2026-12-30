@@ -21,15 +21,18 @@ func policyInboxCaller(c *caller) *coord.InboxCaller {
 	if c == nil || c.policy == nil {
 		return nil
 	}
-	return &coord.InboxCaller{ServiceAccount: meatballAccount, PolicyUID: string(c.policy.UID)}
+	return &coord.InboxCaller{ServiceAccount: c.parent, PolicyUID: string(c.policy.UID)}
 }
 
 func (s *Server) policyNoteFence(ctx context.Context, c *caller) error {
-	p, err := s.readCallerPolicy(ctx)
+	if c == nil || c.policy == nil {
+		return inboxHidden()
+	}
+	p, err := s.readCallerPolicy(ctx, c.parent)
 	if err != nil {
 		return err
 	}
-	if c == nil || c.policy == nil || p == nil || p.UID != c.policy.UID || p.Spec.ServiceAccount != meatballAccount {
+	if p == nil || p.UID != c.policy.UID {
 		return inboxHidden()
 	}
 	return nil
@@ -74,7 +77,7 @@ func (s *Server) storeParentNote(ctx context.Context, spec coord.InboxMessageSpe
 	return s.finishParentNote(m, created, spec)
 }
 
-func (s *Server) tellMeatballParent(ctx context.Context, c *caller, sender *v1alpha1.AgentSession, snapshot projectcatalog.Snapshot, req apiv1.TellParentRequest) (int, any, error) {
+func (s *Server) tellPolicyParent(ctx context.Context, c *caller, sender *v1alpha1.AgentSession, snapshot projectcatalog.Snapshot, req apiv1.TellParentRequest) (int, any, error) {
 	if !slices.Contains(s.InboxProjects, snapshot.Project()) {
 		return 0, nil, inboxHidden()
 	}
@@ -88,7 +91,7 @@ func (s *Server) tellMeatballParent(ctx context.Context, c *caller, sender *v1al
 		if !inbox.IsParentNote(existing) {
 			return 0, nil, parentNoteKeyConflict()
 		}
-		if existing.Spec.CallerRecipient != nil && existing.Spec.CallerRecipient.ServiceAccount == meatballAccount {
+		if existing.Spec.CallerRecipient != nil && existing.Spec.CallerRecipient.ServiceAccount == sender.Spec.Parent {
 			copied := *existing.Spec.CallerRecipient
 			spec.CallerRecipient = &copied
 		}
@@ -100,14 +103,17 @@ func (s *Server) tellMeatballParent(ctx context.Context, c *caller, sender *v1al
 	if !errors.Is(err, inbox.ErrNotFound) {
 		return 0, nil, inboxUnknown()
 	}
-	p, err := s.readCallerPolicy(ctx)
+	p, err := s.readCallerPolicy(ctx, sender.Spec.Parent)
 	if err != nil {
 		return 0, nil, err
 	}
-	if p == nil || p.Spec.ServiceAccount != meatballAccount {
+	if p == nil {
 		return 0, nil, newError(http.StatusUnprocessableEntity, apiv1.CodeInvalid, "this Session has no recorded session parent")
 	}
-	spec.CallerRecipient = &coord.InboxCaller{ServiceAccount: meatballAccount, PolicyUID: string(p.UID)}
+	if sender.Spec.Parent == duetAccount && sender.Annotations[duetPolicyUID] != string(p.UID) {
+		return 0, nil, inboxHidden()
+	}
+	spec.CallerRecipient = &coord.InboxCaller{ServiceAccount: sender.Spec.Parent, PolicyUID: string(p.UID)}
 	if !inbox.ValidMessage(spec) {
 		return 0, nil, badRequest("parent note intent or saved sender attribution is invalid")
 	}
@@ -121,7 +127,7 @@ func (s *Server) tellMeatballParent(ctx context.Context, c *caller, sender *v1al
 	if err := s.parentNoteSenderFence(ctx, c, sender); err != nil {
 		return 0, nil, err
 	}
-	fresh, err := s.readCallerPolicy(ctx)
+	fresh, err := s.readCallerPolicy(ctx, sender.Spec.Parent)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -3,11 +3,12 @@ package v1alpha1
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // CallerPolicy is one caller's contract (DESIGN-060 7.1, DESIGN-064 6.4).
-// The front-door shape is Meatball's seven fields, all required together and
-// unchanged. The summon shape is spec.summon. An object has exactly one.
+// The front-door shape admits Meatball or Claude Duet. The summon shape is
+// spec.summon. An object has exactly one.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
+// +kubebuilder:validation:XValidation:rule="(self.metadata.name == 'claude-duet') == (has(self.spec.serviceAccount) && self.spec.serviceAccount == 'dev-env-system/dev-env-claude-duet')",message="metadata.name claude-duet is reserved for the Claude Duet service account and required for that account"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.summon) || self.metadata.name == self.spec.summon.serviceAccount.replace('/', '.')",message="metadata.name must be the summon service account with the slash replaced by a dot"
 type CallerPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -48,16 +49,16 @@ const (
 	SummonOnUnreportedFailed    SummonOnUnreported = "failed"
 )
 
-// CallerPolicySpec is exactly one shape. The seven front-door fields have no
-// defaults and are all present together; effort and route rights for that
-// shape stay fixed by the API. A summon entry names its own effort.
+// CallerPolicySpec is exactly one shape. The seven common front-door fields
+// have no defaults and are all present together. Front-door effort and route
+// rights are fixed by the API. A summon entry names its own effort.
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.serviceAccount) && has(self.mode) && has(self.profile) && has(self.models) && has(self.maxConcurrent) && has(self.maxTimeout) && has(self.maxWorkers) && !has(self.summon)) || (!has(self.serviceAccount) && !has(self.mode) && !has(self.profile) && !has(self.models) && !has(self.maxConcurrent) && !has(self.maxTimeout) && !has(self.maxWorkers) && has(self.summon))",message="exactly one of the front-door shape (serviceAccount, mode, profile, models, maxConcurrent, maxTimeout, maxWorkers) and summon"
 type CallerPolicySpec struct {
 	// ServiceAccount, with Mode, Profile, Models, MaxConcurrent, MaxTimeout
 	// and MaxWorkers, is the front-door shape. All seven are set together, or
 	// none are, when spec.summon is set.
-	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball"
+	// +kubebuilder:validation:Enum="dev-env-system/dev-env-meatball";"dev-env-system/dev-env-claude-duet"
 	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	ServiceAccount string `json:"serviceAccount,omitempty"`

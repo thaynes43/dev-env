@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/inbox"
 )
@@ -26,6 +27,9 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 	if err != nil {
 		return 0, nil, err
 	}
+	if err := s.sessionAnswerCallerFence(ctx, sender, note); err != nil {
+		return 0, nil, err
+	}
 	var req apiv1.AnswerParentRequest
 	if err := boundedInboxJSON(r, inbox.MaxRequestBytes, &req); err != nil {
 		return 0, nil, err
@@ -36,7 +40,7 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 	ref := inbox.Ref(note)
 	spec := coord.InboxMessageSpec{
 		Project: note.Spec.Project, Key: req.Key, Text: req.Text, Kind: inbox.KindReply,
-		Sender: party, Recipient: note.Spec.Sender, InReplyTo: &ref,
+		Sender: party, Recipient: note.Spec.Sender, CallerRecipient: note.Spec.CallerSender, InReplyTo: &ref,
 		Actor: inboxActor(c), Repository: sender.Spec.Repo, Provider: string(sender.Spec.Agent), RequestedModel: sender.Spec.Model,
 		// The parent need not have a snapshot. Project provenance is the
 		// child's saved snapshot; writer attribution is the current parent.
@@ -51,6 +55,9 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 			return 0, nil, parentNoteKeyConflict()
 		}
 		if err := s.parentNoteSenderFence(ctx, c, sender); err != nil {
+			return 0, nil, err
+		}
+		if err := s.sessionAnswerCallerFence(ctx, sender, note); err != nil {
 			return 0, nil, err
 		}
 		return s.finishParentNote(existing, false, spec)
@@ -75,6 +82,9 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 	if inbox.Ref(fresh) != ref {
 		return 0, nil, inboxHidden()
 	}
+	if err := s.sessionAnswerCallerFence(ctx, sender, fresh); err != nil {
+		return 0, nil, err
+	}
 	// Use the peer inbox's check-then-create race rule (DESIGN-062 7.1).
 	// Each answer is immutable; concurrent distinct keys can both land.
 	m, created, err := s.Inbox.CreateParentNote(ctx, spec)
@@ -93,8 +103,8 @@ func (s *Server) answerParentNote(ctx context.Context, _ http.ResponseWriter, r 
 	return s.finishParentNote(m, created, spec)
 }
 
-// Direction and kind are checked before a reply is read or created. Replies,
-// plain messages, peer records and the other party all look like absence.
+// Direction and kind are checked before a reply is read or created. A Duet
+// plain message is answerable by its child but has no held wait.
 func (s *Server) parentNoteFor(ctx context.Context, name string, party coord.SessionIdentity, answer bool) (*coord.InboxMessage, error) {
 	m, err := s.Inbox.GetParentNote(ctx, name, party)
 	if errors.Is(err, inbox.ErrNotFound) {
@@ -103,8 +113,27 @@ func (s *Server) parentNoteFor(ctx context.Context, name string, party coord.Ses
 	if err != nil {
 		return nil, inboxUnknown()
 	}
-	if !validParentNoteKind(m.Spec.Kind) || (answer && m.Spec.Recipient != party) || (!answer && m.Spec.Sender != party) {
+	duetMessage := m.Spec.Kind == "" && m.Spec.CallerSender != nil && m.Spec.CallerSender.ServiceAccount == duetAccount
+	if answer && m.Spec.Recipient == party && (validParentNoteKind(m.Spec.Kind) || duetMessage) {
+		return m, nil
+	}
+	if answer || m.Spec.Sender != party || !validParentNoteKind(m.Spec.Kind) {
 		return nil, inboxHidden()
 	}
 	return m, nil
+}
+
+func (s *Server) sessionAnswerCallerFence(ctx context.Context, sender *v1alpha1.AgentSession, note *coord.InboxMessage) error {
+	if note.Spec.CallerSender == nil {
+		return nil
+	}
+	if sender.Spec.Parent != duetAccount || note.Spec.CallerSender.ServiceAccount != sender.Spec.Parent ||
+		sender.Annotations[duetPolicyUID] != note.Spec.CallerSender.PolicyUID {
+		return inboxHidden()
+	}
+	policy, err := s.readCallerPolicy(ctx, sender.Spec.Parent)
+	if err != nil || policy == nil || string(policy.UID) != note.Spec.CallerSender.PolicyUID {
+		return inboxHidden()
+	}
+	return nil
 }

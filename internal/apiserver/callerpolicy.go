@@ -14,26 +14,40 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 )
 
 const (
-	meatballAccount       = "dev-env-system/dev-env-meatball"
+	meatballAccount       = coord.MeatballServiceAccount
+	duetAccount           = coord.DuetServiceAccount
 	callerPolicyNamespace = "dev-env-system"
 	callerPolicyName      = "meatball"
+	duetPolicyUID         = "dev-env.haynesops.com/duet-policy-uid"
 	callerParentUID       = "dev-env.haynesops.com/caller-capacity-parent-uid"
 )
 
+var frontDoorCallers = map[string]struct {
+	name, label string
+}{
+	meatballAccount: {name: callerPolicyName, label: "Meatball"},
+	duetAccount:     {name: "claude-duet", label: "Claude Duet"},
+}
+
 // readCallerPolicy never consults the manager's cache: removal revokes the
 // caller immediately. A missing CRD or object enrolls nobody.
-func (s *Server) readCallerPolicy(ctx context.Context) (*v1alpha1.CallerPolicy, error) {
+func (s *Server) readCallerPolicy(ctx context.Context, account string) (*v1alpha1.CallerPolicy, error) {
+	frontDoor, ok := frontDoorCallers[account]
+	if !ok {
+		return nil, nil
+	}
 	if s.Live == nil {
 		return nil, newError(http.StatusServiceUnavailable, apiv1.CodeUnavailable, "CallerPolicy cannot be read")
 	}
 	var p v1alpha1.CallerPolicy
-	err := s.Live.Get(ctx, types.NamespacedName{Namespace: callerPolicyNamespace, Name: callerPolicyName}, &p)
+	err := s.Live.Get(ctx, types.NamespacedName{Namespace: callerPolicyNamespace, Name: frontDoor.name}, &p)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return nil, nil
 	}
@@ -42,11 +56,12 @@ func (s *Server) readCallerPolicy(ctx context.Context) (*v1alpha1.CallerPolicy, 
 	}
 	// Fail closed on a stale installed schema as well as on invalid fake data.
 	timeout, err := time.ParseDuration(p.Spec.MaxTimeout)
-	if !p.DeletionTimestamp.IsZero() || p.UID == "" || p.Spec.ServiceAccount != meatballAccount ||
-		p.Spec.Mode != "task" || p.Spec.Profile != "dev" || p.Spec.MaxConcurrent < 1 || p.Spec.MaxConcurrent > 2 ||
-		p.Spec.MaxWorkers < 1 || p.Spec.MaxWorkers > 4 || err != nil || timeout <= 0 || timeout > 4*time.Hour ||
-		len(p.Spec.MaxTimeout) > 32 || len(p.Spec.Models) < 1 || len(p.Spec.Models) > 3 {
-		return nil, forbidden("CallerPolicy is not a valid Meatball policy")
+	if p.Name != frontDoor.name || p.Namespace != callerPolicyNamespace || !p.DeletionTimestamp.IsZero() || p.UID == "" ||
+		p.Spec.Summon != nil || p.Spec.ServiceAccount != account || p.Spec.Mode != "task" || p.Spec.Profile != "dev" ||
+		p.Spec.MaxConcurrent < 1 || p.Spec.MaxConcurrent > 2 || p.Spec.MaxWorkers < 1 || p.Spec.MaxWorkers > 4 ||
+		err != nil || timeout <= 0 || timeout > 4*time.Hour || len(p.Spec.MaxTimeout) > 32 ||
+		len(p.Spec.Models) < 1 || len(p.Spec.Models) > 3 {
+		return nil, forbidden("CallerPolicy is not a valid %s policy", frontDoor.label)
 	}
 	seen := make(map[string]bool)
 	for _, model := range p.Spec.Models {
@@ -127,7 +142,10 @@ func (s *Server) preparePolicySession(ctx context.Context, req apiv1.CreateSessi
 	return req, nil
 }
 
-func policyCallerDenied() error {
+func policyCallerDenied(c *caller) error {
+	if c.parent == duetAccount {
+		return forbidden("CallerPolicy permits creating tasks, reading or suspending only sessions this caller started, and parent notes for those sessions")
+	}
 	return forbidden("CallerPolicy permits creating tasks, reading or reaping only sessions this caller started, and parent notes for those sessions")
 }
 
@@ -141,18 +159,27 @@ func policyCallerAllowed(c *caller, r *http.Request) error {
 	if r.URL.Path == apiv1.SessionsPath && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
 		return nil
 	}
-	if name := r.PathValue("name"); name != "" && r.URL.Path == apiv1.SessionPath(name) && (r.Method == http.MethodGet || r.Method == http.MethodDelete) {
-		return nil
-	}
-	if name := r.PathValue("name"); name != "" && r.URL.Path == apiv1.SessionRaisePath(name) {
-		// The raise handler returns the section 6.7 sentence. Slice (c) is
-		// what adds spec.raise; until then every policy caller is refused there.
-		return nil
+	if name := r.PathValue("name"); name != "" {
+		switch r.URL.Path {
+		case apiv1.SessionPath(name):
+			if r.Method == http.MethodGet || (c.parent == meatballAccount && r.Method == http.MethodDelete) {
+				return nil
+			}
+		case apiv1.SessionSuspendPath(name):
+			if c.parent == duetAccount && r.Method == http.MethodPost {
+				return nil
+			}
+		case apiv1.SessionRaisePath(name):
+			if c.parent == meatballAccount {
+				// Preserve Meatball's refusal from the raise handler.
+				return nil
+			}
+		}
 	}
 	if policyParentNoteRoute(r) {
 		return nil
 	}
-	return policyCallerDenied()
+	return policyCallerDenied(c)
 }
 
 func policyParentNoteRoute(r *http.Request) bool {
@@ -175,7 +202,8 @@ func policyParentNoteRoute(r *http.Request) bool {
 }
 
 func policyOwns(c *caller, sess *v1alpha1.AgentSession) bool {
-	return sess.UID != "" && sess.Spec.Parent == c.parent
+	return sess.UID != "" && sess.Spec.Parent == c.parent &&
+		(c.parent != duetAccount || c.policy != nil && sess.Annotations[duetPolicyUID] == string(c.policy.UID))
 }
 
 // Keep existing strict clients able to read a new policy-created session.
@@ -210,7 +238,7 @@ func withoutCallerWorkerCap(body any) any {
 func (s *Server) policySession(ctx context.Context, key types.NamespacedName, c *caller) (*v1alpha1.AgentSession, error) {
 	var sess v1alpha1.AgentSession
 	if s.Live == nil || s.Live.Get(ctx, key, &sess) != nil || !policyOwns(c, &sess) {
-		return nil, policyCallerDenied()
+		return nil, policyCallerDenied(c)
 	}
 	return &sess, nil
 }
@@ -237,7 +265,7 @@ func (s *Server) admitCallerCapacityExcept(ctx context.Context, c *caller, excep
 	var cap int32
 	switch {
 	case c.kind == kindPolicy:
-		p, err := s.readCallerPolicy(ctx)
+		p, err := s.readCallerPolicy(ctx, c.parent)
 		if err != nil {
 			return err
 		}
@@ -328,16 +356,22 @@ func staleTitleCRD(err error) bool {
 // Only newly bounded targets enter this path, whoever requested their resume.
 // A worker's durable parent UID prevents orphaning or name reuse from turning
 // its next resume into an unbounded legacy operation.
-func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.AgentSession) (*caller, error) {
-	if sess.Spec.Parent == meatballAccount && sess.Spec.Limits != nil && sess.Spec.Limits.MaxWorkers != nil {
-		p, err := s.readCallerPolicy(ctx)
+func (s *Server) callerForBoundedResume(ctx context.Context, sess *v1alpha1.AgentSession, humanResume bool) (*caller, error) {
+	if _, ok := frontDoorCallers[sess.Spec.Parent]; ok && sess.Spec.Limits != nil && sess.Spec.Limits.MaxWorkers != nil {
+		p, err := s.readCallerPolicy(ctx, sess.Spec.Parent)
 		if err != nil {
 			return nil, err
 		}
 		if p == nil {
 			return nil, forbidden("CallerPolicy is unavailable; cannot resume its bounded session")
 		}
-		return &caller{kind: kindPolicy, parent: meatballAccount, policy: p}, nil
+		c := &caller{kind: kindPolicy, parent: sess.Spec.Parent, policy: p}
+		// A human resumes under the current policy's capacity without moving
+		// the session into the replacement policy's own view.
+		if !humanResume && sess.Spec.Parent == duetAccount && !policyOwns(c, sess) {
+			return nil, policyCallerDenied(c)
+		}
+		return c, nil
 	}
 	uid := sess.Annotations[callerParentUID]
 	if uid == "" {

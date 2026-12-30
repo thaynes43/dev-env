@@ -36,12 +36,13 @@ func validParentNoteSpec(spec coord.InboxMessageSpec) bool {
 	sessionPair := ValidSession(spec.Sender) && ValidSession(spec.Recipient) && spec.CallerSender == nil && spec.CallerRecipient == nil
 	sessionNote := sessionPair && spec.InReplyTo == nil && (spec.Kind == KindQuestion || spec.Kind == KindResult || spec.Kind == KindBlocker)
 	sessionReply := sessionPair && spec.Kind == KindReply && spec.InReplyTo != nil && ValidRef(*spec.InReplyTo)
-	childToCaller := ValidSession(spec.Sender) && spec.Recipient == (coord.SessionIdentity{}) && spec.CallerSender == nil && validCaller(spec.CallerRecipient) &&
-		spec.InReplyTo == nil && (spec.Kind == KindQuestion || spec.Kind == KindResult || spec.Kind == KindBlocker)
+	childToCaller := ValidSession(spec.Sender) && spec.Recipient == (coord.SessionIdentity{}) && spec.CallerSender == nil && validCaller(spec.CallerRecipient)
+	childNote := childToCaller && spec.InReplyTo == nil && (spec.Kind == KindQuestion || spec.Kind == KindResult || spec.Kind == KindBlocker)
+	childReply := childToCaller && spec.CallerRecipient.ServiceAccount == coord.DuetServiceAccount && spec.Kind == KindReply && spec.InReplyTo != nil && ValidRef(*spec.InReplyTo)
 	callerWrite := spec.Sender == (coord.SessionIdentity{}) && ValidSession(spec.Recipient) && validCaller(spec.CallerSender) && spec.CallerRecipient == nil
 	callerReply := callerWrite && spec.Kind == KindReply && spec.InReplyTo != nil && ValidRef(*spec.InReplyTo)
 	callerPlain := callerWrite && spec.Kind == "" && spec.InReplyTo == nil
-	return sessionNote || sessionReply || childToCaller || callerReply || callerPlain
+	return sessionNote || sessionReply || childNote || childReply || callerReply || callerPlain
 }
 
 func callerEqual(a, b *coord.InboxCaller) bool {
@@ -136,7 +137,11 @@ func (s KubeStore) ValidParentReply(q, reply *coord.InboxMessage) bool {
 	if q.Spec.CallerRecipient != nil && q.Spec.Recipient == (coord.SessionIdentity{}) {
 		return reply.Spec.Sender == (coord.SessionIdentity{}) && reply.Spec.Recipient == q.Spec.Sender && callerEqual(reply.Spec.CallerSender, q.Spec.CallerRecipient)
 	}
-	return reply.Spec.CallerSender == nil && reply.Spec.Sender == q.Spec.Recipient && reply.Spec.Recipient == q.Spec.Sender
+	if q.Spec.CallerSender != nil {
+		return q.Spec.Kind == "" && q.Spec.CallerSender.ServiceAccount == coord.DuetServiceAccount &&
+			reply.Spec.Sender == q.Spec.Recipient && callerEqual(reply.Spec.CallerRecipient, q.Spec.CallerSender)
+	}
+	return reply.Spec.CallerSender == nil && reply.Spec.CallerRecipient == nil && reply.Spec.Sender == q.Spec.Recipient && reply.Spec.Recipient == q.Spec.Sender
 }
 
 // ParentReplies returns a bounded snapshot and its resourceVersion. Starting

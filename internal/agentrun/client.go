@@ -126,7 +126,11 @@ func (a *app) callWith(ctx context.Context, c *conn, method, path string, query 
 // callWithRetryObserver preserves callWith's retry policy and reports only
 // retries that actually occur. Delegate decisions use this to explain a 409
 // after an earlier attempt whose result may have been lost.
-func (a *app) callWithRetryObserver(ctx context.Context, c *conn, method, path string, query url.Values, body, out any, retry bool, onRetry func(int, error)) (int, error) {
+func (a *app) callWithRetryObserver(ctx context.Context, c *conn, method, path string, query url.Values, body, out any, retry bool, onRetry func(int, error)) (httpStatus int, callErr error) {
+	var answer []byte
+	if ctx.Value(operatorDiagnosticsKey{}) != nil {
+		defer func() { callErr = safeOperatorError(ctx, httpStatus, answer, callErr) }()
+	}
 	var payload []byte
 	if body != nil {
 		var err error
@@ -140,6 +144,7 @@ func (a *app) callWithRetryObserver(ctx context.Context, c *conn, method, path s
 	}
 	for attempt := 0; ; attempt++ {
 		status, headers, raw, err := a.sendWithHeaders(ctx, c, method, target, payload)
+		answer = raw
 		var ee *exitError
 		if errors.As(err, &ee) {
 			// A token that could not be read or minted: retrying changes nothing.
@@ -190,7 +195,7 @@ func (a *app) callWithRetryObserver(ctx context.Context, c *conn, method, path s
 			headers.Get(apiv1.ClaudeAuthHistoryHeader) != apiv1.ClaudeAuthHistoryV1 {
 			return status, fail(ExitFailed, "the operator does not offer the Claude auth history view")
 		}
-		if out != nil && len(raw) > 0 {
+		if out != nil && (len(raw) > 0 || ctx.Value(operatorDiagnosticsKey{}) != nil) {
 			if err := json.Unmarshal(raw, out); err != nil {
 				if writeOnce {
 					return status, unconfirmed(method, path, fmt.Sprintf("the answer is not the expected JSON: %v", err))
