@@ -1,6 +1,6 @@
 # DESIGN-082 | Approve from the phone in one flow
 
-**Status** 2026-12-29: Proposed. Slice 1 is being built. The decision page is a prototype. Everything in section 7 is held for Tom. [OP219](https://work.haynesnetwork.com/work_packages/219), with OP254 (Asks) and OP614 (update approvals). It builds on [DESIGN-034](034-agent-asks-and-approvals-board.md) and [ADR-021](../adrs/021-grants-through-the-asks-board.md) grant cards, and changes no authority by itself.
+**Status** 2026-12-29: Proposed. Slice 1 is merged and not installed. The decision page is reviewed source. Section 9 allows a private build of 7B and 7C with nothing live. Everything in section 7 stays held for Tom. [OP219](https://work.haynesnetwork.com/work_packages/219), with OP254 (Asks) and OP614 (update approvals). It builds on [DESIGN-034](034-agent-asks-and-approvals-board.md) and [ADR-021](../adrs/021-grants-through-the-asks-board.md) grant cards, and changes no authority by itself.
 
 ## 1. What Tom asked for
 
@@ -100,7 +100,7 @@ That was about OpenProject, which has had a public address behind Authentik sinc
 | Served | One request page, its answer, the list of open requests, sign-in and callback, and the web app's own files. Every other path is refused by the server and again by the route |
 | Not served | Sessions, conversations, usage, sending messages, launching, claims |
 | Process | A separate deployment of the portal image that mounts only what these routes need. A fault in the portal's larger surface is then not on the internet |
-| Sign-in | Its own Authentik application, limited to the group that may use the portal today |
+| Sign-in | Its own Authentik application, for Tom only: his exact account, and the portal's group as well. Another person needs his explicit yes |
 | Record | Each Authentik application has its own issuer, so an answer given here carries a different issuer from one given on the home-network portal. The server accepts exactly these two issuers, checks the person's group with the application that signed them in, and stores the issuer and subject it saw. The record shows which address was used. It does not merge the two into one identity. An unclear answer is retried only from the address that sent it |
 | Limits | The existing limit on sign-in starts, plus a limit on answers |
 | Network | The tunnel and the external Traefik reach only this service. It reaches only Authentik, its database and the operator |
@@ -116,21 +116,30 @@ What it costs: anyone on the internet can reach the sign-in page of a service th
 - **On the phone:** only the passkey, in the phone's keychain, and a session cookie that ends after ten minutes at most. A new cookie is given only after Face ID with that phone's own passkey, or after a full Authentik sign-in. The refresh token alone never creates or extends one, so a stolen cookie cannot be kept alive. Nothing long-lived sits in the browser, and nothing secret is in a link.
 - **On the server:** this app's own Authentik application also grants `offline_access`, so the server holds one refresh token for each phone set up. The token never goes to the phone. The server uses it to get a new access token, then reads the person's groups from Authentik's UserInfo, as the portal does today, before every read and answer.
 - **Kept safe from agents:** an agent's normal access can open a shell in the database pods, so the database counts as readable and writable by agents. Every phone record, with its passkey and its token, is sealed with a key that only this service holds, and bound to the person and the phone. A copied record is unreadable, and a changed or added one is refused. The key is in a Secret that only this deployment mounts, in a namespace where agents can neither read Secrets nor open a shell. Cluster controllers that may read Secrets stay trusted, as they are for the portal's key today.
-- **Limits:** 30 days from setup, with no silent extension, then one normal sign-in. At most three phones or computers.
-- **Ending it:** Tom can remove a phone on the page. The server first revokes the phone's token at Authentik and shows the phone as removed only once Authentik confirms it. Until then the page says the removal is not finished. This is also what refuses an old record put back in the database: its seal is valid, but its token no longer works, and without a working token there is no read and no answer. Removing the person from the group, or turning off the account, stops it at the next read.
+- **Limits:** 30 days from setup, then one normal sign-in. The app enforces this itself, from the setup time inside the sealed record, because Authentik can move the end later. At most three phones or computers.
+- **Ending it:** Tom can remove a phone on the page. The server first revokes the phone's token at Authentik, then tries to use it, and shows the phone as removed only once Authentik refuses it. The answer to the revoke request alone proves nothing, because it is the same for an unknown token. Until then the page says the removal is not finished. This is also what refuses an old record put back in the database: its seal is valid, but its token no longer works, and without a working token there is no read and no answer. Removing the person from the group, or turning off the account, stops it at the next read.
 
-What the Authentik source says for the version installed here (2026.8.5), read and not yet tested:
+What a throwaway Authentik 2026.8.5 showed on 2026-12-29 ([job](https://github.com/thaynes43/dev-env/actions/runs/52634864011/job/162882021273), dev-env #1412):
 
-- A refresh token belongs to one application and stays valid when the browser's Authentik session ends (`providers/oauth2/models.py`).
-- By default each use replaces the token. With a very small `refresh_token_threshold` it is used until its fixed end, which gives the 30-day limit and avoids losing it when a reply is lost (`providers/oauth2/views/token.py`).
-- The refresh code read does not check the group again, so this app must, through UserInfo as above. The test has to show that removing the group stops the next read.
-- Turning off an account deletes its refresh tokens (`providers/oauth2/signals.py`).
+| Question | Answer | What the app must do |
+| --- | --- | --- |
+| Does the token work after the browser's Authentik session ends? | Yes, after closing the browser, after logout and after an administrator deletes the session | |
+| Does another application still ask for its own sign-in? | Yes. Using the token neither creates nor extends an Authentik session | Use the token from the server only |
+| Is the end fixed? | With `refresh_token_threshold` at one second the token stays the same and its end does not move, except that a use in the last second gives a new token with a later end | Enforce the 30 days itself, and never store a token from after the end |
+| Does removing the group show at once? | Yes, in the next UserInfo, also with an old access token. Refresh itself keeps working | Read UserInfo before every read and answer |
+| Does revoking stop access at once? | The refresh token, yes. Access tokens already given out still work, for at most five minutes | Refresh first, every time. Never rely on a stored access token |
+| Does turning off the account stop it? | Yes, for both kinds of token, and turning it on again does not bring them back | |
+| Can another application use the token? | No | |
+
+The patched build we have installed gave the same answers in the same test ([job](https://github.com/thaynes43/dev-env/actions/runs/52638490675/job/162894075407)). Not covered: a real iPhone and the app itself.
+
+If Authentik cannot be reached, or answers in a way the server does not expect, nothing is read and nothing is sent.
 
 What it costs: a new long-lived secret on the server. This service is its only owner, and its two copies take a database lock before using it, so the rule of one owner for each refresh token holds. If the token is lost or refused, Tom signs in once more.
 
-**The simpler fallback:** sign in to Authentik itself with a passkey, through a sign-in flow used only by this app. It takes the same number of Face ID checks, needs no token on the server and has no 30-day limit. But each visit goes through Authentik's pages, where the OP945 stall happened, and each visit starts an ordinary Authentik session in that browser, as signing in does today. It also needs a passkey on Tom's Authentik account. The test with a real Authentik should try both before either is built for real.
+**Rejected: a passkey sign-in at Authentik itself, used only by this app.** It worked in the same test, with no password and no token on the server. But it starts an ordinary Authentik session, and the other application then opened in that browser without a sign-in. That is the side effect this version exists to avoid.
 
-**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. A phone's record is never edited: replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
+**C. Face ID on Approve.** The same passkey signs each approval, for the exact request on the screen. Opening the page never counts as approving. Setup must follow a full sign-in, and it must notify Tom, because whoever adds a passkey can approve. Only two things in a phone's record may change, and each change seals it again: the removed mark, and a new token if Authentik gives one. The passkey and the setup time never change. Replacing a passkey means removing the phone, with its token revoked as above, and setting it up again. So no old record keeps a working token. B and C go live together.
 
 **D. The app's own push.** A new signing key for web push, kept by the keeper, and outbound access to Apple's push service.
 
@@ -140,8 +149,37 @@ Each stage records source, tested, installed and accepted separately.
 
 - **Tests:** the right request after a cold sign-in and with a live session; answered, withdrawn, expired, unknown and changed requests; the wrong person; two answers at once; a repeated send; a lost response; a link preview. An approval never comes from any of these by accident.
 - **Browser:** WebKit at iPhone size, against the real portal code with a stand-in sign-in. This is a test, not acceptance.
-- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, the old record of a removed phone or a replaced passkey put back in the database, a changed or added record, a removed group, an account turned off, and proof that another application on the same Authentik still asks for its own sign-in. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
+- **Sign-in with a real Authentik:** a throwaway Authentik in CI: first setup, a later visit with only the passkey, the end of the 30 days, a removed phone, the old record of a removed phone or a replaced passkey put back in the database, a changed or added record, a removed group and an account turned off. The Authentik half of this is shown in 7B. The app's half needs the app. The Claude Duet work proves its sign-in this way (dev-env #1386), and this should reuse that method.
 - **Installed:** the running image digest and a read of the live page.
 - **Accepted:** Tom, on his iPhone, away from home, opens a real push and decides one harmless request, and the agent continues. No push is sent for this until he says he is ready.
 
 The OP945 stall must be tried again on the real phone. Stage 4 avoids it only if the web app opens in its own window, which that test has to show.
+
+## 9. Private build
+
+Meatball asked on 2026-12-29 (OP219 notes 15609 and 15620) for the source and its tests now, with nothing live. This section is what gets built. It needs no address, no Authentik application, no real passkey and no change to the installed portal.
+
+**Shape.** A separate mode of the portal program, off unless asked for, with its own list of allowed paths. It reuses the decision page and the answer path of stage 2. It refuses to start with settings for any other portal feature. The installed portal behaves as before.
+
+**A phone record** holds the person's issuer and subject, the passkey's public key, the refresh token and the setup time. It is sealed as section 7B says, in its own table. Apart from unfinished removals, no copy is kept in memory between requests, so both copies of the server see a change at once.
+
+**Before every read and every answer,** in this order. Any failure, timeout or unexpected reply stops it:
+
+1. The session cookie is known and younger than ten minutes.
+2. The phone record opens, belongs to this session, is not marked removed, and is less than 30 days old by the server's clock.
+3. Under a database lock for that phone, the refresh token gives a new access token.
+4. UserInfo with that token shows exactly Tom's account and the group.
+
+**Setup** needs a full Authentik sign-in from the last five minutes, then a passkey with the person verified. **Opening** needs the passkey of a stored phone.
+
+**Approve** needs a new passkey signature. The server makes a random challenge, bound to the request, its digest, the decision, the session and the phone. It works once, on either copy of the server, for two minutes. The four checks run again after the signature and before the answer is sent.
+
+**Removing a phone** marks the record first, so every copy refuses it at once. Then the token is revoked and tried until Authentik refuses it. The wait between tries doubles, up to five minutes. Each try holds that phone's database lock, so two copies of the server never try the same phone at once. Until then the page says the removal is not finished, and that Tom can also end it in Authentik himself.
+
+While Authentik is down, no phone gets in at all, because checks 3 and 4 fail. The unfinished removal is kept in the database and also in the memory of the server that took it. So deleting it from the database does not stop the retry.
+
+What remains: to use a removed phone, someone would need that phone and its unlock, write access to the database, and a restart of the server before Authentik is back and the retry has run. Closing this too would need a list outside the database, and so a new right for this service. That is not proposed. It belongs in the list of risks Tom sees.
+
+**Script.** A passkey needs a small script from the app itself. Without script, the request can be read in a live session and Deny works, but Approve cannot.
+
+**Tests.** Every refusal above, on two copies of the server with one real PostgreSQL; a repeated, changed, late or borrowed signature; a phone removed between the page and the answer; Authentik down, slow and answering nonsense; a removal that starts while Authentik is down. The whole walk at phone width against the installed build of Authentik, with a virtual passkey in Chromium. WebKit has no virtual passkey in the test tool, so Face ID itself is shown only on the real iPhone.
