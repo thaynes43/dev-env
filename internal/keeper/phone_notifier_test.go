@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +112,41 @@ func (f *phoneNoticeFixture) sent(id int) bool {
 		f.t.Fatalf("entry %d disappeared", id)
 	}
 	return !entry.SentAt.IsZero()
+}
+
+type phoneNoticeLog struct {
+	Time       time.Duration
+	Level, Msg string
+}
+
+func (f *phoneNoticeFixture) captureLogs() *logBuffer {
+	logs := &logBuffer{}
+	start := f.clk.Now()
+	f.opts.Log = logr.FromSlogHandler(slog.NewJSONHandler(logs, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == slog.TimeKey {
+				return slog.Duration(slog.TimeKey, f.clk.Since(start))
+			}
+			return attr
+		},
+	}))
+	return logs
+}
+
+func assertPhoneNoticeLogs(t *testing.T, logs *logBuffer, want ...phoneNoticeLog) {
+	t.Helper()
+	var got []phoneNoticeLog
+	d := json.NewDecoder(strings.NewReader(logs.String()))
+	for d.More() {
+		var entry phoneNoticeLog
+		if err := d.Decode(&entry); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, entry)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("phone notice logs = %+v, want %+v", got, want)
+	}
 }
 
 func TestPhoneNotifierOffAndLeaderOnly(t *testing.T) {
@@ -253,13 +290,94 @@ func TestPhoneNotifierReceiptConflictPreservesConcurrentEnrollment(t *testing.T)
 		t.Fatal("stale resourceVersion write overwrote an enrollment")
 	}
 	worker.tick(t.Context())
-	if f.push.count() != 1 || !f.sent(1) || f.sent(2) {
-		t.Fatal("receipt retry resent the push or changed the concurrent enrollment")
+	if f.push.count() != 2 || !f.sent(1) || !f.sent(2) {
+		t.Fatal("receipt retry must record both distinct pushes in the next update")
 	}
+}
+
+func TestPhoneNotifierSendsDuringHourOfFailedUpdates(t *testing.T) {
+	f := newPhoneNoticeFixture(t)
+	logs := f.captureLogs()
+	start := f.clk.Now()
+	allowUpdates := false
+	const rawError = "synthetic writer failure with private material"
+	writer := interceptor.NewClient(f.kube, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if !allowUpdates {
+				return errors.New(rawError + " " + phoneNoticeTestID(1) + " " + phoneRemovalURL + " fake-token fake-user")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	worker := f.newWorker(writer)
+	var added int
+	for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += phoneNoticePoll {
+		if elapsed%(20*time.Minute) == 0 {
+			added++
+			f.append(added)
+		}
+		worker.tick(t.Context())
+		if f.push.count() != added {
+			t.Fatalf("at %v: got %d pushes, want %d", elapsed, f.push.count(), added)
+		}
+		f.clk.Step(phoneNoticePoll)
+	}
+	_, pending := f.load()
+	if len(pending) != 3 {
+		t.Fatalf("found %d notices before recovery, want 3", len(pending))
+	}
+	for _, entry := range pending {
+		if !entry.SentAt.IsZero() {
+			t.Fatal("a receipt was recorded while updates were failing")
+		}
+	}
+	allowUpdates = true
 	worker.tick(t.Context())
-	if f.push.count() != 2 || !f.sent(2) {
-		t.Fatal("concurrent enrollment was not delivered")
+	_, recorded := f.load()
+	for id := 1; id <= 3; id++ {
+		want := start.Add(time.Duration(id-1) * 20 * time.Minute)
+		if !recorded[phoneNoticeTestID(id)].SentAt.Equal(want) {
+			t.Fatalf("notice %d did not retain its original send time", id)
+		}
 	}
+	f.clk.Step(10 * time.Minute)
+	worker.tick(t.Context())
+	if f.push.count() != 3 {
+		t.Fatalf("got %d pushes after recovery, want 3", f.push.count())
+	}
+	assertPhoneNoticeLogs(t, logs,
+		phoneNoticeLog{0, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{10 * time.Minute, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{20 * time.Minute, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{30 * time.Minute, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{40 * time.Minute, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{50 * time.Minute, "ERROR", "phone notice ledger update failed"},
+		phoneNoticeLog{time.Hour, "INFO", "phone notice ledger updates recovered"},
+	)
+	assertNoMaterial(t, logs.String(), nil, rawError, phoneNoticeTestID(1), phoneRemovalURL, "fake-token", "fake-user")
+}
+
+func TestPhoneNotifierReportsUnsentNoticeAndRecovery(t *testing.T) {
+	f := newPhoneNoticeFixture(t)
+	logs := f.captureLogs()
+	worker := f.newWorker(f.kube)
+	f.append(1)
+	f.push.setStatus(http.StatusServiceUnavailable)
+	for elapsed := time.Duration(0); elapsed <= 25*time.Minute; elapsed += phoneNoticePoll {
+		if elapsed == 20*time.Minute {
+			f.push.setStatus(http.StatusOK)
+		}
+		worker.tick(t.Context())
+		f.clk.Step(phoneNoticePoll)
+	}
+	if !f.sent(1) {
+		t.Fatal("expected the notice to be sent after Pushover recovered")
+	}
+	assertPhoneNoticeLogs(t, logs,
+		phoneNoticeLog{5 * time.Minute, "ERROR", "phone notice unsent for at least five minutes"},
+		phoneNoticeLog{15 * time.Minute, "ERROR", "phone notice unsent for at least five minutes"},
+		phoneNoticeLog{20*time.Minute + 10*time.Second, "INFO", "phone notice delivery backlog recovered"},
+	)
 }
 
 func TestPhoneNotifierRestartAfterPushBeforeReceipt(t *testing.T) {
@@ -308,12 +426,15 @@ func TestPhoneNotifierReceiptIsScopedToConfigMapUID(t *testing.T) {
 	if err := f.kube.Create(t.Context(), replacement); err != nil {
 		t.Fatal(err)
 	}
+	f.push.setStatus(http.StatusServiceUnavailable)
 	worker.tick(t.Context())
-	if f.sent(1) || f.push.count() != 1 {
+	if f.sent(1) || f.push.count() != 2 {
 		t.Fatal("the old receipt must not mark a notice in a different ConfigMap")
 	}
+	f.push.setStatus(http.StatusOK)
+	f.clk.Step(phoneNoticeRetryMin)
 	worker.tick(t.Context())
-	if !f.sent(1) || f.push.count() != 2 {
+	if !f.sent(1) || f.push.count() != 3 {
 		t.Fatal("the replacement's notice was not delivered")
 	}
 }
@@ -440,6 +561,52 @@ func TestPhoneNotifierRefusesMalformedOrMissingLedger(t *testing.T) {
 	f.newWorker(missing).tick(t.Context())
 	if f.push.count() != 0 {
 		t.Fatal("a missing or malformed ledger prompted a push")
+	}
+}
+
+func TestPhoneNotifierReportsUnavailableLedgerAndRecovery(t *testing.T) {
+	for _, state := range []string{"missing", "malformed"} {
+		t.Run(state, func(t *testing.T) {
+			f := newPhoneNoticeFixture(t)
+			logs := f.captureLogs()
+			f.append(1)
+			unavailable := true
+			reader := interceptor.NewClient(f.kube, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if unavailable && state == "missing" {
+						return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
+					}
+					if err := c.Get(ctx, key, obj, opts...); err != nil {
+						return err
+					}
+					if unavailable {
+						obj.(*corev1.ConfigMap).Data[phoneNoticeDataKey] = "malformed private material"
+					}
+					return nil
+				},
+			})
+			worker := f.newWorker(reader)
+			for elapsed := time.Duration(0); elapsed < 11*time.Minute; elapsed += phoneNoticePoll {
+				worker.tick(t.Context())
+				f.clk.Step(phoneNoticePoll)
+			}
+			if f.push.count() != 0 {
+				t.Fatal("a missing or malformed ledger prompted a push")
+			}
+			unavailable = false
+			worker.tick(t.Context())
+			f.clk.Step(10 * time.Minute)
+			worker.tick(t.Context())
+			if f.push.count() != 1 || !f.sent(1) {
+				t.Fatal("the notice was not delivered once after the ledger recovered")
+			}
+			assertPhoneNoticeLogs(t, logs,
+				phoneNoticeLog{0, "ERROR", "phone notice ledger unavailable"},
+				phoneNoticeLog{10 * time.Minute, "ERROR", "phone notice ledger unavailable"},
+				phoneNoticeLog{11 * time.Minute, "INFO", "phone notice ledger readable again"},
+			)
+			assertNoMaterial(t, logs.String(), nil, "malformed private material", phoneNoticeTestID(1), phoneRemovalURL)
+		})
 	}
 }
 

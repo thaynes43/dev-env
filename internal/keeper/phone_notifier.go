@@ -16,6 +16,8 @@ const (
 	phoneNoticePoll     = 5 * time.Second
 	phoneNoticeRetryMin = 10 * time.Second
 	phoneNoticeRetryMax = 5 * time.Minute
+	phoneNoticeOverdue  = 5 * time.Minute
+	phoneNoticeLogEvery = 10 * time.Minute
 )
 
 // PhoneNoticeOptions enables the phone notice worker independently of Ask and
@@ -59,7 +61,9 @@ type phoneNotifier struct {
 	zone   *time.Location
 
 	retries  map[string]phoneNoticeRetry
-	accepted *acceptedPhoneNotice
+	accepted map[string]acceptedPhoneNotice
+
+	readAlert, writeAlert, overdueAlert phoneNoticeAlert
 }
 
 type phoneNoticeRetry struct {
@@ -69,9 +73,23 @@ type phoneNoticeRetry struct {
 
 type acceptedPhoneNotice struct {
 	ledgerUID types.UID
-	id        string
 	record    phoneNoticeRecord
-	sentAt    time.Time
+}
+
+type phoneNoticeAlert struct {
+	nextLog time.Time
+}
+
+func (a *phoneNoticeAlert) report(log logr.Logger, now time.Time, active bool, failure, recovery string) {
+	if active {
+		if !now.Before(a.nextLog) {
+			log.Error(nil, failure)
+			a.nextLog = now.Add(phoneNoticeLogEvery)
+		}
+	} else if !a.nextLog.IsZero() {
+		log.Info(recovery)
+		a.nextLog = time.Time{}
+	}
 }
 
 func phoneNotifierFor(o Options, c client.Client) (*phoneNotifier, error) {
@@ -91,7 +109,8 @@ func phoneNotifierFor(o Options, c client.Client) (*phoneNotifier, error) {
 		store:  PhoneNoticeStore{Namespace: o.Namespace, Reader: c, Writer: c},
 		sender: &PushoverSender{URL: notices.URL, TokenFile: notices.TokenFile, UserFile: notices.UserFile},
 		clock:  clk, log: o.Log.WithName("phone-notices"), link: o.PhoneNotices.Link, zone: zone,
-		retries: make(map[string]phoneNoticeRetry),
+		retries:  make(map[string]phoneNoticeRetry),
+		accepted: make(map[string]acceptedPhoneNotice),
 	}, nil
 }
 
@@ -113,42 +132,53 @@ func (n *phoneNotifier) tick(ctx context.Context) {
 	readCtx, cancel := context.WithTimeout(ctx, noticeStoreTimeout)
 	cm, entries, err := n.store.load(readCtx)
 	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	now := n.clock.Now()
+	n.readAlert.report(n.log, now, err != nil, "phone notice ledger unavailable", "phone notice ledger readable again")
 	if err != nil {
-		n.log.V(1).Info("phone notice ledger unavailable")
 		return
 	}
 
-	now := n.clock.Now()
 	changed := entries.prune(now)
 	for id := range n.retries {
 		if entry, exists := entries[id]; !exists || !entry.SentAt.IsZero() {
 			delete(n.retries, id)
 		}
 	}
-	// Keep at most one accepted push awaiting a durable receipt. If the
-	// update conflicts or the API times out, try recording it on the next
-	// poll before sending another push. A process restart may repeat it.
-	if n.accepted == nil && ctx.Err() == nil {
-		n.deliver(ctx, cm.UID, entries, now)
-	}
-	if ack := n.accepted; ack != nil && ack.ledgerUID == cm.UID {
-		if entry, ok := entries[ack.id]; ok && entry.SentAt.IsZero() &&
-			entry.StoredAt.Equal(ack.record.StoredAt) && entry.AddedAt.Equal(ack.record.AddedAt) {
-			entry.SentAt = ack.sentAt
-			entries[ack.id] = entry
-			changed = true
+	// Stage receipts from earlier ticks before selecting another notice. If
+	// the update fails, the receipts stay in memory and all remain eligible
+	// for recording on the next poll.
+	for id, ack := range n.accepted {
+		entry, ok := entries[id]
+		if !ok || !entry.SentAt.IsZero() || cm.UID != ack.ledgerUID ||
+			!entry.StoredAt.Equal(ack.record.StoredAt) || !entry.AddedAt.Equal(ack.record.AddedAt) {
+			delete(n.accepted, id)
+			continue
 		}
+		entries[id] = ack.record
+		changed = true
 	}
+	if n.deliver(ctx, cm.UID, entries, now) {
+		changed = true
+	}
+	now = n.clock.Now()
+	n.overdueAlert.report(n.log, now, entries.hasOverdue(now),
+		"phone notice unsent for at least five minutes", "phone notice delivery backlog recovered")
 	if changed {
 		writeCtx, cancel := context.WithTimeout(ctx, noticeStoreTimeout)
-		err := n.store.save(writeCtx, cm, entries)
+		err = n.store.save(writeCtx, cm, entries)
 		cancel()
-		if err != nil {
-			n.log.V(1).Info("phone notice ledger update will retry")
-			return
-		}
 	}
-	n.accepted = nil
+	if ctx.Err() != nil {
+		return
+	}
+	n.writeAlert.report(n.log, n.clock.Now(), err != nil,
+		"phone notice ledger update failed", "phone notice ledger updates recovered")
+	if err == nil {
+		clear(n.accepted)
+	}
 }
 
 func (entries phoneNoticeLedger) prune(now time.Time) bool {
@@ -162,7 +192,16 @@ func (entries phoneNoticeLedger) prune(now time.Time) bool {
 	return changed
 }
 
-func (n *phoneNotifier) deliver(ctx context.Context, ledgerUID types.UID, entries phoneNoticeLedger, now time.Time) {
+func (entries phoneNoticeLedger) hasOverdue(now time.Time) bool {
+	for _, entry := range entries {
+		if entry.SentAt.IsZero() && now.Sub(entry.StoredAt) >= phoneNoticeOverdue {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *phoneNotifier) deliver(ctx context.Context, ledgerUID types.UID, entries phoneNoticeLedger, now time.Time) bool {
 	var chosen string
 	var oldest phoneNoticeRecord
 	for id, entry := range entries {
@@ -174,7 +213,7 @@ func (n *phoneNotifier) deliver(ctx context.Context, ledgerUID types.UID, entrie
 		}
 	}
 	if chosen == "" {
-		return
+		return false
 	}
 
 	local := oldest.AddedAt.In(n.zone).Format("2006-01-02 15:04:05 MST -07:00")
@@ -188,11 +227,14 @@ func (n *phoneNotifier) deliver(ctx context.Context, ledgerUID types.UID, entrie
 		delay := min(max(2*n.retries[chosen].delay, phoneNoticeRetryMin), phoneNoticeRetryMax)
 		n.retries[chosen] = phoneNoticeRetry{delay: delay, at: finished.Add(delay)}
 		n.log.V(1).Info("phone notice push unconfirmed, retry scheduled")
-		return
+		return false
 	}
 	if finished.Before(oldest.StoredAt) {
 		finished = oldest.StoredAt
 	}
 	delete(n.retries, chosen)
-	n.accepted = &acceptedPhoneNotice{ledgerUID: ledgerUID, id: chosen, record: oldest, sentAt: finished}
+	oldest.SentAt = finished
+	n.accepted[chosen] = acceptedPhoneNotice{ledgerUID: ledgerUID, record: oldest}
+	entries[chosen] = oldest
+	return true
 }
