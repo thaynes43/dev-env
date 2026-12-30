@@ -59,23 +59,20 @@ func (s *Sweeper) Sweep(ctx context.Context) {
 	now := s.now()
 	previous := s.absentSince
 	s.absentSince = make(map[types.UID]time.Time)
-	items, err := s.scan(ctx)
+	candidates, err := s.sweepPages(ctx, now)
 	if err != nil {
 		s.Store.log().Error(nil, "ask sweep scan failed", "reason", expiryErrorReason(err))
 		return
 	}
 	sessions := make(map[string]sessionObservation)
-	for _, obj := range items {
-		if obj.Spec.Type == string(apiv1.AskTypeGrant) {
-			continue
-		}
-		if err := s.sweepAsk(ctx, obj, now, sessions, previous[obj.UID]); err != nil {
-			s.Store.log().Error(nil, "ask sweep failed", "id", obj.Name, "reason", expiryErrorReason(err))
+	for _, obj := range candidates {
+		if err := s.closeIfEnded(ctx, obj, sessions, previous[obj.UID]); err != nil {
+			s.Store.log().Error(nil, "ask requester closure failed", "id", obj.Name, "reason", expiryErrorReason(err))
 		}
 	}
 }
 
-func (s *Sweeper) sweepAsk(ctx context.Context, obj *coord.Ask, now time.Time, sessions map[string]sessionObservation, first time.Time) error {
+func (s *Sweeper) sweepAsk(ctx context.Context, obj *coord.Ask, now time.Time) error {
 	state, wanted := expiryStates(obj, now)
 	switch {
 	case state == apiv1.AskStateWithdrawn && obj.Status.Closure != nil:
@@ -83,14 +80,9 @@ func (s *Sweeper) sweepAsk(ctx context.Context, obj *coord.Ask, now time.Time, s
 	case state == apiv1.AskStateAnswered || state == apiv1.AskStateWithdrawn:
 		return nil
 	case state != wanted || obj.Labels[StateLabel] != string(wanted):
-		if err := s.expire(ctx, obj.Name, now); err != nil {
-			return err
-		}
+		return s.expire(ctx, obj.Name, now)
 	}
-	if !canCloseForRequester(obj, now) {
-		return nil
-	}
-	return s.closeIfEnded(ctx, obj, sessions, first)
+	return nil
 }
 
 func (s *Sweeper) now() time.Time {
@@ -100,11 +92,11 @@ func (s *Sweeper) now() time.Time {
 	return time.Now()
 }
 
-// Scan at most nine pages of 500 records (namespace capacity is 4096).
+// Sweep at most nine pages of 500 records (namespace capacity is 4096).
 // Ignore the state label so records remain visible after a partial write.
-// Collect the scan before acting so a later page error clears absence evidence.
-func (s *Sweeper) scan(ctx context.Context) ([]*coord.Ask, error) {
-	var items []*coord.Ask
+// Expire and repair each page as it arrives. Closure needs a complete scan.
+func (s *Sweeper) sweepPages(ctx context.Context, now time.Time) ([]*coord.Ask, error) {
+	var candidates []*coord.Ask
 	cursor := ""
 	for page := 0; page < 9; page++ {
 		var list coord.AskList
@@ -112,11 +104,18 @@ func (s *Sweeper) scan(ctx context.Context) ([]*coord.Ask, error) {
 			return nil, err
 		}
 		for i := range list.Items {
-			items = append(items, &list.Items[i])
+			obj := &list.Items[i]
+			if err := s.sweepAsk(ctx, obj, now); err != nil {
+				s.Store.log().Error(nil, "ask expiry or label repair failed", "id", obj.Name, "reason", expiryErrorReason(err))
+				continue
+			}
+			if canCloseForRequester(obj, now) {
+				candidates = append(candidates, obj)
+			}
 		}
 		cursor = list.Continue
 		if cursor == "" {
-			return items, nil
+			return candidates, nil
 		}
 	}
 	return nil, ErrUnavailable
@@ -158,9 +157,6 @@ func (s *Sweeper) expire(ctx context.Context, id string, now time.Time) error {
 		obj, err := s.Store.load(ctx, id)
 		if err != nil {
 			return err
-		}
-		if obj.Spec.Type == string(apiv1.AskTypeGrant) {
-			return nil
 		}
 		state, wanted := expiryStates(obj, now)
 		switch state {

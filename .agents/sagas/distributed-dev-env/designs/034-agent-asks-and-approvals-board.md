@@ -643,8 +643,10 @@ pages of 500 Asks without a state-label selector. `EffectiveState` governs
 Ask and scope expiry, and absent state is open. The sweeper rereads expiry
 mutations authoritatively and uses resourceVersion CAS for status updates
 and label repairs. The next scan repairs interrupted label writes. ADR-021
-governs grant Ask lifecycle. The following amendment adds the requester
-lifecycle check. With the flag off the sweeper performs no Ask I/O.
+governs grant Ask lifecycle. The sweeper repairs open grant state labels.
+Expiry and label repair still process pages already read if a later page
+fails or the scan hits its bound. Requester closure needs a complete scan.
+With the flag off the sweeper performs no Ask I/O.
 
 ### Amendment 2026-12-30 · Ended requesters (OP1612)
 
@@ -657,7 +659,12 @@ in `dev-agents` and verifies its UID. It accepts two proofs:
    `Succeeded`, `Failed`, `TimedOut` and `Unknown` are final. The
    reconciler derives them from a recorded task exit. `Unknown` means the
    process exited without evidence of provider success. `TimedOut` means
-   the task finished by timeout. A timeout of the read provides no proof.
+   the task finished by timeout. The last reported `status.agent.status`
+   must be `exited`. The recorded `status.agent.task.finishedAt` must be
+   present, no later than the sweep time, and after the Ask's creation.
+   Both times have whole-second precision. An Ask stamped in the finish
+   second may have come after the finish, so it keeps its deadline.
+   The sweeper also checks the current executor as described below.
 2. The live API reports the named AgentSession object missing, or returns
    that name with a different nonempty UID. The same Ask must see this
    absence on two sweeps at least one minute apart. A failed list or
@@ -666,33 +673,46 @@ in `dev-agents` and verifies its UID. It accepts two proofs:
 
 An empty UID, a generic 404, a missing kind, a partial response and other
 read errors leave the Ask open. Pod presence, phases, heartbeats and tracker
-status supply no end proof. A pending, running, suspended or failed-to-start
-task without a final result keeps its Ask open. Local and remote sessions
-with the exact UID keep their Ask open in every phase. Grant Asks are
-outside this sweep, as specified in ADR-021. The existing expiry rule
+status alone supply no end proof. A task without a final result keeps its
+Ask open. Local and remote sessions with the exact UID keep their Ask open
+in every phase. Grant Ask status follows ADR-021. The existing expiry rule
 still applies to info and approval Asks.
 
-ADR-020 preserves the original task exit through ordinary resume and
-reclaim. In source, `internal/agentd/launch.go` prevents automatic
-provider resume for retained private tasks. Supervised explicit Claude
-continuation can reopen the conversation. Older eligible shared tasks
-can reopen a TUI through `BuildResume`. A continued agent holding the same
-session UID can still read the Ask and its history through the session API.
-An answer already saved stays readable. A withdrawn request stays closed
-through continuation. Eligibility follows the original result on that
-Session UID, so an Ask created by a continued executor with the same UID
-and retained result is also eligible.
+Agentd can keep reporting the original result after `BuildResume` opens a
+TUI for an eligible older task. A replacement pod can start before its first
+heartbeat. A restart in the same pod can also leave the last `exited`
+report in place. The sweeper reads the pod by the Session name using the
+operator's existing pod read access. For a running pod, it requires a ready
+heartbeat from that pod's UID, newer than the start of its current agent
+container and at most two minutes old. An executor that is absent or whose
+pod is terminal cannot host a continuation at that observation. Compute
+reclaim can retain the Session and its exit after removing compute.
+An archived Session cannot resume through the API. Once its UID is gone,
+the two-observation rule applies.
+
+Retained private tasks block automatic provider resume. Supervised explicit
+Claude continuation can start on the same pod before the heartbeat shows
+it. Its intent is recorded on disk. For a running pod that could host this
+path, the sweeper requires the continuation's Remote Control report of an
+offline or login-required session alongside `exited`. Before that report,
+the original exit leaves the Ask open while the pod is running. The Ask
+and any saved answer stay readable by the same Session UID. A request made
+after the original task finish keeps its deadline even after the continued
+executor exits.
 
 After the session read, the sweeper rereads the Ask live. It checks the
 same Ask UID and requester, and that the Ask is still effectively open.
-One status update with that object's resourceVersion stores `withdrawn`
-and `closure: {reason: requester-ended, at: <RFC 3339 time>}`. The
+It repeats the live Session check immediately before the write and checks
+the current pod for the task-exit proof. A continuation can still start
+after those reads and before the Ask write, or before the kubelet reports
+a container restart. The Ask CAS guards concurrent Ask writes to the Ask
+itself. One status update with that resourceVersion stores `withdrawn` and
+`closure: {reason: requester-ended, at: <RFC 3339 time>}`. The
 first committed status write wins. An answer committed before the CAS
 stays recorded. A later answer gets the usual `409 conflict` with
-`ask is not open`, and an
-approval withdrawn this way has no approval authority. The spec and
-original times are retained. The state label follows the status and can
-be repaired after an interrupted write. Each successful closure logs
+`ask is not open`. An approval withdrawn this way has no approval authority.
+The spec and original times are retained. The state label follows the status
+and can be repaired after an interrupted write. Each successful closure logs
 the Ask ID and reason and adds one to
 `dev_env_asks_closed_total{reason="requester-ended"}`.
 
