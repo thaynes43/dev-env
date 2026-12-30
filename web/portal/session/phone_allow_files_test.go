@@ -258,9 +258,9 @@ func TestPhoneAllowFilesWaitForWorker(t *testing.T) {
 	}()
 	<-started
 	select {
-	case <-result:
+	case err := <-result:
 		<-allow.workers
-		t.Fatal("the operation refused before a slot became free")
+		t.Fatalf("the operation returned before a slot became free: %v", err)
 	case <-time.After(30 * time.Millisecond):
 	}
 	<-allow.workers
