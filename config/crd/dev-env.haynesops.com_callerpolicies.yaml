@@ -19,8 +19,8 @@ spec:
       openAPIV3Schema:
         description: |-
           CallerPolicy is one caller's contract (DESIGN-060 7.1, DESIGN-064 6.4).
-          The front-door shape is Meatball's seven fields, all required together and
-          unchanged. The summon shape is spec.summon. An object has exactly one.
+          The front-door shape admits Meatball or Claude Duet. The summon shape is
+          spec.summon. An object has exactly one.
         properties:
           apiVersion:
             description: |-
@@ -41,9 +41,9 @@ spec:
             type: object
           spec:
             description: |-
-              CallerPolicySpec is exactly one shape. The seven front-door fields have no
-              defaults and are all present together; effort and route rights for that
-              shape stay fixed by the API. A summon entry names its own effort.
+              CallerPolicySpec is exactly one shape. The seven common front-door fields
+              have no defaults and are all present together. Front-door effort and route
+              rights are fixed by the API. A summon entry names its own effort.
             properties:
               maxConcurrent:
                 format: int32
@@ -92,6 +92,7 @@ spec:
                   none are, when spec.summon is set.
                 enum:
                 - dev-env-system/dev-env-meatball
+                - dev-env-system/dev-env-claude-duet
                 maxLength: 128
                 type: string
               summon:
@@ -414,6 +415,10 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
+        - message: metadata.name claude-duet is reserved for the Claude Duet service
+            account and required for that account
+          rule: (self.metadata.name == 'claude-duet') == (has(self.spec.serviceAccount)
+            && self.spec.serviceAccount == 'dev-env-system/dev-env-claude-duet')
         - message: metadata.name must be the summon service account with the slash
             replaced by a dot
           rule: '!has(self.spec.summon) || self.metadata.name == self.spec.summon.serviceAccount.replace(''/'',

@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/taskclaim"
 )
@@ -90,7 +91,7 @@ func MessageName(sender coord.SessionIdentity, key string) string {
 	}{sender, key})
 }
 
-// PolicyMessageName names a message whose sender is the Meatball account.
+// PolicyMessageName names a message sent by a front-door account.
 // The shape differs from MessageName, so the same key yields a different name.
 func PolicyMessageName(serviceAccount, policyUID, key string) string {
 	return fullName("message", struct {
@@ -211,7 +212,7 @@ func validEnds(s coord.InboxMessageSpec) bool {
 }
 
 func validCaller(c *coord.InboxCaller) bool {
-	return c != nil && c.ServiceAccount == coord.MeatballServiceAccount && uidPattern.MatchString(c.PolicyUID)
+	return c != nil && apiv1.IsParentCallerAccount(c.ServiceAccount) && uidPattern.MatchString(c.PolicyUID)
 }
 
 func validInboxActor(s coord.InboxMessageSpec) bool {
@@ -222,7 +223,7 @@ func validInboxActor(s coord.InboxMessageSpec) bool {
 	case "session":
 		return s.Sender != (coord.SessionIdentity{})
 	case "policy":
-		return s.CallerSender != nil && s.Actor.ServiceAccount == coord.MeatballServiceAccount && s.CallerSender.ServiceAccount == coord.MeatballServiceAccount
+		return validCaller(s.CallerSender) && s.Actor.ServiceAccount == s.CallerSender.ServiceAccount
 	default:
 		return false
 	}

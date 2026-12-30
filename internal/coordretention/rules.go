@@ -11,6 +11,7 @@ import (
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
 	devv1 "github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
+	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/inbox"
 )
 
@@ -218,6 +219,8 @@ func inboxShapeDecided(s Summary) bool {
 		switch s.MessageKind {
 		case inbox.KindQuestion, inbox.KindResult, inbox.KindBlocker:
 			return true
+		case inbox.KindReply:
+			return s.CallerAccount == coord.DuetServiceAccount
 		default:
 			return false
 		}
@@ -228,15 +231,15 @@ func inboxShapeDecided(s Summary) bool {
 	}
 }
 
-// callerPartyObservation records a Meatball party in the only shape the
+// callerPartyObservation records a front-door party in the only shape the
 // archive event accepts. The account is not a session. The namespace and
 // name are the service account; the UID is the CallerPolicy UID.
-func callerPartyObservation(role, policyUID, observed, ackUID string) (protocol.CoordArchiveObservation, bool) {
-	namespace, name, ok := strings.Cut(coord.MeatballServiceAccount, "/")
-	if !ok || !protocol.ValidKubeUID(policyUID) {
+func callerPartyObservation(role, account, policyUID string) (protocol.CoordArchiveObservation, bool) {
+	if !apiv1.IsParentCallerAccount(account) || !protocol.ValidKubeUID(policyUID) {
 		return protocol.CoordArchiveObservation{}, false
 	}
-	return protocol.CoordArchiveObservation{Role: role, Namespace: namespace, Name: name, UID: policyUID, Observed: observed, AckUID: ackUID}, true
+	namespace, name, _ := strings.Cut(account, "/")
+	return protocol.CoordArchiveObservation{Role: role, Namespace: namespace, Name: name, UID: policyUID, Observed: "not-found"}, true
 }
 
 func decideInbox(ctx context.Context, c EvalConfig, s Summary, memo map[string]memoSession) (Decision, *MessageRef, []protocol.CoordArchiveObservation) {
@@ -258,7 +261,7 @@ func decideInbox(ctx context.Context, c EvalConfig, s Summary, memo map[string]m
 	// The caller account is not a session. Once the child sender is gone, both
 	// endpoints of a note to that account are absent.
 	if s.CallerRecipient {
-		obs, obsOK := callerPartyObservation("recipient", s.Recipient.UID, "not-found", "")
+		obs, obsOK := callerPartyObservation("recipient", s.CallerAccount, s.Recipient.UID)
 		if !obsOK {
 			return Unknown, nil, nil
 		}
@@ -319,7 +322,7 @@ func sessionParentNote(s Summary) bool {
 
 func inboxSender(ctx context.Context, c EvalConfig, s Summary, memo map[string]memoSession) (sessionAnswer, protocol.CoordArchiveObservation, bool) {
 	if s.CallerSenderUID != "" {
-		obs, ok := callerPartyObservation("sender", s.CallerSenderUID, "not-found", "")
+		obs, ok := callerPartyObservation("sender", s.CallerAccount, s.CallerSenderUID)
 		return sessionAbsent, obs, ok
 	}
 	answer := session(ctx, c, s.Sender, memo)
