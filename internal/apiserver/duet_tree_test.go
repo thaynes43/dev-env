@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -22,6 +25,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/controller"
+	"github.com/thaynes43/dev-env/internal/templates"
 )
 
 func TestDuetWorkerDeadlineAndResumeUseCreationTime(t *testing.T) {
@@ -247,7 +251,18 @@ func TestDuetTreeStopRetriesPartialFailureAndRetainsEveryVolume(t *testing.T) {
 	}
 	stop := workerReplica(f)
 	wantStatus(t, stop.do(http.MethodPost, apiv1.SessionSuspendPath(root.Name), tokHuman, nil), 202)
-	r := &controller.Reconciler{APIReader: f.c, Now: f.srv.Now, Rescuer: duetRouteRescuer(
+	templateDoc, err := os.ReadFile("../templates/testdata/templates.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateKey := client.ObjectKey{Namespace: callerPolicyNamespace, Name: templates.DefaultName}
+	if err := f.c.Create(t.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: templateKey.Namespace, Name: templateKey.Name},
+		Data:       map[string]string{templates.Key: strings.Replace(string(templateDoc), "profiles:\n", "profiles:\n  duet:\n    kubernetesAccess: none\n", 1)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := &controller.Reconciler{APIReader: f.c, Now: f.srv.Now, Templates: templateKey, Rescuer: duetRouteRescuer(
 		func(_ context.Context, pod *corev1.Pod) (protocol.RescueReport, error) {
 			rescued[pod.Name]++
 			return protocol.RescueReport{Session: pod.Name, Stamp: "20261229-1830", OK: true, CleanAndPushed: true,
@@ -279,6 +294,18 @@ func TestDuetTreeStopRetriesPartialFailureAndRetainsEveryVolume(t *testing.T) {
 	reconcile(root.Name)
 	reconcile(first.Name)
 	reconcile(second.Name)
+	for _, name := range []string{root.Name, first.Name, second.Name} {
+		reconcile(name)
+		var hold corev1.Pod
+		if err := f.c.Get(t.Context(), client.ObjectKey{Namespace: sessionNS, Name: name}, &hold); err != nil ||
+			hold.Labels[v1alpha1.LabelHold] != "true" || rescued[name] != 0 {
+			t.Fatalf("stop of %s did not wait for the hold pod: %v, rescues=%d", name, err, rescued[name])
+		}
+		hold.UID, hold.Spec.NodeName = types.UID("hold-"+name), "fixture"
+		f.mustUpdate(&hold)
+		f.runPod(name)
+		reconcile(name)
+	}
 	reconcile(root.Name)
 	condition = meta.FindStatusCondition(f.session(root.Name).Status.Conditions, controller.ConditionConfinedWorkersStopped)
 	if condition == nil || condition.Status != metav1.ConditionTrue || f.session(root.Name).Status.Phase != v1alpha1.PhaseSuspended {
