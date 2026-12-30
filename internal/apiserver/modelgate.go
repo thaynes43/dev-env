@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
@@ -37,7 +38,14 @@ func (s *Server) registerModelGate(mux routeMux) {
 }
 
 func (s *Server) modelGateRequest(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
-	if c.kind != kindModelGate || s.liveModelPod(ctx, c.identity) == nil {
+	if c.kind != kindModelGate {
+		return 0, nil, forbidden("the model gate requires its live pod token")
+	}
+	pod, err := s.liveModelPod(ctx, c.identity)
+	if err != nil {
+		return 0, nil, err
+	}
+	if pod == nil {
 		return 0, nil, forbidden("the model gate requires its live pod token")
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, tokenfile.MaxBytes+2048))
@@ -67,15 +75,23 @@ func (s *Server) modelGateRequest(ctx context.Context, w http.ResponseWriter, r 
 	}
 }
 
-func (s *Server) liveModelPod(ctx context.Context, id Identity) *corev1.Pod {
-	var pod corev1.Pod
-	if s.Live == nil || id.PodName == "" || id.PodUID == "" ||
-		s.Live.Get(ctx, client.ObjectKey{Namespace: id.Namespace, Name: id.PodName}, &pod) != nil ||
-		string(pod.UID) != id.PodUID || pod.Spec.ServiceAccountName != id.ServiceAccount ||
-		pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
-		return nil
+func (s *Server) liveModelPod(ctx context.Context, id Identity) (*corev1.Pod, error) {
+	if s.Live == nil {
+		return nil, modelLedgerUnavailable()
 	}
-	return &pod
+	if id.PodName == "" || id.PodUID == "" {
+		return nil, nil
+	}
+	var pod corev1.Pod
+	err := s.Live.Get(ctx, client.ObjectKey{Namespace: id.Namespace, Name: id.PodName}, &pod)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, modelLedgerUnavailable()
+	}
+	if err != nil || string(pod.UID) != id.PodUID || pod.Spec.ServiceAccountName != id.ServiceAccount ||
+		pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+	return &pod, nil
 }
 
 func (s *Server) modelGateAuthorize(ctx context.Context, req modelgate.OperatorRequest) (int, any, error) {
@@ -127,7 +143,10 @@ func (s *Server) modelGateIdentity(ctx context.Context, raw string) (modelgate.A
 	if id.ServiceAccountUID == "" || id.Namespace != s.Policy.SessionNamespace || id.ServiceAccount != s.Policy.SessionServiceAccount {
 		return deny()
 	}
-	pod := s.liveModelPod(ctx, id)
+	pod, err := s.liveModelPod(ctx, id)
+	if err != nil {
+		return modelgate.Authorization{}, err
+	}
 	if pod == nil || pod.Labels[v1alpha1.LabelHold] == "true" || !legacyDuetExecutor(pod) ||
 		!slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
 			return c.Name == controller.ContainerName && c.State.Running != nil
@@ -139,8 +158,11 @@ func (s *Server) modelGateIdentity(ctx context.Context, raw string) (modelgate.A
 		return deny()
 	}
 	var sess v1alpha1.AgentSession
-	if s.Live.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: owner.Name}, &sess) != nil ||
-		sess.UID != owner.UID || sess.Spec.Agent != v1alpha1.AgentClaude || sess.Spec.Mode != v1alpha1.ModeTask ||
+	err = s.Live.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: owner.Name}, &sess)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return modelgate.Authorization{}, modelLedgerUnavailable()
+	}
+	if err != nil || sess.UID != owner.UID || sess.Spec.Agent != v1alpha1.AgentClaude || sess.Spec.Mode != v1alpha1.ModeTask ||
 		sess.Status.Phase == v1alpha1.PhaseFailed || sess.Status.Phase == v1alpha1.PhaseArchived ||
 		sess.Status.Phase == v1alpha1.PhaseSuspended || sess.Status.Phase == v1alpha1.PhaseDraining {
 		return deny()
@@ -148,6 +170,10 @@ func (s *Server) modelGateIdentity(ctx context.Context, raw string) (modelgate.A
 	c := &caller{kind: kindConfined, session: &sess}
 	policy, err := s.confinedExecutionPolicy(ctx, c)
 	if err != nil {
+		var failure *apiError
+		if errors.As(err, &failure) && failure.status >= http.StatusInternalServerError {
+			return modelgate.Authorization{}, modelLedgerUnavailable()
+		}
 		return deny()
 	}
 	auth := modelgate.Authorization{Session: sess.Name, SessionUID: string(sess.UID), Deadline: sess.ConfinedDeadline()}

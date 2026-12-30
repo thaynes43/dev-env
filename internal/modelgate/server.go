@@ -280,7 +280,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dispatched := false
 	leaseStarted := time.Now()
 	if opts.count {
-		if !g.allowCount(auth.SessionUID, leaseStarted) {
+		if !g.allowCount(auth.SessionUID) {
 			retry(http.StatusTooManyRequests, "This session has reached the token count rate limit")
 			return
 		}
@@ -463,9 +463,10 @@ func (g *gate) authorize(ctx context.Context, check OperatorRequest) operatorRep
 	return reply
 }
 
-func (g *gate) allowCount(uid string, now time.Time) bool {
+func (g *gate) allowCount(uid string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	now := time.Now()
 	for session, calls := range g.counts {
 		if now.Sub(calls[len(calls)-1]) >= time.Minute {
 			delete(g.counts, session)

@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
@@ -766,5 +767,27 @@ func TestModelGateEnvtestKubernetesClockFencesFastReplica(t *testing.T) {
 	_, l, err := f.srv.readModelLedger(t.Context())
 	if err != nil || !modelDay(l.Clock).Equal(modelDay(time.Now())) {
 		t.Fatal("the ledger's day is ahead of the Kubernetes clock")
+	}
+}
+
+func TestModelGateEnvtestTemporaryLiveReadIsRetryable(t *testing.T) {
+	p := newModelProof(t)
+	f := p.f
+	f.srv.Live = interceptor.NewClient(f.c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && key == client.ObjectKeyFromObject(p.pods[0]) {
+				return context.DeadlineExceeded
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	reply, err := modelProofRequest(t.Context(), p.gate, http.MethodPost, modelgate.MessagesPath, p.tokens[0], goodModelBody, nil)
+	if err != nil {
+		t.Fatal("could not run the transient operator proof")
+	}
+	defer func() { _ = reply.Body.Close() }()
+	if reply.StatusCode != 529 || reply.Header.Get("X-Should-Retry") != "true" || reply.Header.Get("Retry-After") == "" ||
+		p.upCalls.Load() != 0 {
+		t.Fatal("a temporary operator read error did not give a retryable refusal")
 	}
 }

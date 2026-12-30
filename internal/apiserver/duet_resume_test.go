@@ -3,7 +3,6 @@ package apiserver
 import (
 	"context"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func TestDuetResumeRefusalReleasesHoldWithWallClock(t *testing.T) {
 func TestDuetStartAndResumeUseTheSelectedModelsTypicalCost(t *testing.T) {
 	policy := duetPolicy()
 	const sonnet = "claude-sonnet-5-6"
-	policy.Spec.Models = append(slices.Clone(policy.Spec.Models), sonnet)
+	policy.Spec.Models = []string{proofModel, sonnet}
 	f := readyDuetFixture(t, policy)
 	opus := createDuet(t, f, duetRequest()).Name
 	wantStatus(t, f.do(http.MethodPost, apiv1.SessionSuspendPath(opus), tokDuet, nil), 202)
