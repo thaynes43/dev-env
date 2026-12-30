@@ -36,15 +36,13 @@ func writeAskDecisions(dir string, now time.Time) error {
 		page portal.AskDecisionPage
 	}{
 		{"approval", portal.AskDecisionPage{Ask: &approval, CanAnswer: true}},
-		{"confirm", portal.AskDecisionPage{Ask: &approval, CanAnswer: true, Confirm: true}},
 		{"grant", portal.AskDecisionPage{Ask: &grant, CanAnswer: true}},
-		{"confirm-grant", portal.AskDecisionPage{Ask: &grant, CanAnswer: true, Confirm: true}},
-		{"confirm-rtl", portal.AskDecisionPage{Ask: &egress, CanAnswer: true, Confirm: true}},
+		{"grant-rtl", portal.AskDecisionPage{Ask: &egress, CanAnswer: true}},
 		{"question", portal.AskDecisionPage{Ask: &info, CanAnswer: true}},
 		{"question-options", portal.AskDecisionPage{Ask: &optionsOnly, CanAnswer: true}},
 		{"question-text", portal.AskDecisionPage{Ask: &textOnly, CanAnswer: true}},
-		{"receipt", portal.AskDecisionPage{Ask: &approved, Saved: true, NextHref: "ask-decision-question.html"}},
-		{"receipt-denied", portal.AskDecisionPage{Ask: &denied, Saved: true, NoMore: true}},
+		{"receipt", portal.AskDecisionPage{Ask: &approved, Saved: true, AnsweredByViewer: true, NextHref: "ask-decision-question.html"}},
+		{"receipt-denied", portal.AskDecisionPage{Ask: &denied, Saved: true, AnsweredByViewer: true, NoMore: true}},
 		{"answered", portal.AskDecisionPage{Ask: &answered}},
 		{"withdrawn", portal.AskDecisionPage{Ask: &withdrawn}},
 		{"expired", portal.AskDecisionPage{Ask: &expired}},
@@ -70,9 +68,6 @@ func writeAskDecisions(dir string, now time.Time) error {
 			f.page.OpenHref = ""
 		}
 		f.page.DetailHref = "ask-decision-approval.html"
-		if f.name == "confirm-grant" {
-			f.page.DetailHref = "ask-decision-grant.html"
-		}
 		switch f.name {
 		case "unavailable", "changed", "unclear", "unclear-deny", "identity-unavailable", "reservation-conflict", "replay-answered":
 			f.page.RecoveryHref, f.page.RecoveryLabel = "ask-decision-approval.html", "Open the request again"

@@ -80,13 +80,53 @@ func assertDecisionCopy(t *testing.T, w *httptest.ResponseRecorder, status int, 
 	}
 }
 
+func assertDecisionPolicy(t *testing.T, w *httptest.ResponseRecorder, resume bool) {
+	t.Helper()
+	const original = "default-src 'none'; style-src 'sha256-elZ4mA3RqcinUeAMuDpSjTTf96mZ26meBvZpizsNFvc='; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	body := w.Body.String()
+	want := original
+	if resume {
+		_, rest, start := strings.Cut(body, "<script>")
+		script, _, end := strings.Cut(rest, "</script>")
+		if !start || !end || strings.Count(body, "<script") != 1 {
+			t.Fatal("finished page must have exactly one inline script")
+		}
+		digest := sha256.Sum256([]byte(script))
+		source := "; script-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+		want = strings.Replace(original, "; base-uri", source+"; base-uri", 1)
+	} else if strings.Contains(body, "<script") {
+		t.Fatal("scriptless page has a script")
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != want {
+		t.Errorf("CSP = %q, want %q", got, want)
+	}
+	_, attrs, start := strings.Cut(body, `<meta http-equiv="Content-Security-Policy" content="`)
+	meta, _, end := strings.Cut(attrs, `">`)
+	if !start || !end || html.UnescapeString(meta) != strings.TrimSuffix(want, "; frame-ancestors 'none'") {
+		t.Error("meta CSP does not match the header's content policy")
+	}
+}
+
+func assertFinishedDecision(t *testing.T, w *httptest.ResponseRecorder, status int, title, question string) {
+	t.Helper()
+	h1 := `<h1 id="request-title">` + title + "</h1>"
+	request := `<h2 class="kind" id="finished-request">Request</h2>`
+	displayed := "<p><bdi>" + html.EscapeString(question) + "</bdi></p>"
+	assertDecisionCopy(t, w, status, h1, request, displayed)
+	body := w.Body.String()
+	if strings.Index(body, h1) >= strings.Index(body, request) || strings.Index(body, request) >= strings.Index(body, displayed) ||
+		strings.Contains(body, `class="relative"`) || strings.Contains(body, "less than 1 min") {
+		t.Fatal("finished page showed relative time or put the question before the outcome")
+	}
+}
+
 func TestAskDecisionStates(t *testing.T) {
 	for _, tc := range []struct {
 		name, copy string
 		status     int
 	}{
 		{"open", "Approve the synthetic check?", http.StatusOK},
-		{"answered", "Already answered", http.StatusOK},
+		{"answered", "Already denied", http.StatusOK},
 		{"withdrawn", "Request withdrawn", http.StatusOK},
 		{"expired", "Request expired", http.StatusOK},
 		{"unknown", "Request not found", http.StatusNotFound},
@@ -121,7 +161,12 @@ func TestAskDecisionStates(t *testing.T) {
 			w := decisionRequest(f, NewAssembly(c), http.MethodGet, path, nil)
 			assertDecisionCopy(t, w, tc.status, tc.copy)
 			body := w.Body.String()
-			for _, absent := range []string{"<script", "<nav", other.Question, "PRIVATE-OPERATOR-ERROR", "another-authorized-user"} {
+			finished := tc.name == "answered" || tc.name == "withdrawn" || tc.name == "expired"
+			assertDecisionPolicy(t, w, finished)
+			if finished {
+				assertFinishedDecision(t, w, tc.status, tc.copy, ask.Question)
+			}
+			for _, absent := range []string{"<nav", other.Question, "PRIVATE-OPERATOR-ERROR", "another-authorized-user"} {
 				if strings.Contains(body, absent) {
 					t.Errorf("unexpected output %q", absent)
 				}
@@ -151,6 +196,20 @@ func TestAskDecisionStates(t *testing.T) {
 				t.Fatalf("HEAD returned status %d or a body or decided", w.Code)
 			}
 		})
+	}
+}
+
+func TestAskDecisionEscapesFinishedRequest(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	ask := decisionApproval(f.now)
+	ask.Question = `</script><script>alert("fixture")</script><img src=x onerror=alert(1)>`
+	ask.State = apiv1.AskStateWithdrawn
+	o.items[0] = ask
+	w := decisionRequest(f, NewAssembly(c), http.MethodGet, AsksPath+"/"+ask.ID, nil)
+	assertFinishedDecision(t, w, http.StatusOK, "Request withdrawn", ask.Question)
+	assertDecisionPolicy(t, w, true)
+	if strings.Contains(w.Body.String(), ask.Question) || strings.Contains(w.Body.String(), "<img") {
+		t.Fatal("finished page rendered agent text as markup")
 	}
 }
 
@@ -399,6 +458,7 @@ func TestAskDecisionPostRefusals(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			assertDecisionCopy(t, w, status, want...)
+			assertDecisionPolicy(t, w, false)
 			body := w.Body.String()
 			if w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("Location") != "" || writes != 0 || len(o.answers) != 0 ||
 				strings.Contains(body, "PRIVATE-") || strings.Contains(body, "<form") || strings.Contains(body, "<button") || strings.Contains(body, o.items[0].Question) {
@@ -489,42 +549,60 @@ func TestAskDecisionOperatorRefusesAnswer(t *testing.T) {
 	}
 }
 
-func TestAskDecisionConfirmationControlsFollowScope(t *testing.T) {
+func TestAskDecisionGrantControlsFollowScope(t *testing.T) {
 	for _, tc := range []struct {
 		grantType string
 		button    string
 	}{
-		{apiv1.GrantTypePodExec, "Allow new shells for 20 minutes"},
-		{"egress", "Approve for 20 minutes"},
+		{apiv1.GrantTypePodExec, "Allow new shells for 2 hours"},
+		{"egress", "Approve for 2 hours"},
 	} {
 		t.Run(tc.grantType, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			grant := decisionGrant(f.now)
 			grant.Grant.Type, grant.Grant.Target, grant.Grant.Detail = tc.grantType, "خادم 123", "تفاصيل 456"
+			grant.Grant.TTL = "2h0m0s"
 			o.items[0] = grant
 			user := strings.TrimSuffix(currentAllow, "}") + `,"preferred_username":"fixture-approver"}`
 			c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) { return userInfoResponse(user), nil })
 			h := NewAssembly(c)
 			path := AsksPath + "/" + grant.ID
 			w := decisionRequest(f, h, http.MethodGet, path, nil)
-			assertDecisionCopy(t, w, http.StatusOK, `<p class="kind">Access request</p>`, "Agent’s words", "<bdi>خادم 123</bdi>", `<bdi class="access-detail">تفاصيل 456</bdi>`)
-			form := decisionForm(t, w)
-			form.Set("decision", "review")
-			w = decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-			assertDecisionCopy(t, w, http.StatusOK, `class="layout layout-confirm"`, "<bdi>خادم 123</bdi>", ">"+tc.button+"</button>")
+			assertDecisionCopy(t, w, http.StatusOK, `<p class="kind">Access request</p>`, "Agent’s words", `class="layout layout-actions"`)
 			main, footer, hasFooter := strings.Cut(w.Body.String(), `<footer class="footer">`)
-			guide := strings.Index(main, "<bdi>Confirm approval</bdi></h1>\n<p class=\"confirm-guide\">Check the details below. The button to approve is at the end.</p>")
-			button := strings.Index(main, `class="button flow-submit"`)
-			lastFact := "20 minutes</dd>"
+			details := []string{"<bdi>خادم 123</bdi>", `<bdi class="access-detail">تفاصيل 456</bdi>`, "<dt>Allows</dt>", "2 hours</dd>"}
 			if tc.grantType == apiv1.GrantTypePodExec {
-				lastFact = "the shell can open in the replacement pod."
+				details = append(details, "The deadline stops new shells.", "the shell can open in the replacement pod.")
 			}
-			fact := strings.Index(main, lastFact)
-			if !hasFooter || guide < 0 || guide < strings.Index(main, "<main") || guide >= fact || button <= fact || button >= strings.Index(main, "</main>") ||
-				!strings.Contains(footer, ">Cancel</a>") || strings.Contains(footer, "<button") || len(o.answers) != 0 {
-				t.Fatal("confirmation belongs after the scope and safety text, with Cancel alone in the footer")
+			for _, detail := range details {
+				if !strings.Contains(main, detail) {
+					t.Errorf("grant scope is missing %q above the footer", detail)
+				}
+			}
+			if !hasFooter || strings.Contains(main, "<button") || !strings.Contains(footer, `name="decision" value="approve" >`+tc.button+"</button>") ||
+				!strings.Contains(footer, `name="decision" value="deny" >Deny</button>`) || len(o.answers) != 0 {
+				t.Fatal("grant should show both scoped decision controls in the footer")
 			}
 		})
+	}
+}
+
+func TestAskDecisionLegacyReviewDoesNotAnswer(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	o.items[0] = decisionApproval(f.now)
+	path := AsksPath + "/" + o.items[0].ID
+	h := NewAssembly(c)
+	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	form.Set("decision", "review")
+	form.Set("text", "Keep the old form’s note")
+	w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
+	assertDecisionCopy(t, w, http.StatusOK, o.items[0].Question, `name="decision" value="approve"`, "Keep the old form’s note")
+	assertDecisionPolicy(t, w, false)
+	renewed := decisionForm(t, w)
+	store := f.e.config.Store.(*askSessionStore).commandReceipts.(*commandMemory)
+	if store.reserves != 0 || len(o.answers) != 0 || renewed.Get("requestID") == form.Get("requestID") ||
+		renewed.Get("digest") != form.Get("digest") || renewed.Has("confirm") {
+		t.Fatal("old review should reopen the current request without reserving or sending an answer")
 	}
 }
 
@@ -577,11 +655,11 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 			})}
 			h := NewAssembly(c)
 			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
-			form.Set("decision", "review")
-			form = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", form))
+			form.Set("decision", "approve")
 			form.Set("text", "Exact synthetic answer")
 			unclear := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 			assertDecisionCopy(t, unclear, http.StatusServiceUnavailable, "Send Approve again")
+			assertDecisionPolicy(t, unclear, false)
 			replaying = true
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 			reopen := `href="` + path + `">Open the request again`
@@ -590,17 +668,20 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 			}
 			switch name {
 			case "identical":
-				assertDecisionCopy(t, w, http.StatusOK, "Already answered", "Approved", "Exact synthetic answer")
+				assertFinishedDecision(t, w, http.StatusOK, "Already approved", ask.Question)
 			case "different answer":
-				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Some other answer", reopen)
+				assertFinishedDecision(t, w, http.StatusConflict, "Already approved", ask.Question)
+				assertDecisionCopy(t, w, http.StatusConflict, reopen)
 			case "different person":
-				assertDecisionCopy(t, w, http.StatusConflict, "Already answered", "Approved", "Exact synthetic answer", reopen)
+				assertFinishedDecision(t, w, http.StatusConflict, "Already approved", ask.Question)
+				assertDecisionCopy(t, w, http.StatusConflict, reopen)
 			case "changed digest":
 				assertDecisionCopy(t, w, http.StatusConflict, "Changed synthetic request", reopen)
 			case "expired":
 				assertDecisionCopy(t, w, http.StatusConflict, "Request expired", reopen)
 			case "open":
 				assertDecisionCopy(t, w, http.StatusConflict, "We couldn’t confirm that your answer was saved.", "Send Approve again", reopen)
+				assertDecisionPolicy(t, w, false)
 				if strings.Count(w.Body.String(), "<button") != 1 {
 					t.Fatal("open replay offered another decision")
 				}
@@ -610,14 +691,15 @@ func TestAskDecisionReservedAnswerUsesOneFreshRead(t *testing.T) {
 					t.Fatal("retry was not bound to the first answer")
 				}
 				w = decisionRequest(f, h, http.MethodPost, path+"/answer", retry)
-				assertDecisionCopy(t, w, http.StatusOK, "Saved. The agent sees it", "Approved")
+				assertFinishedDecision(t, w, http.StatusOK, "You approved this request", ask.Question)
 				if sends != 2 || len(o.answers) != 1 {
 					t.Fatalf("retry sent %d times and saved %d answers in total", sends, len(o.answers))
 				}
 				return
 			}
-			if strings.Contains(w.Body.String(), "<form") ||
-				strings.Contains(w.Body.String(), "may have been saved") || strings.Contains(w.Body.String(), "Saved. The agent sees it") {
+			assertDecisionPolicy(t, w, name == "identical")
+			if strings.Contains(w.Body.String(), "<form") || strings.Contains(w.Body.String(), "may have been saved") ||
+				strings.Contains(w.Body.String(), "You approved this request") {
 				t.Fatal("closed or changed replay offered an answer or showed an incorrect receipt")
 			}
 		})
@@ -643,31 +725,17 @@ func TestAskDecisionApproveAndDeny(t *testing.T) {
 				if kind == apiv1.AskTypeGrant {
 					assertDecisionCopy(t, initial, http.StatusOK, ask.Grant.Target, ask.Grant.Detail, "20 minutes", "The deadline stops new shells.", "the shell can open in the replacement pod.", "This grant is denied and nothing is installed.")
 				}
+				title, later := "You denied this request", "Already denied"
 				if approve {
 					form.Set("decision", "approve")
-					w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-					if w.Code != http.StatusBadRequest || len(o.answers) != 0 {
-						t.Fatal("approval succeeded without confirmation")
-					}
-					form.Set("decision", "review")
-					w = decisionRequest(f, h, http.MethodPost, path+"/answer", form)
-					assertDecisionCopy(t, w, http.StatusOK, "Confirm approval", "Cancel")
-					if kind == apiv1.AskTypeGrant {
-						assertDecisionCopy(t, w, http.StatusOK, ask.Grant.Target, "20 minutes", "The deadline stops new shells.")
-					} else {
-						assertDecisionCopy(t, w, http.StatusOK, ask.Scope.Target, "Valid until")
-					}
-					confirm := decisionForm(t, w)
-					if len(o.answers) != 0 || confirm.Get("digest") != form.Get("digest") || confirm.Get("requestID") != form.Get("requestID") || confirm.Get("confirm") != "yes" || confirm.Get("decision") != "approve" {
-						t.Fatal("review decided or changed the bound form")
-					}
-					form = confirm
+					form.Set("text", "A note from the one-tap form")
+					title, later = "You approved this request", "Already approved"
 				} else {
 					form.Set("decision", "deny")
 				}
 				w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 				if w.Code != http.StatusOK || w.Header().Get("Location") != "" || len(o.answers) != 1 ||
-					o.answers[0].Approved == nil || *o.answers[0].Approved != approve {
+					o.answers[0].Approved == nil || *o.answers[0].Approved != approve || o.answers[0].Text != form.Get("text") {
 					t.Fatalf("wrong decision result (status %d, answers %d)", w.Code, len(o.answers))
 				}
 				actor := o.answers[0].Actor
@@ -675,11 +743,9 @@ func TestAskDecisionApproveAndDeny(t *testing.T) {
 					(kind == apiv1.AskTypeGrant && actor.Username != "fixture-approver") {
 					t.Fatal("decision lost current actor")
 				}
-				label := "Denied"
-				if approve {
-					label = "Approved"
-				}
-				assertDecisionCopy(t, w, http.StatusOK, label, "29 Oct 2026, 3:05 pm EDT", "Saved. The agent sees it when it next checks.", "Nothing else needs you.")
+				assertFinishedDecision(t, w, http.StatusOK, title, ask.Question)
+				assertDecisionCopy(t, w, http.StatusOK, "29 Oct 2026, 3:05 pm EDT", "Nothing else needs you. You can close this page.")
+				assertDecisionPolicy(t, w, true)
 				if strings.Contains(w.Body.String(), "<button") {
 					t.Fatal("receipt offers another decision")
 				}
@@ -687,8 +753,9 @@ func TestAskDecisionApproveAndDeny(t *testing.T) {
 					decisionRequest(f, h, http.MethodGet, path, nil),
 					decisionRequest(f, h, http.MethodPost, path+"/answer", form),
 				} {
-					assertDecisionCopy(t, w, http.StatusOK, "Already answered", label, "29 Oct 2026, 3:05 pm EDT")
-					if strings.Contains(w.Body.String(), "Saved. The agent sees it") || len(o.answers) != 1 {
+					assertFinishedDecision(t, w, http.StatusOK, later, ask.Question)
+					assertDecisionCopy(t, w, http.StatusOK, "29 Oct 2026, 3:05 pm EDT")
+					if strings.Contains(w.Body.String(), title) || len(o.answers) != 1 {
 						t.Fatal("history or an identical resend looked like a new answer")
 					}
 				}
@@ -716,8 +783,7 @@ func TestAskDecisionRejectsChangedDigest(t *testing.T) {
 			path := AsksPath + "/" + ask.ID
 			h := NewAssembly(c)
 			form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
-			form.Set("decision", "review")
-			form = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", form))
+			form.Set("decision", "approve")
 			changed := &o.items[0]
 			switch field {
 			case "question":
@@ -744,8 +810,9 @@ func TestAskDecisionRejectsChangedDigest(t *testing.T) {
 			w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 			assertDecisionCopy(t, w, http.StatusConflict, "This request changed. Look at it again.", changed.Question,
 				`href="`+path+`">Open the request again`)
-			if len(o.answers) != 0 || decisionForm(t, w).Get("digest") == form.Get("digest") || strings.Contains(w.Body.String(), "Confirm approval") {
-				t.Fatal("mismatched view did not provide a fresh review")
+			assertDecisionPolicy(t, w, false)
+			if len(o.answers) != 0 || decisionForm(t, w).Get("digest") == form.Get("digest") {
+				t.Fatal("mismatched view did not provide a fresh request")
 			}
 		})
 	}
@@ -758,11 +825,11 @@ func TestAskDecisionExpiryBetweenViewAndAnswer(t *testing.T) {
 	path := AsksPath + "/" + o.items[0].ID
 	h := NewAssembly(c)
 	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
-	form.Set("decision", "review")
-	form = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", form))
+	form.Set("decision", "approve")
 	f.now = f.now.Add(time.Second)
 	w := decisionRequest(f, h, http.MethodPost, path+"/answer", form)
 	assertDecisionCopy(t, w, http.StatusGone, "Request expired", "Open requests")
+	assertDecisionPolicy(t, w, false)
 	if len(o.answers) != 0 || strings.Contains(w.Body.String(), "<button") {
 		t.Fatal("expired request could still be decided")
 	}
@@ -831,8 +898,7 @@ func TestAskDecisionConcurrentAnswers(t *testing.T) {
 	h := NewAssembly(c)
 	first := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
 	second := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
-	first.Set("decision", "review")
-	first = decisionForm(t, decisionRequest(f, h, http.MethodPost, path+"/answer", first))
+	first.Set("decision", "approve")
 	second.Set("decision", "deny")
 	// Both portal requests must reach the operator's answer boundary with the
 	// same open read. Model the operator's status compare-and-set there.
@@ -883,11 +949,63 @@ func TestAskDecisionConcurrentAnswers(t *testing.T) {
 		strings.Contains(statuses[http.StatusConflict].Body.String(), "<button") {
 		t.Fatalf("concurrent outcomes %d and %d, saved=%d", one.Code, two.Code, len(o.answers))
 	}
-	label := "Denied"
+	label := "Already denied"
 	if *o.items[0].Answer.Approved {
-		label = "Approved"
+		label = "Already approved"
 	}
-	assertDecisionCopy(t, statuses[http.StatusConflict], http.StatusConflict, "Already answered", label, `href="`+path+`">Open the request again`)
+	assertFinishedDecision(t, statuses[http.StatusConflict], http.StatusConflict, label, o.items[0].Question)
+	assertDecisionCopy(t, statuses[http.StatusConflict], http.StatusConflict, `href="`+path+`">Open the request again`)
+	assertDecisionPolicy(t, statuses[http.StatusConflict], false)
+}
+
+func TestAskDecisionConcurrentDuplicateApproval(t *testing.T) {
+	f, c, o, _ := asksFixture(t)
+	o.items[0] = decisionApproval(f.now)
+	path := AsksPath + "/" + o.items[0].ID
+	h := NewAssembly(c)
+	form := decisionForm(t, decisionRequest(f, h, http.MethodGet, path, nil))
+	form.Set("decision", "approve")
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	var mu sync.Mutex
+	c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			started <- struct{}{}
+			<-release
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return o.trip(r)
+	})}
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	answers := make(chan *httptest.ResponseRecorder, 2)
+	post := func() { answers <- decisionRequest(f, h, http.MethodPost, path+"/answer", form) }
+	go post()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first approval did not reach the operator")
+	}
+	go post()
+	select {
+	case <-started:
+		t.Fatal("duplicate approval reached the operator")
+	case duplicate := <-answers:
+		assertDecisionCopy(t, duplicate, http.StatusConflict, "Send Approve again")
+	case <-time.After(5 * time.Second):
+		t.Fatal("duplicate approval did not return")
+	}
+	unblock()
+	select {
+	case sent := <-answers:
+		assertFinishedDecision(t, sent, http.StatusOK, "You approved this request", o.items[0].Question)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first approval did not return")
+	}
+	if len(o.answers) != 1 {
+		t.Fatalf("duplicate approval saved %d answers", len(o.answers))
+	}
 }
 
 func TestAskDecisionConflictLinksBackWhenFreshReadFails(t *testing.T) {
@@ -921,7 +1039,7 @@ func TestAskDecisionQuestionAndNextRequest(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
 			ask := o.items[0]
 			next := decisionApproval(f.now)
-			next.ID = "ask-aaaaaaaaaaaaaaaa"
+			next.ID, next.Question = "ask-aaaaaaaaaaaaaaaa", "Do the next synthetic check?"
 			o.items = append(o.items, next)
 			path := AsksPath + "/" + ask.ID
 			h := NewAssembly(c)
@@ -936,7 +1054,9 @@ func TestAskDecisionQuestionAndNextRequest(t *testing.T) {
 			if w.Code != http.StatusOK || len(o.answers) != 1 || o.answers[0].OptionID != option || o.answers[0].Text != form.Get("text") || o.answers[0].Approved != nil {
 				t.Fatal("question answer lost")
 			}
-			assertDecisionCopy(t, w, http.StatusOK, "Saved. The agent sees it when it next checks.", `href="`+AsksPath+"/"+next.ID+`">Next open request`)
+			assertFinishedDecision(t, w, http.StatusOK, "You answered this request", ask.Question)
+			assertDecisionCopy(t, w, http.StatusOK, `href="`+AsksPath+"/"+next.ID+`">Next request`)
+			assertDecisionPolicy(t, w, true)
 			if strings.Contains(w.Body.String(), next.Question) || strings.Contains(w.Body.String(), "Nothing else needs you.") {
 				t.Fatal("receipt projected another request")
 			}
@@ -947,8 +1067,9 @@ func TestAskDecisionQuestionAndNextRequest(t *testing.T) {
 				return o.trip(r)
 			})}
 			w = decisionRequest(f, h, http.MethodGet, path, nil)
-			assertDecisionCopy(t, w, http.StatusOK, "Already answered", "Open requests")
-			if strings.Contains(w.Body.String(), "Nothing else needs you.") || strings.Contains(w.Body.String(), "Next open request") {
+			assertFinishedDecision(t, w, http.StatusOK, "Already answered", ask.Question)
+			assertDecisionCopy(t, w, http.StatusOK, "Open requests")
+			if strings.Contains(w.Body.String(), "Nothing else needs you.") || strings.Contains(w.Body.String(), "Next request") {
 				t.Fatal("receipt claimed a queue state after the list read failed")
 			}
 		})

@@ -42,11 +42,6 @@ body {
   grid-template-rows: 1fr auto;
   grid-template-columns: minmax(0, 1fr);
 }
-.layout-confirm {
-  block-size: 100%;
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.layout-confirm main { overflow: auto; }
 @container decision-viewport (min-width: 20rem) and (min-height: 22rem) {
   .layout-actions {
     block-size: 100%;
@@ -66,7 +61,6 @@ body {
 h1, h2, p { margin: 0; }
 h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.125rem; line-height: 1.3; }
-.confirm-guide { margin-block-start: .5rem; }
 .content > * + *, .outcome > * + *, .safety > * + * { margin-block-start: 1rem; }
 .preview, .kind, .attribution, .relative, dt, .choice-description, small { color: var(--muted); }
 .preview, .kind, .attribution { font-size: .875rem; }
@@ -137,7 +131,9 @@ legend { padding-inline: .375rem; font-weight: 600; }
 .layout-actions .actions {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.25rem), 1fr));
   column-gap: min(.625rem, 3vw);
+  animation: actions-arrive .6s step-end;
 }
+@keyframes actions-arrive { from { visibility: hidden; } }
 .button {
   display: inline-flex;
   align-items: center;
