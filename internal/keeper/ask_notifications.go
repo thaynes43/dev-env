@@ -282,14 +282,14 @@ func (n *askNotifier) tick(ctx context.Context) {
 			groupID = a.ID
 		}
 		requester := askRequesterID(a)
-		if !ledger.State.room(requester, now) {
+		if !ledger.room(requester, now) {
 			continue // pending observations coalesce into the next eligible push
 		}
 		// Recheck selected Ask immediately before reserving the send. Terminal
 		// or expired records never cause a retry. The keeper never writes Asks.
 		fresh, err := n.reader.Get(ctx, a.ID)
 		now = n.clock.Now()
-		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.State.room(requester, now) {
+		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.room(requester, now) {
 			continue
 		}
 		approvalLink := n.usesApprovalOrigin(fresh.Type)
@@ -317,7 +317,7 @@ func (n *askNotifier) tick(ctx context.Context) {
 		g := ledger.State.Groups[groupID]
 		g.Requester = requester
 		// Reserve the latest permitted dispatch instant, not an earlier read
-		// time. Saving is bounded to five seconds; a late save cannot send.
+		// time. Saving and the dispatch read share five seconds.
 		// Counting this conservative horizon keeps actual dispatches at least
 		// five minutes apart even when the ConfigMap write is slow.
 		dispatchBy := now.Add(noticeStoreTimeout)
@@ -332,20 +332,56 @@ func (n *askNotifier) tick(ctx context.Context) {
 			n.log.Error(nil, "ask notification reservation unconfirmed", "id", a.ID)
 			return
 		}
-		outcome, status, retry := pages.OutcomeFailed, 0, true
-		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
+		outcome, status := pages.OutcomeFailed, 0
+		// The Ask may have closed after the first read while the durable
+		// reservation was being saved. Check again at dispatch.
+		ready, retry := n.askDispatchReady(ctx, fresh, dispatchBy)
+		if ready {
 			outcome, status, retry = n.send(ctx, a.ID, approvalLink)
+		} else if !retry {
+			// The selected Ask closed before dispatch. Let other Asks
+			// in its batch be considered for their own notification.
+			for id, group := range ledger.State.Seen {
+				if group == groupID && id != a.ID {
+					delete(ledger.State.Seen, id)
+				}
+			}
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
-		if retry && len(g.Times) == 1 {
-			g.RetryAt = max(askNotificationSecond(n.clock.Now().Add(askRequesterInterval)), g.Times[0]+int64(askRequesterInterval/time.Second))
-			ledger.State.Groups[groupID] = g
+		if retry && (!ready || len(g.Times) == 1) {
+			ledger.State.Groups[groupID] = ledger.deferDispatch(g, n.clock.Now())
 		}
 		if err := n.store.save(ctx, ledger); err != nil {
 			n.log.Error(nil, "ask notification outcome unconfirmed", "id", a.ID)
 			return
 		}
 	}
+}
+
+func (n *askNotifier) askDispatchReady(ctx context.Context, ask apiv1.Ask, by time.Time) (ready, retry bool) {
+	now := n.clock.Now()
+	if now.After(by) || !n.window.allows(now) || ctx.Err() != nil {
+		return false, true
+	}
+	if ask.Type != apiv1.AskTypeGrant {
+		remaining := by.Sub(now)
+		if remaining <= 0 {
+			return false, true
+		}
+		readCtx, cancel := context.WithTimeout(ctx, remaining)
+		fresh, err := n.reader.Get(readCtx, ask.ID)
+		readErr := readCtx.Err()
+		cancel()
+		if err != nil || readErr != nil || fresh.ID != ask.ID {
+			return false, true
+		}
+		ask = fresh
+	}
+	now = n.clock.Now()
+	if ask.EffectiveState(now) != apiv1.AskStateOpen {
+		return false, false
+	}
+	return ctx.Err() == nil && !now.After(by) && n.window.allows(now), true
 }
 
 // Round reservations up so subsecond send times cannot shorten a rate window.

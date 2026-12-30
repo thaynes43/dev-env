@@ -223,6 +223,9 @@ func presentAsks(items []apiv1.Ask, now time.Time, session bool) []apiv1.Ask {
 func presentAsk(a apiv1.Ask, now time.Time, session bool) apiv1.Ask {
 	a.State = a.EffectiveState(now)
 	a.Delivery = nil
+	if session {
+		a.Closure = nil
+	}
 	if session && a.Answer != nil {
 		ans := *a.Answer
 		ans.AnsweredBy = ans.AnsweredBy.SessionView()

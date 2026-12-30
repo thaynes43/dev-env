@@ -41,6 +41,7 @@ type askNoticeReaderFake struct {
 	incomplete bool
 	err        error
 	beforeGet  func(string)
+	getError   func(context.Context, string) error
 }
 
 func (r *askNoticeReaderFake) ListNamespace(context.Context) ([]apiv1.Ask, bool, error) {
@@ -51,7 +52,7 @@ func (r *askNoticeReaderFake) ListNamespace(context.Context) ([]apiv1.Ask, bool,
 	}
 	return out, r.incomplete, r.err
 }
-func (r *askNoticeReaderFake) Get(_ context.Context, id string) (apiv1.Ask, error) {
+func (r *askNoticeReaderFake) Get(ctx context.Context, id string) (apiv1.Ask, error) {
 	r.reads++
 	if r.beforeGet != nil {
 		r.beforeGet(id)
@@ -59,6 +60,9 @@ func (r *askNoticeReaderFake) Get(_ context.Context, id string) (apiv1.Ask, erro
 	a, ok := r.asks[id]
 	if !ok {
 		return a, errors.New("missing fixture")
+	}
+	if r.getError != nil {
+		return a, r.getError(ctx, id)
 	}
 	return a, r.err
 }
@@ -968,6 +972,98 @@ func TestAskNotificationsSlowReadsAndReservationBoundaries(t *testing.T) {
 			t.Fatal("late reservation did not use bounded pre-send retry")
 		}
 	})
+}
+
+func TestAskNotificationsSkipEndedRequesterBeforeDispatch(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	closedID := f.add(1, "same-requester")
+	openID := f.add(2, "same-requester")
+	gets := 0
+	f.reader.beforeGet = func(id string) {
+		if id != closedID {
+			return
+		}
+		gets++
+		if gets == 2 {
+			if f.ledger(t).State.Seen[closedID] != closedID {
+				t.Fatal("closure did not occur after reservation")
+			}
+			ask := f.reader.asks[id]
+			ask.State = apiv1.AskStateWithdrawn
+			ask.Closure = &apiv1.AskClosure{Reason: apiv1.AskClosureRequesterEnded, At: f.clock.Now()}
+			f.reader.asks[id] = ask
+		}
+	}
+	f.n.tick(f.ctx)
+	if gets != 2 || len(f.sender.notices) != 0 {
+		t.Fatalf("queued closure sent a push: reads=%d sends=%d", gets, len(f.sender.notices))
+	}
+	f.clock.Step(askRequesterInterval + noticeStoreTimeout)
+	f.n.tick(f.ctx)
+	if gets != 2 || len(f.sender.notices) != 1 || !strings.HasSuffix(f.sender.notices[0].URL, openID) {
+		t.Fatal("closed Ask was retried or another request lost its push")
+	}
+}
+
+func TestAskNotificationsRepeatOnlyConfirmedNoDispatch(t *testing.T) {
+	f := newAskNoticeFixture(t)
+	id := f.add(1, "requester")
+	firstReservation := f.clock.Now().Add(noticeStoreTimeout)
+	for i, delay := range []time.Duration{6 * time.Second, 6 * time.Second, 3 * time.Second, 3 * time.Second} {
+		f.restart(t)
+		store := &delayedAskNotificationStore{askNotificationStore: f.store, clock: f.clock, delay: delay}
+		f.n.store = store
+		gets := 0
+		f.reader.getError = func(ctx context.Context, _ string) error {
+			gets++
+			if gets == 1 {
+				return nil
+			}
+			deadline, ok := ctx.Deadline()
+			if remaining := time.Until(deadline); !ok || remaining <= 0 || remaining > noticeStoreTimeout-delay {
+				t.Errorf("dispatch read budget = %v, want at most %v", remaining, noticeStoreTimeout-delay)
+			}
+			return errors.New("synthetic dispatch read failure")
+		}
+		f.n.tick(f.ctx)
+		wantGets := 1
+		if delay < noticeStoreTimeout {
+			wantGets = 2
+		}
+		l := f.ledger(t)
+		g := l.State.Groups[id]
+		if gets != wantGets || len(f.sender.notices) != 0 || len(g.Times) != 1 || g.RetryAt <= 0 ||
+			len(l.Pages.Records) != 1 || l.Pages.Records[0].Attempts != i+1 {
+			t.Fatalf("retry %d: reads=%d sends=%d group=%+v", i+1, gets, len(f.sender.notices), g)
+		}
+		f.clock.SetTime(time.Unix(g.RetryAt-1, 0))
+		f.n.tick(f.ctx)
+		if gets != wantGets {
+			t.Fatal("retry used the slot before requester spacing elapsed")
+		}
+		f.clock.Step(time.Second)
+	}
+	f.reader.getError = nil
+	f.restart(t)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(id))
+
+	// The four failed reservations still occupy their hourly slots across
+	// restart. Only one more requester fits until the first one ages out.
+	second, third := f.add(2, "second"), f.add(3, "third")
+	f.restart(t)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(id), portalAskNotice(second))
+	f.clock.SetTime(firstReservation.Add(askRecipientInterval - time.Second))
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(id), portalAskNotice(second))
+	f.clock.Step(time.Second)
+	f.n.tick(f.ctx)
+	f.expectNotices(t, portalAskNotice(id), portalAskNotice(second), portalAskNotice(third))
+	a := f.ledger(t).Pages.Find(askNoticeKind + ":" + id)
+	if a == nil || a.Attempts != 5 || a.SentCount != 1 || a.State != pages.StateSent {
+		t.Fatalf("unexpected retry record: %+v", a)
+	}
 }
 
 func TestAskNotificationLedgerBoundsAndCAS(t *testing.T) {

@@ -820,11 +820,6 @@ func CheckAgentdSession(s *v1alpha1.AgentSession) error {
 	return err
 }
 
-// sessionDocument is AGENTD_SESSION's value (D-40): the session's name and the
-// spec fields agentd needs, checked with agentd's own rules, so the operator never
-// starts a pod whose agentd would refuse its session at boot. retentionLatch
-// is false unless terminal task reclaim is on: with reclaim off, a retained
-// private task keeps D-58's TUI resume after a container restart.
 // launchedTitle is the title a new pod is started with. A later annotation
 // wins when it validates. An invalid annotation is ignored, so a new pod
 // keeps the title given at create. A pod that is already running is not
@@ -841,9 +836,81 @@ func launchedTitle(s *v1alpha1.AgentSession) string {
 	return title
 }
 
+func privateTaskResumeLatched(s *v1alpha1.AgentSession, enabled bool) bool {
+	return enabled && privateHistoryProtected(s) && terminalTaskReclaimScope(s)
+}
+
+// PrivateTaskResumeLatched reports the latch a new provider pod would receive
+// under this operator's settings. It says nothing about a pod already built.
+func (r *Reconciler) PrivateTaskResumeLatched(s *v1alpha1.AgentSession) bool {
+	return privateTaskResumeLatched(s, r.terminalTaskReclaimOn())
+}
+
+// PodPrivateTaskResumeLatched reads the input actually set on a controlled
+// provider pod. A later change in operator settings does not update that input.
+func PodPrivateTaskResumeLatched(s *v1alpha1.AgentSession, p *corev1.Pod) bool {
+	for _, container := range p.Spec.Containers {
+		if container.Name != ContainerName {
+			continue
+		}
+		var inline, file *corev1.EnvVar
+		for i := range container.Env {
+			entry := &container.Env[i]
+			switch entry.Name {
+			case protocol.SessionEnv:
+				if inline != nil || entry.ValueFrom != nil {
+					return false
+				}
+				inline = entry
+			case protocol.SessionFileEnv:
+				if file != nil || entry.ValueFrom != nil {
+					return false
+				}
+				file = entry
+			}
+		}
+		if inline == nil || file == nil {
+			return false
+		}
+		var doc protocol.Session
+		var err error
+		switch {
+		case file.Value == "":
+			doc, err = protocol.ParseSession([]byte(inline.Value))
+		case file.Value == protocol.SessionInputPath && inline.Value == "" && s.Spec.CommonRules != nil && hasSessionInputProjection(p, container):
+			doc, err = protocol.ParseSessionFile([]byte(p.Annotations[protocol.SessionInputAnnotation]))
+		default:
+			return false
+		}
+		return err == nil && doc.PrivateHistoryRetained && doc.SessionUID == string(s.UID) && doc.Name == s.Name &&
+			doc.Agent == string(s.Spec.Agent) && doc.Mode == protocol.ModeTask && doc.Workspace == nil && doc.Caller == s.Spec.Caller
+	}
+	return false
+}
+
+func hasSessionInputProjection(p *corev1.Pod, container corev1.Container) bool {
+	for _, mount := range container.VolumeMounts {
+		if mount.Name != "session-input" || mount.MountPath != "/opt/dev-env/session" || !mount.ReadOnly || mount.SubPath != "" || mount.SubPathExpr != "" {
+			continue
+		}
+		for _, volume := range p.Spec.Volumes {
+			if volume.Name != mount.Name || volume.DownwardAPI == nil || len(volume.DownwardAPI.Items) != 1 {
+				continue
+			}
+			item := volume.DownwardAPI.Items[0]
+			return item.Path == "session.json" && item.FieldRef != nil && item.FieldRef.APIVersion == "v1" &&
+				item.FieldRef.FieldPath == "metadata.annotations['"+protocol.SessionInputAnnotation+"']"
+		}
+	}
+	return false
+}
+
+// sessionDocument is AGENTD_SESSION's value (D-40): the session's name and the
+// spec fields checked by agentd at boot. When terminal task reclaim is off, a
+// retained private task keeps D-58's TUI resume after a container restart.
 func sessionDocument(s *v1alpha1.AgentSession, retentionLatch bool) (string, error) {
 	d := protocol.Session{
-		PrivateHistoryRetained: retentionLatch && privateHistoryProtected(s) && terminalTaskReclaimScope(s),
+		PrivateHistoryRetained: privateTaskResumeLatched(s, retentionLatch),
 		SessionUID:             string(s.UID),
 		Name:                   s.Name,
 		Repo:                   s.Spec.Repo,

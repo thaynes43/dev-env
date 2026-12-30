@@ -48,16 +48,18 @@ type AskDecisionPage struct {
 	Unknown, Saved, AnsweredByViewer, NoMore, Preview bool
 }
 
+const askRequesterEndedText = "The agent has finished. This request no longer needs an answer."
+
 func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) {
 	if limit <= 0 || page.Now.IsZero() {
 		return nil, "", ErrUnavailable
 	}
 	view := struct {
 		AskDecisionPage
-		Policy, State, Title, Kind, ApproveLabel, RetryLabel string
-		GrantDuration, RecordedOption, RequestID             string
-		ScopeExpiry, AskExpiry, FinishedAt                   askDecisionTime
-		Grant, PodExec, Approval, Finished, Resume           bool
+		Policy, State, Title, Kind, ApproveLabel, RetryLabel  string
+		GrantDuration, RecordedOption, RequestID, ClosureText string
+		ScopeExpiry, AskExpiry, FinishedAt                    askDecisionTime
+		Grant, PodExec, Approval, Finished, Resume            bool
 	}{AskDecisionPage: page}
 	csp := askDecisionPolicy
 	if page.Ask == nil {
@@ -107,6 +109,10 @@ func RenderAskDecision(page AskDecisionPage, limit int) ([]byte, string, error) 
 			}
 		case apiv1.AskStateWithdrawn:
 			view.Finished, view.Title = true, "Request withdrawn"
+			if ask.Closure != nil {
+				view.Title, view.ClosureText = "Request closed", askRequesterEndedText
+				view.FinishedAt = decisionTime(ask.Closure.At, page.Now)
+			}
 		case apiv1.AskStateExpired:
 			view.Finished, view.Title, view.FinishedAt = true, "Request expired", view.AskExpiry
 		}

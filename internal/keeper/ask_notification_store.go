@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +19,9 @@ import (
 
 const (
 	askNotificationStateKey = "state.json"
+	// An old keeper can read and write the original state and pages keys.
+	// These extra reservations never reached Pushover, even on rollback.
+	askNotificationCarryKey = "unsent-reservations.json"
 	askNotificationMaxBytes = 896 << 10
 	askNotificationCMBytes  = 960 << 10 // room below Kubernetes' 1 MiB ceiling
 )
@@ -33,14 +37,16 @@ type askNotificationState struct {
 
 type askNotificationAttempt struct {
 	Requester string  `json:"r"`
-	Times     []int64 `json:"t"` // one reservation, at most one pre-send retry
+	Times     []int64 `json:"t"` // at most two reservations in the v1 format
 	RetryAt   int64   `json:"retry,omitempty"`
 }
 
 type askNotificationLedger struct {
 	State askNotificationState
 	Pages *pages.Document
-	cm    *corev1.ConfigMap // resourceVersion from the authoritative read
+	// Displaced, confirmed-unsent reservations still charge the recipient cap.
+	unsentReservations []int64
+	cm                 *corev1.ConfigMap // resourceVersion from the authoritative read
 }
 
 type askNotificationStore interface {
@@ -95,7 +101,14 @@ func (s *configMapAskNotificationStore) load(ctx context.Context) (*askNotificat
 	if len(st.Seen) == 0 && len(doc.Records) > 0 {
 		return nil, errAskNotifications
 	}
-	return &askNotificationLedger{State: st, Pages: doc, cm: &cm}, nil
+	var carry []int64
+	if raw, ok := cm.Data[askNotificationCarryKey]; ok {
+		if len(raw) > askRecipientCap*21+1 || json.Unmarshal([]byte(raw), &carry) != nil || carry == nil ||
+			len(carry) > askRecipientCap || slices.ContainsFunc(carry, func(at int64) bool { return at <= 0 }) {
+			return nil, errAskNotifications
+		}
+	}
+	return &askNotificationLedger{State: st, Pages: doc, unsentReservations: carry, cm: &cm}, nil
 }
 
 func (s *configMapAskNotificationStore) save(ctx context.Context, ledger *askNotificationLedger) error {
@@ -107,7 +120,17 @@ func (s *configMapAskNotificationStore) save(ctx context.Context, ledger *askNot
 		return errAskNotifications
 	}
 	pageRaw, err := ledger.Pages.Marshal()
-	if err != nil || len(raw)+len(pageRaw) > askNotificationCMBytes {
+	if err != nil || len(ledger.unsentReservations) > askRecipientCap {
+		return errAskNotifications
+	}
+	var carry []byte
+	if len(ledger.unsentReservations) > 0 {
+		carry, err = json.Marshal(ledger.unsentReservations)
+		if err != nil {
+			return errAskNotifications
+		}
+	}
+	if len(raw)+len(pageRaw)+len(carry) > askNotificationCMBytes {
 		return errAskNotifications
 	}
 	cm := ledger.cm.DeepCopy()
@@ -115,6 +138,11 @@ func (s *configMapAskNotificationStore) save(ctx context.Context, ledger *askNot
 		cm.Data = map[string]string{}
 	}
 	cm.Data[askNotificationStateKey], cm.Data[pages.ConfigMapKey] = string(raw), string(pageRaw)
+	if len(carry) == 0 {
+		delete(cm.Data, askNotificationCarryKey)
+	} else {
+		cm.Data[askNotificationCarryKey] = string(carry)
+	}
 	ctx, cancel := context.WithTimeout(ctx, noticeStoreTimeout)
 	defer cancel()
 	if err := s.client.Update(ctx, cm); err != nil {
@@ -159,9 +187,14 @@ func (s askNotificationState) valid() bool {
 	return true
 }
 
-func (s askNotificationState) room(requester string, now time.Time) bool {
+func (l *askNotificationLedger) room(requester string, now time.Time) bool {
 	count := 0
-	for _, g := range s.Groups {
+	for _, at := range l.unsentReservations {
+		if now.Before(time.Unix(at, 0).Add(askRecipientInterval)) {
+			count++
+		}
+	}
+	for _, g := range l.State.Groups {
 		for _, at := range g.Times {
 			t := time.Unix(at, 0)
 			if g.Requester == requester && now.Before(t.Add(askRequesterInterval)) {
@@ -173,6 +206,23 @@ func (s askNotificationState) room(requester string, now time.Time) bool {
 		}
 	}
 	return count < askRecipientCap
+}
+
+// Only a confirmed pre-dispatch failure may roll a retry forward. The first
+// reservation of a retry group was already confirmed unsent. Keep its hourly
+// charge and retain the newest timestamp for the requester's spacing.
+func (l *askNotificationLedger) deferDispatch(g askNotificationAttempt, now time.Time) askNotificationAttempt {
+	if len(g.Times) == 2 {
+		l.unsentReservations = slices.DeleteFunc(l.unsentReservations, func(at int64) bool {
+			return !now.Before(time.Unix(at, 0).Add(askRecipientInterval))
+		})
+		if now.Before(time.Unix(g.Times[0], 0).Add(askRecipientInterval)) {
+			l.unsentReservations = append(l.unsentReservations, g.Times[0])
+		}
+		g.Times = g.Times[1:]
+	}
+	g.RetryAt = max(askNotificationSecond(now.Add(askRequesterInterval)), g.Times[0]+int64(askRequesterInterval/time.Second))
+	return g
 }
 
 func (l *askNotificationLedger) prune(live map[string]bool, now time.Time) {

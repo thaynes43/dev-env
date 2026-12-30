@@ -15,6 +15,7 @@ import (
 func writeAskDecisions(dir string, now time.Time) error {
 	records := asksPreviewRecords(now)
 	approved, info, approval, expired, withdrawn, denied, answered := records[0], records[1], records[2], records[3], records[4], records[5], records[6]
+	ended := requesterEndedPreview(approval, now)
 	grant := apiv1.Ask{
 		ID: "ask-0000000000000010", Type: apiv1.AskTypeGrant, Question: "Allow a shell to inspect the preview worker?",
 		Context: approval.Context, CreatedAt: approval.CreatedAt, State: apiv1.AskStateOpen,
@@ -45,6 +46,7 @@ func writeAskDecisions(dir string, now time.Time) error {
 		{"receipt-denied", portal.AskDecisionPage{Ask: &denied, Saved: true, AnsweredByViewer: true, NoMore: true}},
 		{"answered", portal.AskDecisionPage{Ask: &answered}},
 		{"withdrawn", portal.AskDecisionPage{Ask: &withdrawn}},
+		{"requester-ended", portal.AskDecisionPage{Ask: &ended}},
 		{"expired", portal.AskDecisionPage{Ask: &expired}},
 		{"unknown", portal.AskDecisionPage{Unknown: true}},
 		{"unavailable", portal.AskDecisionPage{}},
