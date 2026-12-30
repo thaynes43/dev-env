@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.123.0](https://github.com/thaynes43/dev-env/compare/v2.122.0...v2.123.0) (2026-12-30)
+
+
+### Features
+
+* **portal:** one-request decision page for phones (OP219) ([e8b5297](https://github.com/thaynes43/dev-env/commit/e8b5297a83b6fc19b7c0f54fbf0d9f616118b9f6))
+
+
+### Bug Fixes
+
+* **codex:** default chat titles only behind a switch, off by default (OP1583, OP1502) ([#1423](https://github.com/thaynes43/dev-env/issues/1423)) ([41c7778](https://github.com/thaynes43/dev-env/commit/41c777875ac0fbe83481ce74fd154e4c8bd8d8f6))
+
 ## [2.122.0](https://github.com/thaynes43/dev-env/compare/v2.121.0...v2.122.0) (2026-12-29)
 
 
