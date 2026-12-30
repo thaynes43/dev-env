@@ -415,16 +415,18 @@ said the green status icons clash with the theme.
 
 ### Return to the selected Ask after sign-in, 2026-11-25 (OP945)
 
-A signed-out GET of Asks carries its path and query to `/auth/login` in the
-optional `return` parameter. The portal keeps the accepted target in the
+A push link with `?ask=<id>` forwards to the one-request page first. A
+signed-out GET carries the destination to `/auth/login` in the optional
+`return` parameter. The portal keeps the accepted target in the
 encrypted, single-use login transaction keyed by the hash of the opaque
 `__Host-portal-login` handle. After a successful Authentik callback, it redirects
-to that exact path and query. The Asks GET checks current authorization before
-reading the selected Ask. Opening the link leaves any answer for a separate
+to that exact target. The request page checks current authorization before
+reading the Ask. Opening the link leaves any answer for a separate
 authorized form submission.
 
-The target is limited to 4096 bytes and must use the exact relative Asks path
-with the existing `ask` and `cursor` query keys, or the bare Sessions path. A
+The target is limited to 4096 bytes and must use the exact relative request
+path, the Asks board path with any accepted `ask` and `cursor` query keys,
+or the bare Sessions path. A
 missing or refused target lands on Sessions. Cookie attributes, login expiry,
 state, nonce, PKCE and single-use consumption keep their existing checks.
 

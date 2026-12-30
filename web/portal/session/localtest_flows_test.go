@@ -289,16 +289,20 @@ func TestLocalTestHistoryFlow(t *testing.T) {
 	}
 }
 
-var localTestAnswerForm = regexp.MustCompile(`<form class="ask-answer" method="post" action="([^"]+)"[^>]*><input type="hidden" name="csrf" value="([^"]+)"><input type="hidden" name="requestID" value="([^"]+)"><input type="hidden" name="askID" value="([^"]+)">`)
+var localTestAnswerForms = regexp.MustCompile(`<form class="ask-answer" method="post" action="([^"]+)"[^>]*><input type="hidden" name="csrf" value="([^"]+)"><input type="hidden" name="requestID" value="([^"]+)"><input type="hidden" name="askID" value="([^"]+)">`)
 
 func localTestAnswerFormFor(t *testing.T, instance *LocalTest, id string) url.Values {
 	t.Helper()
-	page := serveLocalTest(instance, localTestRequest(http.MethodGet, AsksPath+"?ask="+id))
-	m := localTestAnswerForm.FindStringSubmatch(page.Body.String())
-	if page.Code != http.StatusOK || m == nil || m[1] != AsksPath+"/answer" || m[4] != id {
-		t.Fatalf("no answer form for %s (status %d)", id, page.Code)
+	page := serveLocalTest(instance, localTestRequest(http.MethodGet, AsksPath))
+	if page.Code == http.StatusOK {
+		for _, m := range localTestAnswerForms.FindAllStringSubmatch(page.Body.String(), -1) {
+			if m[1] == AsksPath+"/answer" && m[4] == id {
+				return url.Values{"csrf": {m[2]}, "requestID": {m[3]}, "askID": {m[4]}, "optionId": {""}, "text": {""}}
+			}
+		}
 	}
-	return url.Values{"csrf": {m[2]}, "requestID": {m[3]}, "askID": {m[4]}, "optionId": {""}, "text": {""}}
+	t.Fatalf("no answer form for %s (status %d)", id, page.Code)
+	return nil
 }
 
 // TestLocalTestAsksAnswerFlow drives the production Asks answer route: one
@@ -315,7 +319,7 @@ func TestLocalTestAsksAnswerFlow(t *testing.T) {
 	form.Set("optionId", "small")
 	form.Set("text", "Fixture answer from the local test.")
 	first := localTestPost(instance, AsksPath+"/answer", origin, form)
-	if first.Code != http.StatusSeeOther || first.Header().Get("Location") != AsksPath+"?ask="+info {
+	if first.Code != http.StatusSeeOther || first.Header().Get("Location") != AsksPath+"/"+info {
 		t.Fatalf("answer %d location %q: %.300s", first.Code, first.Header().Get("Location"), first.Body.String())
 	}
 	answers := localTestCallsTo(instance, apiv1.PortalAskAnswerPath(info))
@@ -329,14 +333,12 @@ func TestLocalTestAsksAnswerFlow(t *testing.T) {
 	if sent.OptionID != "small" || sent.Text != "Fixture answer from the local test." || sent.Approved != nil || sent.Actor.Issuer != localTestIssuer || sent.Actor.Subject != localTestSubject {
 		t.Fatalf("fixture operator received %+v", sent)
 	}
-	recorded := serveLocalTest(instance, localTestRequest(http.MethodGet, AsksPath+"?ask="+info))
-	if recorded.Code != http.StatusOK || !strings.Contains(recorded.Body.String(), "Recorded answer") {
+	recorded := serveLocalTest(instance, localTestRequest(http.MethodGet, first.Header().Get("Location")))
+	if recorded.Code != http.StatusOK || !strings.Contains(recorded.Body.String(), "Already answered") || !strings.Contains(recorded.Body.String(), "Fixture answer from the local test.") {
 		t.Fatalf("answered ask page %d", recorded.Code)
 	}
-	for _, m := range localTestAnswerForm.FindAllStringSubmatch(recorded.Body.String(), -1) {
-		if m[4] == info {
-			t.Fatal("the answered ask still offers an answer form")
-		}
+	if strings.Contains(recorded.Body.String(), "<form") {
+		t.Fatal("the answered ask still offers an answer form")
 	}
 	// Double submit, then the same answer under a new request ID: no new call.
 	if again := localTestPost(instance, AsksPath+"/answer", origin, form); again.Code != http.StatusSeeOther {

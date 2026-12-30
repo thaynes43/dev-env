@@ -371,8 +371,13 @@ func asksQuery(u *url.URL, method string) (id, cursor string, ok bool) {
 
 func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	authHeaders(w)
+	selectedID, cursor, queryOK := asksQuery(r.URL, r.Method)
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		if id := askDecisionID(r.URL, true); id != "" {
+		id := askDecisionID(r.URL, true)
+		if r.URL.Path == AsksPath && r.URL.RawPath == "" && queryOK {
+			id = selectedID
+		}
+		if id != "" {
 			// The detail URL handles sign-in and authorization on arrival.
 			w.Header().Set("Location", AsksPath+"/"+id)
 			w.WriteHeader(http.StatusSeeOther)
@@ -382,7 +387,6 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 	ctx, cancel := context.WithTimeout(r.Context(), 19*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
-	selectedID, cursor, queryOK := asksQuery(r.URL, r.Method)
 	decisionID := askDecisionID(r.URL, r.Method == http.MethodPost)
 	boardRoute := r.URL.RawPath == "" && queryOK &&
 		(r.Method == http.MethodGet && r.URL.Path == AsksPath || r.Method == http.MethodPost && r.URL.Path == AsksPath+"/answer")
@@ -412,7 +416,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 		serveAskDecision(w, r, c, key, record, username, decisionID)
 		return
 	}
-	page := portal.AsksPage{Notice: "Asks are not connected", SelectedID: selectedID}
+	page := portal.AsksPage{Notice: "Asks are not connected"}
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
 		if c.Asks == nil {
@@ -441,7 +445,7 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 		}
 		_, err = postAskAnswer(r, c, key, record, username, ask, askAnswerBinding{})
 		if err == nil {
-			w.Header().Set("Location", AsksPath+"?ask="+id)
+			w.Header().Set("Location", AsksPath+"/"+id)
 			w.WriteHeader(http.StatusSeeOther)
 			return
 		}
@@ -477,32 +481,6 @@ func serveAsks(w http.ResponseWriter, r *http.Request, c AssemblyConfig) {
 			}
 			if result.NextCursor != "" {
 				page.OlderHref = AsksPath + "?" + url.Values{apiv1.AskQueryCursor: {result.NextCursor}}.Encode()
-			}
-		}
-		if selectedID != "" && !errors.Is(readErr, errAsksNotConnected) {
-			ask, detailErr := c.Asks.readAsk(r.Context(), selectedID)
-			if detailErr != nil {
-				// Keep any earlier list notice (unavailable or partial read).
-				detail := "The selected ask could not be read. " + askReadNotice(detailErr, c.Now())
-				if page.Notice != "" {
-					detail = page.Notice + " " + detail
-				}
-				page.Notice, page.Retry = detail, true
-			} else {
-				found := false
-				for i := range page.Asks {
-					if page.Asks[i].ID == selectedID {
-						page.Asks[i], found = ask, true
-					}
-				}
-				if !found {
-					page.Asks = append(page.Asks, ask)
-				}
-				if readErr != nil {
-					// Only the selected ask was read: do not claim the history is empty.
-					page.HistoryNotice = "Other asks could not be read."
-				}
-				page.Connected = true
 			}
 		}
 	}

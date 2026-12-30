@@ -244,7 +244,7 @@ func TestLocalTestLoginAndCrossOriginPostsStayClosed(t *testing.T) {
 // Attention's no-referrer boundary is a different route and is not changed here.
 func TestLocalTestRoutesSendSameOriginReferrerPolicy(t *testing.T) {
 	instance := newLocalTestForTest(t)
-	for _, path := range []string{SessionsPath, AsksPath + "?ask=ask-0000000000000001", "/auth/logout"} {
+	for _, path := range []string{SessionsPath, AsksPath + "/ask-0000000000000001", "/auth/logout"} {
 		w := serveLocalTest(instance, localTestRequest(http.MethodGet, path))
 		got := w.Header().Values("Referrer-Policy")
 		if w.Code != http.StatusOK || len(got) != 1 || got[0] != "same-origin" || w.Header().Get("X-Portal-Local-Test") != "fixture" {

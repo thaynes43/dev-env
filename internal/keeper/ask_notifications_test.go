@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/pages"
 	"github.com/thaynes43/dev-env/internal/testsock"
+	"github.com/thaynes43/dev-env/web/portal"
 	"github.com/thaynes43/dev-env/web/portal/session"
 )
 
@@ -210,14 +212,25 @@ func TestAskNotificationPushPayloads(t *testing.T) {
 			if len(l.State.Seen) != 1 || l.State.Seen[id] != id || len(l.Pages.Records) != 1 || l.Pages.Records[0].State != pages.StateSent {
 				t.Fatal("expected only the valid Ask to be recorded as sent")
 			}
+			form, err := url.ParseQuery(bodies[0])
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.approval != "" && !tc.info {
-				form, err := url.ParseQuery(bodies[0])
-				if err != nil {
-					t.Fatal(err)
-				}
 				want := strings.TrimSuffix(tc.approval, "/") + session.AsksPath + "/" + id
 				if got := form.Get("url"); got != want {
 					t.Fatalf("approval app expects %q, got %q", want, got)
+				}
+			} else {
+				// Mount the portal route without a session store or operator.
+				handler := session.NewAssembly(session.AssemblyConfig{
+					Session: &session.Engine{}, Authorizer: &session.CurrentAuthorizer{},
+					Reader: portal.UnavailableReader{}, FreshFor: time.Minute, Now: time.Now,
+				})
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, form.Get("url"), nil))
+				if want := session.AsksPath + "/" + id; w.Code != http.StatusSeeOther || w.Header().Get("Location") != want {
+					t.Fatalf("keeper push got HTTP %d and Location %q, want 303 to %s", w.Code, w.Header().Get("Location"), want)
 				}
 			}
 		})
