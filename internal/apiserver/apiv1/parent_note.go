@@ -4,19 +4,19 @@ import (
 	"strconv"
 	"time"
 
-	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
+	"github.com/thaynes43/dev-env/api/coordination"
 )
 
 const ParentNotesPath = "/v1/parent-notes"
 
 const (
-	MeatballServiceAccount = coord.MeatballServiceAccount
-	DuetServiceAccount     = coord.DuetServiceAccount
+	MeatballServiceAccount = coordination.MeatballServiceAccount
+	DuetServiceAccount     = coordination.DuetServiceAccount
 )
 
 // IsParentCallerAccount reports whether the account can be a parent-note party.
 func IsParentCallerAccount(account string) bool {
-	return coord.IsParentCallerAccount(account)
+	return coordination.IsParentCallerAccount(account)
 }
 
 // ParentNotesWaitAnyPath is the session's own held read for new notes.

@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coord "github.com/thaynes43/dev-env/api/coordination/v1alpha1"
-	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/projectcatalog"
 	"github.com/thaynes43/dev-env/internal/taskclaim"
 )
@@ -212,7 +211,7 @@ func validEnds(s coord.InboxMessageSpec) bool {
 }
 
 func validCaller(c *coord.InboxCaller) bool {
-	return c != nil && apiv1.IsParentCallerAccount(c.ServiceAccount) && uidPattern.MatchString(c.PolicyUID)
+	return c != nil && coord.IsParentCallerAccount(c.ServiceAccount) && uidPattern.MatchString(c.PolicyUID)
 }
 
 func validInboxActor(s coord.InboxMessageSpec) bool {

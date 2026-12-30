@@ -29,6 +29,7 @@ tools/h7-retain-action/  isolated one-time history-PV retention action; owner de
 release-please-config.json, .release-please-manifest.json   one repo version, `go` type, first release 2.0.0
 api/v1alpha1/            CRD types, group dev-env.haynesops.com (AgentSession; AccessGrant and GrantPolicy, D-54; Activity, D-66;
                          CredentialJob); depends on apimachinery only. Its envtest suite proves the schema's rules (D-39) on a real API server
+api/coordination/        front-door account values shared by the CRD and operator API types without Kubernetes dependencies
 api/coordination/v1alpha1/  CRD types, the separate protected group coordination.dev-env.haynesops.com (TaskClaim, InboxMessage,
                          InboxReadAck, PublishedContext, SessionDirectory); its CRDs go to config/crd/ and haynes-ops like the others
 cmd/dev-env-operator/    the operator, and the access broker as its second mode, `dev-env-operator broker` (broker.go, D-61)
