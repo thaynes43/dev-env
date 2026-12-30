@@ -17,12 +17,13 @@ type phonePasskeys struct {
 
 type phoneUser struct {
 	id          Handle
+	setupName   string
 	credentials []webauthn.Credential
 }
 
 func (u phoneUser) WebAuthnID() []byte                         { return u.id[:] }
-func (phoneUser) WebAuthnName() string                         { return "approval-phone" }
-func (phoneUser) WebAuthnDisplayName() string                  { return "Approval phone" }
+func (u phoneUser) WebAuthnName() string                       { return u.setupName }
+func (u phoneUser) WebAuthnDisplayName() string                { return u.setupName }
 func (u phoneUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
 
 type phoneBinding struct {
@@ -76,7 +77,7 @@ func storedPhoneUser(id Handle, raw json.RawMessage) (phoneUser, error) {
 	if json.Unmarshal(raw, &c) != nil || len(c.ID) == 0 || len(c.PublicKey) == 0 || !c.Flags.UserVerified {
 		return phoneUser{}, portal.ErrDenied
 	}
-	return phoneUser{id, []webauthn.Credential{c}}, nil
+	return phoneUser{id: id, credentials: []webauthn.Credential{c}}, nil
 }
 
 func (p phonePasskeys) assertion(raw []byte) (*protocol.ParsedCredentialAssertionData, error) {

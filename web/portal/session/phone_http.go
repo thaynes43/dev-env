@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ const (
 	phoneMaxBody            = 64 << 10
 	phoneLoginExchangeLimit = 4
 	phoneLoginExchangeWait  = 200 * time.Millisecond
+	phoneLoginRetrySeconds  = 3
 )
 
 type phoneAskSource interface {
@@ -211,10 +213,17 @@ func phoneHandle(raw json.RawMessage) (Handle, bool) {
 
 func phoneHandleText(id Handle) string { return base64.RawURLEncoding.EncodeToString(id[:]) }
 
-func (h *phoneHTTP) bootstrap(w http.ResponseWriter, _ *http.Request) error {
-	text, _, err := randomHandle()
-	if err != nil {
-		return err
+func (h *phoneHTTP) bootstrap(w http.ResponseWriter, r *http.Request) error {
+	var text string
+	if _, err := requestHandle(r, phoneBrowserCookie); err == nil {
+		existing, _ := r.Cookie(phoneBrowserCookie)
+		text = existing.Value
+	} else {
+		var err error
+		text, _, err = randomHandle()
+		if err != nil {
+			return err
+		}
 	}
 	cookie(w, phoneBrowserCookie, text, h.now().Add(phoneSessionTTL), int(phoneSessionTTL/time.Second))
 	phoneJSON(w, http.StatusOK, map[string]string{"csrf": text})
@@ -290,8 +299,12 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 	case <-r.Context().Done():
 		return portal.ErrUnavailable
 	case <-wait.C:
+		w.Header().Set("Retry-After", strconv.Itoa(phoneLoginRetrySeconds))
 		if phoneWantsPage(r) {
-			return h.problemPage(w, http.StatusTooManyRequests, *recovery, "Wait a few seconds", "Then try signing in again.")
+			page := h.page(*recovery)
+			page.Screen, page.Title = "login-retry", "Wait a few seconds"
+			page.RetrySeconds = phoneLoginRetrySeconds
+			return writePhonePage(w, http.StatusTooManyRequests, page)
 		}
 		http.Error(w, "Wait a few seconds.", http.StatusTooManyRequests)
 		return nil

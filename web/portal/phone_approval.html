@@ -34,7 +34,7 @@
 <h1 id="phone-title"{{if eq .State "open"}} class="question-preview"{{end}}><bdi>{{.Title}}</bdi></h1>
 {{if .Kind}}<p class="kind">{{.Kind}} · Agent’s words</p>{{end}}
 </header>
-{{if .Message}}<p class="notice">{{.Message}}</p>{{end}}
+{{if .Message}}<p class="notice"{{if eq .Screen "unlock"}} id="unlock-instruction"{{end}}>{{.Message}}</p>{{end}}
 <p id="activity" class="assistive" role="status" aria-live="polite" aria-atomic="true">{{if .Receipt}}{{.Receipt}}{{if .Saved}} You can close this page.{{end}}{{else if .RetryDecision}}Answer not confirmed. Your answer is still being confirmed.{{else if eq .State "withdrawn"}}Request withdrawn. The agent took this request back.{{else if eq .State "expired"}}Request expired. Ask the agent for a new request if it still needs an answer.{{else if .FocusResult}}{{.Title}}{{if .Message}}. {{.Message}}{{end}}{{end}}</p>
 <section id="feedback" class="notice" hidden tabindex="-1" aria-labelledby="feedback-title" aria-describedby="feedback-text">
 <h2 id="feedback-title"></h2>
@@ -55,11 +55,11 @@
 </section>
 {{end}}
 {{if eq .State "open"}}
-<details id="question-detail"><summary>Read the full question</summary><p><bdi>{{.Title}}</bdi></p></details>
+<details id="question-detail" hidden><summary>Read the full question</summary><p><bdi>{{.Title}}</bdi></p></details>
 {{end}}
 {{if eq .Screen "unlock"}}
-{{if ne .ReturnTo .PhoneHref}}
-<p>{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}Use Face ID to see the request.{{end}}</p>
+{{if and (not .Message) (ne .ReturnTo .PhoneHref)}}
+<p id="unlock-instruction">{{if eq .ReturnTo .OpenHref}}Use Face ID to see your open requests.{{else}}Use Face ID to see the request.{{end}}</p>
 {{end}}
 <button class="button primary flow-submit" type="button" id="unlock" disabled>Open with Face ID</button>
 <button class="link text-button" type="button" id="sign-in" disabled>First time on this phone? Set it up</button>
@@ -88,7 +88,7 @@
 <input type="hidden" id="remove-token" value="{{.CSRF}}">
 {{if .Devices}}{{template "phone-device-list" .}}{{end}}
 {{if .CanRemove}}
-<button class="button" type="button" id="remove" data-remove="" disabled>Remove this phone</button>
+<button class="button" type="button" id="remove" data-remove="" disabled><span>Remove this phone</span></button>
 {{end}}
 <noscript><p>Turn on JavaScript to remove a phone.</p></noscript>
 {{else if .Ask}}
@@ -106,6 +106,8 @@
 <dl class="facts">
 <div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
 <div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}Work item {{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+{{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
 <div><dt>Answer before</dt><dd>{{if .AskExpiry.UTC}}{{template "decision-time" .AskExpiry}}{{else}}Open until answered or withdrawn{{end}}</dd></div>
 </dl>
 {{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
@@ -118,6 +120,9 @@
 {{end}}
 {{if eq .Screen "problem"}}
 {{if .ReturnTo}}<p><a class="link" href="{{.ReturnTo}}">Try again</a></p>{{else}}<p><a class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+{{else if eq .Screen "login-retry"}}
+<p id="login-retry-message" class="notice">Tap Try again to finish signing in.</p>
+<p><a class="link" id="login-retry" href="">Try again</a></p>
 {{end}}
 {{if or (and (eq .Screen "request") (not .CanAnswer)) (eq .Screen "phone") (eq .Screen "missing")}}
 <p><a class="link" href="{{.OpenHref}}">Open requests</a></p>
@@ -163,15 +168,16 @@
 <ul class="device-list" aria-label="Phones set up">
 {{range .Devices}}
 <li>
+<p class="device-label"><bdi>{{if .Label}}{{.Label}}{{else}}Phone{{end}}</bdi></p>
 {{if .Current}}<p class="kind">Current phone</p>{{end}}
 <dl class="facts" id="phone-{{.ID}}">
 <div><dt>Set up</dt><dd>{{template "decision-time" .SetupAt}}</dd></div>
 <div><dt>Ends</dt><dd>{{template "decision-time" .EndsAt}}</dd></div>
 </dl>
 {{if .Current}}
-<button class="button" type="button" id="remove" data-remove="" aria-describedby="phone-{{.ID}}" disabled>Remove this phone</button>
+<button class="button" type="button" id="remove" data-remove="" aria-describedby="phone-{{.ID}}" disabled><span>Remove this phone</span> <span class="assistive">set up {{.Date}}</span></button>
 {{else}}
-<button class="button" type="button" data-remove="{{.ID}}" aria-describedby="phone-{{.ID}}" disabled>Remove</button>
+<button class="button" type="button" data-remove="{{.ID}}" aria-describedby="phone-{{.ID}}" disabled><span>Remove</span> <span class="assistive">set up {{.Date}}</span></button>
 {{end}}
 </li>
 {{end}}

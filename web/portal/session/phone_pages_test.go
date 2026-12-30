@@ -242,8 +242,8 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 		}
 		err := f.replica[1].gate.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			phone, err := f.replica[1].gate.store.getPhone(ctx, tx, id, false)
-			if err == nil && !phone.active(f.db.now()) {
-				t.Error("notice arrived before the phone could be used")
+			if err == nil && (!phone.active(f.db.now()) || phone.Label != "iPhone, Safari") {
+				t.Error("the committed phone was inactive or its sealed label was incorrect")
 			}
 			return err
 		})
@@ -257,6 +257,7 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	body := map[string]any{
 		"challenge": ready.ID, "phone": ready.Options.PublicKey.User.ID,
 		"credential": newSyntheticPasskey(t).registration(t, ready.Options.PublicKey.Challenge, testPhoneOrigin),
+		"label":      " iPhone,   Saf\x00ari\u202e ",
 	}
 	post := func(auth phoneTestSession) *httptest.ResponseRecorder {
 		return phoneTestRequest(h, http.MethodPost, "/phone/setup/finish", phoneSetupCookie, auth, testPhoneOrigin, body)
@@ -285,6 +286,19 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	<-finished
 	if w := post(setup); w.Code != http.StatusForbidden || len(notices) != 0 {
 		t.Fatal("replayed setup emitted a second notice")
+	}
+}
+
+func TestCleanPhoneLabel(t *testing.T) {
+	for input, want := range map[string]string{
+		" iPhone,   Safari\n\u202e ": "iPhone, Safari",
+		"\u202f Café <script> ":      "Caf script",
+		strings.Repeat("a", 200):     strings.Repeat("a", 40),
+		" , -- \x00\u202e ":          "",
+	} {
+		if got := cleanPhoneLabel(input); got != want {
+			t.Errorf("cleanPhoneLabel(%q) = %q, want %q", input, got, want)
+		}
 	}
 }
 
@@ -434,6 +448,8 @@ func TestPhonePagesOAuthErrorUsesOnlyVerifiedReturnPostgres(t *testing.T) {
 		h.ServeHTTP(w, r)
 		body := w.Body.String()
 		if w.Code != http.StatusForbidden || w.Header().Get("Referrer-Policy") != "no-referrer" ||
+			!strings.Contains(html.UnescapeString(body), "Sign-in didn't finish. Open the request link again and sign in.") ||
+			strings.Contains(body, "Check your connection") ||
 			strings.Contains(body, "synthetic callback error") ||
 			strings.Contains(body, `href="`+f.path+`">Try again</a>`) != (test.match && test.bound) {
 			t.Fatalf("OAuth failure handled incorrectly for matching state=%t, bound browser=%t, status=%d", test.match, test.bound, w.Code)

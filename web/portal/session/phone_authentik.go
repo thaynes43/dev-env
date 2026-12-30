@@ -112,8 +112,11 @@ func (a *phoneAuthentik) token(ctx context.Context, form url.Values, exchange bo
 		return phoneTokens{}, portal.ErrUnavailable
 	}
 	// Authentik includes its request ID alongside the OAuth error fields.
-	if status == http.StatusBadRequest && !exchange && bytes.Equal(bytes.TrimSpace(fields["error"]), []byte(`"invalid_grant"`)) &&
+	if status == http.StatusBadRequest && bytes.Equal(bytes.TrimSpace(fields["error"]), []byte(`"invalid_grant"`)) &&
 		exactKeys(fields, []string{"error"}, "error_description", "error_uri", "request_id") {
+		if exchange {
+			return phoneTokens{}, portal.ErrDenied
+		}
 		return phoneTokens{}, errPhoneInvalidGrant
 	}
 	if status != http.StatusOK || fields["error"] != nil {

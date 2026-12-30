@@ -83,13 +83,13 @@ type PhoneApprovalItem struct {
 }
 
 type PhoneApprovalDevice struct {
-	ID              string
+	ID, Label       string
 	Current         bool
 	SetupAt, EndsAt time.Time
 }
 
 type phoneDeviceView struct {
-	ID              string
+	ID, Label, Date string
 	Current         bool
 	SetupAt, EndsAt askDecisionTime
 }
@@ -102,7 +102,8 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 		Grant, PodExec, Approval, FocusResult         bool
 		Devices                                       []phoneDeviceView
 	}{PhoneApprovalPage: page}
-	view.FocusResult = page.Screen == "problem" || page.Screen == "missing" || page.Screen == "sign-in" || page.PhoneLimit || page.RetryDecision != ""
+	view.FocusResult = page.Screen == "problem" || page.Screen == "missing" || page.Screen == "sign-in" ||
+		page.Screen == "login-retry" || page.PhoneLimit || page.RetryDecision != ""
 	if ask := page.Ask; ask != nil {
 		if apiv1.ValidateAsk(*ask) != nil {
 			return nil, "", ErrUnavailable
@@ -143,7 +144,8 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 	view.CanAnswer = view.CanAnswer && view.State == "open" && view.CSRF != "" && view.Digest != ""
 	for _, phone := range page.Phones {
 		view.Devices = append(view.Devices, phoneDeviceView{
-			phone.ID, phone.Current, phoneTime(phone.SetupAt, page.Now), phoneTime(phone.EndsAt, page.Now),
+			ID: phone.ID, Label: phone.Label, Date: PhoneApprovalSetupDate(phone.SetupAt),
+			Current: phone.Current, SetupAt: phoneTime(phone.SetupAt, page.Now), EndsAt: phoneTime(phone.EndsAt, page.Now),
 		})
 	}
 	body := &boundedPagesBuffer{limit: limit}
@@ -151,6 +153,11 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 		return nil, "", ErrUnavailable
 	}
 	return body.Bytes(), phoneApprovalPolicy, nil
+}
+
+// PhoneApprovalSetupDate matches the Eastern dates on the phone cards.
+func PhoneApprovalSetupDate(at time.Time) string {
+	return at.In(askDecisionLocation).Format("2 Jan 2006")
 }
 
 func phoneTime(at, now time.Time) askDecisionTime {

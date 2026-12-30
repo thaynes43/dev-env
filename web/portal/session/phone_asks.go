@@ -74,7 +74,7 @@ func (h *phoneHTTP) readAsk(w http.ResponseWriter, r *http.Request, id string) e
 
 var errPhoneAskUnknown = errors.New("unknown phone approval request")
 
-const phoneApprovePendingMessage = "Your earlier Approve is still being confirmed. Deny can't be sent now."
+const phoneApprovePendingMessage = "Deny can't be sent now. Open the request again to see the result."
 
 func (h *phoneHTTP) getAsk(r *http.Request, id string, csrf *string) (Handle, phoneDecision, phoneAskView, error) {
 	key, err := requestHandle(r, phoneAuthCookie)

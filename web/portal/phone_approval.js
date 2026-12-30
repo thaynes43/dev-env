@@ -112,6 +112,38 @@ function credentialJSON(credential, registering) {
   };
 }
 
+function signalPasskey(method, details) {
+  try {
+    PublicKeyCredential[method]?.(details)?.catch(() => {});
+  } catch {
+    // The browser or authenticator can decline without affecting sign-in.
+  }
+}
+
+function signalAcceptedPasskey(rpId, userId, credentialId) {
+  // Each enrollment has a distinct user handle and exactly one credential.
+  if (userId) {
+    signalPasskey("signalAllAcceptedCredentials", { rpId, userId, allAcceptedCredentialIds: [credentialId] });
+  }
+}
+
+function browserLabel() {
+  const ua = navigator.userAgent;
+  const deviceNames = [
+    [/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"],
+    [/Macintosh/, "Mac"], [/Windows/, "Windows"], [/Linux/, "Linux"],
+  ];
+  const browserNames = [
+    [/Edg(?:e|A|iOS)?\//, "Edge"], [/SamsungBrowser\//, "Samsung Internet"],
+    [/(?:Firefox|FxiOS)\//, "Firefox"], [/(?:Chrome|CriOS)\//, "Chrome"],
+    [/Version\/.*Safari\//, "Safari"],
+  ];
+  const desktopModeIPad = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  const device = desktopModeIPad ? "iPad" : deviceNames.find(([pattern]) => pattern.test(ua))?.[1] || "Phone";
+  const browser = browserNames.find(([pattern]) => pattern.test(ua))?.[1];
+  return browser ? device + ", " + browser : device;
+}
+
 function supportsPasskeys() {
   return Boolean(window.PublicKeyCredential && navigator.credentials);
 }
@@ -148,6 +180,8 @@ function offerSignIn(title, message) {
   if (unlock) unlock.hidden = true;
   if (signIn) signIn.hidden = true;
   if (setup) setup.hidden = true;
+  const instruction = byID("unlock-instruction");
+  if (instruction) instruction.hidden = true;
   show(title, message, { primary: { label: "Sign in again", action: startSignIn } });
 }
 
@@ -167,8 +201,8 @@ async function openPhone(automatic = false) {
     show("Opening with Face ID", "Use this phone’s passkey to continue.", { cancel: true });
   }
   try {
-    // A stale challenge or a browser cookie changed by another tab gets one
-    // fresh start. A second refusal requires another tap.
+    // A stale challenge gets one fresh start. A second refusal requires
+    // another tap.
     for (let attempt = 0; attempt < 2; attempt++) {
       const csrf = await bootstrap(signal);
       const begin = await api("/phone/open/begin", csrf, {}, signal);
@@ -180,8 +214,9 @@ async function openPhone(automatic = false) {
       }
       if (!begin.ok) throw new Error("open challenge");
 
+      const options = begin.data.options.publicKey;
       const credential = await navigator.credentials.get({
-        publicKey: credentialOptions(begin.data.options.publicKey, false), signal,
+        publicKey: credentialOptions(options, false), signal,
       });
       requireActivePrompt(operation);
       if (!credential) throw new DOMException("Canceled", "AbortError");
@@ -196,8 +231,10 @@ async function openPhone(automatic = false) {
         continue;
       }
       if (finish.ok) {
+        signalAcceptedPasskey(options.rpId, finish.data?.phone, credential.id);
         navigateBackToRequest();
       } else if (finish.data?.state === "phone-refused") {
+        signalPasskey("signalUnknownCredential", { rpId: options.rpId, credentialId: credential.id });
         offerSignIn("This phone can’t open requests", "Sign in again to set up access on this phone.");
       } else if (finish.status === 429) {
         waitAFewSeconds("Then choose Open with Face ID.");
@@ -304,9 +341,10 @@ async function setupPhone() {
     if (!credential) throw new DOMException("Canceled", "AbortError");
     show("Finishing setup", "Wait while this phone is checked.");
     const finish = await api("/phone/setup/finish", csrf, {
-      phone: options.user.id, challenge: begin.data.challenge, credential: credentialJSON(credential, true),
+      phone: options.user.id, challenge: begin.data.challenge, credential: credentialJSON(credential, true), label: browserLabel(),
     }, signal);
     if (finish.ok) {
+      signalAcceptedPasskey(options.rp.id, finish.data?.phone, credential.id);
       navigateBackToRequest(finish.data?.return || target);
     } else if (finish.data?.state === "phone-limit") {
       location.reload();
@@ -539,16 +577,16 @@ async function removePhone(button) {
         }
         break;
       case "removal-pending":
-        button.textContent = "Check removal again";
+        button.firstElementChild.textContent = "Check removal again";
         show("Removal isn’t finished yet", "Removal will finish on its own. You can close this page. You can also end access in Authentik. " + endInAuthentik, { endGrant: true });
         break;
       case "removal-unproven":
-        button.textContent = "Check removal again";
+        button.firstElementChild.textContent = "Check removal again";
         show("End this phone’s access in Authentik", "Removal couldn’t be confirmed. " + endInAuthentik, { endGrant: true });
         break;
       default:
         if (result.status === 403 && ownPhone) {
-          show("Face ID is needed again", "Open This phone with Face ID, then try removing it.", {
+          show("Face ID is needed again", "Use Face ID again, then remove it.", {
             primary: { label: "Open with Face ID", action: () => openPhone() },
           });
         } else if (result.status === 403) {
@@ -565,6 +603,33 @@ async function removePhone(button) {
     busy = false;
     button.disabled = false;
   }
+}
+
+function retryLoginCallback(link) {
+  const retry = () => {
+    history.replaceState({ phoneLoginRetried: true }, "");
+    location.reload();
+  };
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    retry();
+  });
+  if (history.state?.phoneLoginRetried) return;
+  byID("login-retry-message").textContent = "Trying again in three seconds.";
+  activity.textContent = "Wait a few seconds. Trying again in three seconds.";
+  link.hidden = true;
+  const timer = setTimeout(retry, Number(retrySeconds) * 1000);
+  window.addEventListener("pagehide", () => clearTimeout(timer), { once: true });
+}
+
+if (screen === "login-retry") retryLoginCallback(byID("login-retry"));
+const questionDetail = byID("question-detail");
+if (questionDetail) {
+  const preview = byID("phone-title");
+  // The browser can round the two heights in opposite directions.
+  const update = () => { questionDetail.hidden = preview.scrollHeight <= preview.clientHeight + 1; };
+  update();
+  new ResizeObserver(update).observe(preview);
 }
 
 cancel.addEventListener("click", () => prompt?.abort());

@@ -21,4 +21,7 @@ func TestPhoneApprovalTimeUsesEasternDateAndWords(t *testing.T) {
 			t.Errorf("got %q (%s), want %q (%s)", got.Local, got.Relative, test.date, test.words)
 		}
 	}
+	if got := PhoneApprovalSetupDate(winter); got != "29 Dec 2026" {
+		t.Errorf("phone setup date %q crosses the wrong midnight", got)
+	}
 }

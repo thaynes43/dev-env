@@ -167,6 +167,7 @@ async function database(action, label) {
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const heading = (page, name) => page.getByRole('heading', { name, exact: true }).waitFor();
+const removeThisPhone = page => page.getByRole('button', { name: /^Remove this phone(?: set up .+)?$/ });
 const pass = (step, observation) => console.log(`PASS ${step} · ${observation}`);
 
 async function newPhone(browser, savedCredential) {
@@ -542,7 +543,7 @@ async function withWalk(browser, stack, router, wire) {
     for (const old of [trial, second]) {
       await old.page.goto(absolute('/phone/this'));
       await heading(old.page, 'This phone');
-      await button(old.page, 'Remove this phone').click();
+      await removeThisPhone(old.page).click();
       await heading(old.page, 'Phone removed');
     }
 
@@ -557,7 +558,7 @@ async function withWalk(browser, stack, router, wire) {
     const upSaved = await preRemoval(up, 'remove');
     await up.page.goto(absolute('/phone/this'));
     await heading(up.page, 'This phone');
-    await button(up.page, 'Remove this phone').click();
+    await removeThisPhone(up.page).click();
     await heading(up.page, 'Phone removed');
     await shot(up, '06-removed');
     await refresh(upGrant, 'refused');
@@ -580,7 +581,7 @@ async function withWalk(browser, stack, router, wire) {
     router.select(0);
     await away.page.goto(absolute('/phone/this'));
     await heading(away.page, 'This phone');
-    await button(away.page, 'Remove this phone').click();
+    await removeThisPhone(away.page).click();
     await heading(away.page, 'Removal isn’t finished yet');
     await shot(away, '07-removal-pending');
     const directions = await away.page.locator('#feedback-text').textContent();
@@ -613,6 +614,7 @@ async function withWalk(browser, stack, router, wire) {
     const expiryGrant = await newGrant(previousGrants);
     check(await database('backup', 'expiry') === 'saved', 'could not find the phone to age');
     const expirySaved = await preRemoval(expiry, 'expiry');
+    const expiredCredential = await credentialOf(expiry);
     check(await database('age', 'expiry') === 'aged', 'could not reseal the older phone');
     await refresh(expiryGrant, 'working');
     await refused('expiry', expiry, expirySaved);
@@ -621,15 +623,20 @@ async function withWalk(browser, stack, router, wire) {
     await button(expiry.page, 'Open with Face ID').click();
     await heading(expiry.page, 'This phone can’t open requests');
     await shot(expiry, '08-thirty-day-refusal');
-    const expiredCredential = await credentialOf(expiry);
     // Retain the ordinary Authentik cookie and let its sign-in age past the
     // provider's max_age so this tests actual reauthentication in that browser.
     await sleep(Math.max(0, 6000 - (Date.now() - lastSignIn)));
     check(await login(expiry, 'Sign in again') === 1, 'expiry recovery needed more than one password submission');
     await enroll(expiry, 'expiry');
-    await expiry.cdp.send('WebAuthn.removeCredential', {
-      authenticatorId: expiry.authenticatorId, credentialId: expiredCredential.credentialId,
-    });
+    const { credentials } = await expiry.cdp.send('WebAuthn.getCredentials', { authenticatorId: expiry.authenticatorId });
+    // The app can signal an unknown credential to Chromium. If this virtual
+    // authenticator kept it, remove it so the admin case selects the new key.
+    if (credentials.some(item => item.credentialId === expiredCredential.credentialId)) {
+      await expiry.cdp.send('WebAuthn.removeCredential', {
+        authenticatorId: expiry.authenticatorId, credentialId: expiredCredential.credentialId,
+      });
+    }
+    await credentialOf(expiry);
     await shot(expiry, '08-original-request-after-sign-in');
     pass(8, 'The fixture resealed the real enrolled row with a setup time just over 30 days old. Its Authentik grant still refreshed, both copies refused, and one sign-in with passkey setup returned to the same request.');
 

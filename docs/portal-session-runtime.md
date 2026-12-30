@@ -730,7 +730,9 @@ Discoverable opening and full sign-in starts make no database writes and
 have no shared start limit. Opening returns a sealed value in
 `challenge`. Sign-in sets a sealed login cookie, and its callback also
 requires the browser cookie. The values authenticate their purpose,
-browser, expiry, person and generation. An opening records one use after
+browser, expiry, person and generation. Bootstrap renews the existing valid
+browser cookie so opening another tab can leave an in-progress sign-in intact.
+An opening records one use after
 verifying the enrolled passkey signature. PostgreSQL admits the first use
 across replicas. A replica also remembers known uses through the proof's
 two-minute expiry, including when a use row has been deleted. That memory
@@ -743,8 +745,9 @@ server attempts to revoke that exchange's grant. PostgreSQL holds at most
 256 unexpired uses per phone for opening and 256 for full sign-in. A replica
 allows four simultaneous callback token exchanges. If a place is still
 unavailable after 200 ms, the callback returns 429 and preserves the login
-cookie and proof for retry. A rejected code releases its place as soon as the
-exchange ends.
+cookie and proof for retry. The page retries the same callback once after
+three seconds and leaves a Try again link if the retry also returns 429.
+A rejected code releases its place as soon as the exchange ends.
 The callback error page uses the sealed return path only after the browser
 binding and OAuth state match.
 
@@ -767,14 +770,14 @@ The server exposes these routes for the disposable client.
 
 | Method and path | Contract |
 | --- | --- |
-| GET `/auth/bootstrap` | Sets a short browser cookie and returns its CSRF token |
+| GET `/auth/bootstrap` | Sets or renews the short browser cookie and returns its CSRF token |
 | POST `/auth/login`, GET `/auth/callback` | Starts a PKCE code flow with `offline_access` and fresh authentication. The start may include a JSON `return` with the exact list or Ask path. A verified callback goes to `/phone/setup` |
-| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`. A duplicate credential returns `already-set-up` |
+| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone`, `credential` and an optional short `label`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`. A duplicate credential returns `already-set-up` |
 | POST `/phone/open/begin`, POST `/phone/open/finish` | Starts and completes a discoverable passkey assertion with `challenge` and `credential`, then sets a new session cookie |
 | GET `/portal/projects/dev-env/environments/internal/asks[/<id>]` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
 | POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. An uncertain reply returns `unconfirmed` and only the identical decision can retry. A Deny for the same request and display while Approve is pending returns `approve-pending` |
 | POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
-| GET `/phone/this` | Lists current phones with setup and end dates. Removing a different phone opens fresh sign-in and the setup list |
+| GET `/phone/this` | Lists current phones with device and browser labels and setup and end dates. Older records display Phone. Removing a different phone opens fresh sign-in and the setup list |
 | GET `/phone/app.js`, `/phone/app.webmanifest`, `/phone/icon-192.png`, `/phone/icon-512.png` | Private web app assets |
 | GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
 
@@ -820,11 +823,19 @@ CSRF, digest and answer checks as the JSON endpoint.
 Approve and Deny occupy fixed, equal places in the server-rendered footer.
 Approve becomes available when the script is ready. Target, Allows and
 Valid until precede the question on the request page and while the app waits
-for Face ID. The question preview has two lines and the full question can be
-expanded. Results receive focus and update a live region that exists from
-page load. Receipts say the answer was saved and the page can be closed.
+for Face ID. Read the full question appears when the preview cuts off text.
+With JavaScript off, the page shows the whole question. Results receive focus
+and update a live region that exists from page load. Receipts say the answer
+was saved and the page can be closed.
 Dates use Eastern time with the applicable EST or EDT suffix. An unconfirmed
 answer offers only the original decision for retry, including after reload.
+
+Passkeys use the name Approvals with the setup date. The phone record seals
+the browser's short device and browser label. After a successful open or
+setup, the browser can signal the accepted credential for the proved user
+handle. Each handle contains a single credential. A phone-refused result
+signals only the credential the browser just presented. Browsers without
+these WebAuthn methods continue normally. [Accepted credentials](https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalAllAcceptedCredentials_static) and [unknown credentials](https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalUnknownCredential_static).
 
 The setup screen explains who can approve on a phone. With three phones set
 up, the owner can remove one and continue within the same setup session. A
