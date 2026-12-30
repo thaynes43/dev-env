@@ -164,11 +164,11 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 				card.CanAnswer = card.CanAnswer && page.CanAnswerGrant
 			}
 			if card.CanAnswer && !page.Preview {
-				var nonce [32]byte
-				if _, err := rand.Read(nonce[:]); err != nil {
+				var err error
+				card.RequestID, err = newAskRequestID()
+				if err != nil {
 					return nil, "", ErrUnavailable
 				}
-				card.RequestID = base64.RawURLEncoding.EncodeToString(nonce[:])
 			}
 			if ask.Answer != nil {
 				card.Approved = ask.Answer.Approved != nil && *ask.Answer.Approved
@@ -215,6 +215,14 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 		}
 	}
 	return buffer.Bytes(), asksPolicy, nil
+}
+
+func newAskRequestID() (string, error) {
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(nonce[:]), nil
 }
 
 func askTime(at time.Time) (string, string) {

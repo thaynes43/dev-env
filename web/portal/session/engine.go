@@ -223,7 +223,7 @@ func validLoginReturn(target string) bool {
 	case SessionsPath:
 		return target == SessionsPath
 	default:
-		return false
+		return askDecisionID(u, false) != ""
 	}
 }
 
