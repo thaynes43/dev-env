@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +66,9 @@ func (h *phoneHTTP) unlockPage(w http.ResponseWriter, target, message string) er
 	if target == AsksPath {
 		page.Title = "Open requests"
 	}
+	if target == phoneSettingsPath {
+		page.Title = "Open This phone"
+	}
 	return writePhonePage(w, http.StatusOK, page)
 }
 
@@ -85,6 +87,8 @@ func (h *phoneHTTP) readPhonePage(w http.ResponseWriter, r *http.Request, id str
 	switch {
 	case errors.Is(err, portal.ErrDenied):
 		return h.unlockPage(w, path, "")
+	case errors.Is(err, errPhoneReadLimited):
+		return h.problemPage(w, http.StatusTooManyRequests, path, "Wait a few seconds", "Then open the request again.")
 	case errors.Is(err, errPhoneAskUnknown), sessionFailure(err).HTTPStatus == http.StatusNotFound:
 		page := h.page(path)
 		page.Screen, page.Title = "missing", "Request not found"
@@ -136,15 +140,11 @@ func (h *phoneHTTP) pendingPageAnswer(ctx context.Context, checked phoneDecision
 		actor.Username = checked.username
 	}
 	for _, approve := range []bool{true, false} {
-		// Match the binding written by phoneStore.reserveAnswer.
-		data, err := json.Marshal(struct {
-			Digest  string
-			Request apiv1.AskAnswerRequest
-		}{view.Digest, apiv1.AskAnswerRequest{Approved: &approve, Actor: actor}})
+		digest, err := phoneAnswerDigest(view.Digest, apiv1.AskAnswerRequest{Approved: &approve, Actor: actor})
 		if err != nil {
 			return phonePageAnswer{}, err
 		}
-		if intent.Digest == sha256.Sum256(data) {
+		if intent.Digest == digest {
 			if intent.Settled {
 				return phonePageAnswer{}, errPhonePageAnswerChanged
 			}
@@ -172,13 +172,51 @@ func (h *phoneHTTP) setupPhonePage(w http.ResponseWriter, r *http.Request) error
 	}
 	_, setup, err := h.setupSession(r, false)
 	if err != nil {
-		return h.problemPage(w, authStatus(err), "", "Setup has ended",
-			"Open the original request link and sign in again. If you opened the app from your Home Screen, reopen it there.")
+		if errors.Is(err, portal.ErrDenied) {
+			page := h.page(AsksPath)
+			page.Screen, page.Title = "sign-in", "Setup timed out"
+			page.Message = "Sign in again to finish setting up this phone."
+			return writePhonePage(w, http.StatusForbidden, page)
+		}
+		return h.problemPage(w, authStatus(err), "/phone/setup", "Can’t open setup", "Try again in a moment.")
 	}
 	page := h.page(phoneReturnPath(setup.ReturnTarget))
 	page.Screen, page.Title, page.CSRF = "setup", "Set up this phone", setup.CSRF
 	page.Message = "Use Face ID to open requests on this phone for the next 30 days."
+	var phones []listedPhone
+	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		phones, err = h.gate.store.livePhones(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return h.problemPage(w, http.StatusServiceUnavailable, "/phone/setup", "Can’t check your phones", "Try again in a moment.")
+	}
+	if len(phones) >= phoneEnrollmentCap {
+		page.PhoneLimit = true
+		page.Title, page.Message = "Three phones are already set up", "Remove a phone to set up this one."
+	}
+	page.Phones = phonePageDevices(phones, Handle{})
+	page.AuthentikHref = h.phoneAuthentikHref()
 	return writePhonePage(w, http.StatusOK, page)
+}
+
+func phonePageDevices(phones []listedPhone, current Handle) []portal.PhoneApprovalDevice {
+	var devices []portal.PhoneApprovalDevice
+	for _, phone := range phones {
+		devices = append(devices, portal.PhoneApprovalDevice{
+			ID: phoneHandleText(phone.id), Current: phone.id == current,
+			SetupAt: phone.record.SetupAt, EndsAt: phone.record.SetupAt.Add(phoneLifetime),
+		})
+	}
+	return devices
+}
+
+func (h *phoneHTTP) phoneAuthentikHref() string {
+	if issuer, err := url.Parse(h.gate.store.person.Issuer); err == nil {
+		return issuer.ResolveReference(&url.URL{Path: "/if/admin/"}).String()
+	}
+	return ""
 }
 
 // An OAuth refusal can recover its exact return only after the ordinary
@@ -227,7 +265,8 @@ type phoneSetupNotice struct {
 }
 
 func (h *phoneHTTP) finishSetupWithNotice(w http.ResponseWriter, r *http.Request) error {
-	if h.setupNotice == nil {
+	send := h.setupNotice
+	if send == nil {
 		return h.finishSetup(w, r)
 	}
 	response := phonePageReply{ResponseWriter: w}
@@ -235,7 +274,12 @@ func (h *phoneHTTP) finishSetupWithNotice(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	if response.status == http.StatusOK {
-		h.setupNotice(context.WithoutCancel(r.Context()), phoneSetupNotice{h.gate.store.person, h.now()})
+		notice := phoneSetupNotice{h.gate.store.person, h.now()}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), phoneSetupTTL)
+			defer cancel()
+			send(ctx, notice)
+		}()
 	}
 	return nil
 }
@@ -275,6 +319,9 @@ func (h *phoneHTTP) listPhonePage(w http.ResponseWriter, r *http.Request) error 
 	if errors.Is(err, portal.ErrDenied) {
 		return h.unlockPage(w, AsksPath, "")
 	}
+	if reply.status == http.StatusTooManyRequests {
+		return h.problemPage(w, http.StatusTooManyRequests, AsksPath, "Wait a few seconds", "Then open your requests again.")
+	}
 	var result struct{ Page apiv1.AskList }
 	if err != nil || reply.status != http.StatusOK || json.Unmarshal(reply.body.Bytes(), &result) != nil {
 		return h.problemPage(w, http.StatusServiceUnavailable, AsksPath, "Can’t open requests", "Check your connection and try again.")
@@ -293,22 +340,24 @@ func (h *phoneHTTP) listPhonePage(w http.ResponseWriter, r *http.Request) error 
 func (h *phoneHTTP) thisPhonePage(w http.ResponseWriter, r *http.Request) error {
 	key, err := requestHandle(r, phoneAuthCookie)
 	if err != nil {
-		return h.unlockPage(w, AsksPath, "Open your requests, then choose This phone.")
+		return h.unlockPage(w, phoneSettingsPath, "Use Face ID to see your phones.")
 	}
 	page := h.page(phoneSettingsPath)
 	page.Screen, page.Title = "phone", "This phone"
-	if issuer, err := url.Parse(h.gate.store.person.Issuer); err == nil {
-		page.AuthentikHref = issuer.ResolveReference(&url.URL{Path: "/if/admin/"}).String()
-	}
-	err = h.gate.decide(r.Context(), key, nil, func(_ context.Context, _ pgx.Tx, current phoneDecision) error {
-		page.SetupAt = current.grantEnd.Add(-phoneLifetime)
-		page.EndsAt, page.CSRF = current.grantEnd, current.session.CSRF
+	page.AuthentikHref = h.phoneAuthentikHref()
+	err = h.gate.decide(r.Context(), key, nil, true, func(ctx context.Context, tx pgx.Tx, current phoneDecision) error {
+		phones, err := h.gate.store.livePhones(ctx, tx)
+		if err != nil {
+			return err
+		}
+		page.Phones, page.CSRF = phonePageDevices(phones, current.session.Phone), current.session.CSRF
 		return nil
 	})
+	if errors.Is(err, errPhoneReadLimited) {
+		return h.problemPage(w, http.StatusTooManyRequests, phoneSettingsPath, "Wait a few seconds", "Then open This phone again.")
+	}
 	if err != nil {
-		// The removal endpoint can revoke this phone even if the provider is
-		// down. Use only the local session to draw that control, with no dates.
-		page.SetupAt, page.EndsAt, page.CSRF = time.Time{}, time.Time{}, ""
+		// The local removal still works during a provider outage.
 		if localErr := h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 			session, readErr := h.gate.store.session(ctx, tx, key, false, false)
 			if readErr == nil {
@@ -316,11 +365,11 @@ func (h *phoneHTTP) thisPhonePage(w http.ResponseWriter, r *http.Request) error 
 			}
 			return readErr
 		}); localErr != nil {
-			return h.unlockPage(w, AsksPath, "Open your requests, then choose This phone.")
+			return h.unlockPage(w, phoneSettingsPath, "Use Face ID to see your phones.")
 		}
 		page.Message = "Can’t check this phone’s setup. You can still try removing it here."
+		page.CanRemove = true
 	}
-	page.CanRemove = page.CSRF != ""
 	return writePhonePage(w, http.StatusOK, page)
 }
 
@@ -354,6 +403,12 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 	}
 	var result struct{ State string }
 	_ = json.Unmarshal(reply.body.Bytes(), &result)
+	if reply.status == http.StatusTooManyRequests {
+		return h.problemPage(w, http.StatusTooManyRequests, path, "Wait a few seconds", "Then open the request again and choose Deny.")
+	}
+	if result.State == "approve-pending" {
+		return h.problemPage(w, http.StatusConflict, path, "Couldn’t send Deny", phoneApprovePendingMessage)
+	}
 	_, _, current, readErr := h.getAsk(r, id, nil)
 	if readErr == nil && current.Digest != r.PostForm.Get("digest") {
 		return h.problemPage(w, http.StatusConflict, path, "Request changed", "Open the request again and check the new details before answering.")

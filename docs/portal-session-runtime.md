@@ -682,7 +682,8 @@ with both `portal_is_active` and `portal_is_admin` true. The fixture must map
 the latter claim to the portal group. Replacement refresh tokens keep the
 original cutoff, 30 days from setup. A missing replacement keeps the prior
 token. Read admission shares a burst of four and refills at two reads per
-second per session across replicas. This covers the Ask list and detail.
+second per session across replicas. This covers the Ask list, details and
+the phone list.
 Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
@@ -732,12 +733,16 @@ limit within each replica of four requests in a burst and one per second
 after that. A stranger can spend this budget by pairing their own valid
 login cookie and state with a rejected code. That leaves no use or session
 row and does not spend opening or approval capacity.
+The callback error page uses the sealed return path only after the browser
+binding and OAuth state match.
 
 Registration and approval still require a session and each have a
 capacity of 256 stored challenges. Approval keeps the two latest live
 challenges per session across replicas. A failed registration can start
 again during the same setup session with a fresh one-use challenge.
-The enrollment and session consumption commit together. Setup checks
+Registration options exclude the passkeys of live phones. The enrollment
+lock also checks the three-phone limit and duplicate credentials at
+commit. The enrollment and session consumption commit together. Setup checks
 current account and group using its sealed access token. Older setup
 sessions save any refresh token replacement before checking UserInfo
 or enrolling, within the original five-minute deadline.
@@ -751,12 +756,12 @@ The server exposes these routes for the disposable client.
 | --- | --- |
 | GET `/auth/bootstrap` | Sets a short browser cookie and returns its CSRF token |
 | POST `/auth/login`, GET `/auth/callback` | Starts a PKCE code flow with `offline_access` and fresh authentication. The start may include a JSON `return` with the exact list or Ask path. A verified callback goes to `/phone/setup` |
-| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes |
+| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone` and `credential`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`; a duplicate credential returns `already-set-up` |
 | POST `/phone/open/begin`, POST `/phone/open/finish` | Starts and completes a discoverable passkey assertion with `challenge` and `credential`, then sets a new session cookie |
 | GET `/portal/projects/dev-env/environments/internal/asks[/<id>]` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
-| POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. A lost reply returns `unconfirmed` and only the identical decision can retry |
+| POST `<ask path>/challenge`, POST `<ask path>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. An uncertain reply returns `unconfirmed` and only the identical decision can retry. A Deny for the same request and display while Approve is pending returns `approve-pending` |
 | POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
-| GET `/phone/this` | This phone’s setup and end dates and its removal control |
+| GET `/phone/this` | Lists current phones with setup and end dates. Removing a different phone opens fresh sign-in and the setup list |
 | GET `/phone/app.js`, `/phone/app.webmanifest`, `/phone/icon-192.png`, `/phone/icon-512.png` | Private web app assets |
 | GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
 
@@ -775,11 +780,20 @@ verification. The exact origin and relying party must match, user verification
 is required, and approval binds the two-minute, one-use challenge to the Ask,
 digest, decision, session and phone.
 
+Opening returns `403` with `state: "try-again"` for an expired, reused or
+mismatched ceremony or browser binding. The page starts once more with a
+fresh challenge, then asks for a tap if it still cannot open. A verified
+passkey whose phone grant is inactive, or an unrecognized credential, returns
+`state: "phone-refused"`. A phone handle without the matching credential
+cannot identify a saved phone. The page offers Sign in again after this
+refusal.
+
 The exact list, request and setup paths serve HTML to browser navigations
 that accept `text/html`. The JSON contract is available at the same paths.
 Without a live approval session, a request page contains only the unlock
 screen. The page tries to open automatically when a platform authenticator is
-available and the browser permits a prompt. The button remains available.
+available and the browser permits a prompt. The first screen also offers
+setup for a first-time visit.
 The same link is reopened after passkey verification. The full sign-in
 stores the exact list or request path on the server and returns there after
 passkey setup. An installed web app starts at the open request list.
@@ -790,15 +804,21 @@ on same-origin requests. Callbacks send no referrer. The app writes no browser
 storage and registers no service worker. With JavaScript disabled, a live
 session can read a request and submit a Deny form through the same origin,
 CSRF, digest and answer checks as the JSON endpoint.
-An unconfirmed answer offers only the original decision for retry, including
-after the request page reloads. A confirmed receipt says the operator
-recorded it.
+Approve and Deny occupy fixed, equal places in the server-rendered footer.
+Approve becomes available when the script is ready. Target, Allows and
+Valid until precede the question on the request page and while the app waits
+for Face ID. The question preview has two lines and the full question can be
+expanded. Results receive focus and update a live region that exists from
+page load. Receipts say the answer was saved and the page can be closed.
+Dates use Eastern time with the applicable EST or EDT suffix. An unconfirmed
+answer offers only the original decision for retry, including after reload.
 
-The setup screen says that anyone who adds a passkey can approve. The
-registration route has a notice hook after successful commit. The private
-runtime leaves the hook unset. Removal shows pending proof when the server
-returns `removal-pending`, and gives steps to end access in Authentik if it
-returns `removal-unproven`. An administrator can remove the approval app’s
+The setup screen explains who can approve on a phone. With three phones set
+up, the owner can remove one and continue within the same setup session. A
+successful registration can start an asynchronous setup notice after commit.
+The private runtime leaves the hook unset. The pending removal screen
+explains that retries continue after the page closes and offers Authentik as
+a second way to end access. An administrator can remove the approval app’s
 refresh tokens in Authentik under Directory, Users, the account, and OAuth
 Refresh Tokens. This ends access for every approval phone whose token is
 deleted. [Authentik user administration](https://docs.goauthentik.io/users-sources/user/user_basic_operations/)
@@ -817,8 +837,11 @@ The fixture uses the same `PORTAL_PLAYWRIGHT_MODULE` and `CHROME_PATH`
 settings as the portal attention browser check. Set `PHONE_BROWSER_ENGINE`
 to `chromium` or `webkit` to run one engine. The default runs both.
 `PHONE_BROWSER_WIDTH` and `PHONE_BROWSER_THEME` select one viewport or theme
-when iterating locally. Chromium uses a virtual passkey. WebKit checks layout
-with a seeded session. For slice 4c, keep the private server and browser
+when iterating locally. Chromium uses a virtual passkey and checks both the
+request count and operator writes on double tap. The browser fixture holds
+the script back, opens the same request in two tabs, advances the server clock
+past a challenge, and exercises the full phone list and 200 percent text.
+WebKit checks layout with a seeded session. For slice 4c, keep the private server and browser
 scenarios and point the fixture’s issuer configuration at patched Authentik
 with its matching trust root.
 The source-only mode still restricts the issuer and operator to loopback

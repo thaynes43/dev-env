@@ -74,6 +74,8 @@ func (h *phoneHTTP) readAsk(w http.ResponseWriter, r *http.Request, id string) e
 
 var errPhoneAskUnknown = errors.New("unknown phone approval request")
 
+const phoneApprovePendingMessage = "Your earlier Approve is still being confirmed. Deny can't be sent now."
+
 func (h *phoneHTTP) getAsk(r *http.Request, id string, csrf *string) (Handle, phoneDecision, phoneAskView, error) {
 	key, err := requestHandle(r, phoneAuthCookie)
 	if err != nil {
@@ -249,7 +251,7 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 		}
 		readDecision = current
 		attempt, outcome = h.gate.store.reserveAnswer(ctx, tx, view.Ask, digest, request)
-		if outcome != nil && !errors.Is(outcome, errPhoneAnswerUnconfirmed) {
+		if outcome != nil && !errors.Is(outcome, errPhoneAnswerUnconfirmed) && !errors.Is(outcome, errPhoneApprovePending) {
 			return outcome
 		}
 		return nil
@@ -259,6 +261,10 @@ func (h *phoneHTTP) answerAsk(w http.ResponseWriter, r *http.Request, id string)
 	}
 	if errors.Is(outcome, errPhoneAnswerUnconfirmed) {
 		return phoneUnconfirmed(w)
+	}
+	if errors.Is(outcome, errPhoneApprovePending) {
+		phoneJSON(w, http.StatusForbidden, map[string]string{"state": "approve-pending", "message": phoneApprovePendingMessage})
+		return nil
 	}
 	if outcome != nil {
 		return phoneAskFailure(w, outcome)

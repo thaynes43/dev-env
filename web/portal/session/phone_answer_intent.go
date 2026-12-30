@@ -14,6 +14,7 @@ import (
 )
 
 var errPhoneAnswerUnconfirmed = errors.New("phone answer awaiting confirmation")
+var errPhoneApprovePending = errors.New("earlier approval awaiting confirmation")
 
 const phoneAnswerRetryDelay = 10 * time.Second
 
@@ -47,29 +48,48 @@ func lockPhoneAnswer(ctx context.Context, tx pgx.Tx, askID string) error {
 	return nil
 }
 
-// Keep the exact decision durable before sending it. If a response is lost,
-// a different decision fails even from another phone. An identical retry
-// first reads the operator's current record and waits out the bounded send.
-func (s phoneStore) reserveAnswer(ctx context.Context, tx pgx.Tx, ask apiv1.Ask, digest string, request apiv1.AskAnswerRequest) (phoneAnswerIntent, error) {
+func phoneAnswerDigest(digest string, request apiv1.AskAnswerRequest) ([32]byte, error) {
 	data, err := json.Marshal(struct {
 		Digest  string
 		Request apiv1.AskAnswerRequest
 	}{digest, request})
 	if err != nil {
-		return phoneAnswerIntent{}, portal.ErrUnavailable
+		return [32]byte{}, portal.ErrUnavailable
+	}
+	return sha256.Sum256(data), nil
+}
+
+// Keep the exact decision durable before sending it. If a response is lost,
+// a different decision fails even from another phone. An identical retry
+// first reads the operator's current record and waits out the bounded send.
+func (s phoneStore) reserveAnswer(ctx context.Context, tx pgx.Tx, ask apiv1.Ask, digest string, request apiv1.AskAnswerRequest) (phoneAnswerIntent, error) {
+	binding, err := phoneAnswerDigest(digest, request)
+	if err != nil {
+		return phoneAnswerIntent{}, err
 	}
 	id := phoneAnswerKey(ask.ID)
 	if err := lockPhoneAnswer(ctx, tx, ask.ID); err != nil {
 		return phoneAnswerIntent{}, err
 	}
 	now := s.db.now().UTC().Truncate(time.Microsecond)
-	wanted := phoneAnswerIntent{Digest: sha256.Sum256(data), Attempt: now}
+	wanted := phoneAnswerIntent{Digest: binding, Attempt: now}
 	current, found, err := s.answerIntent(ctx, tx, id)
 	if err != nil {
 		return phoneAnswerIntent{}, err
 	}
 	if found {
 		if current.Digest != wanted.Digest {
+			if !current.Settled && request.Approved != nil && !*request.Approved {
+				approve := true
+				request.Approved = &approve
+				earlier, err := phoneAnswerDigest(digest, request)
+				if err != nil {
+					return phoneAnswerIntent{}, err
+				}
+				if current.Digest == earlier {
+					return phoneAnswerIntent{}, errPhoneApprovePending
+				}
+			}
 			return phoneAnswerIntent{}, portal.ErrDenied
 		}
 		if current.Settled || now.Before(current.Attempt.Add(phoneAnswerRetryDelay)) {

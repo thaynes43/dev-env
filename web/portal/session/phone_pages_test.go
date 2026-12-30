@@ -3,15 +3,19 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/web/portal"
@@ -21,7 +25,7 @@ func TestPhonePagesPrivateHeadersAndExactRoutes(t *testing.T) {
 	f, provider := newPhoneProviderFixture(t, fixtureStore(t).now)
 	ask := decisionApproval(provider.now())
 	ops := &phoneOperatorFixture{asks: map[string]apiv1.Ask{ask.ID: ask}}
-	h, err := newPhoneHTTP(phoneStore{fixtureStore(t), testPhonePerson}, provider,
+	h, err := newPhoneHTTP(phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{}}, provider,
 		&TokenVerifier{issuer: testPhoneIssuer, clientID: provider.oauth.ClientID}, ops, testPhoneOrigin)
 	if err != nil {
 		t.Fatal(err)
@@ -198,8 +202,8 @@ func TestPhonePagesDenyWithoutScriptPostgres(t *testing.T) {
 	for range 2 {
 		w := post(testPhoneOrigin, form)
 		if w.Code != http.StatusOK || f.operator.writes != 1 ||
-			!strings.Contains(w.Body.String(), "The operator recorded the answer.") ||
-			!strings.Contains(w.Body.String(), "Denied") || strings.Contains(w.Body.String(), `id="approve"`) {
+			!strings.Contains(w.Body.String(), "Denied. Your answer is saved.") ||
+			!strings.Contains(w.Body.String(), "You can close this page.") || strings.Contains(w.Body.String(), `id="approve"`) {
 			t.Fatalf("Deny did not produce one recorded receipt, status %d, writes %d", w.Code, f.operator.writes)
 		}
 	}
@@ -227,9 +231,12 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	if !ok {
 		t.Fatal("setup did not return a phone handle")
 	}
-	noticeCount := 0
+	notices := make(chan struct{}, 2)
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	h.setupNotice = func(ctx context.Context, notice phoneSetupNotice) {
-		noticeCount++
 		if notice.Person != testPhonePerson || !notice.At.Equal(created) {
 			t.Error("setup notice has the wrong account or time")
 		}
@@ -243,6 +250,9 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 		if err != nil {
 			t.Error("notice arrived before a separate replica could read the committed phone")
 		}
+		notices <- struct{}{}
+		<-release
+		close(finished)
 	}
 	body := map[string]any{
 		"challenge": ready.ID, "phone": ready.Options.PublicKey.User.ID,
@@ -253,13 +263,27 @@ func TestPhonePagesNoticeAfterCommittedSetupPostgres(t *testing.T) {
 	}
 	bad := setup
 	bad.csrf = strings.Repeat("x", 43)
-	if w := post(bad); w.Code != http.StatusForbidden || noticeCount != 0 {
+	if w := post(bad); w.Code != http.StatusForbidden || len(notices) != 0 {
 		t.Fatal("refused setup emitted a notice")
 	}
-	if w := post(setup); w.Code != http.StatusOK || noticeCount != 1 {
-		t.Fatalf("committed setup emitted %d notices, status %d", noticeCount, w.Code)
+	reply := make(chan *httptest.ResponseRecorder, 1)
+	go func() { reply <- post(setup) }()
+	select {
+	case w := <-reply:
+		if w.Code != http.StatusOK {
+			t.Fatalf("committed setup returned %d", w.Code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the setup notice held up the response")
 	}
-	if w := post(setup); w.Code != http.StatusForbidden || noticeCount != 1 {
+	select {
+	case <-notices:
+	case <-time.After(3 * time.Second):
+		t.Fatal("committed setup did not emit a notice")
+	}
+	unblock()
+	<-finished
+	if w := post(setup); w.Code != http.StatusForbidden || len(notices) != 0 {
 		t.Fatal("replayed setup emitted a second notice")
 	}
 }
@@ -285,13 +309,13 @@ func TestPhonePagesLoginStoresExactListOrRequestPostgres(t *testing.T) {
 		}
 		loginCookie := findCookie(t, w, phoneLoginCookie)
 		r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+phoneLoginCallback, nil)
-		r.AddCookie(loginCookie)
-		id, err := requestHandle(r, phoneLoginCookie)
+		r.AddCookie(browser)
+		id, err := requestHandle(r, phoneBrowserCookie)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var login Login
-		if err := h.gate.store.takeChallenge(t.Context(), "login", id, Handle{}, &login); err != nil ||
+		if _, err := h.gate.store.openClientChallenge("login", id, loginCookie.Value, &login); err != nil ||
 			w.Code != http.StatusOK || login.ReturnTarget != target {
 			t.Fatalf("exact target %s was not stored", target)
 		}
@@ -331,6 +355,19 @@ func TestPhonePagesReloadKeepsPendingAnswerPostgres(t *testing.T) {
 				strings.Contains(body, `class="footer"`) || f.operator.writes != 0 {
 				t.Fatalf("reload lost its only safe retry, status %d, writes %d", w.Code, f.operator.writes)
 			}
+			if test.approved {
+				deny := url.Values{"decision": {"deny"}, "csrf": {auth.csrf}, "digest": {f.digest}}
+				r := httptest.NewRequest(http.MethodPost, testPhoneOrigin+f.path+apiv1.AskAnswerSuffix, strings.NewReader(deny.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Header.Set("Origin", testPhoneOrigin)
+				r.AddCookie(&http.Cookie{Name: phoneAuthCookie, Value: auth.text})
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != http.StatusConflict || f.operator.writes != 0 ||
+					!strings.Contains(html.UnescapeString(w.Body.String()), phoneApprovePendingMessage) {
+					t.Fatalf("plain Deny lost the pending Approve explanation, status %d", w.Code)
+				}
+			}
 		})
 	}
 }
@@ -338,32 +375,36 @@ func TestPhonePagesReloadKeepsPendingAnswerPostgres(t *testing.T) {
 func TestPhonePagesOAuthErrorUsesOnlyVerifiedReturnPostgres(t *testing.T) {
 	f := newPhoneDBFixture(t).fixture(t)
 	h := f.replica[0]
-	for _, match := range []bool{false, true} {
-		text, id, err := randomHandle()
+	for _, test := range []struct{ match, bound bool }{{false, true}, {true, false}, {true, true}} {
+		browser, browserKey, err := randomHandle()
 		if err != nil {
 			t.Fatal(err)
 		}
 		login := Login{
 			State: strings.Repeat("s", 43), ExpiresAt: f.db.now().Add(phoneSetupTTL), ReturnTarget: f.path,
 		}
-		if err := h.gate.store.putChallenge(t.Context(), "login", id, Handle{}, login, login.ExpiresAt); err != nil {
+		text, err := h.gate.store.sealClientChallenge("login", browserKey, login.ExpiresAt, login)
+		if err != nil {
 			t.Fatal(err)
 		}
 		state := strings.Repeat("x", 43)
-		if match {
+		if test.match {
 			state = login.State
 		}
 		query := url.Values{"error": {"access_denied"}, "error_description": {"synthetic callback error"}, "state": {state}}
 		r := httptest.NewRequest(http.MethodGet, testPhoneOrigin+phoneLoginCallback+"?"+query.Encode(), nil)
 		r.Header.Set("Accept", "text/html")
 		r.AddCookie(&http.Cookie{Name: phoneLoginCookie, Value: text})
+		if test.bound {
+			r.AddCookie(&http.Cookie{Name: phoneBrowserCookie, Value: browser})
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		body := w.Body.String()
 		if w.Code != http.StatusForbidden || w.Header().Get("Referrer-Policy") != "no-referrer" ||
 			strings.Contains(body, "synthetic callback error") ||
-			strings.Contains(body, `href="`+f.path+`">Try again</a>`) != match {
-			t.Fatalf("OAuth failure handled incorrectly for matching state=%t, status=%d", match, w.Code)
+			strings.Contains(body, `href="`+f.path+`">Try again</a>`) != (test.match && test.bound) {
+			t.Fatalf("OAuth failure handled incorrectly for matching state=%t, bound browser=%t, status=%d", test.match, test.bound, w.Code)
 		}
 	}
 	if len(f.provider.calls) != 0 || f.operator.reads != 0 || f.operator.writes != 0 {

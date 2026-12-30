@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,21 +296,31 @@ func TestPhoneBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(runtime.store.Close)
+	t.Cleanup(runtime.gate.store.removalPool.Close)
 	t.Cleanup(runtime.gate.removals.fence.close)
+	var clock, readClock atomic.Int64
+	runtime.store.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
+	runtime.store.admissionNow = func(now time.Time) time.Time { return now.Add(time.Duration(readClock.Load())) }
 	app := &http.Server{Handler: runtime.handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() { _ = app.Close() })
 	go func() { _ = app.Serve(tls.NewListener(appListener, runtime.tls)) }()
 
 	cases := make(map[string]phoneBrowserCase)
-	for i, name := range []string{"open", "approve", "deny", "cancel", "answered", "change", "lost", "double", "withdrawn", "expired", "no-script", "retry"} {
+	for i, name := range []string{"open", "approve", "deny", "cancel", "answered", "change", "lost", "double",
+		"withdrawn", "expired", "no-script", "retry", "shift", "long", "stale-deny", "limited"} {
 		cases[name] = phoneBrowserCase{
 			Path:  fmt.Sprintf("%s/ask-%016x", AsksPath, i+1),
 			Title: "Run the " + name + " check on sample files?",
 		}
 	}
+	long := cases["long"]
+	text := strings.Repeat("Please approve this read-only check of the sample files. ", 20)
+	long.Title = text[:apiv1.AskQuestionMaxRunes-1] + "?"
+	cases["long"] = long
 	control := &phoneBrowserControl{
-		db: db, identity: identity, operator: ops, store: runtime.gate.store, cases: cases,
+		db: db, identity: identity, operator: ops, store: runtime.gate.store, cases: cases, clock: &clock, readClock: &readClock,
 		layoutCredential: newSyntheticPasskey(t).stored(t),
+		extraCredentials: [2]json.RawMessage{newSyntheticPasskey(t).stored(t), newSyntheticPasskey(t).stored(t)},
 	}
 	destinations := map[string]string{
 		strings.TrimPrefix(appOrigin, "https://"):                                                  appListener.Addr().String(),
@@ -409,7 +420,10 @@ type phoneBrowserControl struct {
 	operator         *phoneBrowserOperator
 	store            phoneStore
 	cases            map[string]phoneBrowserCase
+	clock            *atomic.Int64
+	readClock        *atomic.Int64
 	layoutCredential json.RawMessage
+	extraCredentials [2]json.RawMessage
 }
 
 func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
@@ -425,9 +439,15 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(c.cases[r.URL.Query().Get("case")].Path, AsksPath+"/")
 	switch r.URL.Path {
 	case "/snapshot":
-		phoneJSON(w, http.StatusOK, map[string]any{"writes": o.writes[id], "reads": o.reads, "logins": p.logins})
+		total := 0
+		for _, writes := range o.writes {
+			total += writes
+		}
+		phoneJSON(w, http.StatusOK, map[string]any{"writes": o.writes[id], "totalWrites": total, "reads": o.reads, "logins": p.logins})
 		return
 	case "/reset":
+		c.clock.Store(0)
+		c.readClock.Store(0)
 		if _, err := c.db.admin.Exec(r.Context(), "TRUNCATE portal.sessions, portal.approval_phones, portal.approval_challenges"); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -471,13 +491,34 @@ func (c *phoneBrowserControl) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		o.asks[id] = ask
 	case "/layout-session":
-		session, err := c.layoutSession(r.Context())
+		session, err := c.layoutSession(r.Context(), c.layoutCredential, 0)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		phoneJSON(w, http.StatusOK, map[string]string{"session": session})
 		return
+	case "/seed-two-phones":
+		for i, credential := range c.extraCredentials {
+			if _, err := c.layoutSession(r.Context(), credential, time.Duration(i+1)*24*time.Hour); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+	case "/advance-clock":
+		switch r.URL.Query().Get("past") {
+		case "challenge":
+			c.clock.Store(int64(phoneChallengeTTL + time.Second))
+		case "session":
+			c.clock.Store(int64(phoneSessionTTL + time.Second))
+		case "":
+			c.clock.Store(0)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	case "/advance-read-window":
+		c.readClock.Add(int64(phoneReadInterval))
 	case "/past-30-days":
 		if err := c.expirePhone(r.Context()); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -516,7 +557,7 @@ func (c *phoneBrowserControl) expirePhone(ctx context.Context) error {
 
 // WebKit checks layout with a disposable session seeded on the server.
 // Chromium separately proves the actual registration and assertion flow.
-func (c *phoneBrowserControl) layoutSession(ctx context.Context) (string, error) {
+func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json.RawMessage, age time.Duration) (string, error) {
 	text, sessionKey, err := randomHandle()
 	if err != nil {
 		return "", err
@@ -531,7 +572,9 @@ func (c *phoneBrowserControl) layoutSession(ctx context.Context) (string, error)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	err = c.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		record := phoneRecord{Credential: c.layoutCredential, Refresh: "refresh-synthetic-code-layout", SetupAt: now}
+		record := phoneRecord{
+			Credential: credential, Refresh: "refresh-synthetic-code-layout-" + phoneHandleText(phone), SetupAt: now.Add(-age),
+		}
 		if err := c.store.addPhone(ctx, tx, phone, record); err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,82 @@ func TestPhoneOpeningRequiresASealedOneUseProof(t *testing.T) {
 				if w := finish(0, browser); w.Code != http.StatusOK {
 					t.Fatalf("a bad signature spent the valid proof, status=%d", w.Code)
 				}
+			}
+		})
+	}
+}
+
+func TestPhoneOpeningReturnsTypedRecoveryAfterProof(t *testing.T) {
+	db := newPhoneDBFixture(t)
+	for _, test := range []struct {
+		name string
+		want phoneRefusalState
+	}{
+		{"removed", phoneRefused},
+		{"ended", phoneRefused},
+		{"unknown-credential", phoneRefused},
+		{"wrong-signature", phoneTryAgain},
+		{"wrong-signature-with-removed-phone", phoneTryAgain},
+		{"wrong-signature-with-ended-phone", phoneTryAgain},
+		{"inconsistent-user-handle", phoneRefused},
+		{"wrong-browser", phoneTryAgain},
+		{"wrong-challenge", phoneTryAgain},
+		{"stale-challenge", phoneTryAgain},
+		{"used-challenge", phoneTryAgain},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := db.fixture(t)
+			passkey := newSyntheticPasskey(t)
+			created := db.now()
+			if strings.Contains(test.name, "ended") {
+				created = created.Add(-phoneLifetime)
+			}
+			auth := f.addPhone(t, passkey, created, testPhoneRefresh)
+			if strings.Contains(test.name, "removed") {
+				if w := phoneTestRequest(f.replica[0], "POST", "/phone/remove", phoneAuthCookie, auth, testPhoneOrigin, map[string]string{}); w.Code != http.StatusOK {
+					t.Fatalf("remove fixture phone: %d", w.Code)
+				}
+			}
+			browser := newPhoneTestBrowser(t)
+			options := phoneOptions(t, phoneTestRequest(f.replica[0], "POST", "/phone/open/begin", phoneBrowserCookie, browser, testPhoneOrigin, nil))
+			id, challenge := auth.phone, options.Options.PublicKey.Challenge
+			switch test.name {
+			case "unknown-credential":
+				passkey = newSyntheticPasskey(t)
+			case "inconsistent-user-handle":
+				id = Handle{}
+			case "wrong-signature", "wrong-signature-with-removed-phone", "wrong-signature-with-ended-phone":
+				other := newSyntheticPasskey(t)
+				other.credID = passkey.credID
+				passkey = other
+			case "wrong-browser":
+				browser = newPhoneTestBrowser(t)
+			case "wrong-challenge":
+				challenge = strings.Repeat("x", 43)
+			case "stale-challenge":
+				db.clock.Add(phoneChallengeTTL.Microseconds())
+			}
+			proof := map[string]any{
+				"challenge":  options.ID,
+				"credential": passkey.assertion(t, id, challenge, testPhoneOrigin, testPhoneRP, phoneUV),
+			}
+			finish := func(replica int) *httptest.ResponseRecorder {
+				return phoneTestRequest(f.replica[replica], "POST", "/phone/open/finish", phoneBrowserCookie, browser, testPhoneOrigin, proof)
+			}
+			if test.name == "used-challenge" {
+				if w := finish(0); w.Code != http.StatusOK {
+					t.Fatalf("initial opening: %d", w.Code)
+				}
+			}
+			before := len(f.provider.calls)
+			w := finish(1)
+			f.assertRefused(t, w)
+			var result struct{ State phoneRefusalState }
+			if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State != test.want {
+				t.Fatalf("wanted typed %q, got %d %q", test.want, w.Code, result.State)
+			}
+			if len(w.Result().Cookies()) != 0 || len(f.provider.calls) != before || f.operator.reads != 0 {
+				t.Fatal("an open refusal minted a cookie or contacted an upstream service")
 			}
 		})
 	}

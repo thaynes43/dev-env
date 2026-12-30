@@ -1,16 +1,23 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/thaynes43/dev-env/web/portal"
+)
+
+var (
+	errPhoneUnknown   = fmt.Errorf("unknown phone: %w", portal.ErrDenied)
+	errPhoneSetupFull = fmt.Errorf("all phone slots are in use: %w", portal.ErrDenied)
 )
 
 const (
@@ -83,7 +90,7 @@ func (s phoneStore) readPhone(ctx context.Context, tx phoneRowReader, id Handle,
 	var data []byte
 	err := tx.QueryRow(ctx, query, id[:], s.db.generation).Scan(&expiry, &removed, &revoked, &data)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return phoneRecord{}, portal.ErrDenied
+		return phoneRecord{}, errPhoneUnknown
 	}
 	if err != nil {
 		return phoneRecord{}, portal.ErrUnavailable
@@ -173,6 +180,60 @@ func lockPhoneEnrollment(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+type listedPhone struct {
+	id     Handle
+	record phoneRecord
+}
+
+func (s phoneStore) livePhones(ctx context.Context, tx pgx.Tx) ([]listedPhone, error) {
+	rows, err := tx.Query(ctx, `SELECT phone_id,expires_at,payload FROM portal.approval_phones
+		WHERE generation=$1 AND NOT removed AND NOT revoked AND expires_at>$2
+		ORDER BY expires_at,phone_id LIMIT $3`, s.db.generation, s.db.now(), phoneEnrollmentCap)
+	if err != nil {
+		return nil, portal.ErrUnavailable
+	}
+	defer rows.Close()
+	var phones []listedPhone
+	for rows.Next() {
+		var raw, data []byte
+		var expiry time.Time
+		if rows.Scan(&raw, &expiry, &data) != nil || len(raw) != len(Handle{}) {
+			return nil, portal.ErrUnavailable
+		}
+		id := Handle(raw)
+		record, err := s.openPhoneRecord(id, expiry, false, false, data)
+		if err != nil {
+			return nil, portal.ErrUnavailable
+		}
+		phones = append(phones, listedPhone{id, record})
+	}
+	return phones, rows.Err()
+}
+
+func (s phoneStore) hasOtherPhoneCredential(ctx context.Context, tx pgx.Tx, id Handle, credential json.RawMessage) (bool, error) {
+	user, err := storedPhoneUser(id, credential)
+	if err != nil {
+		return false, err
+	}
+	phones, err := s.livePhones(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	for _, phone := range phones {
+		if phone.id == id {
+			continue
+		}
+		other, err := storedPhoneUser(phone.id, phone.record.Credential)
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(other.credentials[0].ID, user.credentials[0].ID) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record phoneRecord) error {
 	if err := lockPhoneEnrollment(ctx, tx); err != nil {
 		return err
@@ -183,7 +244,7 @@ func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record p
 		return portal.ErrUnavailable
 	}
 	if count >= phoneEnrollmentCap {
-		return portal.ErrDenied
+		return errPhoneSetupFull
 	}
 	expiry, data, err := s.encodePhone(id, record)
 	if err != nil {

@@ -57,6 +57,18 @@ func (s phoneStore) openClientChallenge(kind string, browser Handle, text string
 	return proof, nil
 }
 
+func (s phoneStore) checkUnusedOpen(ctx context.Context, tx pgx.Tx, proof phoneClientChallenge) error {
+	var used bool
+	if tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM portal.approval_challenges
+		WHERE handle=$1 AND generation=$2)`, proof.id[:], s.db.generation).Scan(&used) != nil {
+		return portal.ErrUnavailable
+	}
+	if used || !s.db.now().Before(proof.expiry) {
+		return portal.ErrDenied
+	}
+	return nil
+}
+
 // The unique handle makes one proof win across replicas. Call this only after
 // the credential is verified. Opening capacity is scoped to the proven phone.
 func (s phoneStore) recordClientUse(ctx context.Context, kind string, proof phoneClientChallenge, phone Handle) error {

@@ -1,7 +1,7 @@
 "use strict";
 
 const byID = (id) => document.getElementById(id);
-const { screen, return: target, retrySeconds, retryWaitMillis } = document.body.dataset;
+const { screen, return: target, openHref, phoneHref, retrySeconds, retryWaitMillis } = document.body.dataset;
 const feedback = byID("feedback");
 const cancel = byID("cancel");
 const retry = byID("retry");
@@ -9,32 +9,49 @@ const reopen = byID("reopen");
 const list = byID("feedback-list");
 const endGrant = byID("end-grant");
 const signIn = byID("sign-in");
+const unlock = byID("unlock");
+const setup = byID("setup");
+const activity = byID("activity");
+const feedbackPrimary = byID("feedback-primary");
 let busy = false;
 let prompt = null;
 let retryTimer;
-let bootstrapPromise;
-let openingOptions;
-let openingOptionsPromise;
 
 function show(title, message, options = {}) {
   byID("feedback-title").textContent = title;
   byID("feedback-text").textContent = message;
+  const feedbackTime = byID("feedback-time");
+  feedbackTime.hidden = !options.time;
+  if (options.time) {
+    const time = feedbackTime.querySelector("time");
+    time.dateTime = options.time;
+    time.textContent = formatTime(options.time);
+  }
   cancel.hidden = !options.cancel;
   retry.hidden = !options.retry;
   reopen.hidden = !options.reopen;
   list.hidden = !options.list;
   endGrant.hidden = !options.endGrant;
+  feedbackPrimary.hidden = !options.primary;
+  feedbackPrimary.textContent = options.primary?.label || "";
+  feedbackPrimary.onclick = options.primary?.action || null;
   feedback.hidden = false;
+  activity.textContent = [title, message, options.time && formatTime(options.time)].filter(Boolean).join(" ");
   feedback.focus({ preventScroll: true });
-  feedback.scrollIntoView({ block: "nearest" });
+  if (options.keepFacts) {
+    document.querySelector(".approval-facts").scrollIntoView({ block: "start" });
+  } else {
+    feedback.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function hideFeedback() {
   feedback.hidden = true;
+  activity.textContent = "";
 }
 
-function api(path, csrf, body) {
-  const options = { headers: { Accept: "application/json" }, cache: "no-store" };
+function api(path, csrf, body, signal) {
+  const options = { headers: { Accept: "application/json" }, cache: "no-store", signal };
   if (csrf !== undefined) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
@@ -48,17 +65,10 @@ function api(path, csrf, body) {
   }));
 }
 
-function bootstrap() {
-  if (!bootstrapPromise) {
-    bootstrapPromise = api("/auth/bootstrap").then((result) => {
-      if (!result.ok || !result.data?.csrf) throw new Error("bootstrap");
-      return result.data.csrf;
-    }).catch((error) => {
-      bootstrapPromise = undefined;
-      throw error;
-    });
-  }
-  return bootstrapPromise;
+async function bootstrap(signal) {
+  const result = await api("/auth/bootstrap", undefined, undefined, signal);
+  if (!result.ok || !result.data?.csrf) throw new Error("bootstrap");
+  return result.data.csrf;
 }
 
 function fromBase64(value) {
@@ -126,27 +136,19 @@ function navigateBackToRequest(value = target) {
   location.replace(target);
 }
 
-function prepareOpening() {
-  if (!openingOptionsPromise) {
-    openingOptionsPromise = bootstrap().then(async (csrf) => {
-      const begin = await api("/phone/open/begin", csrf, {});
-      if (!begin.ok) {
-        if (begin.status === 403) bootstrapPromise = undefined;
-        throw new Error("open challenge");
-      }
-      const publicKey = begin.data.options.publicKey;
-      openingOptions = {
-        csrf, challenge: begin.data.challenge, publicKey,
-        expiresAt: performance.now() + Math.max(0, publicKey.timeout - 1000),
-      };
-      return openingOptions;
-    }).finally(() => { openingOptionsPromise = undefined; });
-  }
-  return openingOptionsPromise;
-}
-
 function requireActivePrompt(operation) {
   if (operation.signal.aborted) throw new DOMException("Canceled", "AbortError");
+}
+
+function waitAFewSeconds(message) {
+  show("Wait a few seconds", message);
+}
+
+function offerSignIn(title, message) {
+  if (unlock) unlock.hidden = true;
+  if (signIn) signIn.hidden = true;
+  if (setup) setup.hidden = true;
+  show(title, message, { primary: { label: "Sign in again", action: startSignIn } });
 }
 
 async function openPhone(automatic = false) {
@@ -156,42 +158,64 @@ async function openPhone(automatic = false) {
     return;
   }
 
-  if (prompt) prompt.abort();
+  prompt?.abort();
   const operation = new AbortController();
+  const { signal } = operation;
   prompt = operation;
   if (!automatic) {
     busy = true;
     show("Opening with Face ID", "Use this phone’s passkey to continue.", { cancel: true });
   }
   try {
-    const options = openingOptions?.expiresAt > performance.now() ? openingOptions : await prepareOpening();
-    requireActivePrompt(operation);
-    const credential = await navigator.credentials.get({
-      publicKey: credentialOptions(options.publicKey, false), signal: operation.signal,
-    });
-    requireActivePrompt(operation);
-    if (!credential) throw new DOMException("Canceled", "AbortError");
-    if (prompt !== operation) return;
-    busy = true;
-    openingOptions = undefined;
-    if (!automatic) show("Opening your request", "Wait while this phone is checked.");
-    const finish = await api("/phone/open/finish", options.csrf, {
-      challenge: options.challenge, credential: credentialJSON(credential, false),
-    });
-    if (finish.ok) {
-      navigateBackToRequest();
-    } else if (finish.status === 403) {
-      bootstrapPromise = undefined;
-      signIn.hidden = false;
-      show("This phone can’t open requests", "Its setup may have ended or been removed. Sign in to use this phone again.");
-    } else if (!automatic) {
-      temporarilyUnavailable("Sign-in may be temporarily unavailable. Try Open with Face ID again.");
+    // A stale challenge or a browser cookie changed by another tab gets one
+    // fresh start. A second refusal requires another tap.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const csrf = await bootstrap(signal);
+      const begin = await api("/phone/open/begin", csrf, {}, signal);
+      requireActivePrompt(operation);
+      if (begin.data?.state === "try-again") continue;
+      if (begin.status === 429) {
+        waitAFewSeconds("Then choose Open with Face ID.");
+        return;
+      }
+      if (!begin.ok) throw new Error("open challenge");
+
+      const credential = await navigator.credentials.get({
+        publicKey: credentialOptions(begin.data.options.publicKey, false), signal,
+      });
+      requireActivePrompt(operation);
+      if (!credential) throw new DOMException("Canceled", "AbortError");
+      busy = true;
+      if (!automatic) show("Opening your request", "Wait while this phone is checked.", { cancel: true });
+      const finish = await api("/phone/open/finish", csrf, {
+        challenge: begin.data.challenge, credential: credentialJSON(credential, false),
+      }, signal);
+      requireActivePrompt(operation);
+      if (finish.data?.state === "try-again") {
+        show("Opening with Face ID", "Use this phone’s passkey to continue.", { cancel: true });
+        continue;
+      }
+      if (finish.ok) {
+        navigateBackToRequest();
+      } else if (finish.data?.state === "phone-refused") {
+        offerSignIn("This phone can’t open requests", "Sign in again to set up access on this phone.");
+      } else if (finish.status === 429) {
+        waitAFewSeconds("Then choose Open with Face ID.");
+      } else {
+        temporarilyUnavailable("Sign-in may be temporarily unavailable. Try Open with Face ID again.");
+      }
+      return;
     }
+    show("Try Face ID again", "Choose Open with Face ID to start again.", {
+      primary: unlock ? undefined : { label: "Open with Face ID", action: () => openPhone() },
+    });
   } catch (error) {
-    if (!automatic && interrupted(error)) {
-      signIn.hidden = false;
-      show("Face ID didn’t finish", "Try again. If this phone has no passkey for approvals, sign in to set it up.");
-    } else if (!automatic) {
+    if (prompt !== operation) return;
+    if (interrupted(error)) {
+      show("Face ID didn’t finish", "Choose Open with Face ID to try again.", {
+        primary: unlock ? undefined : { label: "Open with Face ID", action: () => openPhone() },
+      });
+    } else {
       temporarilyUnavailable("Check your connection and try Open with Face ID again.");
     }
   } finally {
@@ -204,18 +228,44 @@ async function openPhone(automatic = false) {
 
 async function startSignIn() {
   if (busy) return;
-  if (prompt) prompt.abort();
-  prompt = null;
+  prompt?.abort();
+  const operation = new AbortController();
+  const { signal } = operation;
+  prompt = operation;
   busy = true;
-  show("Opening sign-in", "After you sign in, set up Face ID to return to this request.");
+  show("Opening sign-in", "Sign in to manage the phones you use for approvals.", { cancel: true });
   try {
-    const result = await api("/auth/login", await bootstrap(), { return: target });
-    if (!result.ok || !result.data?.authorizationURL) throw new Error("login");
-    location.assign(result.data.authorizationURL);
-  } catch {
-    temporarilyUnavailable("Sign-in may be temporarily unavailable. Choose Sign in to set up this phone to try again.");
-    busy = false;
+    const result = await api("/auth/login", await bootstrap(signal), { return: target === phoneHref ? openHref : target }, signal);
+    requireActivePrompt(operation);
+    if (result.status === 429) {
+      waitAFewSeconds("Then choose Sign in again.");
+    } else if (result.ok && result.data?.authorizationURL) {
+      location.assign(result.data.authorizationURL);
+      return;
+    } else {
+      throw new Error("login");
+    }
+  } catch (error) {
+    if (interrupted(error)) {
+      show("Sign-in canceled", "You can try again.");
+    } else {
+      temporarilyUnavailable("Sign-in may be temporarily unavailable.");
+    }
   }
+  if (signIn?.hidden || !signIn) {
+    feedbackPrimary.hidden = false;
+    feedbackPrimary.textContent = "Sign in again";
+    feedbackPrimary.onclick = startSignIn;
+  }
+  prompt = null;
+  busy = false;
+}
+
+function alreadySetUp() {
+  setup.hidden = true;
+  show("This phone is already set up", "Open your request with the passkey on this phone.", {
+    primary: { label: "Open with Face ID", action: () => openPhone() },
+  });
 }
 
 async function setupPhone() {
@@ -226,32 +276,51 @@ async function setupPhone() {
   }
   busy = true;
   const operation = new AbortController();
+  const { signal } = operation;
   prompt = operation;
   show("Set up Face ID", "Use this phone’s passkey to open and approve requests.", { cancel: true });
   try {
     const csrf = byID("setup-token").value;
-    const begin = await api("/phone/setup/begin", csrf, {});
-    if (!begin.ok) {
-      show("Setup couldn’t start", "Open the request and sign in again. If you have three devices set up, remove one first.", { reopen: true });
+    const begin = await api("/phone/setup/begin", csrf, {}, signal);
+    requireActivePrompt(operation);
+    if (begin.data?.state === "phone-limit") {
+      location.reload();
       return;
     }
+    if (begin.status === 429) {
+      waitAFewSeconds("Then choose Use Face ID on this phone.");
+      return;
+    }
+    if (begin.status === 403) {
+      offerSignIn("Setup timed out", "Sign in again to finish setting up this phone.");
+      return;
+    }
+    if (!begin.ok) throw new Error("setup challenge");
     const options = begin.data.options.publicKey;
     const credential = await navigator.credentials.create({
-      publicKey: credentialOptions(options, true), signal: operation.signal,
+      publicKey: credentialOptions(options, true), signal,
     });
     requireActivePrompt(operation);
     if (!credential) throw new DOMException("Canceled", "AbortError");
     show("Finishing setup", "Wait while this phone is checked.");
     const finish = await api("/phone/setup/finish", csrf, {
       phone: options.user.id, challenge: begin.data.challenge, credential: credentialJSON(credential, true),
-    });
+    }, signal);
     if (finish.ok) {
       navigateBackToRequest(finish.data?.return || target);
+    } else if (finish.data?.state === "phone-limit") {
+      location.reload();
+    } else if (finish.data?.state === "already-set-up") {
+      alreadySetUp();
+    } else if (finish.status === 429) {
+      waitAFewSeconds("Then choose Use Face ID on this phone.");
     } else {
-      show("Setup couldn’t finish", "Open the request again. Sign in again if asked. If you have three devices set up, remove one first.", { reopen: true });
+      show("Setup couldn’t finish", "Try setting up this phone again.", { reopen: true });
     }
   } catch (error) {
-    if (interrupted(error)) {
+    if (error?.name === "InvalidStateError") {
+      alreadySetUp();
+    } else if (interrupted(error)) {
       show("Face ID didn’t finish", "Choose Use Face ID on this phone to try again.");
     } else {
       temporarilyUnavailable("Check your connection, then try setting up this phone again.");
@@ -303,20 +372,28 @@ function answerUnconfirmed(decision) {
     : "Reconnect to the internet, then send the same answer again.", { retry: true });
 }
 
+function formatTime(value) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", day: "numeric", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short",
+  }).formatToParts(new Date(value));
+  const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return fields.day + " " + fields.month + " " + fields.year + ", " + fields.hour + ":" + fields.minute +
+    " " + fields.dayPeriod.toLowerCase() + " " + fields.timeZoneName;
+}
+
 function showRecorded(ask, ownAnswer) {
   terminal = true;
   hideAnswerActions();
   const decision = ask.answer.approved === true ? "Approved" : "Denied";
-  const at = Date.parse(ask.answer.answeredAt);
-  const when = Number.isNaN(at) ? "" : " " + new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium", timeStyle: "short",
-  }).format(at) + ".";
-  show(ownAnswer ? decision : "Already answered",
-    (ownAnswer ? "" : decision + ". ") + "The operator recorded the answer." + when, { list: true });
+  const time = Number.isNaN(Date.parse(ask.answer.answeredAt)) ? undefined : ask.answer.answeredAt;
+  show(ownAnswer ? decision + ". Your answer is saved." : "Already answered",
+    ownAnswer ? "You can close this page." : decision + ".", { list: true, time });
 }
 
-async function checkCurrent(digest, decision) {
-  const current = await api(target).catch(() => null);
+async function checkCurrent(digest, decision, signal) {
+  const current = await api(target, undefined, undefined, signal).catch(() => null);
+  if (signal?.aborted) throw new DOMException("Canceled", "AbortError");
   if (current?.ok && current.data?.digest !== digest) {
     terminal = true;
     hideAnswerActions();
@@ -329,6 +406,8 @@ async function checkCurrent(digest, decision) {
     const expired = current.data.state === "expired";
     show(expired ? "Request expired" : "Request withdrawn",
       expired ? "Ask the agent for a new request if it still needs an answer." : "The agent took this request back.", { list: true });
+  } else if (current?.status === 429) {
+    waitAFewSeconds("Then try sending your answer again.");
   } else if (current?.status === 403) {
     terminal = true;
     hideAnswerActions();
@@ -342,12 +421,6 @@ async function checkCurrent(digest, decision) {
   } else {
     show("Couldn’t send your answer", "Open the request again. Check your connection if it won’t open.", { reopen: true });
   }
-}
-
-function approvalDescription() {
-  const question = byID("phone-title").textContent.trim();
-  const label = Array.from(document.querySelectorAll(".facts dt")).find((item) => ["Target", "Pod"].includes(item.textContent));
-  return label ? question + " · " + label.nextElementSibling.textContent.trim() : question;
 }
 
 async function sendAnswer(decision) {
@@ -365,15 +438,21 @@ async function sendAnswer(decision) {
   const digest = fields.get("digest");
   const body = { digest, decision };
   let submitted = false;
+  const operation = decision === "approve" ? new AbortController() : null;
+  const signal = operation?.signal;
   try {
     if (decision === "approve") {
-      const operation = new AbortController();
       prompt = operation;
-      show("Approve with Face ID", approvalDescription(), { cancel: true });
-      const begin = await api(target + "/challenge", csrf, { digest });
-      if (operation.signal.aborted) throw new DOMException("Canceled", "AbortError");
+      byID("question-detail").open = false;
+      show("Approve with Face ID", "Use Face ID to confirm this approval.", { cancel: true, keepFacts: true });
+      const begin = await api(target + "/challenge", csrf, { digest }, signal);
+      requireActivePrompt(operation);
+      if (begin.status === 429) {
+        waitAFewSeconds("Then choose Approve again.");
+        return;
+      }
       if (!begin.ok) {
-        await checkCurrent(digest, decision);
+        await checkCurrent(digest, decision, signal);
         return;
       }
       const credential = await navigator.credentials.get({
@@ -383,15 +462,21 @@ async function sendAnswer(decision) {
       body.challenge = begin.data.challenge;
       body.credential = credentialJSON(credential, false);
     }
-    show("Sending your answer", "Wait for the operator to confirm it.");
+    show("Sending your answer", "Wait for confirmation.");
     submitted = true;
-    const result = await api(target + "/answer", csrf, body);
+    const result = await api(target + "/answer", csrf, body, signal);
     if (result.ok && result.data?.answer?.approved === (decision === "approve")) {
       showRecorded(result.data, true);
+    } else if (result.data?.state === "approve-pending") {
+      terminal = true;
+      hideAnswerActions();
+      show("Couldn’t send Deny", "Your earlier Approve is still being confirmed. Deny can't be sent now.", { reopen: true });
+    } else if (result.status === 429) {
+      waitAFewSeconds("Then try sending your answer again.");
     } else if (result.status >= 500 || result.ok) {
       answerUnconfirmed(decision);
     } else {
-      await checkCurrent(digest, decision);
+      await checkCurrent(digest, decision, signal);
     }
   } catch (error) {
     if (submitted) {
@@ -415,33 +500,58 @@ async function sendAnswer(decision) {
   }
 }
 
-async function removePhone() {
+async function removePhone(button) {
   if (busy) return;
+  const id = button.dataset.remove;
+  if (screen === "phone" && id) {
+    show("Sign in to remove this phone", "Sign in again to remove a different phone from your list.", {
+      primary: { label: "Sign in again", action: startSignIn },
+    });
+    return;
+  }
   busy = true;
-  const button = byID("remove");
   button.disabled = true;
-  show("Removing this phone", "Wait while the phone’s access is checked.");
+  const ownPhone = screen === "phone";
+  show(ownPhone ? "Removing this phone" : "Removing the phone", "Wait while the phone’s access is checked.");
   const endInAuthentik = "In Authentik’s Admin interface, open Directory, then Users. Open your account and choose OAuth Refresh Tokens. Delete the tokens for Approvals.";
   try {
-    const result = await api("/phone/remove", byID("remove-token").value, {});
+    const token = byID(ownPhone ? "remove-token" : "setup-token").value;
+    const result = await api("/phone/remove", token, id ? { phone: id } : {});
     switch (result.data?.state) {
       case "removed":
+        button.closest("li")?.remove();
         button.hidden = true;
-        show("Phone removed", "This phone can no longer open or answer requests. Sign in to set it up again.", { list: true });
+        if (ownPhone) {
+          offerSignIn("Phone removed", "This phone can no longer open or answer requests.");
+        } else {
+          show("Phone removed", "You can continue setup in this session.", {
+            primary: { label: "Continue setup", action: () => location.reload() },
+          });
+        }
         break;
       case "removal-pending":
         button.textContent = "Check removal again";
-        show("Removal isn’t finished yet", "Check again in a moment, or end access in Authentik. " + endInAuthentik, { endGrant: true });
+        show("Removal isn’t finished yet", "Removal will finish on its own. You can close this page. You can also end access in Authentik. " + endInAuthentik, { endGrant: true });
         break;
       case "removal-unproven":
         button.textContent = "Check removal again";
         show("End this phone’s access in Authentik", "Removal couldn’t be confirmed. " + endInAuthentik, { endGrant: true });
         break;
       default:
-        show("Removal couldn’t be confirmed", "Try removing this phone again. " + endInAuthentik, { endGrant: true });
+        if (result.status === 403 && ownPhone) {
+          show("Face ID is needed again", "Open This phone with Face ID, then try removing it.", {
+            primary: { label: "Open with Face ID", action: () => openPhone() },
+          });
+        } else if (result.status === 403) {
+          offerSignIn("Setup timed out", "Sign in again to remove a phone.");
+        } else if (result.status === 429) {
+          waitAFewSeconds("Then try removing the phone again.");
+        } else {
+          show("Removal couldn’t be confirmed", "Try removing the phone again. " + endInAuthentik, { endGrant: true });
+        }
     }
   } catch {
-    show("Removal couldn’t be confirmed", "Check your connection and try removing this phone again. " + endInAuthentik, { endGrant: true });
+    show("Removal couldn’t be confirmed", "Check your connection and try removing the phone again. " + endInAuthentik, { endGrant: true });
   } finally {
     busy = false;
     button.disabled = false;
@@ -450,23 +560,22 @@ async function removePhone() {
 
 cancel.addEventListener("click", () => prompt?.abort());
 retry.addEventListener("click", () => sendAnswer(retryDecision));
-if (screen === "unlock") {
-  byID("unlock").hidden = false;
-  byID("unlock").addEventListener("click", () => openPhone());
+if (signIn) {
   signIn.addEventListener("click", startSignIn);
+  signIn.disabled = false;
+}
+if (unlock) {
+  unlock.addEventListener("click", () => openPhone());
+  unlock.disabled = false;
   if (supportsPasskeys() && typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function") {
     PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then((available) => {
       if (available && document.visibilityState === "visible") openPhone(true);
     }).catch(() => {});
   }
 }
-if (screen === "setup") {
-  byID("setup").hidden = false;
-  byID("setup").addEventListener("click", setupPhone);
-}
-if (approve) {
-  approve.hidden = false;
-  approve.addEventListener("click", () => sendAnswer("approve"));
+if (setup) {
+  setup.addEventListener("click", setupPhone);
+  setup.disabled = false;
 }
 if (answer && deny) {
   answer.addEventListener("submit", (event) => {
@@ -474,16 +583,25 @@ if (answer && deny) {
     if (event.submitter === deny) sendAnswer("deny");
   });
 }
+if (approve) {
+  approve.addEventListener("click", () => sendAnswer("approve"));
+  approve.dataset.ready = "";
+}
 if (retryDecision && Number(retryWaitMillis) > 0) {
   lockAnswerActions(true);
   setTimeout(() => {
     lockAnswerActions(false);
-    byID("activity").textContent = "You can send the same answer again now.";
+    activity.textContent = "You can send the same answer again now.";
   }, Number(retryWaitMillis));
+} else if (approve) {
+  approve.disabled = false;
 }
-if (byID("remove")) {
-  byID("remove").hidden = false;
-  byID("remove").addEventListener("click", removePhone);
+for (const button of document.querySelectorAll("[data-remove]")) {
+  button.addEventListener("click", () => removePhone(button));
+  button.disabled = false;
+}
+if (document.querySelector("main[autofocus]")) {
+  document.querySelector("main").focus({ preventScroll: true });
 }
 window.addEventListener("offline", () => {
   if (!busy && !terminal && !retryDecision) show("You’re offline", "Reconnect to the internet, then try again.");

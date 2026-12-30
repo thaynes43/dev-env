@@ -30,11 +30,26 @@ async function counts(name, writes, logins) {
 }
 
 async function visit(page, name) {
+  // A person reading each screen replenishes a slot before their next visit.
+  // The fixture advances only the admission clock, with a separate 429 check.
+  await control("advance-read-window");
   await page.goto(fixture.origin + fixture.cases[name].Path);
 }
 
 async function heading(page, name) {
   await page.getByRole("heading", { name, exact: true }).waitFor({ timeout: 10000 });
+  const announced = await page.evaluate((name) => {
+    const result = document.getElementById("feedback");
+    if (result.hidden || result.querySelector("h2").textContent !== name) return null;
+    const activity = document.getElementById("activity");
+    const message = document.getElementById("feedback-text").textContent;
+    return {
+      focus: result === document.activeElement,
+      live: activity.getAttribute("aria-live"),
+      text: activity.textContent.startsWith([name, message].join(" ")),
+    };
+  }, name);
+  if (announced) assert.deepEqual(announced, { focus: true, live: "polite", text: true }, name + " result announcement");
 }
 
 async function onRequest(page, name) {
@@ -44,6 +59,17 @@ async function onRequest(page, name) {
 
 const button = (page, label) => page.getByRole("button", { name: label, exact: true });
 const link = (page, label) => page.getByRole("link", { name: label, exact: true });
+const approveReceipt = "Approved. Your answer is saved.";
+const denyReceipt = "Denied. Your answer is saved.";
+const setupChoice = "First time on this phone? Set it up";
+
+async function expectReceipt(page, message) {
+  await heading(page, message);
+  assert(await page.getByText("You can close this page.", { exact: true }).isVisible());
+  const time = page.locator("#feedback-time:not([hidden]) time, .outcome time");
+  assert.match(await time.textContent(), /^\d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2} (?:am|pm) E[DS]T$/);
+  assert.match(await page.locator("#activity").textContent(), /Your answer is saved\. You can close this page\./);
+}
 
 async function capture(page, browser, viewport, theme, state) {
   const target = path.join(output, browser, viewport.width + "x" + viewport.height, theme);
@@ -85,6 +111,10 @@ async function newPasskeyContext(browser, viewport, theme, manualOnly = true) {
       if (window.PublicKeyCredential) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => false;
     });
   }
+  return newPasskeyPage(context);
+}
+
+async function newPasskeyPage(context) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const session = await context.newCDPSession(page);
@@ -105,9 +135,9 @@ async function newPasskeyContext(browser, viewport, theme, manualOnly = true) {
 }
 
 async function enroll(page, name, snap, options = {}) {
-  await button(page, "Sign in to set up this phone").click();
+  await button(page, options.signIn || setupChoice).click();
   await heading(page, "Set up this phone");
-  assert(await page.getByText("Anyone who adds a passkey can approve requests.").isVisible());
+  assert(await page.getByText("Only set up a phone that is yours. Anyone who can unlock it can approve requests.").isVisible());
   assert(!await page.getByText(fixture.cases[name].Title, { exact: true }).isVisible());
   if (options.shot !== false) await snap(options.shot || "02-first-setup");
   await button(page, "Use Face ID on this phone").click();
@@ -120,7 +150,7 @@ async function withoutPasskey(page, presence, snap) {
   await heading(page, "Opening with Face ID");
   await button(page, "Cancel").click();
   await heading(page, "Face ID didn’t finish");
-  assert(await page.getByText(/If this phone has no passkey/).isVisible());
+  assert(await button(page, setupChoice).isVisible());
   if (snap) await snap("01b-no-passkey-or-cancelled-open");
   await presence(true);
 }
@@ -140,7 +170,7 @@ async function walkChromium(browser, viewport, theme) {
     page.on("pageerror", (err) => errors.push(err.message));
     await visit(page, "open");
     await heading(page, "Open your request");
-    assert.equal(await page.getByRole("button").count(), 1);
+    assert.equal(await page.getByRole("button").count(), 2);
     assert.equal((await counts("open", 0, 0)).reads, 0);
     assert(!await page.getByText(fixture.cases.open.Title, { exact: true }).isVisible());
 
@@ -178,14 +208,14 @@ async function walkChromium(browser, viewport, theme) {
     await presence(false);
     await button(page, "Approve").click();
     await heading(page, "Approve with Face ID");
-    assert(await page.locator("#feedback-text").getByText(/Sample files/).isVisible());
+    assert(await page.locator(".approval-facts").getByText("Sample files", { exact: true }).isVisible());
     await snap("06-approve-face-id");
     await button(page, "Cancel").click();
     await heading(page, "Face ID didn’t finish");
     await counts("approve", 0);
     await presence(true);
     await button(page, "Approve").click();
-    await heading(page, "Approved");
+    await expectReceipt(page, approveReceipt);
     await snap("07-approved");
     await counts("approve", 1);
 
@@ -201,7 +231,7 @@ async function walkChromium(browser, viewport, theme) {
     await visit(page, "deny");
     await presence(false);
     await button(page, "Deny").click();
-    await heading(page, "Denied");
+    await expectReceipt(page, denyReceipt);
     await snap("10-denied");
     await counts("deny", 1);
     await presence(true);
@@ -255,7 +285,7 @@ async function walkChromium(browser, viewport, theme) {
     assert.equal(await button(page, "Deny").count(), 0);
     await counts("lost", 1);
     await button(page, "Send Deny again").click({ timeout: 15000 });
-    await heading(page, "Denied");
+    await expectReceipt(page, denyReceipt);
     await snap("16-lost-reply-retry-receipt");
     await counts("lost", 1);
 
@@ -274,16 +304,28 @@ async function walkChromium(browser, viewport, theme) {
     assert.equal(await button(page, "Send Deny again").count(), 0);
     await snap("17b-unconfirmed-after-reload");
     await button(page, "Send Approve again").click({ timeout: 15000 });
-    await heading(page, "Approved");
+    await expectReceipt(page, approveReceipt);
     await snap("18-approve-retry-receipt");
     await counts("retry", 2);
 
     await visit(page, "double");
+    let requests = 0;
+    const answerPath = fixture.origin + fixture.cases.double.Path + "/answer";
+    await page.route(answerPath, async (route) => {
+      requests++;
+      await route.continue();
+    });
     await button(page, "Deny").evaluate((element) => {
       element.click();
-      element.click();
+      // Dispatch a second already-queued submit even after the UI disables
+      // the button. The JavaScript guard must refuse a second POST.
+      element.form.dispatchEvent(new SubmitEvent("submit", {
+        bubbles: true, cancelable: true, submitter: element,
+      }));
     });
-    await heading(page, "Denied");
+    await expectReceipt(page, denyReceipt);
+    await page.unroute(answerPath);
+    assert.equal(requests, 1, "double tap sent a second answer POST");
     await snap("19-double-tap-receipt");
     await counts("double", 1);
 
@@ -314,10 +356,13 @@ async function walkChromium(browser, viewport, theme) {
       const plain = await noScript.newPage();
       await visit(plain, "no-script");
       await onRequest(plain, "no-script");
-      assert.equal(await button(plain, "Approve").count(), 0);
+      assert(await button(plain, "Getting ready").isDisabled());
+      const explanation = plain.locator("footer noscript p");
+      assert(await explanation.isVisible());
+      assert.equal(await explanation.textContent(), "Approve needs JavaScript to use Face ID. You can still choose Deny.");
       await capture(plain, "chromium", viewport, theme, "24-without-script");
       await button(plain, "Deny").click();
-      await heading(plain, "Denied");
+      await expectReceipt(plain, denyReceipt);
       await capture(plain, "chromium", viewport, theme, "25-without-script-receipt");
       await counts("no-script", 1);
     } finally {
@@ -329,9 +374,11 @@ async function walkChromium(browser, viewport, theme) {
     await heading(page, "Open your request");
     await button(page, "Open with Face ID").click();
     await heading(page, "This phone can’t open requests");
+    assert(await button(page, "Sign in again").isVisible());
+    assert(!await button(page, "Open with Face ID").isVisible());
     await snap("26-setup-ended");
     await counts("open", 0, 1);
-    await enroll(page, "open", snap, { shot: "27-setup-after-30-days" });
+    await enroll(page, "open", snap, { signIn: "Sign in again", shot: "27-setup-after-30-days" });
     await snap("28-setup-after-30-days-return");
     // Keep the expired key through enrollment. Afterward, select the new one
     // for the removed-phone case by taking only the expired key out of CDP.
@@ -342,11 +389,14 @@ async function walkChromium(browser, viewport, theme) {
     await link(page, "This phone").click();
     await heading(page, "This phone");
     assert(await page.getByText("Set up", { exact: true }).isVisible());
+    assert.match(await page.locator(".device-list").textContent(), /in 29 days/);
     assert(await page.getByText("Ends", { exact: true }).isVisible());
     await snap("29-this-phone");
     await control("outage", { on: "1" });
     await button(page, "Remove this phone").click();
     await heading(page, "Removal isn’t finished yet");
+    assert.match(await page.locator("#feedback-text").textContent(), /Removal will finish on its own\. You can close this page\./);
+    assert(await link(page, "Open Authentik").isVisible());
     await snap("30-removal-pending");
     await page.route(fixture.origin + "/phone/remove", async (route) => {
       await route.fulfill({ status: 503, json: { state: "removal-unproven" } });
@@ -362,11 +412,13 @@ async function walkChromium(browser, viewport, theme) {
     await visit(page, "open");
     await button(page, "Open with Face ID").click();
     await heading(page, "This phone can’t open requests");
+    assert(await button(page, "Sign in again").isVisible());
+    assert(!await button(page, "Open with Face ID").isVisible());
     await snap("33-removed-phone-refused");
     await counts("open", 0, 2);
 
     await control(theme === "light" ? "fail-exchange" : "refuse-authorization");
-    await button(page, "Sign in to set up this phone").click();
+    await button(page, "Sign in again").click();
     await heading(page, "Couldn’t finish sign-in");
     assert.equal(await link(page, "Try again").getAttribute("href"), fixture.cases.open.Path);
     await snap("34-sign-in-unavailable");
@@ -375,6 +427,7 @@ async function walkChromium(browser, viewport, theme) {
     assert.equal(page.url(), fixture.origin + fixture.cases.open.Path);
     await counts("open", 0, 3);
 
+    assert.equal((await counts("open", 0, 3)).totalWrites, 7);
     assert.deepEqual(errors, []);
     const store = await page.evaluate(async () => ({
       local: localStorage.length, session: sessionStorage.length,
@@ -386,6 +439,335 @@ async function walkChromium(browser, viewport, theme) {
     const state = await page.locator("#feedback-title").textContent({ timeout: 500 }).catch(() => "");
     console.error("Last browser state:", state, responses);
     throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+
+async function heldScript(page, snap) {
+  const gate = Promise.withResolvers();
+  await page.route("**/phone/app.js", async (route) => {
+    await Promise.all([gate.promise, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    await route.continue();
+  }, { times: 1 });
+  const geometry = () => page.evaluate(() => [".approval-facts", "#phone-title", "#approve", "#deny"].map((selector) => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  const href = fixture.origin + fixture.cases.shift.Path;
+  await page.goto(href, { waitUntil: "commit" });
+  await button(page, "Getting ready").waitFor();
+  assert(await button(page, "Getting ready").isDisabled());
+  assert(await button(page, "Deny").isEnabled());
+  assert.equal(await page.locator("#activity[aria-live=polite]").count(), 1);
+  const before = await geometry();
+  try {
+    await snap("35-script-held");
+  } finally {
+    gate.resolve();
+  }
+  await button(page, "Approve").waitFor();
+  assert(await button(page, "Approve").isEnabled());
+  const after = await geometry();
+  assert.deepEqual(after, before, "the script moved content or decision buttons");
+  const [, , approve, deny] = before;
+  assert.equal(approve.width, deny.width);
+  assert.equal(approve.height, deny.height);
+  await snap("36-script-ready");
+  await page.touchscreen.tap(deny.x + deny.width / 4, deny.y + deny.height / 2);
+  await expectReceipt(page, denyReceipt);
+  await snap("37-tap-at-original-deny-position");
+  await counts("shift", 1);
+}
+
+async function openInTwoTabs(f, snap) {
+  const { context, page, session, authenticatorId } = f;
+  const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
+  const other = await newPasskeyPage(context);
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await other.session.send("WebAuthn.addCredential", { authenticatorId: other.authenticatorId, credential: credentials[0] });
+    await context.clearCookies({ name: fixture.sessionCookie });
+    await visit(page, "open");
+    await visit(other.page, "open");
+    await page.route("**/phone/open/begin", async (route) => {
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.bringToFront();
+    await button(page, "Open with Face ID").click();
+    await held.promise;
+    await other.page.bringToFront();
+    await button(other.page, "Open with Face ID").click();
+    await onRequest(other.page, "open");
+    const tryAgain = page.waitForResponse((response) =>
+      response.url().endsWith("/phone/open/finish") && response.status() === 403);
+    await page.bringToFront();
+    release.resolve();
+    assert.deepEqual(await (await tryAgain).json(), { state: "try-again" });
+    await onRequest(page, "open");
+    await snap("38-two-tabs-recovered");
+    await counts("open", 0, 1);
+  } finally {
+    release.resolve();
+    await other.page.close();
+  }
+}
+
+async function staleOpening(f, snap) {
+  const { context, page } = f;
+  for (const refusals of [1, 2]) {
+    await context.clearCookies({ name: fixture.sessionCookie });
+    await visit(page, "open");
+    const denied = [];
+    await page.route("**/phone/open/finish", async (route) => {
+      await control("advance-clock", { past: "challenge" });
+      let response;
+      try {
+        response = await route.fetch();
+        denied.push([response.status(), (await response.json()).state]);
+      } finally {
+        await control("advance-clock");
+      }
+      await route.fulfill({ response });
+    }, { times: refusals });
+    await button(page, "Open with Face ID").click();
+    if (refusals === 1) {
+      await onRequest(page, "open");
+      await snap("39-stale-challenge-recovered");
+    } else {
+      await heading(page, "Try Face ID again");
+      assert(await button(page, "Open with Face ID").isVisible());
+      assert(!await button(page, "Sign in again").isVisible());
+      await snap("40-stale-challenge-needs-tap");
+    }
+    assert.deepEqual(denied, Array.from({ length: refusals }, () => [403, "try-again"]));
+  }
+  await button(page, "Open with Face ID").click();
+  await onRequest(page, "open");
+  await counts("open", 0, 1);
+}
+
+async function cancelOpeningFetch(f, snap) {
+  const { context, page } = f;
+  await context.clearCookies({ name: fixture.sessionCookie });
+  await visit(page, "open");
+  const seen = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/phone/open/begin", async (route) => {
+    seen.resolve();
+    await release.promise;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  try {
+    await button(page, "Open with Face ID").click();
+    await seen.promise;
+    const failed = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/phone/open/begin"));
+    await button(page, "Cancel").click();
+    await heading(page, "Face ID didn’t finish");
+    assert.match((await failed).failure().errorText, /ERR_ABORTED/);
+    await snap("41-cancel-during-open-fetch");
+  } finally {
+    release.resolve();
+  }
+  await button(page, "Open with Face ID").click();
+  await onRequest(page, "open");
+  await counts("open", 0, 1);
+}
+
+async function longQuestion(f, snap) {
+  const { page, presence } = f;
+  await visit(page, "long");
+  await onRequest(page, "long");
+  assert.equal(fixture.cases.long.Title.length, 1000);
+  const facts = () => page.evaluate(() => {
+    const facts = document.querySelector(".approval-facts");
+    const question = document.querySelector(".question-preview");
+    const rect = facts.getBoundingClientRect();
+    const questionRect = question.getBoundingClientRect();
+    return {
+      labels: Array.from(facts.querySelectorAll("dt"), (label) => label.textContent),
+      factsFit: rect.top >= 0 && rect.bottom <= document.querySelector("main").getBoundingClientRect().bottom,
+      questionBelow: questionRect.top >= rect.bottom,
+      clamped: questionRect.height <= 2 * parseFloat(getComputedStyle(question).lineHeight) + 1,
+      clipped: question.scrollHeight > question.clientHeight,
+    };
+  });
+  const wanted = { labels: ["Target", "Allows", "Valid until"], factsFit: true, questionBelow: true, clamped: true, clipped: true };
+  assert.deepEqual(await facts(), wanted);
+  await snap("42-long-question-request");
+  await page.getByText("Read the full question", { exact: true }).click();
+  assert.equal(await page.locator("#question-detail p").textContent(), fixture.cases.long.Title);
+  await snap("43-full-question-expanded");
+  await presence(false);
+  await button(page, "Approve").click();
+  await heading(page, "Approve with Face ID");
+  assert.deepEqual(await facts(), wanted);
+  await snap("44-long-question-face-id");
+  await button(page, "Cancel").click();
+  await heading(page, "Face ID didn’t finish");
+  await presence(true);
+  await counts("long", 0);
+
+  await visit(page, "long");
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  assert.equal(await page.locator("html").evaluate((html) => getComputedStyle(html).fontSize), "32px");
+  await snap("45-request-200-percent-text");
+  await page.locator("#approve").focus();
+  await page.locator("#deny").focus();
+  assert(await page.locator("#deny").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight && document.activeElement === el;
+  }), "Deny must be reachable at 200 percent text");
+  await snap("46-answer-controls-200-percent-text");
+  await page.goto(fixture.origin + fixture.list);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await snap("47-list-200-percent-text");
+}
+
+async function denyWhileApprovalPending(f, snap, altSnap) {
+  const { page, context } = f;
+  const oldTab = await context.newPage();
+  try {
+    await visit(oldTab, "stale-deny");
+    await onRequest(oldTab, "stale-deny");
+    await visit(page, "stale-deny");
+    await control("fail-write", { case: "stale-deny" });
+    await button(page, "Approve").click();
+    await heading(page, "Answer not confirmed");
+    await snap("48-earlier-approve-unconfirmed");
+    await button(oldTab, "Deny").click();
+    await heading(oldTab, "Couldn’t send Deny");
+    assert.equal(await oldTab.locator("#feedback-text").textContent(),
+      "Your earlier Approve is still being confirmed. Deny can't be sent now.");
+    await altSnap(oldTab, "49-stale-tab-deny-refused");
+    await link(oldTab, "Open the request again").click();
+    await heading(oldTab, "Answer not confirmed");
+    assert(await button(oldTab, "Send Approve again").isVisible());
+    assert(!await button(oldTab, "Deny").isVisible());
+    await altSnap(oldTab, "50-only-the-earlier-approve-can-retry");
+    await counts("stale-deny", 1);
+  } finally {
+    await oldTab.close();
+  }
+}
+
+async function readLimit(page, snap) {
+  const url = fixture.origin + fixture.cases.limited.Path;
+  // Exhaust the disposable session's actual shared read budget.
+  const status = await page.evaluate(async (url) => {
+    const results = await Promise.all(Array.from({ length: 5 }, () =>
+      fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" }).then((response) => response.status)));
+    return results;
+  }, url);
+  assert(status.includes(429));
+  await page.goto(url);
+  await heading(page, "Wait a few seconds");
+  assert.match(await page.locator("#activity").textContent(), /Wait a few seconds/);
+  await snap("51-read-limited");
+  await counts("limited", 0);
+}
+
+async function managePhones(browser, f, viewport, theme, altSnap) {
+  const { page, context, session, authenticatorId } = f;
+  await context.clearCookies({ name: fixture.sessionCookie });
+  await visit(page, "open");
+  const { credentials } = await session.send("WebAuthn.getCredentials", { authenticatorId });
+  await button(page, setupChoice).click();
+  await heading(page, "Set up this phone");
+  const began = page.waitForResponse((response) => response.url().endsWith("/phone/setup/begin"));
+  await button(page, "Use Face ID on this phone").click();
+  const options = (await (await began).json()).options.publicKey;
+  assert.deepEqual(options.excludeCredentials.map((credential) => credential.id),
+    [Buffer.from(credentials[0].credentialId, "base64").toString("base64url")]);
+  await heading(page, "This phone is already set up");
+  await altSnap(page, "52-existing-passkey-excluded");
+  assert.equal((await session.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length, 1);
+  await button(page, "Open with Face ID").click();
+  await onRequest(page, "open");
+  await counts("open", 0, 2);
+
+  await control("seed-two-phones");
+  await page.goto(fixture.origin + fixture.settings);
+  await heading(page, "This phone");
+  assert.equal(await page.locator(".device-list li").count(), 3);
+  await altSnap(page, "53-this-phone-three-devices");
+  const fourth = await newPasskeyContext(browser, viewport, theme);
+  const next = fourth.page;
+  try {
+    await visit(next, "open");
+    await button(next, setupChoice).click();
+    await heading(next, "Three phones are already set up");
+    assert.equal(await next.getByText("Set up", { exact: true }).count(), 3);
+    assert.equal(await button(next, "Remove").count(), 3);
+    assert.equal(await button(next, "Use Face ID on this phone").count(), 0);
+    await altSnap(next, "54-fourth-phone-cap");
+    await button(next, "Remove").first().click();
+    await heading(next, "Phone removed");
+    await altSnap(next, "55-device-removed-in-setup");
+    await button(next, "Continue setup").click();
+    await heading(next, "Set up this phone");
+    assert.equal(await next.locator(".device-list li").count(), 2);
+    await button(next, "Use Face ID on this phone").click();
+    await onRequest(next, "open");
+    await altSnap(next, "56-fourth-phone-after-freeing-slot");
+    await counts("open", 0, 3);
+
+    await next.goto(fixture.origin + fixture.settings);
+    await heading(next, "This phone");
+    assert.equal(await next.locator(".device-list li").count(), 3);
+    await next.route("**/phone/remove", async (route) => {
+      await control("advance-clock", { past: "session" });
+      let response;
+      try {
+        response = await route.fetch();
+        assert.equal(response.status(), 403);
+      } finally {
+        await control("advance-clock");
+      }
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await button(next, "Remove this phone").click();
+    await heading(next, "Face ID is needed again");
+    await altSnap(next, "57-unlock-again-for-removal");
+    await button(next, "Open with Face ID").click();
+    await next.getByRole("heading", { name: "This phone", exact: true }).waitFor();
+    assert(await button(next, "Remove this phone").isVisible());
+  } finally {
+    await fourth.context.close();
+  }
+}
+
+async function walkRegressions(browser, viewport, theme) {
+  await control("reset");
+  const f = await newPasskeyContext(browser, viewport, theme);
+  const { context, page } = f;
+  const altSnap = (target, state) => capture(target, "chromium", viewport, theme, state);
+  const snap = (state) => altSnap(page, state);
+  const errors = [];
+  context.on("weberror", (error) => errors.push(error.error().message));
+  try {
+    // The first visit has no key, yet setup is available before trying Face ID.
+    await visit(page, "open");
+    assert(await button(page, "Open with Face ID").isVisible());
+    assert(await button(page, setupChoice).isVisible());
+    await counts("open", 0, 0);
+    await enroll(page, "open", snap, { shot: false });
+    await heldScript(page, snap);
+    await openInTwoTabs(f, snap);
+    await staleOpening(f, snap);
+    await cancelOpeningFetch(f, snap);
+    await longQuestion(f, snap);
+    await denyWhileApprovalPending(f, snap, altSnap);
+    await readLimit(page, snap);
+    await managePhones(browser, f, viewport, theme, altSnap);
+    assert.equal((await counts("open", 0, 3)).totalWrites, 2);
+    assert.deepEqual(errors, []);
+    console.log("Chromium page regressions", viewport, theme, "operator write counts verified");
   } finally {
     await context.close();
   }
@@ -418,7 +800,7 @@ async function layoutWebKit(browser, viewport, theme) {
     await capture(page, "webkit", viewport, theme, "01-cold-link-layout");
     assert.equal((await counts("open", 0, 0)).reads, 0);
     await page.goto(fixture.origin + "/phone/setup");
-    await heading(page, "Setup has ended");
+    await heading(page, "Setup timed out");
     await capture(page, "webkit", viewport, theme, "02-setup-ended-layout");
     const seeded = await control("layout-session");
     await context.addCookies([{
@@ -450,6 +832,7 @@ async function main() {
       for (const viewport of viewports) {
         for (const theme of themes) {
           await walkChromium(browser, viewport, theme);
+          if (viewport.width === 390) await walkRegressions(browser, viewport, theme);
         }
       }
     } finally {

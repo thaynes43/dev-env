@@ -1028,11 +1028,6 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 				return
 			}
 
-			if name == "fourth-phone" {
-				for i := range 3 {
-					f.addPhone(t, p, db.now(), "synthetic-prior-phone-"+strconv.Itoa(i))
-				}
-			}
 			if name == "setup-expired" {
 				db.clock.Add((4 * time.Minute).Microseconds())
 			}
@@ -1040,6 +1035,16 @@ func testPhoneEnrollment(t *testing.T, db *phoneDBFixture) {
 			phoneID := reg.Options.PublicKey.User.ID
 			registration := p.registration(t, reg.Options.PublicKey.Challenge, testPhoneOrigin)
 			regBody := map[string]any{"challenge": reg.ID, "phone": phoneID, "credential": registration}
+			if name == "fourth-phone" {
+				// Another session can occupy the last slot after options were issued.
+				for i := range 3 {
+					f.addPhone(t, p, db.now(), "synthetic-prior-phone-"+strconv.Itoa(i))
+				}
+				full := phoneTestRequest(f.replica[0], "POST", "/phone/setup/begin", phoneSetupCookie, setupAuth, testPhoneOrigin, nil)
+				if full.Code != http.StatusForbidden || !strings.Contains(full.Body.String(), "phone-limit") {
+					t.Fatal("setup started a new passkey while all slots were occupied")
+				}
+			}
 			if name == "invalid-registration" {
 				regBody["credential"] = json.RawMessage("{}")
 			}

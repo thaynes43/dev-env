@@ -19,7 +19,7 @@ var phoneApprovalStyle = askDecisionStyle + "\n" + string(phoneFile("phone_appro
 var phoneApprovalTemplate = func() *template.Template {
 	body := strings.Replace(string(phoneFile("phone_approval.html")), "/*PORTAL_STYLE*/", phoneApprovalStyle, 1)
 	t := template.Must(template.New("phone").Parse(body))
-	for _, name := range []string{"decision-time", "decision-scope", "ask-pod-exec-safety"} {
+	for _, name := range []string{"decision-time", "ask-pod-exec-safety"} {
 		template.Must(t.AddParseTree(name, askDecisionTemplate.Lookup(name).Tree.Copy()))
 	}
 	return t
@@ -71,23 +71,38 @@ type PhoneApprovalPage struct {
 	PhoneHref, AuthentikHref, CSRF, Digest, RetryDecision string
 	Ask                                                   *apiv1.Ask
 	Items                                                 []PhoneApprovalItem
-	Now, SetupAt, EndsAt                                  time.Time
+	Phones                                                []PhoneApprovalDevice
+	Now                                                   time.Time
 	RetrySeconds                                          int
 	RetryWaitMillis                                       int64
-	CanAnswer, Saved, CanRemove                           bool
+	CanAnswer, Saved, CanRemove, PhoneLimit               bool
 }
 
 type PhoneApprovalItem struct {
 	Title, Href string
 }
 
+type PhoneApprovalDevice struct {
+	ID              string
+	Current         bool
+	SetupAt, EndsAt time.Time
+}
+
+type phoneDeviceView struct {
+	ID              string
+	Current         bool
+	SetupAt, EndsAt askDecisionTime
+}
+
 func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, error) {
 	view := struct {
 		PhoneApprovalPage
-		State, Kind, Decision, GrantDuration                         string
-		AskExpiry, ScopeExpiry, AnsweredAt, PhoneSetupAt, PhoneEndAt askDecisionTime
-		Grant, PodExec, Approval                                     bool
+		State, Kind, Decision, GrantDuration, Receipt string
+		AskExpiry, ScopeExpiry, AnsweredAt            askDecisionTime
+		Grant, PodExec, Approval, FocusResult         bool
+		Devices                                       []phoneDeviceView
 	}{PhoneApprovalPage: page}
+	view.FocusResult = page.Screen == "problem" || page.Screen == "missing" || page.Screen == "sign-in" || page.PhoneLimit || page.RetryDecision != ""
 	if ask := page.Ask; ask != nil {
 		if apiv1.ValidateAsk(*ask) != nil {
 			return nil, "", ErrUnavailable
@@ -102,13 +117,13 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 		}
 		if view.Approval {
 			view.Kind = "Approval"
-			view.ScopeExpiry = decisionTime(ask.Scope.ExpiresAt, page.Now)
+			view.ScopeExpiry = phoneTime(ask.Scope.ExpiresAt, page.Now)
 		}
 		if !ask.ExpiresAt.IsZero() {
-			view.AskExpiry = decisionTime(ask.ExpiresAt, page.Now)
+			view.AskExpiry = phoneTime(ask.ExpiresAt, page.Now)
 		}
 		if ask.Answer != nil {
-			view.AnsweredAt = decisionTime(ask.Answer.AnsweredAt, page.Now)
+			view.AnsweredAt = phoneTime(ask.Answer.AnsweredAt, page.Now)
 			view.Decision = "Answered"
 			if ask.Answer.Approved != nil {
 				view.Decision = "Denied"
@@ -117,15 +132,45 @@ func RenderPhoneApproval(page PhoneApprovalPage, limit int) ([]byte, string, err
 				}
 			}
 		}
+		if view.State == "answered" {
+			view.Receipt = view.Decision + ". Your answer is saved."
+			if !page.Saved {
+				view.Receipt = "Already answered. " + view.Decision + "."
+			}
+		}
+		view.FocusResult = view.FocusResult || view.State != "open"
 	}
 	view.CanAnswer = view.CanAnswer && view.State == "open" && view.CSRF != "" && view.Digest != ""
-	if !page.SetupAt.IsZero() {
-		view.PhoneSetupAt = decisionTime(page.SetupAt, page.Now)
-		view.PhoneEndAt = decisionTime(page.EndsAt, page.Now)
+	for _, phone := range page.Phones {
+		view.Devices = append(view.Devices, phoneDeviceView{
+			phone.ID, phone.Current, phoneTime(phone.SetupAt, page.Now), phoneTime(phone.EndsAt, page.Now),
+		})
 	}
 	body := &boundedPagesBuffer{limit: limit}
 	if err := phoneApprovalTemplate.Execute(body, view); err != nil {
 		return nil, "", ErrUnavailable
 	}
 	return body.Bytes(), phoneApprovalPolicy, nil
+}
+
+func phoneTime(at, now time.Time) askDecisionTime {
+	value := decisionTime(at, now)
+	words := strings.Fields(value.Relative)
+	for i := 1; i < len(words); i++ {
+		switch words[i] {
+		case "d":
+			words[i] = "day"
+		case "hr":
+			words[i] = "hour"
+		case "min":
+			words[i] = "minute"
+		default:
+			continue
+		}
+		if words[i-1] != "1" {
+			words[i] += "s"
+		}
+	}
+	value.Relative = strings.Join(words, " ")
+	return value
 }

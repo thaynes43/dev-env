@@ -281,7 +281,10 @@ func (h *phoneHTTP) finishLogin(w http.ResponseWriter, r *http.Request, recovery
 		return portal.ErrDenied
 	}
 	if !h.loginExchanges.Allow() {
-		w.WriteHeader(http.StatusTooManyRequests)
+		if phoneWantsPage(r) {
+			return h.problemPage(w, http.StatusTooManyRequests, *recovery, "Wait a few seconds", "Then try signing in again.")
+		}
+		http.Error(w, "Wait a few seconds.", http.StatusTooManyRequests)
 		return nil
 	}
 	cookie(w, phoneLoginCookie, "", time.Unix(1, 0), -1)

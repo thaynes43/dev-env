@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -49,11 +50,35 @@ func (h *phoneHTTP) beginSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	var exclusions []protocol.CredentialDescriptor
+	full := false
+	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		phones, err := h.gate.store.livePhones(ctx, tx)
+		if err != nil {
+			return err
+		}
+		full = len(phones) >= phoneEnrollmentCap
+		for _, phone := range phones {
+			user, err := storedPhoneUser(phone.id, phone.record.Credential)
+			if err != nil {
+				return portal.ErrUnavailable
+			}
+			exclusions = append(exclusions, user.credentials[0].Descriptor())
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if full {
+		return phoneRefusal(w, phoneSetupFull)
+	}
 	_, phone, err := randomHandle()
 	if err != nil {
 		return err
 	}
 	options, state, err := h.passkeys.webauthn.BeginRegistration(phoneUser{id: phone},
+		webauthn.WithExclusions(exclusions),
 		webauthn.WithRegistrationOrigin(h.origin), webauthn.WithRegistrationRelyingPartyID(h.passkeys.webauthn.Config.RPID))
 	if err != nil {
 		return portal.ErrUnavailable
@@ -99,6 +124,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 	if _, err := h.gate.identity.userInfo(r.Context(), setup.SetupAccess); err != nil {
 		return err
 	}
+	var refusal phoneRefusalState
 	err = h.gate.store.db.run(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
 		// Consumption and enrollment commit together. The registration
 		// challenge was already consumed independently.
@@ -111,11 +137,27 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		}
 		record := phoneRecord{Credential: credential, Refresh: setup.Refresh, SetupAt: h.now()}
 		if err := h.gate.store.addPhone(ctx, tx, id, record); err != nil {
+			if errors.Is(err, errPhoneSetupFull) {
+				refusal = phoneSetupFull
+			}
 			return err
+		}
+		// The enrollment lock is still held. A second setup may have
+		// registered this credential since options were sent to the browser.
+		duplicate, err := h.gate.store.hasOtherPhoneCredential(ctx, tx, id, credential)
+		if err != nil {
+			return err
+		}
+		if duplicate {
+			refusal = phoneAlreadySetUp
+			return portal.ErrDenied
 		}
 		auth.Created = record.SetupAt
 		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
 	})
+	if errors.Is(err, portal.ErrDenied) && refusal != "" {
+		return phoneRefusal(w, refusal)
+	}
 	if err != nil {
 		return err
 	}
@@ -168,7 +210,7 @@ func (g phoneGate) upgradeSetupSession(ctx context.Context, key Handle, old phon
 func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
 	browser, err := phoneBootstrapKey(r)
 	if err != nil {
-		return err
+		return phoneRefusal(w, phoneTryAgain)
 	}
 	options, state, err := h.passkeys.webauthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired),
 		webauthn.WithLoginOrigin(h.origin), webauthn.WithLoginRelyingPartyID(h.passkeys.webauthn.Config.RPID))
@@ -184,7 +226,37 @@ func (h *phoneHTTP) beginOpen(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type phoneRefusalState string
+
+const (
+	phoneTryAgain     phoneRefusalState = "try-again"
+	phoneRefused      phoneRefusalState = "phone-refused"
+	phoneSetupFull    phoneRefusalState = "phone-limit"
+	phoneAlreadySetUp phoneRefusalState = "already-set-up"
+)
+
+func phoneRefusal(w http.ResponseWriter, state phoneRefusalState) error {
+	phoneJSON(w, http.StatusForbidden, struct {
+		State phoneRefusalState `json:"state"`
+	}{state})
+	return nil
+}
+
 func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
+	err := h.openPhone(w, r)
+	switch {
+	case errors.Is(err, errPhoneRefused):
+		return phoneRefusal(w, phoneRefused)
+	case errors.Is(err, portal.ErrDenied):
+		return phoneRefusal(w, phoneTryAgain)
+	default:
+		return err
+	}
+}
+
+var errPhoneRefused = errors.New("phone grant refused")
+
+func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 	browser, err := phoneBootstrapKey(r)
 	if err != nil {
 		return err
@@ -203,25 +275,36 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 		return portal.ErrDenied
 	}
 	parsed, err := h.passkeys.assertion(fields["credential"])
-	if err != nil || len(parsed.Response.UserHandle) != len(Handle{}) {
+	if err != nil || len(parsed.Response.UserHandle) != len(Handle{}) ||
+		parsed.Response.CollectedClientData.Challenge != ceremony.Challenge {
 		return portal.ErrDenied
 	}
 	id := Handle(parsed.Response.UserHandle)
 	var saved phoneRecord
+	var unknown bool
 	err = h.gate.store.db.run(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := h.gate.store.checkUnusedOpen(ctx, tx, proof); err != nil {
+			return err
+		}
 		var err error
 		saved, err = h.gate.store.getPhone(ctx, tx, id, false)
-		if err != nil || !saved.active(h.now()) {
-			return portal.ErrDenied
-		}
-		return nil
+		unknown = errors.Is(err, errPhoneUnknown)
+		return err
 	})
+	if errors.Is(err, portal.ErrDenied) && unknown {
+		return errPhoneRefused
+	}
 	if err != nil {
 		return err
 	}
 	user, err := storedPhoneUser(id, saved.Credential)
 	if err != nil {
 		return err
+	}
+	// A handle alone never identifies an enrolled credential. Unknown pairs
+	// get the same response, regardless of whether the handle names a row.
+	if !bytes.Equal(user.credentials[0].ID, parsed.RawID) {
+		return errPhoneRefused
 	}
 	credential, err := h.passkeys.verify(user, ceremony, parsed, true)
 	if err != nil {
@@ -230,7 +313,13 @@ func (h *phoneHTTP) finishOpen(w http.ResponseWriter, r *http.Request) error {
 	if err := h.gate.store.recordClientUse(r.Context(), "open-use", proof, id); err != nil {
 		return err
 	}
+	if !saved.active(h.now()) {
+		return errPhoneRefused
+	}
 	checked, _, err := h.gate.liveGrant(r.Context(), id)
+	if errors.Is(err, portal.ErrDenied) {
+		return errPhoneRefused
+	}
 	if err != nil {
 		return err
 	}
