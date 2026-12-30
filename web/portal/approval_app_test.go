@@ -11,7 +11,7 @@ import (
 )
 
 func TestApprovalAppOffKeepsLegacyPageBytes(t *testing.T) {
-	// Record independently from main 46a2dd55 using these fixed inputs.
+	// Record independently from main e0966404 using these fixed inputs.
 	// The closed fixture includes the existing resume script and its CSP.
 	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
 	ask := apiv1.Ask{
@@ -27,9 +27,9 @@ func TestApprovalAppOffKeepsLegacyPageBytes(t *testing.T) {
 		name, htmlHash, cspHash string
 		ask                     *apiv1.Ask
 	}{
-		{"list", "87b6343731344220a174dd617d3b22fa9fd9b640f785c1e1d460199a3aca03ad", "86a15ad6fef7ac3012125bee7df1703d85c3da162f346acd4047d9d21245096b", nil},
+		{"list", "01def04afab69e3c51e0718576f4524c0dc11142174406acd11d802cc5ef1930", "86a15ad6fef7ac3012125bee7df1703d85c3da162f346acd4047d9d21245096b", nil},
 		{"open", "8fae34a21c208ef1f50c24d5cc74e210c4c846d48d357e44c93ba40629d5e5c6", "ddfe052e2b66cf092adc6c48ba50555320a4eb54b5b5c18112740046c5225c8b", &ask},
-		{"closed", "bbbae076aa039119fb65d5b5d30c5d3db53e55e051a6cd8ea7159330e84c278a", "efba5ce4f3f9b8bc43d91a424f2bf4fcdca7b1222f9050195e69cb11622f9e6d", &closed},
+		{"closed", "2bb7e7bae1252e00a4793d279a8370ed9f5633bf222c8fd368fe119963045428", "efba5ce4f3f9b8bc43d91a424f2bf4fcdca7b1222f9050195e69cb11622f9e6d", &closed},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			var body []byte
