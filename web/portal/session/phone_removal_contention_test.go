@@ -17,7 +17,7 @@ import (
 
 func TestPhoneRemovalUnderDatabaseContention(t *testing.T) {
 	db := newPhoneDBFixture(t)
-	for _, kind := range []string{"exclusive-fence", "waiting-fence", "token", "row"} {
+	for _, kind := range []string{"token", "row"} {
 		t.Run(kind, func(t *testing.T) {
 			f := db.fixture(t)
 			passkey := newSyntheticPasskey(t)
@@ -32,11 +32,7 @@ func TestPhoneRemovalUnderDatabaseContention(t *testing.T) {
 			if !f.provider.revoked[testPhoneRefresh] || time.Since(start) > 4*phoneRemovalDBWait {
 				t.Fatalf("held %s prevented prompt provider revocation, status=%d", kind, removed.Code)
 			}
-			if kind == "token" || kind == "row" {
-				assertPhoneRemovalState(t, removed.Code, removed.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
-			} else {
-				assertPhoneRemovalState(t, removed.Code, removed.Body.Bytes(), http.StatusOK, "removed")
-			}
+			assertPhoneRemovalState(t, removed.Code, removed.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 
 			if kind != "row" {
 				f.restorePhone(t, auth.phone, old)
@@ -52,10 +48,8 @@ func TestPhoneRemovalUnderDatabaseContention(t *testing.T) {
 			if f.operator.reads != readCount {
 				t.Fatal("the removed phone reached the operator after its record was restored")
 			}
-			if kind == "token" || kind == "row" {
-				f.replica[0].gate.retryPhoneRemovals(context.Background(), Handle{}, make(map[Handle]phoneRemovalAttempt))
-				f.assertStoredRemoval(t, auth.phone)
-			}
+			f.replica[0].gate.retryPhoneRemovals(context.Background(), Handle{}, make(map[Handle]phoneRemovalAttempt))
+			f.assertStoredRemoval(t, auth.phone)
 		})
 	}
 }
@@ -74,15 +68,7 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 	if err != nil {
 		t.Fatal("start a disposable lock holder")
 	}
-	hi, lo := removalFenceKey(id)
 	switch kind {
-	case "exclusive-fence":
-		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1,$2)", hi, lo)
-	case "both-fences":
-		privateHi, privateLo := db.store[0].fenceSecret.key(id)
-		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1,$2), pg_advisory_xact_lock($3,$4)", hi, lo, privateHi, privateLo)
-	case "waiting-fence":
-		_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1,$2)", hi, lo)
 	case "token":
 		err = lockPhoneToken(ctx, tx, id)
 	case "row":
@@ -96,87 +82,10 @@ func (db *phoneDBFixture) holdPhoneLock(t *testing.T, kind string, id Handle) fu
 		t.Fatal("take the disposable lock")
 	}
 
-	if kind != "waiting-fence" {
-		return func() {
-			if tx.Rollback(ctx) != nil {
-				t.Fatal("release the disposable lock")
-			}
-		}
-	}
-	conn, err = db.admin.Acquire(ctx)
-	if err != nil {
-		t.Fatal("open a disposable waiter")
-	}
-	waiter := conn.Hijack()
-	waiterID := waiter.PgConn().PID()
-	waitCtx, stopWait := context.WithCancel(ctx)
-	done := make(chan struct{})
-	var waitErr error
-	go func() {
-		_, waitErr = waiter.Exec(waitCtx, "SELECT pg_advisory_lock($1,$2)", hi, lo)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		stopWait()
-		<-done
-		_ = waiter.Close(context.Background())
-	})
-	for {
-		var waiting bool
-		if db.admin.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)", waiterID).
-			Scan(&waiting) != nil {
-			t.Fatal("check for an advisory lock waiter")
-		}
-		if waiting {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// Isolate the waiter in the production predicate. In a stable snapshot of
-	// pg_locks the waiter also has a conflicting holder on the same key.
-	onlyWaiter := strings.Replace(phoneRemovalFenceQuery, "FROM pg_catalog.pg_locks",
-		"FROM (SELECT * FROM pg_catalog.pg_locks WHERE pid=$5) AS waiting_locks", 1)
-	privateHi, privateLo := db.store[0].fenceSecret.key(id)
-	var fenced bool
-	if db.admin.QueryRow(ctx, onlyWaiter, int64(uint32(hi)), int64(uint32(lo)),
-		int64(uint32(privateHi)), int64(uint32(privateLo)), waiterID).Scan(&fenced) != nil || !fenced {
-		t.Fatal("the waiting advisory lock did not count as a fence")
-	}
 	return func() {
 		if tx.Rollback(ctx) != nil {
 			t.Fatal("release the disposable lock")
 		}
-		<-done
-		if waitErr != nil {
-			t.Fatal("let the disposable waiter take its lock")
-		}
-		if waiter.Close(ctx) != nil {
-			t.Fatal("release the disposable waiter")
-		}
-	}
-}
-
-func TestPhoneRemovalFenceSurvivesAnotherFailedPin(t *testing.T) {
-	db := newPhoneDBFixture(t)
-	f := db.fixture(t)
-	first := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
-	second := f.addPhone(t, newSyntheticPasskey(t), db.now(), "synthetic-other-phone")
-	old := f.snapshotPhone(t, first.phone)
-	f.provider.mode = "down"
-	w := f.removePhone(first)
-	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
-
-	release := db.holdPhoneLock(t, "both-fences", second.phone)
-	w = f.removePhone(second)
-	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
-	release()
-
-	f.restorePhone(t, first.phone, old)
-	f.provider.mode = ""
-	before := len(f.provider.refreshes)
-	f.assertRefused(t, phoneTestRequest(f.replica[1], "GET", f.path, phoneAuthCookie, first, testPhoneOrigin, nil))
-	if len(f.provider.refreshes) != before || f.operator.reads != 0 {
-		t.Fatal("the failed pin released the other phone's live fence")
 	}
 }
 
@@ -200,15 +109,6 @@ func TestPhoneRemovalReportsMissingGrant(t *testing.T) {
 
 func TestPhoneRemovalRevokesWhileReplacementIsInFlight(t *testing.T) {
 	db := newPhoneDBFixture(t)
-	for _, name := range []string{"token-lock", "token-and-exclusive-fence"} {
-		t.Run(name, func(t *testing.T) {
-			testPhoneRemovalWithInFlightReplacement(t, db, name == "token-and-exclusive-fence")
-		})
-	}
-}
-
-func testPhoneRemovalWithInFlightReplacement(t *testing.T, db *phoneDBFixture, holdFence bool) {
-	t.Helper()
 	f := db.fixture(t)
 	servers := f.tlsServers(t)
 	auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
@@ -238,10 +138,6 @@ func testPhoneRemovalWithInFlightReplacement(t *testing.T, db *phoneDBFixture, h
 		<-read
 		t.Fatal("refresh never issued a replacement")
 	}
-	var releaseFence func()
-	if holdFence {
-		releaseFence = db.holdPhoneLock(t, "exclusive-fence", auth.phone)
-	}
 	w := f.removePhone(auth)
 	assertPhoneRemovalState(t, w.Code, w.Body.Bytes(), http.StatusServiceUnavailable, "removal-pending")
 	if !f.provider.sentRevoke(testPhoneRefresh) {
@@ -250,9 +146,6 @@ func testPhoneRemovalWithInFlightReplacement(t *testing.T, db *phoneDBFixture, h
 		t.Fatal("in-flight refresh suppressed the revoke call")
 	}
 	f.restorePhone(t, auth.phone, old)
-	if holdFence {
-		releaseFence()
-	}
 	close(deliver)
 	if status := <-read; status < 400 {
 		t.Fatalf("in-flight read served after the removal, status=%d", status)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/thaynes43/dev-env/web/portal"
 )
@@ -52,7 +53,7 @@ func TestWalkDatabaseControl(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	key := os.Getenv("WALK_ROW")
-	if key != "up" && key != "outage" && key != "expiry" {
+	if key != "up" && key != "outage" && key != "expiry" && key != "outage-pending" {
 		t.Fatal("unknown fixture row label")
 	}
 	var state string
@@ -62,6 +63,15 @@ func TestWalkDatabaseControl(t *testing.T) {
 			SELECT $1, p.* FROM portal.approval_phones p
 			WHERE NOT removed ORDER BY expires_at DESC LIMIT 1`, key)
 		if err == nil {
+			state = "saved"
+		}
+	case "save-pending":
+		var tag pgconn.CommandTag
+		tag, err = conn.Exec(ctx, `INSERT INTO fixture.backups
+			SELECT 'outage-pending', p.* FROM portal.approval_phones p
+			JOIN fixture.backups b USING(phone_id)
+			WHERE b.label=$1 AND p.removed AND NOT p.revoked`, key)
+		if err == nil && tag.RowsAffected() == 1 {
 			state = "saved"
 		}
 	case "status":

@@ -50,8 +50,8 @@ type phoneDecision struct {
 
 // decide checks the request's session, sealed phone, fresh refresh and live
 // UserInfo in that order. The action runs only on an allow, under the phone row
-// lock. A removal that commits before this lock wins. An action that already
-// holds it has passed the dispatch boundary and may be in flight.
+// lock. A removal that unlinks the allow file before the final check wins.
+// An action past that check may be in flight.
 func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRead bool, action func(context.Context, pgx.Tx, phoneDecision) error) error {
 	var session phoneSession
 	var limited bool
@@ -90,7 +90,13 @@ func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRe
 		if fresh != session || ctx.Err() != nil {
 			return portal.ErrDenied
 		}
-		return action(ctx, tx, phoneDecision{fresh, record.Credential, username, record.SetupAt.Add(phoneLifetime)})
+		err = action(ctx, tx, phoneDecision{fresh, record.Credential, username, record.SetupAt.Add(phoneLifetime)})
+		if err == nil && limitRead {
+			// A slow operator read can finish after removal. Check again
+			// before releasing its result while we still hold the row lock.
+			err = g.checkPhoneAllowed(ctx, session.Phone)
+		}
+		return err
 	})
 }
 
@@ -104,7 +110,7 @@ func (g phoneGate) withActivePhone(ctx context.Context, id Handle, checked phone
 			!bytes.Equal(record.Credential, checked.Credential) {
 			return portal.ErrDenied
 		}
-		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
+		if err := g.checkPhoneAllowed(ctx, id); err != nil {
 			return err
 		}
 		return action(ctx, tx, record)
@@ -131,7 +137,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !before.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
-		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
+		if err := g.checkPhoneAllowed(ctx, id); err != nil {
 			return err
 		}
 		if err := lockPhoneToken(ctx, tx, id); err != nil {
@@ -144,7 +150,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		if !phone.active(g.store.db.now()) || g.removals.contains(id) {
 			return portal.ErrDenied
 		}
-		if err := g.store.checkRemovalFence(ctx, tx, id); err != nil {
+		if err := g.checkPhoneAllowed(ctx, id); err != nil {
 			return err
 		}
 		tokens, err := g.identity.refresh(ctx, phone.Refresh)
@@ -165,7 +171,11 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 			decision = portal.ErrDenied
 		}
 		if replacement != "" {
-			return g.persistRotation(ctx, tx, id, phone, replacement)
+			fileUnavailable, err := g.persistRotation(ctx, tx, id, phone, replacement)
+			if fileUnavailable {
+				decision = portal.ErrUnavailable
+			}
+			return err
 		}
 		return nil
 	})
@@ -175,7 +185,7 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 		// that grant for revocation so it cannot outlive the record.
 		if replacement != "" {
 			g.removals.remember(id, replacement)
-			g.pinRemovalFence(context.WithoutCancel(ctx), id)
+			_ = g.store.allow.remove(context.WithoutCancel(ctx), id)
 		}
 		return phoneRecord{}, "", err
 	}
@@ -185,52 +195,53 @@ func (g phoneGate) liveGrant(ctx context.Context, id Handle) (phoneRecord, strin
 	return phone, username, decision
 }
 
-func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) error {
+func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, before phoneRecord, refresh string) (fileUnavailable bool, err error) {
 	end := before.SetupAt.Add(phoneLifetime)
 	if !g.store.db.now().Before(end) {
 		g.removals.remember(id, refresh)
-		return nil
+		return false, nil
 	}
-	fencedBefore, err := g.store.removalFenced(ctx, tx, id)
-	if err != nil {
-		return err
-	}
+	fileBefore := g.store.allow.check(ctx, id)
 	latest, rowErr := g.store.getPhone(ctx, tx, id, true)
-	// A remover can pin the fence while we wait for the row lock. Check
-	// again under the lock before treating a restored ciphertext as active.
-	// Even if the row was deleted, a live fence still protects the grant.
-	fencedAfter, err := g.store.removalFenced(ctx, tx, id)
-	if err != nil {
-		return err
-	}
+	// Removal can unlink the file while we wait for the row lock.
+	fileAfter := g.store.allow.check(ctx, id)
 	if !g.store.db.now().Before(end) {
 		g.removals.remember(id, refresh)
-		return nil
+		return false, nil
 	}
-	fenced := fencedBefore || fencedAfter || g.removals.contains(id)
-	if fenced || latest.Removed {
-		// A pre-mark refresh may have rotated the token even when a
-		// database rollback erased the mark during the provider call.
+	deniedBefore := errors.Is(fileBefore, portal.ErrDenied)
+	deniedAfter := errors.Is(fileAfter, portal.ErrDenied)
+	// A storage outage refuses this request after the new token commits.
+	// Only a definite refusal, pending removal or sealed mark ends access.
+	fileUnavailable = (fileBefore != nil && !deniedBefore) || (fileAfter != nil && !deniedAfter)
+	removed := deniedBefore || deniedAfter || g.removals.contains(id) || latest.Removed
+	if removed {
+		// Carry the new token in the tombstone so another replica can
+		// revoke it. A failed unlink or write leaves it in memory.
 		g.removals.remember(id, refresh)
-		g.pinRemovalFence(ctx, id)
+		if !fileUnavailable {
+			if err := g.store.allow.remove(ctx, id); err != nil {
+				return false, err
+			}
+		}
 	}
 	if rowErr != nil {
-		return rowErr
+		return false, rowErr
 	}
 	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
-		return portal.ErrDenied
+		return false, portal.ErrDenied
 	}
-	latest.Refresh = refresh
-	latest.Removed = latest.Removed || fenced
-	return g.store.updatePhone(ctx, tx, id, latest)
+	latest.Refresh, latest.Removed = refresh, removed
+	return fileUnavailable, g.store.updatePhone(ctx, tx, id, latest)
 }
 
-func (s phoneStore) checkRemovalFence(ctx context.Context, tx pgx.Tx, id Handle) error {
-	fenced, err := s.removalFenced(ctx, tx, id)
-	if err != nil {
+// Check local removal after the filesystem wait as well. A removal request
+// can start while the check is in flight and fail to reach the shared mount.
+func (g phoneGate) checkPhoneAllowed(ctx context.Context, id Handle) error {
+	if err := g.store.allow.check(ctx, id); err != nil {
 		return err
 	}
-	if fenced {
+	if g.removals.contains(id) {
 		return portal.ErrDenied
 	}
 	return nil

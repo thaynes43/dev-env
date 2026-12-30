@@ -658,7 +658,9 @@ A task detail always shows Execution owner and Accountable owner, each as record
 
 The `approval-private` command starts the phone approval server for disposable
 tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
-and binds TLS on IPv4 loopback. The issuer, operator and browser origins use
+and a separate writable mount at `/etc/dev-env-approval-phones`. Both replicas
+must mount the same volume there. A missing file counts as a removal.
+The server binds TLS on IPv4 loopback. The issuer, operator and browser origins use
 separate reserved `.test` names with explicit ports. The issuer, operator and
 PostgreSQL clients dial loopback and verify the configured TLS peers. Normal
 portal startup continues to use the installed portal assembly.
@@ -698,43 +700,58 @@ Two transactions per replica can hold main-pool connections across
 provider or operator calls. A third connection keeps short session lookups
 available. Removal uses a separate pool after session proof.
 
-Removal verifies the session and CSRF on the main pool. Each replica
-retains and fences up to four IDs whose records it has yet to open.
-Those entries expire 30 days after the first request. An approval
-session removing its own phone can reclaim a place held for an unverified
-ID from a setup session. If the four places are taken, a new removal still
-tries to open the record and uses the remaining fence capacity once it
-opens the grant. The fence, record
-read, mark and token lock each have their own 250 ms database wait.
-Once the grant opens, the server retains it in memory. If
-PostgreSQL cannot provide a lock or store the mark, the server still calls
-Authentik and checks for `invalid_grant` on a fresh use of the grant.
-Authentik's OAuth error can include a `request_id` for its own diagnostics.
-Previously issued access tokens can remain usable at Authentik until
-they expire. The app needs a fresh refresh token check before it reads
-or dispatches.
+Setup creates an empty allow file before its database transaction commits.
+The filename is a hex HMAC-SHA256 over the generation and phone ID, keyed
+with a key derived from the sealing key. The server creates the file
+exclusively and syncs it and its directory. If the commit result is unknown,
+the server attempts to unlink the file and queues the phone for removal. A
+committed row supplies the grant for revocation. A rolled-back setup can retry.
+Rows missing an allow file do not take an enrollment slot. Cleanup removes
+files older than 31 days in bounded batches with one directory sync per batch
+that removes files. Keep this directory out of backups. If the directory is
+lost, set up the phones again.
 
-Other replicas refuse a phone when any granted or waiting advisory lock
-exists on either fence key. A removal tries shared locks on the phone's
-public key and a second key derived from the app's sealing key. It keeps
-its locks on a separate connection for that phone. The second key
-protects the in-flight refresh when a conflicting public lock is released.
-The refresh path retains an in-flight
-replacement for revocation if removal wins or if its write cannot be
-confirmed. Unfinished removals retry with delays that double from five
-seconds to five minutes. The next retry tick attempts proof immediately
-if the fence connection was lost or replaced. Retries without a fence
-wait at most one minute. Once the record opens, the phone ID, opened
-grants and completed proof stay in memory until the server confirms a
-sealed tombstone under the token and row locks.
+Removal verifies the session and CSRF, then unlinks the phone's allow file
+and syncs the directory. When that succeeds, the server marks the row and
+starts Authentik revocation. It attempts the unlink even when the row cannot
+be read or another removal is in progress.
+A setup session can address the current owner's files for this generation.
+If unlink or sync fails, the requesting replica refuses the phone locally
+and reports that removal is unfinished. It still makes a best-effort
+database mark with `NOWAIT` and its own 250 ms deadline. The other replica
+refuses the phone once that sealed mark commits. Either replica can then
+resume after a restart and finish the removal when it can unlink and sync.
+Revocation waits for a successful unlink and directory sync.
+Each replica retains up to four IDs whose records it has yet to open.
+Those entries expire after 30 days. A self-removal can reclaim a place held
+for an unverified ID from a setup session.
 
-A database user can deny service with locks or edits and can delay the
-stored mark. With no readable record or remembered grant, the server
-cannot revoke a token it never opened. Losing a pending fence connection
-while the row is restored can leave a window before the server
-re-establishes the fence or Authentik refuses the grant. An app restart
-can lose pending work whose tombstone was deleted. Once Authentik has
-refused a grant, restoring its sealed record cannot make that grant work.
+An open, read or answer checks the file before token refresh and again under
+the phone row lock. The server also checks around the row lock when saving a
+rotated token. A temporary storage failure during rotation preserves the new
+token and refuses the current request. The active phone can reopen once
+storage recovers. A check opens the file without following symlinks and
+requires a regular file with at least one link. Each replica allows four
+outstanding filesystem operations, including ones stuck in the kernel.
+An operation has 250 ms to acquire a slot and complete. The server refuses
+access if the mount, file or an operation slot is unavailable. It checks
+again after the operator read and just before dispatching an answer. An
+answer past the dispatch check may already be on its way.
+
+The record read, database mark and token lock each have a separate 250 ms
+wait. After the file is gone, the removal can call Authentik with a remembered
+grant even if PostgreSQL cannot provide a lock or store the mark. In-flight
+replacements and replacements whose database write cannot be confirmed are
+retained for revocation. Unfinished removals retry with delays that double
+from five seconds to five minutes. The server keeps opened grants and proof
+until it confirms a sealed tombstone under the token and row locks. It can
+resume revocation after restart using readable sealed tombstones.
+
+A missing or restored database row cannot restore access after the file has
+been removed. A restart can still lose revocation work when the tombstone
+is absent. The server cannot revoke a token it never opened. Previously
+issued access tokens may work at Authentik until they expire. The app needs
+a fresh refresh-token check before reading or dispatching.
 
 Discoverable opening and full sign-in starts make no database writes and
 have no shared start limit. Opening returns a sealed value in
@@ -880,11 +897,13 @@ WebKit checks layout with a seeded session.
 
 The **Portal approval sign-in proof** workflow also walks the app
 with the digest-pinned patched Authentik 2026.8.5. It starts two real
-`approval-private` processes with one disposable PostgreSQL database. Chromium
-uses a virtual passkey at 390 × 844 and sends requests through both processes
-under one browser origin. The fixture checks the exact link, Authentik session
+`approval-private` processes with one disposable PostgreSQL database and
+one shared allow directory. Chromium uses a virtual passkey at 390 × 844
+and sends requests through both processes under one browser origin. The fixture checks the exact link, Authentik session
 isolation, the operator write count, refusals, and removal with and without
-Authentik. It reseals an enrolled phone with an older setup timestamp to test
+Authentik. It also restores an active row after removal, restarts both
+copies, and verifies refusal while the Authentik grant still works.
+It reseals an enrolled phone with an older setup timestamp to test
 the app's 30-day cutoff while its Authentik grant is still valid. The job
 uploads screenshots of made-up requests only.
 
@@ -918,8 +937,8 @@ starting limit is four requests per second per visitor with a burst of 16.
 - A sign-in callback with a valid browser-bound challenge can still take an
   exchange slot. Authentik rejects invalid and previously used codes.
 - `/phone/open/finish` uses PostgreSQL before it can verify a passkey.
-- Removal uses a best-effort `NOWAIT` mark. If marking is delayed, the
-  removal fence and Authentik revocation proof still protect the grant.
+- Removal attempts to unlink the shared allow file first. It tries the
+  database mark with `NOWAIT` even when unlink fails.
 
 To remove access through the Authentik admin interface, go to **Directory**,
 **Users**, open the account, select **Credentials / Tokens**, then open

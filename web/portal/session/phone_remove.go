@@ -13,7 +13,6 @@ import (
 const (
 	phoneRemovalInterval   = 5 * time.Second
 	phoneRemovalMaxBackoff = 5 * time.Minute
-	phoneUnfencedBackoff   = time.Minute
 	phoneRemovalDBWait     = 250 * time.Millisecond
 	maxUnopenedRemovals    = 4
 )
@@ -21,15 +20,10 @@ const (
 type phoneRemovalAttempt struct {
 	delay time.Duration
 	due   time.Time
-	fence *pgx.Conn
 }
 
-func (p phoneRemovalAttempt) retryAt(now time.Time, fenced bool) phoneRemovalAttempt {
-	limit := phoneRemovalMaxBackoff
-	if !fenced {
-		limit = phoneUnfencedBackoff
-	}
-	delay := min(max(2*p.delay, phoneRemovalInterval), limit)
+func (p phoneRemovalAttempt) retryAt(now time.Time) phoneRemovalAttempt {
+	delay := min(max(2*p.delay, phoneRemovalInterval), phoneRemovalMaxBackoff)
 	return phoneRemovalAttempt{delay: delay, due: now.Add(delay)}
 }
 
@@ -53,7 +47,6 @@ type phoneRemovals struct {
 	items    map[Handle][]pendingPhoneGrant
 	unopened map[Handle]unopenedPhoneRemoval
 	busy     map[Handle]bool
-	fence    phoneRemovalFence
 }
 
 func (*phoneRemovals) String() string { return "[pending phone removals]" }
@@ -71,7 +64,7 @@ func (p *phoneRemovals) contains(id Handle) bool {
 	return pending
 }
 
-func (p *phoneRemovals) request(id Handle, now time.Time, self bool) (Handle, bool) {
+func (p *phoneRemovals) request(id Handle, now time.Time, self bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, pending := p.items[id]; pending {
@@ -79,62 +72,54 @@ func (p *phoneRemovals) request(id Handle, now time.Time, self bool) (Handle, bo
 			entry.self = true
 			p.unopened[id] = entry
 		}
-		return Handle{}, false
+		return
 	}
-	var dropped Handle
-	var evicted bool
 	if len(p.unopened) >= maxUnopenedRemovals {
 		if !self {
-			return Handle{}, false
+			return
 		}
 		// A sealed approval session identifies its phone even when the
 		// row is absent. Setup requests supply arbitrary IDs.
 		for candidate, entry := range p.unopened {
 			if !entry.self {
-				dropped, evicted = candidate, true
+				delete(p.unopened, candidate)
+				delete(p.items, candidate)
 				break
 			}
 		}
-		if !evicted {
-			return Handle{}, false
+		if len(p.unopened) >= maxUnopenedRemovals {
+			return
 		}
-		delete(p.unopened, dropped)
-		delete(p.items, dropped)
 	}
 	p.items[id] = nil
 	p.unopened[id] = unopenedPhoneRemoval{expiry: now.Add(phoneLifetime), self: self}
-	return dropped, evicted
 }
 
-func (p *phoneRemovals) expireUnopened(now time.Time) []Handle {
+func (p *phoneRemovals) expireUnopened(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var expired []Handle
 	for id, entry := range p.unopened {
 		if !now.Before(entry.expiry) && !p.busy[id] {
 			delete(p.unopened, id)
 			delete(p.items, id)
-			expired = append(expired, id)
 		}
 	}
-	return expired
 }
 
-func (p *phoneRemovals) remember(id Handle, token string) (newlyPending bool) {
+func (p *phoneRemovals) remember(id Handle, token string) {
 	if token == "" {
-		return false
+		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	grants, pending := p.items[id]
+	grants := p.items[id]
 	delete(p.unopened, id)
 	for _, grant := range grants {
 		if grant.token == token {
-			return false
+			return
 		}
 	}
 	p.items[id] = append(grants, pendingPhoneGrant{token: token})
-	return !pending
 }
 
 func (p *phoneRemovals) grants(id Handle) []pendingPhoneGrant {
@@ -193,31 +178,9 @@ func (p *phoneRemovals) ids() []Handle {
 }
 
 func (g phoneGate) remove(ctx context.Context, id Handle, self bool) (bool, error) {
-	if dropped, ok := g.removals.request(id, g.store.db.now(), self); ok {
-		g.releaseRemovalFence(ctx, dropped)
-	}
-	_, err := g.proveRemoval(context.WithoutCancel(ctx), id, true)
+	g.removals.request(id, g.store.db.now(), self)
+	err := g.proveRemoval(context.WithoutCancel(ctx), id, true)
 	return err == nil || len(g.removals.grants(id)) != 0, err
-}
-
-func (g phoneGate) pinRemovalFence(ctx context.Context, id Handle) *pgx.Conn {
-	if !g.removals.contains(id) {
-		return nil
-	}
-	wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
-	defer cancel()
-	fence := g.removals.fence.pin(wait, g.store, id)
-	if fence != nil && !g.removals.contains(id) {
-		g.releaseRemovalFence(ctx, id)
-		return nil
-	}
-	return fence
-}
-
-func (g phoneGate) releaseRemovalFence(ctx context.Context, id Handle) {
-	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), phoneRemovalDBWait)
-	defer cancel()
-	g.removals.fence.unpin(wait, id, g.removals.contains)
 }
 
 func (g phoneGate) retryRemovals(ctx context.Context) {
@@ -236,10 +199,7 @@ func (g phoneGate) retryRemovals(ctx context.Context) {
 }
 
 func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempts map[Handle]phoneRemovalAttempt) Handle {
-	for _, id := range g.removals.expireUnopened(g.store.db.now()) {
-		g.releaseRemovalFence(ctx, id)
-		delete(attempts, id)
-	}
+	g.removals.expireUnopened(g.store.db.now())
 	seen := make(map[Handle]bool)
 	retry := func(id Handle) {
 		if ctx.Err() != nil || seen[id] {
@@ -248,16 +208,10 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 		seen[id] = true
 		attempt := attempts[id]
 		if g.store.db.now().Before(attempt.due) {
-			// A lost or replaced fence makes proof urgent. A database
-			// rollback may have restored the row in the meantime.
-			if g.pinRemovalFence(ctx, id) == attempt.fence {
-				return
-			}
+			return
 		}
-		if fence, err := g.proveRemoval(ctx, id, false); err != nil && g.removals.contains(id) {
-			attempt = attempt.retryAt(g.store.db.now(), fence != nil)
-			attempt.fence = fence
-			attempts[id] = attempt
+		if err := g.proveRemoval(ctx, id, false); err != nil && g.removals.contains(id) {
+			attempts[id] = attempt.retryAt(g.store.db.now())
 		} else {
 			delete(attempts, id)
 		}
@@ -287,58 +241,53 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 	return after
 }
 
-func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) (*pgx.Conn, error) {
-	if !g.removals.begin(id) {
-		return g.pinRemovalFence(ctx, id), portal.ErrUnavailable
-	}
-	defer g.removals.end(id)
+func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) error {
 	pending := g.removals.contains(id)
-	var fence *pgx.Conn
-	if pending {
-		fence = g.pinRemovalFence(ctx, id)
-	}
-	if len(g.removals.grants(id)) == 0 {
-		// A database scan is only a hint. It must open a sealed tombstone
-		// before it may fence a phone or revoke anything.
-		wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
-		record, err := g.store.readPhone(wait, g.store.removalPool, id, "")
-		cancelWait()
+	if !requested && !pending {
+		// The scan is a SQL hint. Require a sealed tombstone before
+		// it can change the shared directory or revoke any grant.
+		record, err := g.readPhoneForRemoval(ctx, id)
 		if err != nil {
-			return fence, err
+			return err
 		}
-		if !requested && !pending && !record.Removed {
-			return nil, portal.ErrDenied
+		if !record.Removed {
+			return portal.ErrDenied
 		}
-		newlyPending := g.removals.remember(id, record.Refresh)
-		if (newlyPending || !pending) && !record.Revoked {
-			// This read may have started while a setup request held a
-			// provisional fence that self-removal has since displaced.
-			fence = g.pinRemovalFence(ctx, id)
-		}
-		if record.Revoked {
-			g.removals.finish(id)
-			if !g.removals.contains(id) {
-				g.releaseRemovalFence(ctx, id)
-				return nil, nil
+		g.removals.remember(id, record.Refresh)
+	}
+	// The verified self or setup session can address only this generation's
+	// allow files. Unlink even if another attempt for this phone is busy.
+	if err := g.store.allow.remove(ctx, id); err != nil {
+		// Persist refusal for the other replica when the shared mount
+		// fails here. Both replicas still need a synced unlink to revoke.
+		g.markPhoneRemoved(ctx, id)
+		// Keep a known phone pending even when all provisional slots
+		// are taken. Reading the record does not change it.
+		if len(g.removals.grants(id)) == 0 {
+			if record, err := g.readPhoneForRemoval(ctx, id); err == nil {
+				g.removals.remember(id, record.Refresh)
 			}
 		}
+		return err
 	}
-
-	// Fencing, marking and acquiring the token lock have separate waits.
-	mark, cancelMark := context.WithTimeout(ctx, phoneRemovalDBWait)
-	_ = g.store.runRemoval(mark, func(ctx context.Context, tx pgx.Tx) error {
-		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
+	if !g.removals.begin(id) {
+		return portal.ErrUnavailable
+	}
+	defer g.removals.end(id)
+	if len(g.removals.grants(id)) == 0 {
+		record, err := g.readPhoneForRemoval(ctx, id)
 		if err != nil {
 			return err
 		}
 		g.removals.remember(id, record.Refresh)
-		if record.Removed {
+		if record.Revoked {
+			g.removals.finish(id)
 			return nil
 		}
-		record.Removed = true
-		return g.store.updatePhone(ctx, tx, id, record)
-	})
-	cancelMark()
+	}
+
+	// Marking and acquiring the token lock have separate waits.
+	g.markPhoneRemoved(ctx, id)
 
 	wait, cancelWait := context.WithTimeout(ctx, phoneRemovalDBWait)
 	defer cancelWait()
@@ -351,14 +300,36 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 		g.provePhoneGrants(proofCtx, id, "")
 	}
 	if err != nil {
-		return g.pinRemovalFence(ctx, id), err
+		return err
 	}
 	g.removals.finish(id)
 	if g.removals.contains(id) {
-		return fence, portal.ErrUnavailable
+		return portal.ErrUnavailable
 	}
-	g.releaseRemovalFence(ctx, id)
-	return nil, nil
+	return nil
+}
+
+func (g phoneGate) markPhoneRemoved(ctx context.Context, id Handle) {
+	mark, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+	defer cancel()
+	_ = g.store.runRemoval(mark, func(ctx context.Context, tx pgx.Tx) error {
+		record, err := g.store.readPhone(ctx, tx, id, " FOR UPDATE NOWAIT")
+		if err != nil {
+			return err
+		}
+		g.removals.remember(id, record.Refresh)
+		if record.Removed {
+			return nil
+		}
+		record.Removed = true
+		return g.store.updatePhone(ctx, tx, id, record)
+	})
+}
+
+func (g phoneGate) readPhoneForRemoval(ctx context.Context, id Handle) (phoneRecord, error) {
+	wait, cancel := context.WithTimeout(ctx, phoneRemovalDBWait)
+	defer cancel()
+	return g.store.readPhone(wait, g.store.removalPool, id, "")
 }
 
 func (g phoneGate) proveLocked(wait, proofCtx context.Context, id Handle) (bool, error) {

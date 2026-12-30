@@ -293,13 +293,15 @@ func TestPhoneBrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Mkdir(filepath.Join(filepath.Dir(root), phoneAllowMount), 0700); err != nil {
+		t.Fatal("create disposable browser allow directory")
+	}
 	runtime, err := loadPhoneRuntime(context.Background(), root, filepath.Join(t.TempDir(), "no-installed-portal"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(runtime.store.Close)
 	t.Cleanup(runtime.phone.gate.store.removalPool.Close)
-	t.Cleanup(runtime.phone.gate.removals.fence.close)
 	var clock, readClock, frozenReadClock atomic.Int64
 	runtime.store.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
 	runtime.store.admissionNow = func(now time.Time) time.Time {
@@ -606,7 +608,7 @@ func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json
 		return "", err
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	err = c.store.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = c.store.enroll(ctx, phone, func(ctx context.Context, tx pgx.Tx) error {
 		record := phoneRecord{
 			Credential: credential, Refresh: "refresh-synthetic-code-layout-" + phoneHandleText(phone), SetupAt: now.Add(-age),
 		}

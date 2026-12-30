@@ -47,8 +47,8 @@ The **Approval app walk with patched Authentik 2026.8.5** job uses the same
 pinned Authentik fixture and default flows. It adds a separate TLS PostgreSQL
 database for approval records and runs the built `dev-env-portal
 approval-private` command twice. Loopback relays let the two processes use
-the same browser origin and shared database while each process keeps its own
-listener and removal worker. Each response identifies the copy that served
+the same browser origin, database and allow directory while each process
+keeps its own listener and removal worker. Each response identifies the copy that served
 it to the test driver.
 
 Chromium uses a 390 × 844 viewport. A fresh browser context receives only the
@@ -56,7 +56,10 @@ virtual credential for the cold open. The other-app check compares Authentik's
 session rows and expiration times across approval opens. The stand-in operator
 counts every answer attempt, including one it would reject itself. Two timed
 cases wait for a challenge to go stale and for a removal retry to finish after
-the Authentik server comes back. The 30-day case uses the runtime's encoder
+the Authentik server comes back. During the outage case the walk restores
+the old active row, restarts both copies and verifies that neither copy
+opens, reads or answers with the still-valid Authentik grant. It then restores
+the pending tombstone and observes unattended revocation. The 30-day case uses the runtime's encoder
 to reseal a genuinely enrolled record with an older setup date and verifies
 that its Authentik grant still refreshes.
 

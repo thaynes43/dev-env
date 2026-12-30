@@ -149,6 +149,15 @@ async function withReplicaRouter(run) {
         targets[index] = await bridgeAddress(replicas[index]);
         await ready(index);
       },
+      async restartBoth(whileStopped) {
+        await compose('stop both approval-private programs', 'stop', '--timeout', '9', ...replicas);
+        await whileStopped();
+        await compose('start both approval-private programs again', 'start', ...replicas);
+        for (const index of replicas.keys()) {
+          targets[index] = await bridgeAddress(replicas[index]);
+          await ready(index);
+        }
+      },
     });
   } finally {
     agent.destroy();
@@ -427,13 +436,23 @@ async function withWalk(browser, stack, router, wire) {
   async function revoked(label, p, saved) {
     await refused(label, p, saved);
     const hits = p.hits.identity;
+    const savedKey = await credentialOf(p);
     await p.context.clearCookies({ name: approvalCookie });
-    await visit(p, label, 1);
-    const [blocked] = await Promise.all([
-      p.page.waitForResponse(res => pathname(res.url()) === '/phone/open/finish'),
-      button(p.page, 'Open with Face ID').click(),
-    ]);
-    check(blocked.status() === 403, 'removed passkey reopened the request');
+    for (const replica of [0, 1]) {
+      // A refused app can signal Chromium to forget the credential.
+      // Give each copy an independent assertion from the original key.
+      await p.page.close();
+      await attachPage(p, savedKey);
+      await visit(p, label, replica);
+      const [blocked] = await Promise.all([
+        p.page.waitForResponse(res => pathname(res.url()) === '/phone/open/finish'),
+        button(p.page, 'Open with Face ID').click(),
+      ]);
+      check(blocked.status() === 403 && blocked.headers()['x-proof-replica'] === replicas[replica],
+        'removed passkey reopened the request or reached the wrong replica');
+      // Keep the mobile action from a late UI transition crossing replica selection.
+      await heading(p.page, 'This phone can’t open requests');
+    }
     check(p.hits.identity === hits, 'refused phone contacted Authentik from the browser');
   }
   async function tally() {
@@ -612,9 +631,27 @@ async function withWalk(browser, stack, router, wire) {
     check(await database('status', 'outage') === 'pending', 'outage removal was not marked pending');
     const awayKey = await credentialOf(away);
     await away.page.close();
+
+    step = '7a';
+    check(await database('save-pending', 'outage') === 'saved', 'could not copy the pending tombstone');
+    await router.restartBoth(async () => {
+      // Restore while both retry workers are stopped. On startup the copies
+      // have the active ciphertext and no memory of the unfinished removal.
+      check(await database('restore', 'outage') === 'restored' && await database('status', 'outage') === 'active',
+        'could not restore the active phone while both copies were stopped');
+    });
     await compose('start Authentik server', 'start', 'server');
     await waitFor('Authentik to be ready after the outage',
       async () => (await request('/-/health/ready/').catch(() => null))?.status === 200, 50_000, 1000);
+    await refresh(awayGrant, 'working');
+    await attachPage(away, awayKey);
+    await revoked('outage', away, awaySaved);
+    pass('7a', 'With the old active row restored, both restarted copies refused reopening, reading and answering while Authentik still accepted the grant.');
+
+    step = '7';
+    await away.page.close();
+    check(await database('restore', 'outage-pending') === 'restored' && await database('status', 'outage') === 'pending',
+      'could not restore the pending tombstone for the unattended retry');
     await waitFor('the unattended removal to finish',
       async () => await database('status', 'outage') === 'revoked', 65_000, 2000);
     await refresh(awayGrant, 'refused');

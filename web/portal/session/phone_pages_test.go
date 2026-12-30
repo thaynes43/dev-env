@@ -25,12 +25,11 @@ func TestPhonePagesPrivateHeadersAndExactRoutes(t *testing.T) {
 	f, provider := newPhoneProviderFixture(t, fixtureStore(t).now)
 	ask := decisionApproval(provider.now())
 	ops := &phoneOperatorFixture{asks: map[string]apiv1.Ask{ask.ID: ask}}
-	h, err := newPhoneHTTP(phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{}}, provider,
+	h, err := newPhoneHTTP(phoneStore{db: fixtureStore(t), person: testPhonePerson, removalPool: &pgxpool.Pool{}, allow: newPhoneAllowFiles(t.TempDir(), "synthetic", "")}, provider,
 		&TokenVerifier{issuer: testPhoneIssuer, clientID: provider.oauth.ClientID}, ops, testPhoneOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(h.gate.removals.fence.close)
 	origin, err := url.Parse(testPhoneOrigin)
 	if err != nil {
 		t.Fatal(err)

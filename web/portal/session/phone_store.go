@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	errPhoneUnknown   = fmt.Errorf("unknown phone: %w", portal.ErrDenied)
-	errPhoneSetupFull = fmt.Errorf("all phone slots are in use: %w", portal.ErrDenied)
+	errPhoneUnknown               = fmt.Errorf("unknown phone: %w", portal.ErrDenied)
+	errPhoneSetupFull             = fmt.Errorf("all phone slots are in use: %w", portal.ErrDenied)
+	errPhoneEnrollmentUnconfirmed = fmt.Errorf("phone enrollment commit unconfirmed: %w", portal.ErrUnavailable)
 )
 
 const (
@@ -35,7 +36,7 @@ type phoneStore struct {
 	db          *PostgresStore
 	person      portal.Principal
 	removalPool *pgxpool.Pool
-	fenceSecret phoneFenceSecret
+	allow       *phoneAllowFiles
 }
 
 type phoneRecord struct {
@@ -189,19 +190,25 @@ type listedPhone struct {
 func (s phoneStore) livePhones(ctx context.Context, tx pgx.Tx) ([]listedPhone, error) {
 	rows, err := tx.Query(ctx, `SELECT phone_id,expires_at,payload FROM portal.approval_phones
 		WHERE generation=$1 AND NOT removed AND NOT revoked AND expires_at>$2
-		ORDER BY expires_at,phone_id LIMIT $3`, s.db.generation, s.db.now(), phoneEnrollmentCap)
+		ORDER BY expires_at,phone_id`, s.db.generation, s.db.now())
 	if err != nil {
 		return nil, portal.ErrUnavailable
 	}
 	defer rows.Close()
 	var phones []listedPhone
-	for rows.Next() {
+	for len(phones) < phoneEnrollmentCap && rows.Next() {
 		var raw, data []byte
 		var expiry time.Time
 		if rows.Scan(&raw, &expiry, &data) != nil || len(raw) != len(Handle{}) {
 			return nil, portal.ErrUnavailable
 		}
 		id := Handle(raw)
+		if err := s.allow.check(ctx, id); err != nil {
+			if errors.Is(err, portal.ErrDenied) {
+				continue
+			}
+			return nil, err
+		}
 		record, err := s.openPhoneRecord(id, expiry, false, false, data)
 		if err != nil {
 			return nil, portal.ErrUnavailable
@@ -239,12 +246,11 @@ func (s phoneStore) addPhone(ctx context.Context, tx pgx.Tx, id Handle, record p
 	if err := lockPhoneEnrollment(ctx, tx); err != nil {
 		return err
 	}
-	var count int
-	if tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM portal.approval_phones
-		WHERE generation=$1 AND NOT removed AND expires_at>$2 LIMIT 3) AS bounded`, s.db.generation, s.db.now()).Scan(&count) != nil {
-		return portal.ErrUnavailable
+	phones, err := s.livePhones(ctx, tx)
+	if err != nil {
+		return err
 	}
-	if count >= phoneEnrollmentCap {
+	if len(phones) >= phoneEnrollmentCap {
 		return errPhoneSetupFull
 	}
 	used, err := s.enrolledGrant(ctx, tx, record.Refresh)
@@ -329,4 +335,22 @@ func (s phoneSession) valid(now time.Time, ttl time.Duration) bool {
 
 func (p phoneRecord) active(now time.Time) bool {
 	return !p.Removed && !p.SetupAt.After(now) && now.Before(p.SetupAt.Add(phoneLifetime))
+}
+
+// Hold the enrollment lock through file creation and the database commit.
+func (s phoneStore) enroll(ctx context.Context, id Handle, save func(context.Context, pgx.Tx) error) error {
+	var created bool
+	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := save(ctx, tx); err != nil {
+			return err
+		}
+		err := s.allow.create(ctx, id)
+		created = err == nil
+		return err
+	})
+	if err != nil && created {
+		_ = s.allow.remove(context.WithoutCancel(ctx), id)
+		return errPhoneEnrollmentUnconfirmed
+	}
+	return err
 }

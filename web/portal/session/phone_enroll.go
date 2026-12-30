@@ -136,7 +136,7 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var refusal phoneRefusalState
-	err = h.gate.store.db.run(context.WithoutCancel(r.Context()), func(ctx context.Context, tx pgx.Tx) error {
+	err = h.gate.store.enroll(context.WithoutCancel(r.Context()), id, func(ctx context.Context, tx pgx.Tx) error {
 		// Consumption and enrollment commit together. The registration
 		// challenge was already consumed independently.
 		session, err := h.gate.store.session(ctx, tx, key, true, true)
@@ -166,6 +166,12 @@ func (h *phoneHTTP) finishSetup(w http.ResponseWriter, r *http.Request) error {
 		auth.Created = record.SetupAt
 		return h.gate.store.putSession(ctx, tx, sessionKey, auth, false)
 	})
+	if errors.Is(err, errPhoneEnrollmentUnconfirmed) {
+		// Resolve removal through this phone's sealed row. A rollback
+		// leaves the setup grant available for a fresh registration.
+		h.gate.removals.request(id, h.now(), false)
+		h.gate.markPhoneRemoved(context.WithoutCancel(r.Context()), id)
+	}
 	if errors.Is(err, portal.ErrDenied) && refusal != "" {
 		return phoneRefusal(w, refusal)
 	}
@@ -373,7 +379,10 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		auth.Created = h.now()
-		return h.gate.store.putSession(ctx, tx, key, auth, false)
+		if err := h.gate.store.putSession(ctx, tx, key, auth, false); err != nil {
+			return err
+		}
+		return h.gate.checkPhoneAllowed(ctx, id)
 	})
 	if err != nil {
 		return err
