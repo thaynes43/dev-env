@@ -489,7 +489,11 @@ func testPhoneGateRefusals(t *testing.T, db *phoneDBFixture) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := db.fixture(t)
-			auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
+			setupAt := db.now()
+			if name == "day-30" {
+				setupAt = setupAt.Add(-phoneLifetime + time.Second)
+			}
+			auth := f.addPhone(t, newSyntheticPasskey(t), setupAt, testPhoneRefresh)
 			h := f.replica[1]
 			var sql string
 			var args []any
@@ -524,7 +528,7 @@ func testPhoneGateRefusals(t *testing.T, db *phoneDBFixture) {
 				sql = "UPDATE portal.approval_phones SET payload=set_byte(payload,40,get_byte(payload,40)#1) WHERE phone_id=$1"
 				args = []any{auth.phone[:]}
 			case "day-30":
-				db.clock.Add(phoneLifetime.Microseconds())
+				db.clock.Add(time.Second.Microseconds())
 				auth = f.addSession(t, db.store[0], auth.phone, db.now())
 			case "group-removed":
 				f.provider.infoMode = "no-group"
@@ -726,6 +730,11 @@ func testPhoneRemoval(t *testing.T, db *phoneDBFixture) {
 		servers := f.tlsServers(t)
 		auth := f.addPhone(t, newSyntheticPasskey(t), db.now(), testPhoneRefresh)
 		f.provider.replacement[testPhoneRefresh] = "synthetic-rotated-while-removing"
+		var original []byte
+		if err := db.admin.QueryRow(context.Background(), "SELECT payload FROM portal.approval_phones WHERE phone_id=$1",
+			auth.phone[:]).Scan(&original); err != nil {
+			t.Fatal("read the disposable pre-removal record")
+		}
 		started, release := make(chan struct{}), make(chan struct{})
 		var first atomic.Bool
 		f.provider.onRefresh = func(ctx context.Context, token string) {
@@ -765,7 +774,16 @@ func testPhoneRemoval(t *testing.T, db *phoneDBFixture) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		f.assertRefused(t, f.deny(1, auth))
+		// Restore the original payload while the old refresh is still in
+		// flight. Its replacement must be retained as a removed grant.
+		_, restoreErr := db.admin.Exec(watch, "UPDATE portal.approval_phones SET removed=false,payload=$2 WHERE phone_id=$1",
+			auth.phone[:], original)
 		close(release)
+		if restoreErr != nil {
+			<-read
+			<-removed
+			t.Fatal("restore the old disposable phone record during its refresh")
+		}
 		f.assertRefused(t, <-read)
 		if w := <-removed; w.Code != http.StatusOK || !f.provider.revoked["synthetic-rotated-while-removing"] {
 			t.Fatal("removal failed to revoke the replacement from the in-flight refresh")

@@ -148,37 +148,37 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	if !g.store.db.now().Before(end) {
 		return nil
 	}
-	fenced, err := phoneRemovalFenced(ctx, tx, id)
+	fencedBefore, err := phoneRemovalFenced(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if fenced {
-		// A pre-mark refresh can produce a replacement even when the DB row
-		// was rolled back or deleted while Authentik was answering. Preserve
-		// independent knowledge of that replacement on this replica as well.
-		if err := g.rememberRemoval(ctx, id, refresh, end); err != nil {
-			return err
-		}
-	}
-	latest, err := g.store.getPhone(ctx, tx, id, true)
+	latest, rowErr := g.store.getPhone(ctx, tx, id, true)
+	// A remover can pin the fence while we wait for the row lock. Check
+	// again under the lock before treating a restored ciphertext as active.
+	// Even if the row was deleted, a live fence still protects the grant.
+	fencedAfter, err := phoneRemovalFenced(ctx, tx, id)
 	if err != nil {
 		return err
-	}
-	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
-		return portal.ErrDenied
 	}
 	if !g.store.db.now().Before(end) {
 		return nil
 	}
-	// Never clear a mark. A shared pending fence also wins over restoration
-	// of the pre-removal ciphertext while the refresh was in flight.
-	latest.Refresh = refresh
-	latest.Removed = latest.Removed || fenced
-	if latest.Removed && !fenced {
+	fenced := fencedBefore || fencedAfter
+	if fenced || latest.Removed {
+		// A pre-mark refresh may have rotated the token even when a
+		// database rollback erased the mark during the provider call.
 		if err := g.rememberRemoval(ctx, id, refresh, end); err != nil {
 			return err
 		}
 	}
+	if rowErr != nil {
+		return rowErr
+	}
+	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
+		return portal.ErrDenied
+	}
+	latest.Refresh = refresh
+	latest.Removed = latest.Removed || fenced
 	return g.store.updatePhone(ctx, tx, id, latest)
 }
 
