@@ -30,6 +30,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -170,6 +171,7 @@ type options struct {
 	summonQuota                  summonquota.Lines
 	coordinatorEnabled           bool
 	portalReaderEnabled          bool
+	portalApprovalsIssuer        string
 	portalConversationUsage      bool
 	portalMessageTargets         map[string]string
 	portalLaunchRepos            map[string]struct{}
@@ -333,6 +335,8 @@ func parseFlags(args []string) (options, error) {
 	fs.BoolVar(&o.coordinatorEnabled, "enable-coordinator-callers", false, "enable configured live-bound scoped coordinator callers")
 	fs.BoolVar(&o.portalConversationUsage, "portal-conversation-usage", false, "add each interactive session's measured conversation usage to the portal reader's activity view; enable only after the portal that reads it is rolled")
 	fs.BoolVar(&o.portalReaderEnabled, "enable-portal-reader", false, "accept the dev-agents/dev-env-v2-portal ServiceAccount for paginated dev-env session summaries only")
+	portalApprovalsEnabled := fs.Bool("enable-portal-approvals", false, "accept the dev-agents/dev-env-v2-approvals ServiceAccount for open Ask listing, individual reads and answers only")
+	fs.StringVar(&o.portalApprovalsIssuer, "portal-approvals-issuer", "", "exact HTTPS issuer reserved for answers from the approval app; requires --enable-portal-approvals")
 	fs.Func("portal-send-target", "explicit send target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalMessageTargets, v, false) })
 	fs.Func("portal-launch-repo", "repository the portal may launch a constrained claude session in; repeat for each repository", func(v string) error { return addPortalLaunchRepo(&o.portalLaunchRepos, v) })
 	fs.StringVar(&o.portalLaunchProfile, "portal-launch-profile", "", "templates profile every portal-launched session runs on; required with --portal-launch-repo")
@@ -486,6 +490,30 @@ func parseFlags(args []string) (options, error) {
 	if o.portalReaderEnabled && o.sessionNamespace != "dev-agents" {
 		return o, errors.New("--enable-portal-reader requires --session-namespace=dev-agents")
 	}
+	portalApprovalsIssuerSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "portal-approvals-issuer" {
+			portalApprovalsIssuerSet = true
+		}
+	})
+	if *portalApprovalsEnabled != portalApprovalsIssuerSet {
+		return o, errors.New("--enable-portal-approvals and --portal-approvals-issuer must be used together")
+	}
+	if *portalApprovalsEnabled {
+		if !o.asksEnabled {
+			return o, errors.New("--enable-portal-approvals requires --enable-asks")
+		}
+		if o.sessionNamespace != asks.Namespace {
+			return o, errors.New("--enable-portal-approvals requires --session-namespace=dev-agents")
+		}
+		raw := o.portalApprovalsIssuer
+		u, err := url.Parse(raw)
+		if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" || u.User != nil ||
+			u.ForceQuery || u.RawQuery != "" || strings.ContainsAny(raw, "# \t\r\n") ||
+			utf8.RuneCountInString(raw) > apiv1.AskActorIssuerMaxRunes {
+			return o, errors.New("--portal-approvals-issuer must be an HTTPS URL with a host and no user information, query or fragment")
+		}
+	}
 	if o.portalConversationUsage && !o.portalReaderEnabled {
 		return o, errors.New("--portal-conversation-usage requires --enable-portal-reader")
 	}
@@ -558,11 +586,14 @@ func parseFlags(args []string) (options, error) {
 	if err = broker.ValidateLegacyDelegateLists(o.legacyGrantDelegates, o.grantDelegates, o.grantPolicyDelegates); err != nil {
 		return o, err
 	}
-	if err := apiserver.ValidatePortalCaller(apiserver.Policy{
-		Human: o.humanSA, Clients: o.clientSAs, SessionNamespace: o.sessionNamespace,
-		SessionServiceAccount: controller.ServiceAccountName, WorkbenchServiceAccount: templates.WorkbenchServiceAccount,
-		NamedCoordinatorIdentities: true, Coordinators: o.coordinatorHosts,
-	}); err != nil {
+	policy.Coordinators = o.coordinatorHosts
+	if err := apiserver.ValidatePortalCaller(policy); err != nil {
+		return o, err
+	}
+	// Reserve the approval identity even when this process has no API listener.
+	approvalPolicy := policy
+	approvalPolicy.Clients = splitComma(*clients)
+	if err := apiserver.ValidatePortalApprovalsCaller(approvalPolicy); err != nil {
 		return o, err
 	}
 	// A named coordinator identity is a session's account (DESIGN-042 6.4):
@@ -1274,7 +1305,8 @@ func run(args []string) error {
 				// a profile names it (DESIGN-042 6.4, S4); none does until P6.
 				NamedCoordinatorIdentities: true,
 				CoordinatorEnabled:         o.coordinatorEnabled, Coordinators: o.coordinatorHosts,
-				PortalReaderEnabled: o.portalReaderEnabled,
+				PortalReaderEnabled:   o.portalReaderEnabled,
+				PortalApprovalsIssuer: o.portalApprovalsIssuer,
 				// declare-activity's declarations live beside the operator
 				// (D-66).
 				ActivityNamespace: o.templatesNamespace,

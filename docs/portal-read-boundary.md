@@ -8,6 +8,10 @@ separate public ASVS gate remain unmet.
 
 ## Dependencies and identity
 
+The phone approval app has its own [operator caller](asks.md#routes). That
+account can read and answer Asks within its route list. Session and task reads
+described here use the home portal's account.
+
 `web/portal` accepts a trusted authenticator, current authorizer, summary-only
 metadata reader and an explicit freshness window. The authenticator must return
 an already authenticated immutable issuer-plus-subject principal. Request and

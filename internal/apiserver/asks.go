@@ -19,7 +19,7 @@ const codeAskExpired = "expired"
 
 const maxAskBody = 64 << 10
 
-func (s *Server) registerAsks(mux *http.ServeMux) {
+func (s *Server) registerAsks(mux routeRegistrar) {
 	if s.Asks == nil {
 		return
 	}
@@ -78,7 +78,7 @@ func askRequester(c *caller) (asks.Requester, error) {
 }
 
 func portalAskCaller(c *caller) error {
-	if c == nil || c.kind != kindPortalReader {
+	if c == nil || (c.kind != kindPortalReader && c.kind != kindPortalApprovals) {
 		return forbidden("only the portal reader may use this ask route")
 	}
 	return nil

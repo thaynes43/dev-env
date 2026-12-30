@@ -67,6 +67,13 @@ func (s *Server) answerAsk(ctx context.Context, w http.ResponseWriter, r *http.R
 	if err := decodeJSON(w, r, maxAskBody, &body, true); err != nil {
 		return 0, nil, err
 	}
+	issuer := s.Policy.PortalApprovalsIssuer
+	if c.kind == kindPortalApprovals && (issuer == "" || body.Actor.Issuer != issuer) {
+		return 0, nil, forbidden("the approval app must answer with its configured issuer")
+	}
+	if c.kind == kindPortalReader && issuer != "" && body.Actor.Issuer == issuer {
+		return 0, nil, forbidden("the approval app issuer is reserved for the approval app")
+	}
 	now := s.askNow()
 	ask, err := s.Asks.Answer(ctx, r.PathValue("id"), body, now)
 	if err != nil {

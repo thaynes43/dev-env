@@ -8,7 +8,7 @@ and
 (OpenProject Epic #254). The operator serves asks only with `--enable-asks`
 (default off), including its leader-only expiry sweeper. Nothing here is installed, and turning the flag on in a cluster
 still needs the Ask CRD and RBAC in haynes-ops. An ask is not an approval until
-a portal reader answers it, and an expired approval is not an approval.
+an authorized portal caller answers it. An expired approval is not an approval.
 
 A grant ask is a third kind ([ADR-021](../.agents/sagas/distributed-dev-env/adrs/021-grants-through-the-asks-board.md)).
 It carries a typed grant scope (`uid`, `scopeDigest`, `type`, `target`, `ttl`,
@@ -115,7 +115,8 @@ MCP status tools).
 ## Routes
 
 Session callers create, list their own, read their own and withdraw their own.
-There is no session answer route. The portal reader lists, reads and answers.
+There is no session answer route. The home portal and the optional approval
+app caller list, read and answer through the portal Ask routes.
 A portal answer carries the actor principal in the body (issuer, subject, and
 an optional display name), the same way the portal message route carries the
 principal the portal authenticated.
@@ -127,8 +128,22 @@ principal the portal authenticated.
 | GET | `/v1/asks/{id}` | owning session | 200 |
 | POST | `/v1/asks/{id}/withdraw` | owning session, while open, not `type=grant` | 200 |
 | GET | `/v1/portal/asks?state=open` or `all` | portal reader | 200 |
-| GET | `/v1/portal/asks/{id}` | portal reader, any state | 200 |
-| POST | `/v1/portal/asks/{id}/answer` | portal reader, while open and unexpired | 200 |
+| GET | `/v1/portal/asks?state=open` | approval app | 200 |
+| GET | `/v1/portal/asks/{id}` | portal reader or approval app, any state | 200 |
+| POST | `/v1/portal/asks/{id}/answer` | portal reader or approval app, while open and unexpired | 200 |
+
+The approval app uses `dev-agents/dev-env-v2-approvals`. The operator verifies
+the pod-bound token against the live pod's UID and ServiceAccount and refuses a
+pod being deleted. The account is reserved against other caller classes and
+grant delegation. It gets 403 for every route or method outside its three
+entries above, including listing asks with `state=all` or no state.
+
+The account is off by default. To enable it, the operator requires
+`--enable-portal-approvals`, `--portal-approvals-issuer`, `--enable-asks`
+and `--session-namespace=dev-agents`. The issuer is an exact HTTPS URL with
+no user information, query or fragment. The approval app can only answer
+with that exact issuer. While it is configured, the home portal cannot
+answer with it. Both checks run before the store.
 
 `state=open` is the effective state: an open ask whose `expiresAt` (or, for an
 approval, whose `scope.expiresAt`) has passed is not listed as open. A grant
