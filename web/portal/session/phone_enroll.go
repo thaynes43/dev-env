@@ -373,7 +373,10 @@ func (h *phoneHTTP) openPhone(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		auth.Created = h.now()
-		return h.gate.store.putSession(ctx, tx, key, auth, false)
+		if err := h.gate.store.putSession(ctx, tx, key, auth, false); err != nil {
+			return err
+		}
+		return h.gate.checkPhoneAllowed(ctx, id)
 	})
 	if err != nil {
 		return err

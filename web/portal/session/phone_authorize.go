@@ -90,7 +90,13 @@ func (g phoneGate) decide(ctx context.Context, key Handle, csrf *string, limitRe
 		if fresh != session || ctx.Err() != nil {
 			return portal.ErrDenied
 		}
-		return action(ctx, tx, phoneDecision{fresh, record.Credential, username, record.SetupAt.Add(phoneLifetime)})
+		err = action(ctx, tx, phoneDecision{fresh, record.Credential, username, record.SetupAt.Add(phoneLifetime)})
+		if err == nil && limitRead {
+			// A slow operator read can finish after removal. Check again
+			// before releasing its result while we still hold the row lock.
+			err = g.checkPhoneAllowed(ctx, session.Phone)
+		}
+		return err
 	})
 }
 
@@ -201,9 +207,12 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	}
 	removed := deniedBefore || deniedAfter || g.removals.contains(id) || latest.Removed
 	if removed {
-		// The retry must durably unlink before it can write a tombstone.
-		// The caller retains the replacement for that retry.
-		return portal.ErrDenied
+		// Carry the new token in the tombstone so another replica can
+		// revoke it. A failed unlink or write leaves it in memory.
+		g.removals.remember(id, refresh)
+		if err := g.store.allow.remove(ctx, id); err != nil {
+			return err
+		}
 	}
 	if rowErr != nil {
 		return rowErr
@@ -211,7 +220,7 @@ func (g phoneGate) persistRotation(ctx context.Context, tx pgx.Tx, id Handle, be
 	if latest.SetupAt != before.SetupAt || latest.Refresh != before.Refresh || latest.Revoked {
 		return portal.ErrDenied
 	}
-	latest.Refresh = refresh
+	latest.Refresh, latest.Removed = refresh, removed
 	return g.store.updatePhone(ctx, tx, id, latest)
 }
 

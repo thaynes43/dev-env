@@ -56,6 +56,9 @@ func (a *phoneAllowFiles) name(id Handle) string {
 func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, abandon func(*os.File)) error {
 	wait, cancel := context.WithTimeout(ctx, phoneAllowWait)
 	defer cancel()
+	if wait.Err() != nil {
+		return portal.ErrUnavailable
+	}
 	select {
 	case a.workers <- struct{}{}:
 	default:
@@ -67,7 +70,9 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 		dir, err := a.openDir(a.dir)
 		if err == nil {
 			defer func() { _ = dir.Close() }()
-			err = op(dir)
+			if err = wait.Err(); err == nil {
+				err = op(dir)
+			}
 		} else {
 			err = portal.ErrUnavailable
 		}

@@ -243,20 +243,29 @@ func (g phoneGate) retryPhoneRemovals(ctx context.Context, after Handle, attempt
 
 func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) error {
 	pending := g.removals.contains(id)
-	if requested || pending {
-		// The verified self or setup session can address only this
-		// generation's allow files. Unlink before waiting on the row,
-		// and even if another attempt for this phone is busy.
-		if err := g.store.allow.remove(ctx, id); err != nil {
-			// A known phone still gets local refusal and a retry when
-			// all provisional slots are taken, without trusting raw IDs.
-			if !pending {
-				if record, err := g.readPhoneForRemoval(ctx, id); err == nil {
-					g.removals.remember(id, record.Refresh)
-				}
-			}
+	if !requested && !pending {
+		// The scan is a SQL hint. Require a sealed tombstone before
+		// it can change the shared directory or revoke any grant.
+		record, err := g.readPhoneForRemoval(ctx, id)
+		if err != nil {
 			return err
 		}
+		if !record.Removed {
+			return portal.ErrDenied
+		}
+		g.removals.remember(id, record.Refresh)
+	}
+	// The verified self or setup session can address only this generation's
+	// allow files. Unlink even if another attempt for this phone is busy.
+	if err := g.store.allow.remove(ctx, id); err != nil {
+		// A known phone still gets local refusal and a retry when all
+		// provisional slots are taken, without trusting raw IDs.
+		if !g.removals.contains(id) {
+			if record, err := g.readPhoneForRemoval(ctx, id); err == nil {
+				g.removals.remember(id, record.Refresh)
+			}
+		}
+		return err
 	}
 	if !g.removals.begin(id) {
 		return portal.ErrUnavailable
@@ -266,17 +275,6 @@ func (g phoneGate) proveRemoval(ctx context.Context, id Handle, requested bool) 
 		record, err := g.readPhoneForRemoval(ctx, id)
 		if err != nil {
 			return err
-		}
-		if !requested && !pending {
-			// The scan is a SQL hint. Require a sealed tombstone before
-			// it can change the shared directory or revoke any grant.
-			if !record.Removed {
-				return portal.ErrDenied
-			}
-			g.removals.remember(id, record.Refresh)
-			if err := g.store.allow.remove(ctx, id); err != nil {
-				return err
-			}
 		}
 		g.removals.remember(id, record.Refresh)
 		if record.Revoked {
