@@ -62,6 +62,16 @@ def seed():
         return {"failure": "the blueprint was accepted without its imported signing key"}
     imported.managed = managed
     imported.save()
+    # A provider from a backup, with an older generation's name, is not adopted either.
+    flow = Flow.objects.get(slug="default-provider-authorization-explicit-consent")
+    restored = OAuth2Provider.objects.create(
+        name="dev-env-duet-0", client_id="dev-env-duet", authorization_flow=flow, invalidation_flow=flow,
+    )
+    adopting = Importer.from_string(source)
+    if (adopting.validate()[0] or adopting.apply() or OAuth2Provider.objects.filter(name="dev-env-duet-1").exists()
+            or Application.objects.filter(slug="dev-env-duet").exists()):
+        return {"failure": "the blueprint was accepted beside a restored provider"}
+    restored.delete()
     importer = Importer.from_string(source)
     valid, logs = importer.validate()
     if not valid:
@@ -88,7 +98,8 @@ def run():
             owner.is_active = mode == "enable"
             owner.save(update_fields=["is_active"])
             owner.refresh_from_db()
-            grants = sum(model.objects.filter(user=owner).count() for model in (AuthorizationCode, RefreshToken))
+            grants = sum(model.objects.including_expired().filter(user=owner).count()
+                         for model in (AuthorizationCode, RefreshToken))
             return {"active": owner.is_active, "grants": grants}
         if mode == "impersonator":
             user = User(username="duet-proof-impersonator", name="Proof impersonator", is_active=True)
@@ -121,10 +132,10 @@ def run():
                 "scope": ScopeMapping.objects.filter(name="dev-env-duet"),
                 "policy": ExpressionPolicy.objects.filter(name="dev-env-duet-owner-and-s256"),
                 "binding": PolicyBinding.objects.filter(policy__name="dev-env-duet-owner-and-s256"),
-                "consent": UserConsent.objects.filter(application__slug="dev-env-duet"),
-                "codes": AuthorizationCode.objects.filter(provider_id=provider),
-                "access tokens": AccessToken.objects.filter(provider_id=provider),
-                "refresh tokens": RefreshToken.objects.filter(provider_id=provider),
+                "consent": UserConsent.objects.including_expired().filter(application__slug="dev-env-duet"),
+                "codes": AuthorizationCode.objects.including_expired().filter(provider_id=provider),
+                "access tokens": AccessToken.objects.including_expired().filter(provider_id=provider),
+                "refresh tokens": RefreshToken.objects.including_expired().filter(provider_id=provider),
             }
             return {"left": sorted(name for name, rows in left.items() if rows.exists())}
         if mode in ("owner-sessions", "admin-session"):

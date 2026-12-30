@@ -100,8 +100,11 @@ Disabling the account in Authentik's admin pages or API deletes its sessions, op
 codes and refresh tokens. A direct change in the database does not. The front door then still
 refuses new tokens, but a refresh token works again once the account is enabled again. A
 refresh that is in progress during a normal disable can leave one behind too (read from the
-source, not tested). So: switch off first, then disable. Before the switch goes on again,
-delete Duet's remaining refresh tokens in Authentik.
+source, not tested), because the off switch does not stop Authentik. **To close Duet's access
+and open it again:** switch off. Disable the account if that is the reason. Replace the client
+secret in Authentik, so no new exchange succeeds. Wait two minutes for exchanges in progress.
+Delete Duet's sign-in codes and refresh tokens. Wait six more minutes, the life of the last
+access token with its leeway. Then put the new secret in Claude, and the switch on.
 Authentik checks its policy when a sign-in starts, not when it ends. If Tom starts one and
 then impersonates another user before he consents, Authentik issues tokens for that user. They
 have no resource audience and the wrong subject, so the server refuses them.
@@ -252,12 +255,17 @@ branch stays for a later caller that must not merge.
    database sessions opened with the old one ended. In this order (independent reviews,
    2026-12-30). Evidence: a dated note of each owner on its item, because Duet's coordinator
    reads neither Secrets nor the database.
-5. The Authentik application with its new key. Just before the merge, the app's OpenID address
-   answers 404 and no Certificate of this generation exists. A restored app would bring its old
-   client secret and tokens: remove it first. After the merge, all of this is readable:
-   - cert-manager's event on the Certificate says `Generated`, not `Reused`;
-   - the public key in the certificate of its CertificateRequest has the same `n` and `e` as
-     the only key at the app's public key address.
+5. The Authentik application with its new key. The key and the provider carry a generation
+   number, and git history shows that it was never used. So a backup cannot hold a key or a
+   provider of this generation, and Authentik refuses the blueprint while an older Duet
+   provider exists. Just before the merge, no Certificate of this generation exists. After it,
+   all of this is readable, and one chain ties it together:
+   - cert-manager's event `Generated`, for the UID of the new Certificate, names a temporary
+     Secret. With `rotationPolicy: Never` this event means that no older key was found;
+   - the successful CertificateRequest belongs to the same UID and names the same temporary
+     Secret in its annotation `cert-manager.io/private-key-secret-name`;
+   - the public key in its certificate has the same `n` and `e` as the only key at the app's
+     public key address.
 
    If one fails, the next generation number is used. Then this public key replaces the
    placeholder. A wrong account is refused at Authentik.
@@ -265,7 +273,7 @@ branch stays for a later caller that must not merge.
    answer 503, each with a `disabled` line in the pod's audit log, and other paths reach
    nothing. The switch comes before every other check, so this step cannot show more.
 7. The switch on. First checks: 200 for the public metadata; from an address in the allowed
-   ranges, 401 with the challenge for no token and for a wrong one; from any other address,
+   ranges, with no `Origin` or an accepted one, 401 with the challenge for no token and for a wrong one; from any other address,
    403. A session has no address in those ranges, so the 401 is first seen when Claude
    connects. CI covers each reason on its own. Then Tom adds the connector and signs in, which
    also proves a token signed with the pinned key.
@@ -292,9 +300,10 @@ ends, and Duet cannot see or stop it. Stop or reap it by name.
 | Proof of the sign-in with a real, disposable Authentik 2026.8.5 in CI | dev-env | built (PR 1386), carried over |
 | P. One pull request on current `main`: the second caller in the operator and CRD, the front door's OAuth mode and tools, the Authentik proof and the joint test | dev-env | built (PR 1433) |
 | Independent review by another model family, two halves | dev-env | done at f2f275d8: no way past the sign-in; fixes in order R |
-| Q. One-time Job for the board user, proven on a disposable OpenProject | haynes-ops | in work |
-| Manifests, reduced to this design | haynes-ops | held draft 5630 |
-| Install and live acceptance | haynes-ops | after the review and OP1547 |
+| Q. One-time Job for the board user | haynes-ops | done (PRs 5694, 5697) |
+| Authentik's log level, and the front door with its switch off and no route | haynes-ops | live since 2026-12-30 (PRs 5700, 5689) |
+| Sign-in app and its key | haynes-ops | held draft 5690, for every condition of step 4 in section 9 |
+| Public key pin, route, switch and live acceptance | haynes-ops | not started, after 5690 |
 
 The Authentik proof has to show: no PKCE and `plain` refused, a wrong verifier refused, a
 second account refused, an impersonating administrator refused, exact `aud`, `iss` and `sub`,
