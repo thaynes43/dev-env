@@ -105,20 +105,27 @@ func (a *phoneAllowFiles) run(ctx context.Context, op func(*os.File) error, aban
 func (a *phoneAllowFiles) check(ctx context.Context, id Handle) error {
 	name := a.name(id)
 	return a.run(ctx, func(dir *os.File) error {
-		fd := int(dir.Fd())
-		var stat unix.Stat_t
-		err := unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW)
-		if err == nil {
-			if stat.Mode&unix.S_IFMT != unix.S_IFREG {
-				return portal.ErrDenied
-			}
-			err = unix.Faccessat(fd, name, unix.R_OK, unix.AT_EACCESS|unix.AT_SYMLINK_NOFOLLOW)
-		}
-		if errors.Is(err, unix.ENOENT) {
+		fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) {
 			return portal.ErrDenied
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		return checkPhoneAllowFD(fd)
 	}, nil)
+}
+
+func checkPhoneAllowFD(fd int) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink == 0 {
+		return portal.ErrDenied
+	}
+	return nil
 }
 
 func (a *phoneAllowFiles) create(ctx context.Context, id Handle) error {

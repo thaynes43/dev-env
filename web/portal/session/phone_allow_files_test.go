@@ -53,6 +53,24 @@ func TestPhoneAllowFilesCreationAndCleanup(t *testing.T) {
 	}
 }
 
+func TestPhoneAllowFilesRefuseAnUnlinkedOpenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "allow")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
+	if err != nil {
+		t.Fatal("open the disposable allow file")
+	}
+	defer func() { _ = file.Close() }()
+	if err := checkPhoneAllowFD(int(file.Fd())); err != nil {
+		t.Fatal("the linked regular file was refused")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal("unlink the file while its descriptor is open")
+	}
+	if err := checkPhoneAllowFD(int(file.Fd())); !errors.Is(err, portal.ErrDenied) {
+		t.Fatal("an already-open file authorized after unlink")
+	}
+}
+
 func TestPhoneAllowFilesBoundHungCalls(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

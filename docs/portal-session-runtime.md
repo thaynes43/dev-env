@@ -718,8 +718,8 @@ for an unverified ID from a setup session.
 
 An open, read or answer checks the file before token refresh and again under
 the phone row lock. The server also checks around the row lock when saving a
-rotated token. A check waits up to 250 ms and requires a readable regular
-file. Each replica allows four outstanding filesystem operations, including
+rotated token. A check waits up to 250 ms. It opens the file without following symlinks
+and requires a regular file with at least one link. Each replica allows four outstanding filesystem operations, including
 ones stuck in the kernel. The server refuses access if the mount, file or
 an operation slot is unavailable. It checks again just before dispatching
 an answer. An answer past that check may already be on its way.
