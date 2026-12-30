@@ -67,15 +67,15 @@ func phoneFile(name string) []byte {
 // PhoneApprovalPage is rendered only after the private handler chooses the
 // screen. Ask and Items must come from an authorized read.
 type PhoneApprovalPage struct {
-	Screen, Title, Message, ReturnTo, OpenHref, NextHref  string
-	PhoneHref, AuthentikHref, CSRF, Digest, RetryDecision string
-	Ask                                                   *apiv1.Ask
-	Items                                                 []PhoneApprovalItem
-	Phones                                                []PhoneApprovalDevice
-	Now                                                   time.Time
-	RetrySeconds                                          int
-	RetryWaitMillis                                       int64
-	CanAnswer, Saved, CanRemove, PhoneLimit               bool
+	Screen, Title, Message, ReturnTo, OpenHref, NextHref   string
+	PhoneHref, AuthentikHref, CSRF, Digest, RetryDecision  string
+	Ask                                                    *apiv1.Ask
+	Items                                                  []PhoneApprovalItem
+	Phones                                                 []PhoneApprovalDevice
+	Now                                                    time.Time
+	RetrySeconds                                           int
+	RetryWaitMillis                                        int64
+	CanAnswer, Saved, CanRemove, PhoneLimit, SetupFinished bool
 }
 
 type PhoneApprovalItem struct {

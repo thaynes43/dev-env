@@ -195,16 +195,17 @@ func serve(fail chan<- error, addr string, handler http.Handler, key string) {
 }
 
 type fakeOperator struct {
-	mu     sync.Mutex
-	token  string
-	asks   map[string]apiv1.Ask
-	labels map[string]string
-	writes map[string]int
-	reads  int
+	mu      sync.Mutex
+	token   string
+	asks    map[string]apiv1.Ask
+	labels  map[string]string
+	writes  map[string]int
+	reads   int
+	notices map[string]bool
 }
 
 func newOperator(token string) *fakeOperator {
-	o := &fakeOperator{token: token, asks: map[string]apiv1.Ask{}, labels: map[string]string{}, writes: map[string]int{}}
+	o := &fakeOperator{token: token, asks: map[string]apiv1.Ask{}, labels: map[string]string{}, writes: map[string]int{}, notices: map[string]bool{}}
 	now := time.Now().UTC()
 	for i, label := range []string{"first", "approve", "deny", "other", "changed", "stale", "borrowed", "restricted", "remove", "outage", "expiry", "admin"} {
 		id := fmt.Sprintf("ask-%016x", i+1)
@@ -227,6 +228,24 @@ func (o *fakeOperator) request(w http.ResponseWriter, r *http.Request) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if r.Method == http.MethodPost && r.URL.Path == apiv1.PortalPhoneAddedPath {
+		var input apiv1.PhoneAddedRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
+			!apiv1.ValidPhoneNoticeID(input.ID) || o.notices[input.ID] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		addedAt, err := time.Parse(time.RFC3339Nano, input.AddedAt)
+		if err != nil || time.Since(addedAt) > time.Minute || time.Until(addedAt) > time.Minute {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		o.notices[input.ID] = true
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Method == http.MethodGet {
 		o.reads++
 	}
@@ -283,7 +302,7 @@ func (o *fakeOperator) control(w http.ResponseWriter, r *http.Request) {
 		for label, id := range o.labels {
 			writes[label] = o.writes[id]
 		}
-		reply(w, map[string]any{"writes": writes, "reads": o.reads})
+		reply(w, map[string]any{"writes": writes, "reads": o.reads, "notices": len(o.notices)})
 	case r.Method == http.MethodPost && r.URL.Path == "/change":
 		id := o.labels["changed"]
 		o.asks[id].Scope.Target = "Different made-up sample files"

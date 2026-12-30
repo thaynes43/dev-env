@@ -24,16 +24,36 @@ import (
 const (
 	PhoneApprovalRoot = "/etc/dev-env-approval-private"
 	phoneAllowMount   = "dev-env-approval-phones"
+
+	publicPhoneRoot      = "/etc/dev-env-approval"
+	publicPhoneAllowRoot = "/etc/" + phoneAllowMount
+	publicPhoneOrigin    = "https://approve.haynesnetwork.com"
+	publicPhoneIssuer    = "https://authentik.haynesnetwork.com/application/o/dev-env-approvals/"
+	publicPhoneOperator  = "https://dev-env-operator.dev-env-system.svc.cluster.local:8443"
+	publicPhoneListen    = ":8443"
+	publicPhoneDBHost    = "postgres16-rw.database.svc.cluster.local"
+	publicPhoneDBPort    = 5432
+	publicPhoneDBName    = "dev_env_approvals"
+	publicPhoneDBUser    = "dev_env_approvals_runtime"
+	privatePhoneDBName   = "dev_env_approval_private"
 )
 
-var errPhoneRuntime = errors.New("private phone approval configuration unavailable")
+var errPhoneRuntime = errors.New("phone approval configuration unavailable")
+
+type phoneRuntimeMode bool
+
+const (
+	privatePhoneMode phoneRuntimeMode = false
+	publicPhoneMode  phoneRuntimeMode = true
+)
 
 type phoneRuntime struct {
 	handler http.Handler
 	phone   *phoneHTTP
 	tls     *tls.Config
 	store   *PostgresStore
-	port    string
+	address string
+	network string
 }
 
 type phoneRuntimeConfig struct {
@@ -56,40 +76,27 @@ func privateApprovalURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRuntime, error) {
-	if _, err := os.Lstat(installedRoot); !errors.Is(err, os.ErrNotExist) {
-		return phoneRuntime{}, errPhoneRuntime
+func (mode phoneRuntimeMode) topology(raw []byte) (phoneRuntimeConfig, error) {
+	required := []string{"subject", "clientId"}
+	if mode == privatePhoneMode {
+		required = append(required, "origin", "issuer", "operatorOrigin", "databasePort")
 	}
-	dir, err := os.ReadDir(root)
-	if err != nil {
-		return phoneRuntime{}, errPhoneRuntime
+	fields, ok := askObject(raw, required)
+	if !ok {
+		return phoneRuntimeConfig{}, errPhoneRuntime
 	}
-	allowed := map[string]bool{
-		"config.json": true, "issuer-ca.crt": true, "operator-ca.crt": true, "db-ca.crt": true,
-		"tls.crt": true, "tls.key": true, "oidc-secret": true, "operator-token": true,
-		"db-password": true, "phone-key": true, "phone-generation": true,
-	}
-	for _, file := range dir {
-		if !allowed[file.Name()] || file.IsDir() {
-			return phoneRuntime{}, errPhoneRuntime
-		}
-	}
-	if len(dir) != len(allowed) {
-		return phoneRuntime{}, errPhoneRuntime
-	}
-
-	config := func(name string) ([]byte, error) { return readMountedBytes(root, name, 64<<10) }
-	secret := func(name string) (string, error) { return readMountedText(root, name, 4096) }
-	raw, err := config("config.json")
-	fields, ok := askObject(raw, []string{"origin", "issuer", "subject", "clientId", "operatorOrigin", "databasePort"})
-	if err != nil || !ok {
-		return phoneRuntime{}, errPhoneRuntime
-	}
-	var c phoneRuntimeConfig
-	c.Origin, _ = jsonString(fields["origin"])
-	c.Issuer, _ = jsonString(fields["issuer"])
+	c := phoneRuntimeConfig{Origin: publicPhoneOrigin, Issuer: publicPhoneIssuer,
+		OperatorOrigin: publicPhoneOperator, DatabasePort: publicPhoneDBPort}
 	c.Subject, _ = jsonString(fields["subject"])
 	c.ClientID, _ = jsonString(fields["clientId"])
+	if !identityText(c.Subject) || !identityText(c.ClientID) {
+		return phoneRuntimeConfig{}, errPhoneRuntime
+	}
+	if mode == publicPhoneMode {
+		return c, nil
+	}
+	c.Origin, _ = jsonString(fields["origin"])
+	c.Issuer, _ = jsonString(fields["issuer"])
 	c.OperatorOrigin, _ = jsonString(fields["operatorOrigin"])
 	c.DatabasePort, _ = jsonInt(fields["databasePort"])
 	origin, err := privateApprovalURL(c.Origin)
@@ -97,10 +104,63 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 	operator, operatorErr := privateApprovalURL(c.OperatorOrigin)
 	if err != nil || issuerErr != nil || operatorErr != nil || origin.Path != "" || operator.Path != "" ||
 		!phoneIssuerPath(issuer.Path) || origin.Hostname() == issuer.Hostname() || origin.Hostname() == operator.Hostname() ||
-		issuer.Hostname() == operator.Hostname() || c.DatabasePort < 1 || c.DatabasePort > 65535 ||
-		!identityText(c.Subject) || !identityText(c.ClientID) {
+		issuer.Hostname() == operator.Hostname() || c.DatabasePort < 1 || c.DatabasePort > 65535 {
+		return phoneRuntimeConfig{}, errPhoneRuntime
+	}
+	return c, nil
+}
+
+func (mode phoneRuntimeMode) dial(port string) func(context.Context, string, string) (net.Conn, error) {
+	if mode == privatePhoneMode {
+		return phoneLoopbackDial(port)
+	}
+	return nil
+}
+
+func (mode phoneRuntimeMode) database(port int, password string, roots *x509.CertPool) (*pgxpool.Config, error) {
+	host, name, user, application := publicPhoneDBHost, publicPhoneDBName, publicPhoneDBUser, "dev-env-approval"
+	if mode == privatePhoneMode {
+		host, name, user, application = "localhost", privatePhoneDBName, privatePhoneDBName, "dev-env-approval-private"
+	}
+	config, err := postgresPoolConfig(host, user, password, roots)
+	if err != nil {
+		return nil, err
+	}
+	config.ConnConfig.Database = name
+	config.ConnConfig.Port = uint16(port)
+	config.ConnConfig.RuntimeParams["application_name"] = application
+	if mode == privatePhoneMode {
+		config.ConnConfig.DialFunc = mode.dial(strconv.Itoa(port))
+		config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+			return []string{"127.0.0.1"}, nil
+		}
+	}
+	return config, nil
+}
+
+func loadPhoneRuntime(ctx context.Context, mode phoneRuntimeMode, root string, otherRoots ...string) (phoneRuntime, error) {
+	for _, other := range otherRoots {
+		if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
+			return phoneRuntime{}, errPhoneRuntime
+		}
+	}
+	mount, dataDir, err := loadPhoneConfigMount(root)
+	if err != nil {
+		return phoneRuntime{}, err
+	}
+	config := func(name string) ([]byte, error) { return readMountedBytes(dataDir, name, 64<<10) }
+	secret := func(name string) (string, error) { return readMountedText(dataDir, name, 4096) }
+	raw, err := config("config.json")
+	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
+	c, err := mode.topology(raw)
+	if err != nil {
+		return phoneRuntime{}, errPhoneRuntime
+	}
+	origin, _ := configuredURL(c.Origin)
+	issuer, _ := configuredURL(c.Issuer)
+	operator, _ := configuredURL(c.OperatorOrigin)
 
 	certPEM, certErr := config("tls.crt")
 	tlsKey, tlsKeyErr := config("tls.key")
@@ -121,17 +181,16 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 	dbPassword, passwordErr := secret("db-password")
 	key, keyErr := secret("phone-key")
 	generation, genErr := secret("phone-generation")
-	tokenPath := filepath.Join(root, "operator-token")
 	if issuerErr != nil || operatorErr != nil || dbErr != nil || secretErr != nil || passwordErr != nil ||
 		keyErr != nil || genErr != nil || !bearerText(dbPassword) {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	if _, err := operatorCredential(tokenPath, now); err != nil {
+	if _, err := operatorCredential(filepath.Join(dataDir, "operator-token"), now); err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
 
 	person := portal.Principal{Issuer: c.Issuer, Subject: c.Subject}
-	issuerBase, err := pinnedClient(issuerCA, issuer.Hostname(), phoneProviderTimeout, phoneLoopbackDial(issuer.Port()))
+	issuerBase, err := pinnedClient(issuerCA, issuer.Hostname(), phoneProviderTimeout, mode.dial(issuer.Port()))
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
@@ -151,28 +210,21 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	ops, err := pinnedClient(operatorCA, operator.Hostname(), 2*time.Second, phoneLoopbackDial(operator.Port()))
+	ops, err := pinnedClient(operatorCA, operator.Hostname(), phoneOperatorTimeout, mode.dial(operator.Port()))
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	asks := phoneAsks{&AsksSource{path: tokenPath, client: ops, now: time.Now, privateOrigin: c.OperatorOrigin}}
+	asks := phoneAsks{mount: mount, source: AsksSource{client: ops, now: time.Now, privateOrigin: c.OperatorOrigin}}
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(dbCA) {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	const dbName = "dev_env_approval_private"
-	poolConfig, err := postgresPoolConfig("localhost", dbName, dbPassword, roots)
+	poolConfig, err := mode.database(c.DatabasePort, dbPassword, roots)
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	poolConfig.ConnConfig.Database = dbName
-	poolConfig.ConnConfig.Port = uint16(c.DatabasePort)
-	poolConfig.ConnConfig.DialFunc = phoneLoopbackDial(strconv.Itoa(c.DatabasePort))
-	poolConfig.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
-		return []string{"127.0.0.1"}, nil
-	}
-	poolConfig.ConnConfig.RuntimeParams["application_name"] = "dev-env-approval-private"
+
 	db, err := newPostgresStore(PostgresConfig{Key: key, Generation: generation, Now: time.Now, Timeout: 9 * time.Second})
 	if err != nil {
 		return phoneRuntime{}, errPhoneRuntime
@@ -188,7 +240,12 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		db.Close()
 		return phoneRuntime{}, errPhoneRuntime
 	}
-	allow := newPhoneAllowFiles(filepath.Join(filepath.Dir(root), phoneAllowMount), key, generation)
+	allowRoot, network, address := publicPhoneAllowRoot, "tcp", publicPhoneListen
+	if mode == privatePhoneMode {
+		allowRoot = filepath.Join(filepath.Dir(root), phoneAllowMount)
+		network, address = "tcp4", net.JoinHostPort("127.0.0.1", origin.Port())
+	}
+	allow := newPhoneAllowFiles(allowRoot, key, generation)
 	handler, err := newPhoneHTTP(phoneStore{db: db, person: person, removalPool: removalPool, allow: allow}, provider, verifier, asks, c.Origin)
 	if err != nil {
 		removalPool.Close()
@@ -196,18 +253,32 @@ func loadPhoneRuntime(ctx context.Context, root, installedRoot string) (phoneRun
 		return phoneRuntime{}, errPhoneRuntime
 	}
 	return phoneRuntime{
-		handler: phonePrivateGate(handler, origin.Host), phone: handler, port: origin.Port(), store: db,
+		handler: phoneRuntimeGate(handler, origin.Host), phone: handler, network: network, address: address, store: db,
 		tls: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
 	}, nil
 }
 
-func phonePrivateGate(next http.Handler, host string) http.Handler {
+func phoneRuntimeGate(next http.Handler, host string) http.Handler {
 	gate := productionGate(next, host)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		gate.ServeHTTP(w, r)
+		gate.ServeHTTP(phoneNoTransform{w}, r)
 	})
+}
+
+// The installed gate initializes Cache-Control, so finalize it at the point
+// the phone response headers are sent, including implicit 200s from assets.
+type phoneNoTransform struct{ http.ResponseWriter }
+
+func (w phoneNoTransform) WriteHeader(status int) {
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w phoneNoTransform) Write(body []byte) (int, error) {
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	return w.ResponseWriter.Write(body)
 }
 
 func phoneLoopbackDial(port string) func(context.Context, string, string) (net.Conn, error) {
@@ -221,13 +292,22 @@ func phoneLoopbackDial(port string) func(context.Context, string, string) (net.C
 // ServePhoneApproval runs only on explicit command selection. Every backend
 // dial and the TLS listener stay on loopback, even if DNS changes.
 func ServePhoneApproval(ctx context.Context, root string) error {
-	runtime, err := loadPhoneRuntime(ctx, root, ProductionRoot)
+	return servePhoneRuntime(ctx, privatePhoneMode, root, ProductionRoot, publicPhoneRoot)
+}
+
+// ServePublicPhoneApproval runs the fixed public-mode listener and clients.
+func ServePublicPhoneApproval(ctx context.Context) error {
+	return servePhoneRuntime(ctx, publicPhoneMode, publicPhoneRoot, ProductionRoot, PhoneApprovalRoot)
+}
+
+func servePhoneRuntime(ctx context.Context, mode phoneRuntimeMode, root string, otherRoots ...string) error {
+	runtime, err := loadPhoneRuntime(ctx, mode, root, otherRoots...)
 	if err != nil {
 		return err
 	}
 	defer runtime.store.Close()
 	defer runtime.phone.gate.store.removalPool.Close()
-	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", runtime.port))
+	listener, err := net.Listen(runtime.network, runtime.address)
 	if err != nil {
 		return errPhoneRuntime
 	}

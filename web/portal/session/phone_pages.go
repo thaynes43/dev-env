@@ -107,7 +107,7 @@ func (h *phoneHTTP) readPhonePage(w http.ResponseWriter, r *http.Request, id str
 			return h.problemPage(w, http.StatusServiceUnavailable, path, "Can’t check the answer",
 				"Check your connection and open the request again.")
 		default:
-			return h.writeRequestPage(w, http.StatusOK, path, view, false, retry)
+			return h.writeRequestPage(w, http.StatusOK, path, view, false, retry, takePhoneSetupReceipt(w, r))
 		}
 	}
 }
@@ -158,12 +158,23 @@ func (h *phoneHTTP) pendingPageAnswer(ctx context.Context, checked phoneDecision
 	return phonePageAnswer{}, errPhonePageAnswerChanged
 }
 
-func (h *phoneHTTP) writeRequestPage(w http.ResponseWriter, status int, path string, view phoneAskView, saved bool, retry phonePageAnswer) error {
+func (h *phoneHTTP) writeRequestPage(w http.ResponseWriter, status int, path string, view phoneAskView, saved bool, retry phonePageAnswer, setupFinished bool) error {
 	page := h.page(path)
 	page.Screen, page.Ask, page.Digest, page.CSRF = "request", &view.Ask, view.Digest, view.CSRF
 	page.Saved, page.CanAnswer, page.RetryDecision = saved, view.State == apiv1.AskStateOpen, retry.decision
+	page.SetupFinished = setupFinished
 	page.RetryWaitMillis = (retry.wait + time.Millisecond - 1).Milliseconds()
 	return writePhonePage(w, status, page)
+}
+
+// The short-lived receipt applies only to the authenticated return page.
+func takePhoneSetupReceipt(w http.ResponseWriter, r *http.Request) bool {
+	receipts := r.CookiesNamed(phoneSetupReceipt)
+	if len(receipts) != 1 || receipts[0].Value != r.URL.Path {
+		return false
+	}
+	cookie(w, phoneSetupReceipt, "", time.Unix(1, 0), -1)
+	return true
 }
 
 func (h *phoneHTTP) setupPhonePage(w http.ResponseWriter, r *http.Request) error {
@@ -265,33 +276,6 @@ func (h *phoneHTTP) finishPhoneLoginPage(w http.ResponseWriter, r *http.Request)
 	return h.problemPage(w, authStatus(err), recovery, "Couldn’t finish sign-in", message)
 }
 
-// The notice is emitted after registration and session creation commit. The
-// private runtime supplies no delivery function.
-type phoneSetupNotice struct {
-	Person portal.Principal
-	At     time.Time
-}
-
-func (h *phoneHTTP) finishSetupWithNotice(w http.ResponseWriter, r *http.Request) error {
-	send := h.setupNotice
-	if send == nil {
-		return h.finishSetup(w, r)
-	}
-	response := phonePageReply{ResponseWriter: w}
-	if err := h.finishSetup(&response, r); err != nil {
-		return err
-	}
-	if response.status == http.StatusOK {
-		notice := phoneSetupNotice{h.gate.store.person, h.now()}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), phoneSetupTTL)
-			defer cancel()
-			send(ctx, notice)
-		}()
-	}
-	return nil
-}
-
 // Use the same JSON handlers for browser pages and programmatic clients.
 // The page adapter needs the status and, for a recorded response, its Ask.
 type phonePageReply struct {
@@ -342,6 +326,7 @@ func (h *phoneHTTP) listPhonePage(w http.ResponseWriter, r *http.Request) error 
 	if result.Page.NextCursor != "" {
 		page.NextHref = AsksPath + "?cursor=" + url.QueryEscape(result.Page.NextCursor)
 	}
+	page.SetupFinished = takePhoneSetupReceipt(w, r)
 	return writePhonePage(w, http.StatusOK, page)
 }
 
@@ -418,7 +403,7 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 	var saved apiv1.Ask
 	if err == nil && reply.status == http.StatusOK && json.Unmarshal(reply.body.Bytes(), &saved) == nil &&
 		saved.ID == id && saved.Answer != nil && saved.Answer.Approved != nil && !*saved.Answer.Approved {
-		return h.writeRequestPage(w, http.StatusOK, path, phoneAskView{Ask: saved}, true, phonePageAnswer{})
+		return h.writeRequestPage(w, http.StatusOK, path, phoneAskView{Ask: saved}, true, phonePageAnswer{}, false)
 	}
 	var result struct{ State string }
 	_ = json.Unmarshal(reply.body.Bytes(), &result)
@@ -433,10 +418,10 @@ func (h *phoneHTTP) answerPhonePage(w http.ResponseWriter, r *http.Request, id s
 		return h.problemPage(w, http.StatusConflict, path, "Request changed", "Open the request again and check the new details before answering.")
 	}
 	if readErr == nil && current.State != apiv1.AskStateOpen {
-		return h.writeRequestPage(w, http.StatusOK, path, current, false, phonePageAnswer{})
+		return h.writeRequestPage(w, http.StatusOK, path, current, false, phonePageAnswer{}, false)
 	}
 	if result.State == "unconfirmed" && readErr == nil {
-		return h.writeRequestPage(w, http.StatusServiceUnavailable, path, current, false, phonePageAnswer{"deny", phoneAnswerRetryDelay})
+		return h.writeRequestPage(w, http.StatusServiceUnavailable, path, current, false, phonePageAnswer{"deny", phoneAnswerRetryDelay}, false)
 	}
 	if result.State == "unconfirmed" || errors.Is(err, portal.ErrUnavailable) || reply.status == http.StatusOK {
 		return h.problemPage(w, http.StatusServiceUnavailable, path, "Answer not confirmed",

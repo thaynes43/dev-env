@@ -174,6 +174,10 @@ func (o *phoneBrowserOperator) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == apiv1.PortalPhoneAddedPath {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Method == http.MethodGet {
 		o.reads++
 		if r.URL.Path == apiv1.PortalAsksPath {
@@ -296,7 +300,7 @@ func TestPhoneBrowser(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(filepath.Dir(root), phoneAllowMount), 0700); err != nil {
 		t.Fatal("create disposable browser allow directory")
 	}
-	runtime, err := loadPhoneRuntime(context.Background(), root, filepath.Join(t.TempDir(), "no-installed-portal"))
+	runtime, err := loadPhoneRuntime(context.Background(), privatePhoneMode, root, filepath.Join(t.TempDir(), "no-installed-portal"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +612,7 @@ func (c *phoneBrowserControl) layoutSession(ctx context.Context, credential json
 		return "", err
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	err = c.store.enroll(ctx, phone, func(ctx context.Context, tx pgx.Tx) error {
+	err = (phoneGate{store: c.store, work: make(chan struct{}, phoneWorkConnections)}).enroll(ctx, phone, func(ctx context.Context, tx pgx.Tx) error {
 		record := phoneRecord{
 			Credential: credential, Refresh: "refresh-synthetic-code-layout-" + phoneHandleText(phone), SetupAt: now.Add(-age),
 		}

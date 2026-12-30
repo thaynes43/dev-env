@@ -151,6 +151,14 @@ type phoneOperatorFixture struct {
 	writes   int
 	onRead   func()
 	onAnswer func() bool
+	onNotice func(context.Context, time.Time) int
+}
+
+func (o *phoneOperatorFixture) phoneAdded(ctx context.Context, at time.Time) int {
+	if o.onNotice != nil {
+		return o.onNotice(ctx, at)
+	}
+	return http.StatusOK
 }
 
 func (o *phoneOperatorFixture) open(context.Context, string) (apiv1.AskList, error) {
@@ -288,7 +296,7 @@ func (f phoneHTTPFixture) addPhone(t *testing.T, passkey syntheticPasskey, creat
 	}
 	store := f.db.store[0]
 	record := phoneRecord{Credential: passkey.stored(t), Refresh: refresh, SetupAt: created}
-	if err := store.enroll(context.Background(), phone, func(ctx context.Context, tx pgx.Tx) error {
+	if err := f.replica[0].gate.enroll(context.Background(), phone, func(ctx context.Context, tx pgx.Tx) error {
 		return store.addPhone(ctx, tx, phone, record)
 	}); err != nil {
 		t.Fatal("add disposable phone")

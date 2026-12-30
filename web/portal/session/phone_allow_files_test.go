@@ -546,7 +546,7 @@ func TestPhoneAllowFilesEnrollmentRollbackAndSlots(t *testing.T) {
 		}
 		return portal.ErrUnavailable
 	}
-	err = s.enroll(ctx, id, func(ctx context.Context, tx pgx.Tx) error { return s.addPhone(ctx, tx, id, record) })
+	err = (phoneGate{store: s, work: make(chan struct{}, phoneWorkConnections)}).enroll(ctx, id, func(ctx context.Context, tx pgx.Tx) error { return s.addPhone(ctx, tx, id, record) })
 	s.db.beforeCommit = nil
 	if !errors.Is(err, portal.ErrUnavailable) || !errors.Is(s.allow.check(ctx, id), portal.ErrDenied) {
 		t.Fatal("enrollment did not roll back its allow file")

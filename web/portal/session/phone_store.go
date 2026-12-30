@@ -338,9 +338,10 @@ func (p phoneRecord) active(now time.Time) bool {
 }
 
 // Hold the enrollment lock through file creation and the database commit.
-func (s phoneStore) enroll(ctx context.Context, id Handle, save func(context.Context, pgx.Tx) error) error {
+func (g phoneGate) enroll(ctx context.Context, id Handle, save func(context.Context, pgx.Tx) error) error {
+	s := g.store
 	var created bool
-	err := s.db.run(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := g.runPhoneWork(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := save(ctx, tx); err != nil {
 			return err
 		}
