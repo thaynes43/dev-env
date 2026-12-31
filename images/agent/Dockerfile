@@ -103,7 +103,7 @@ ARG YQ_VERSION=4.55.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
 ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
-ARG OPENTOFU_VERSION=1.13.2
+ARG OPENTOFU_VERSION=1.13.14
 # renovate: datasource=github-releases depName=restic/restic extractVersion=^v(?<version>.+)$
 ARG RESTIC_VERSION=0.20.0
 # talosctl — read-only node triage (dmesg/logs/get) via apid. It stays on the minor
