@@ -297,6 +297,22 @@ spec:
                 - answeredAt
                 - answeredBy
                 type: object
+              closure:
+                description: Closure is set by the operator when the requester has
+                  ended.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  reason:
+                    enum:
+                    - requester-ended
+                    maxLength: 15
+                    type: string
+                required:
+                - at
+                - reason
+                type: object
               state:
                 enum:
                 - open
@@ -317,6 +333,11 @@ spec:
               rule: self.state != 'answered' || has(self.answer)
             - message: only an answered ask has an answer
               rule: self.state == 'answered' || !has(self.answer)
+            - message: only a withdrawn ask has a closure
+              rule: self.state == 'withdrawn' || !has(self.closure)
+            - message: closure is recorded when an open ask is withdrawn
+              rule: '!has(self.closure) || has(oldSelf.closure) || oldSelf.state ==
+                ''open'''
         required:
         - spec
         type: object
@@ -332,6 +353,12 @@ spec:
         - message: an info or approval answer has no username
           rule: '!has(self.status) || !has(self.status.answer) || self.spec.type ==
             ''grant'' || !has(self.status.answer.answeredBy.username)'
+        - message: only an info or approval ask can record requester closure
+          rule: '!has(self.status) || !has(self.status.closure) || self.spec.type
+            in [''info'', ''approval'']'
+        - message: ask closure is set once
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.closure) || (has(self.status)
+            && has(self.status.closure) && self.status.closure == oldSelf.status.closure)'
     served: true
     storage: true
     subresources:

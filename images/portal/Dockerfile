@@ -4,7 +4,7 @@
 #
 #   docker build -f images/portal/Dockerfile --build-arg COMMIT=$(git rev-parse HEAD) .
 
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS build
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 WORKDIR /src
 # renovate: datasource=github-releases depName=google/go-licenses
 ARG GO_LICENSES_VERSION=v2.0.1
@@ -21,7 +21,7 @@ RUN mkdir -p /out/licenses/go-stdlib \
  && mkdir -p /out/licenses/go-modules \
  && cp "$(go env GOROOT)/LICENSE" /out/licenses/go-stdlib/LICENSE
 
-FROM gcr.io/distroless/static:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /src/bin/dev-env-portal /usr/local/bin/dev-env-portal
 COPY LICENSE images/THIRD_PARTY.md /usr/share/doc/dev-env/
 COPY --from=build /out/licenses/ /usr/share/licenses/dev-env/

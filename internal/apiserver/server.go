@@ -22,6 +22,7 @@
 //	GET    /v1/portal/asks                 portal list (?state=open|all)
 //	GET    /v1/portal/asks/{id}            portal read, any state
 //	POST   /v1/portal/asks/{id}/answer     portal answer; v1 writes no inbox message
+//	POST   /v1/portal/approvals/phone-added   store a phone enrollment notice, approval app only
 //	POST   /v1/grants                      request an access grant, sessions only (D-56)
 //	GET    /v1/grants                      list, with filters
 //	GET    /v1/grants/{name}               one grant
@@ -189,6 +190,8 @@ type Server struct {
 	// Exec runs agentd's commands in a session's pod, for the log and message
 	// routes (D-08, D-65). Nil answers those routes with 503.
 	Exec PodExecutor
+	// ThreadTitles enables the native thread rename route and titled starts.
+	ThreadTitles bool
 	// Policy names the callers the API serves.
 	Policy Policy
 	// Shelf lists the rescues on the shared volume, for GET /v1/rescues and a
@@ -277,6 +280,11 @@ type Server struct {
 	// Asks serves /v1/asks and /v1/portal/asks (OpenProject Epic #254). Nil leaves both
 	// unregistered. v1 does not write an inbox message when an ask is answered.
 	Asks *asks.KubeStore
+	// PhoneNoticeNamespace is the operator's pod namespace. The approval app
+	// may write notices here only while its caller and the Ask routes are on.
+	PhoneNoticeNamespace string
+	// ApprovalPush is the home portal subscription route. Nil leaves it absent.
+	ApprovalPush *PortalApprovalPush
 	// ProviderSourceReports is one fixed current-source slot.
 	// Nil, or RouteEnabled false, leaves both methods unregistered.
 	// Selection.MaxAge does not register the route.
@@ -337,6 +345,18 @@ type route struct {
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.registerRoutes(mux)
+	if s.Policy.PortalApprovalsIssuer != "" {
+		return s.fencePortalApprovals(mux)
+	}
+	return mux
+}
+
+type routeRegistrar interface {
+	Handle(pattern string, handler http.Handler)
+}
+
+func (s *Server) registerRoutes(mux routeRegistrar) {
 	if len(s.PortalConversationTargets) > 0 {
 		mux.Handle(apiv1.PortalConversationPrefix+"{uid}/conversation", s.serve(route{methods: map[string]handler{http.MethodGet: s.portalConversation}}))
 	}
@@ -354,6 +374,12 @@ func (s *Server) Handler() http.Handler {
 	s.registerReminders(mux)
 	s.registerScheduledWork(mux)
 	s.registerAsks(mux)
+	if s.ApprovalPush != nil && s.Asks != nil {
+		mux.Handle(apiv1.PortalApprovalPushPath, s.serve(route{methods: map[string]handler{http.MethodPost: s.setPortalApprovalPush}}))
+	}
+	if s.Policy.PortalApprovalsIssuer != "" && s.Asks != nil {
+		mux.Handle(apiv1.PortalPhoneAddedPath, s.serve(route{methods: map[string]handler{http.MethodPost: s.portalPhoneAdded}}))
+	}
 	s.registerCodexHosts(mux)
 	mux.Handle(apiv1.CanariesPath+"/{id}/result", s.canaryResultRoute())
 	mux.Handle(apiv1.SessionDirectoryPath, s.serve(route{directory: true, coordinator: true, methods: map[string]handler{http.MethodGet: s.listDirectory}}))
@@ -406,9 +432,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(apiv1.SessionsPath+"/{name}/threads", s.serve(route{methods: map[string]handler{
 		http.MethodPost: s.startThread,
 	}}))
-	mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
-		http.MethodPut: s.renameThreadTitle,
-	}}))
+	if s.ThreadTitles {
+		mux.Handle(apiv1.SessionsPath+"/{name}/threads/{thread}/title", s.serve(route{methods: map[string]handler{
+			http.MethodPut: s.renameThreadTitle,
+		}}))
+	}
 	mux.Handle(apiv1.SessionsPath+"/{name}/decision", s.serve(route{coordinator: true, methods: map[string]handler{
 		http.MethodGet:  s.readChildDecision,
 		http.MethodPost: s.answerChildDecision,
@@ -494,10 +522,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle(ProviderAllowanceReportsPath, s.serve(route{methods: methods}))
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, notFound("no route %s %s", r.Method, publicRequestPath(r.URL.Path)))
-	})
-	return mux
+	}))
 }
 
 // serve authenticates, classifies and dispatches a request, writes the answer
@@ -519,11 +546,7 @@ func (s *Server) serve(rt route) http.Handler {
 				w.Header().Set("Allow", allow)
 				return http.StatusMethodNotAllowed, newError(http.StatusMethodNotAllowed, apiv1.CodeMethodNotAllowed, "%s takes %s", publicRequestPath(r.URL.Path), allow)
 			}
-			tok, err := bearerToken(r)
-			if err != nil {
-				return 0, err
-			}
-			id, err := s.Auth.Authenticate(r.Context(), tok)
+			id, err := s.authenticateRequest(r)
 			if err != nil {
 				return 0, err
 			}
@@ -563,6 +586,7 @@ func (s *Server) serve(rt route) http.Handler {
 				case len(s.PortalLaunchRepos) > 0 && r.Method == http.MethodPost && r.URL.Path == apiv1.PortalLaunchPath:
 				case len(s.PortalConversationTargets) > 0 && r.Method == http.MethodGet && r.URL.Path == apiv1.PortalConversationPrefix+r.PathValue("uid")+"/conversation":
 				case s.portalAskRoute(r):
+				case s.portalApprovalPushRoute(r):
 				case PortalProviderSourceGET(s.ProviderSourceReports.RouteEnabled(), r.Method, r.URL.Path):
 				case PortalAggregateAllowanceGET(s.AggregateAllowanceReports.RouteEnabled(), r.Method, r.URL.Path):
 				case s.portalQuestionAuditEnabled() && r.Method == http.MethodGet && r.URL.Path == apiv1.PortalQuestionAuditPath:

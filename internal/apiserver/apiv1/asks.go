@@ -338,6 +338,18 @@ type Ask struct {
 	State     AskState     `json:"state"`
 	Answer    *AskAnswer   `json:"answer,omitempty"`
 	Delivery  *AskDelivery `json:"delivery,omitempty"`
+	Closure   *AskClosure  `json:"closure,omitempty"`
+}
+
+// AskClosureHeader opts a portal GET into the optional closure field.
+const AskClosureHeader = "X-Dev-Env-Ask-Closure"
+
+const AskClosureRequesterEnded = "requester-ended"
+
+// AskClosure records an operator withdrawal and the time it took effect.
+type AskClosure struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // EffectiveState is the state as of now. An open info ask whose expiresAt, or
@@ -615,6 +627,14 @@ func ValidateAsk(a Ask) error {
 		}
 	default:
 		return askInvalid("state", "must be open, answered, withdrawn or expired")
+	}
+	if c := a.Closure; c != nil {
+		if a.State != AskStateWithdrawn || a.Type == AskTypeGrant || c.Reason != AskClosureRequesterEnded {
+			return askInvalid("closure", "must record a withdrawn info or approval ask whose requester ended")
+		}
+		if c.At.IsZero() {
+			return askInvalid("closure.at", "required")
+		}
 	}
 	if a.Delivery != nil {
 		if a.State != AskStateAnswered {

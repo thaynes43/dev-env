@@ -8,7 +8,7 @@ and
 (OpenProject Epic #254). The operator serves asks only with `--enable-asks`
 (default off), including its leader-only expiry sweeper. Nothing here is installed, and turning the flag on in a cluster
 still needs the Ask CRD and RBAC in haynes-ops. An ask is not an approval until
-a portal reader answers it, and an expired approval is not an approval.
+an authorized portal caller answers it. An expired approval is not an approval.
 
 A grant ask is a third kind ([ADR-021](../.agents/sagas/distributed-dev-env/adrs/021-grants-through-the-asks-board.md)).
 It carries a typed grant scope (`uid`, `scopeDigest`, `type`, `target`, `ttl`,
@@ -115,7 +115,8 @@ MCP status tools).
 ## Routes
 
 Session callers create, list their own, read their own and withdraw their own.
-There is no session answer route. The portal reader lists, reads and answers.
+There is no session answer route. The home portal and the optional approval
+app caller list, read and answer through the portal Ask routes.
 A portal answer carries the actor principal in the body (issuer, subject, and
 an optional display name), the same way the portal message route carries the
 principal the portal authenticated.
@@ -127,8 +128,25 @@ principal the portal authenticated.
 | GET | `/v1/asks/{id}` | owning session | 200 |
 | POST | `/v1/asks/{id}/withdraw` | owning session, while open, not `type=grant` | 200 |
 | GET | `/v1/portal/asks?state=open` or `all` | portal reader | 200 |
-| GET | `/v1/portal/asks/{id}` | portal reader, any state | 200 |
-| POST | `/v1/portal/asks/{id}/answer` | portal reader, while open and unexpired | 200 |
+| GET | `/v1/portal/asks?state=open` | approval app | 200 |
+| GET | `/v1/portal/asks/{id}` | portal reader or approval app, any state | 200 |
+| POST | `/v1/portal/asks/{id}/answer` | portal reader or approval app, while open and unexpired | 200 |
+| POST | `/v1/portal/approvals/phone-added` | approval app | 200 after durable storage or for a retained ID |
+
+The approval app uses `dev-env-approvals/dev-env-v2-approvals`. The operator
+reads the pod directly from the Kubernetes API and checks the token against its
+UID and ServiceAccount. An unreadable pod or a pod being deleted is refused.
+The account is reserved against other caller classes and grant delegation.
+It gets 403 for every route or method outside its four
+entries above, including listing asks with `state=all` or no state.
+
+The account is off by default. To enable it, the operator requires
+`--enable-portal-approvals`, `--portal-approvals-issuer`, `--enable-asks`
+and `--session-namespace=dev-agents`. Asks and the home portal stay in
+`dev-agents`. The issuer is an exact HTTPS URL with
+no user information, query or fragment. The approval app can only answer
+with that exact issuer. While it is configured, the home portal cannot
+answer with it. Both checks run before the store.
 
 `state=open` is the effective state: an open ask whose `expiresAt` (or, for an
 approval, whose `scope.expiresAt`) has passed is not listed as open. A grant
@@ -150,6 +168,63 @@ fail the page. `Complete` is false when `NextCursor` leads to more, or when
 the server skipped an unreadable record. An empty `NextCursor` ends the list.
 `?mine=true` keeps a record only when `spec.context` names the
 calling session; the requester label is not enough.
+
+## Approval phone notices
+
+The new-phone route is available with the existing operator approval flag pair.
+It takes only a 64-character lowercase hex `id` and a UTC RFC 3339
+`addedAt`. The time can be up to 10 minutes old or one minute ahead of the
+operator's clock. For a valid retry, a retained ID returns 200 without an update.
+The home portal and all other callers receive 403. Five new IDs can be stored
+in a rolling 24 hours, measured by the operator's storage time. Further new
+IDs receive 429 until a slot opens. A missing, malformed or unavailable
+ledger returns 503. Agents can read the ledger. Generate each ID from 32
+random bytes independent of the phone and reuse it when retrying that notice.
+
+Set keeper `--enable-phone-notices` and
+`--phone-notice-removal-url=https://...` to deliver notices. The keeper must
+use leader election, the existing Pushover credential files and an HTTPS
+Pushover endpoint. It uses `--notice-timezone` (default `America/New_York`)
+for the timestamp in the fixed **New approval phone** message. The keeper polls
+every five seconds and delivers at any hour with its own retry backoff.
+The Ask notification window and budget do not apply. When Pushover confirms
+acceptance, the keeper holds the receipt in memory until it can record it.
+The keeper keeps delivering new notices during a ledger write outage and
+records the pending receipts when updates succeed again. A restart between
+acceptance and recording can repeat a push. The keeper retains unsent notices
+indefinitely and removes sent entries 40 days after delivery. The ledger holds
+up to 4,096 entries. If it fills, new IDs receive 503 and pending entries remain.
+
+The keeper logs an error as soon as a ledger read or update fails, or when
+a notice remains unsent five minutes after it was stored. Each error repeats
+at most once every ten minutes while the problem persists. The keeper logs
+one recovery message when each problem clears.
+
+GitOps must precreate the mutable ConfigMap `dev-env-phone-notices` in the
+operator pod's namespace (`dev-env-system` by default) with the single data
+key `notices.json` initialized to `{}`. Put the annotation
+`kustomize.toolkit.fluxcd.io/ssa: IfNotPresent` on the manifest so Flux creates
+the ledger once. A normal Flux apply would reset the runtime data. The
+keeper's `--namespace` must point to the same namespace.
+[Flux apply policies](https://fluxcd.io/flux/components/kustomize/kustomizations/#controlling-the-apply-behavior-of-resources)
+
+Install a `ValidatingAdmissionPolicy` with `failurePolicy: Fail` and a `Deny`
+binding. Match this ConfigMap by namespace and name and allow `UPDATE` and
+`DELETE` only from the operator and keeper service accounts.
+[Kubernetes admission policy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)
+
+Grant the operator and the keeper each `get` and `update` on core
+`configmaps` with `resourceNames: ["dev-env-phone-notices"]` in that
+namespace. These are the only extra Kubernetes permissions. The operator
+appends notices and the keeper leader records receipts and prunes sent
+entries. Both updates use the resourceVersion from a named, uncached read.
+
+The operator approval flags and keeper phone notice flag default to off.
+With them off, the route is absent and neither process accesses the ConfigMap.
+Enable the flags in the same rollout. Start the keeper with
+`--enable-phone-notices` first and verify it can read the ledger. Then set
+the operator's `--enable-portal-approvals` and `--portal-approvals-issuer`
+together. Enabling the operator alone accepts notices with no sender running.
 
 ## Time and approval scope
 
@@ -181,31 +256,99 @@ whose effective state is still open. It repairs the other labels. An
 unconfirmed count is 503. At or above 80 percent of a bound the operator logs
 and increments `dev_env_asks_near_limit_total`.
 
-## Expiry sweeper
+## Ask sweeper
 
 The operator reuses `--enable-asks` for a leader-only sweeper; enabling asks
 requires leader election. Every minute it scans at most nine pages of 500
 records, without trusting the state label. It applies `EffectiveState` to the
 Ask deadline and, for approval, the scope deadline. An absent state is open.
-A grant ask is left as it is: the sweeper does not expire it because a clock
-passed. Info and approval asks still expire. The list snapshot selects only
-records needing a status or label change for
-an authoritative GET; unchanged, answered and withdrawn records need no GET.
+A grant Ask has no sweep deadline. The sweeper repairs its open state label
+without changing its status. Info and approval asks still expire. The list
+snapshot selects records needing an expiry status or label change for an
+authoritative GET.
+Expiry and label repair still cover pages already read if the scan fails or
+reaches its page bound.
 An expired open info or approval Ask becomes `expired` through a status update carrying its
 resourceVersion. On conflict it rereads, so an answer that already committed
-wins. Answered and withdrawn Asks are untouched, even after approval expiry.
+wins.
+
+After a complete scan, the sweeper checks the requester of each open info or
+approval Ask. It can withdraw the Ask if the live Session matches its stored
+name and UID, is in task mode, has a final result, and reports that the agent
+has exited. Summoned and Cursor tasks qualify. An ordinary private Claude
+or Codex task qualifies if the operator would set the retention latch at the
+next boot and any running executor already has it. Shared tasks and tasks that
+can still boot or restart without the latch keep their own deadlines.
+The recorded task finish must follow the Ask's creation. An Ask from the
+same second or later keeps its deadline. The sweeper rechecks the Session
+before writing and checks whether its pod could be running a continuation.
+For a private Claude task with a running pod, the sweeper waits for evidence
+that the supervised Remote Control continuation has also exited.
+If the exact Session UID is gone, the sweeper waits for two live observations
+at least one minute apart. An incomplete scan clears that evidence.
+The history keeps the Ask with the recorded closure time and the reason
+`requester-ended`. The portal shows “The agent has finished. This request no
+longer needs an answer.” A late answer gets HTTP 409. The keeper checks
+the selected Ask again before sending a reserved push.
+The sweeper reads the Ask back after the write. If the stored Ask lacks the
+closure fields, it logs the error and pauses requester closures until the operator restarts.
 
 Label repair uses an optimistic CAS patch. A crash after the status write
-leaves a label the next pass can repair. An incorrect label on an open Ask
-is also repaired. With the flag off, no sweeper is registered and no Ask scan
-or write runs. Answer-time expiry checks still apply independently.
+leaves a label the next pass can repair. With the flag off, the operator
+registers no Ask sweeper. Answer-time expiry checks still apply independently.
+
+## Standalone decision page prototype
+
+Open `/portal/projects/dev-env/environments/internal/asks/<ask-id>` to see one
+request. If the portal needs a sign-in, it returns to that exact request after
+sign-in and checks current group membership before showing it. A link to the
+Asks board with `?ask=<ask-id>` forwards to the page for that request.
+
+Tom decided on 2026-12-30 that one tap approves a request or grant, with the
+target, action, duration or expiry, and shell safety details above the buttons.
+The buttons appear 0.6 seconds after the page, so the second tap of a double tap
+on a link cannot answer the request that just opened.
+Questions offer listed options and free text where the requester allows it.
+The form binds to the displayed request. The portal reads it again before
+sending the answer. A changed request must be read again.
+
+Receipts put the outcome first, use New York date and clock time, and offer
+Next request when another one is open. A finished page that becomes visible
+again after more than five seconds opens the current list of open requests.
+If access ends after a confirmed save, the portal confirms the save without
+showing request details.
+
+If sign-in ended, the page links to sign in again and return to this request.
+If access was removed, the page gives no recovery link. A refused form,
+conflict, or unavailable answer links back to the request, including when
+the identity provider is unavailable or a reservation conflicts during a
+live sign-in. A reservation conflict says the first answer may have been saved.
+
+After an unclear result, the retry names the answer and checks the earlier
+reservation. Reusing a reservation reads the request again without sending
+an answer. The page shows a receipt if the same answer is already recorded
+for this person. If the request still matches and is open, the first send
+may still land. The page offers only a resend of the same answer, bound to
+the first attempt. Other fresh records are shown read-only. A send that
+loses to an existing answer shows the current record when available.
+The operator keeps one final answer per request.
+
+Generate offline board and decision previews with
+`go run ./web/portal/preview --asks /path/to/new-preview-directory`. The
+`ask-decision-*.html` files use synthetic data and follow the browser's light
+or dark appearance. The prototype is tested with fake sign-in. Installation,
+the keeper link switch, and acceptance on a phone are separate steps.
 
 ## Keeper notifications
 
 The keeper adds `--enable-ask-notifications` (default false). It requires
-leader election, `--ask-notify-portal-origin=https://<portal-host>` and the
-existing Pushover credential files/endpoint flags. It runs independently of
-login notices. **Q-255-02 is unanswered; live Ask pushes remain held.**
+leader election, the existing Pushover credential files and endpoint flags,
+and `--ask-notify-portal-origin`. The optional `--ask-notify-approval-origin`
+must be a different origin. Each must be HTTPS, with no credentials, query,
+fragment, or path beyond an optional trailing slash. Ask notifications run
+independently of login notices.
+Ask pushes are live. In Q-255-02 on 2026-11-10, Tom approved the daily window
+from 07:00 to midnight America/New_York.
 Invalid Ask notification settings log one fixed diagnostic and disable only
 Ask notifications; the credential keeper continues minting tokens.
 
@@ -213,26 +356,53 @@ Every 30 seconds, the keeper reads a bounded Ask list from the API server and
 rechecks the selected Ask with GET. Only effectively open Asks can notify.
 An unreadable Ask does not block pushes for readable records. An incomplete
 scan preserves all dedupe entries because it cannot prove any Ask absent.
-The title and body are both `An agent needs your answer`, priority 0. The
-link is the configured HTTPS origin plus
-`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. If sign-in is
-needed, the portal returns to the same Ask link after a successful sign-in and
-checks the signed-in person's current access before showing it. The push carries
-no question, PR title, principal, token or approval material.
+The title is `An agent needs your answer` and the priority is 0. For a
+home portal push, the body is `An agent needs your answer. The link opens on
+your home network.` The `Open Asks` link is the portal origin plus
+`/portal/projects/dev-env/environments/internal/asks?ask=<id>`. The portal
+forwards it to the page for that request. If sign-in is needed, the portal
+returns to that page after sign-in and checks the person's current access. If
+the callback fails, its retry link returns to the original Ask when it can recover
+the validated link from the login cookie and state. Otherwise it opens the Asks
+page.
+
+The phone approval link is off by default. With
+`--ask-notify-approval-origin=https://<approval-host>`, approval and grant Asks
+get the body `An agent needs your answer. Tap to approve or deny.` Their
+`Open request` link goes to the phone approval app at the configured origin plus
+`/portal/projects/dev-env/environments/internal/asks/<id>`, with no query.
+Info Asks keep the home portal push. The keeper chooses the link from the
+type returned by the GET of the representative Ask. The Ask ID in the link
+is the only request data in either push.
+
+Switch the keeper link last, after the approved public route and phone app
+are installed and verified. Add `--ask-notify-approval-origin` alongside
+the required `--ask-notify-portal-origin`. To roll back, remove only
+`--ask-notify-approval-origin`. Keep the Ask notification ConfigMap in both
+directions. Already recorded groups, including mixed groups from before the
+switch, keep their dedupe entries and rate timestamps. Earlier pushes keep
+their original links. An eligible retry uses the current flag and the fresh
+type of the original representative. Asks without a ledger entry use the
+grouping and link rules in effect when their next slot is available.
 
 Pending Asks from the same original requester coalesce into one push linking
-the oldest pending Ask. All those IDs are marked done for notification
-purposes with their representative, including after a failed attempt. If the
-representative closes before its eligible retry, its coalesced siblings get
-no separate push; their durable questions stay visible on the board. Later
-Asks wait for an eligible slot. Caps are
+the oldest pending Ask in the group. With the phone origin set, approvals
+and grants share a group and info Asks get their own group. Each poll tries
+approval and grant groups first. An info group from the same requester
+then waits for the next eligible slot. Without the phone origin, the keeper
+groups all types together by requester and uses the oldest Ask as the link.
+All IDs in a group are deduplicated with their representative, including
+after a failed attempt. If the representative closes before its eligible
+retry, its coalesced siblings get no separate push; their durable questions
+stay visible on the board. Caps are
 one Ask push per requester per five minutes and six Ask pushes per configured
 recipient per rolling hour. Reservations, including failed attempts, consume
 slots conservatively. The keeper has one configured Pushover recipient; its
 Ask ledger applies across credential rotation. Login notices use their own
 existing policy.
 
-A reservation allows at most five seconds for the ConfigMap write. Caps use
+A reservation allows at most five seconds for the ConfigMap write and the
+final Ask read combined. Caps use
 the rounded-up latest permitted dispatch time, so slow storage cannot shorten
 the intervals. A late write, closed window or expired selected Ask prevents
 dispatch after the reservation. Cap intervals include that five-second budget
@@ -243,7 +413,10 @@ keeper's namespace, is selected by `--ask-notify-state-configmap`; it must
 differ from the login-notice ConfigMap.
 `state.json` holds only Ask/group IDs, SHA-256 requester UID IDs and UTC
 Unix-second attempt/retry timestamps, plus a schema version. It retains at
-most 4096 Ask IDs and groups, with at most two attempts per group. Entries for
+most 4096 Ask IDs and groups, with at most two reservation timestamps per
+group. A separate bounded ConfigMap key carries any displaced timestamps
+from confirmed no-dispatch attempts for the remainder of their rate window.
+Older keepers can still read the state and page keys. Entries for
 existing Asks remain deduplicated; an absent Ask's entry can be removed only
 after a complete authoritative scan and the one-hour rate window. Size bounds
 are 896 KiB for state and 960 KiB for state plus page records. Capacity, ledger/list read,
@@ -257,10 +430,10 @@ State, rate reservation and the `recorded` page commit in one CAS before the
 send. Confirmed Pushover acceptance becomes `sent`; it proves neither phone
 delivery nor reading. A transport timeout, 5xx, unconfirmed 2xx or lost outcome
 is Unknown (`ambiguous`, or `recorded` when no outcome was saved), and is never
-automatically repeated. Missing credential files or dispatch refused before
-the sender call (late reservation/window boundary) mean definitely no request;
-that failure may retry once after at least five minutes, while the selected
-Ask is still open and all caps/windows allow. Other 4xx responses are `failed` without an
+automatically repeated. A late reservation, closed delivery window or a failed
+final Ask read can defer dispatch again after at least five minutes while the
+selected Ask is still open and the caps and window allow. Missing credentials
+at the sender keep the existing one-retry limit. Other 4xx responses are `failed` without an
 automatic retry. The existing pages lookup is not extended to this separate
 ConfigMap by lane B.
 

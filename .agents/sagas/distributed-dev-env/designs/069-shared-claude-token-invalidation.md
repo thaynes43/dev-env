@@ -867,6 +867,7 @@ stops emitting that observation. Text `agent-run show` requests the optional
 named Session view with `?claude-login-state=v1`. The view omits the key when
 there is no observation. Default JSON, strict show and usage export keep their
 existing view. A routine gap reads "login changing over".
+Only human, client and ordinary session callers can receive `claudeLoginState`.
 
 The counts and ages feed dashboard panels. The two unrouted warnings cover a
 rejection standing for three minutes and a subagent still stopped 30 minutes

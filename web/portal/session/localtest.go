@@ -440,10 +440,13 @@ func (s *localTestStore) TakeLogin(_ context.Context, h Handle, state string, no
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.logins[h]
-	if !ok || v.State != state || !now.Before(v.ExpiresAt) {
+	if !ok || v.State != state {
 		return Login{}, portal.ErrDenied
 	}
 	delete(s.logins, h)
+	if !now.Before(v.ExpiresAt) {
+		return Login{ReturnTarget: v.ReturnTarget}, portal.ErrDenied
+	}
 	return v, nil
 }
 func (s *localTestStore) PutSession(_ context.Context, h Handle, v Record) error {

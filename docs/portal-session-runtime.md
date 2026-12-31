@@ -174,9 +174,17 @@ catalog dev-env/dev-env, may later be wired. No broad helper token, session-deta
 fallback, prompts, logs, streams, downloads, mutation or grants.
 
 The callback defaults to dev-env/internal Sessions. When sign-in started from an
-Asks link, the callback uses the allowlisted path and query in the consumed
-login transaction (OP945). Exact TLS Host
-checks remain; forwarded headers cannot establish trust. Future GitOps must use
+Asks link, a successful callback uses the allowlisted path and query in the
+consumed login transaction (OP945). A failed callback serves a static page
+with a link to start again. Its stylesheet is allowed by its exact CSP hash.
+The host-only, Secure, HttpOnly, SameSite=Lax `__Host-portal-login` cookie
+(`Path=/`) lasts 10 minutes so a slow sign-in can still recover the original
+link. The server record expires at the configured login TTL. If the cookie and
+state match an available record, the callback consumes it once and the retry
+link uses its validated return target. An expired record can only provide
+that target (OP219). If expiry cleanup has already removed the row, or the
+cookie and state cannot recover a usable target, the link opens the Asks page.
+Exact TLS Host checks remain. Forwarded headers cannot establish trust. Future GitOps must use
 verified Traefik-to-Go TLS, same-namespace backend, per-backend CA/serverName
 ServersTransport and isolation. Shared insecureSkipVerify is forbidden for this
 backend. Live IdP, proxy spoof/bypass, HBA, replica promotion and restore
@@ -243,6 +251,10 @@ INSERT collisions cannot replace existing rows. Live role, DB/auth,
 shared Authentik secret-safe logging, proxy/isolation and Gate A remain held.
 
 ## Default-off portal action source configuration
+
+These session actions use the home portal's operator account. The phone
+approval app has a separate operator account limited to three Ask operations.
+See [the Ask routes](asks.md#routes) for its flags and issuer rule.
 
 Source may optionally read `config/session-actions.json` under the existing
 portal root. Absence leaves send and private history disabled. The object may
@@ -641,3 +653,383 @@ Tasks failure page and leaves headroom for the existing final checks and renderi
 ## Tasks list truth (#253)
 
 A task detail always shows Execution owner and Accountable owner, each as recorded or "Not recorded". The list keeps the short owner and shows "Owner not recorded" when both are empty. The next action is one line from the status alone: "Waiting for approval", "Waiting for an answer", "Paused: resume needs its owner", or "On hold". In progress and every other status have no next action. The detail shows "Last updated" with the age and the UTC time. A work package is a fixture only when its raw description starts with one of three exact prefixes: "Synthetic fixture", "Synthetic acceptance fixture" or "Negative authorization probe". The match is case-sensitive, the description is not trimmed, and the subject is never read. A fixture gets a Fixture badge and is listed under "Fixtures (synthetic)" after the real groups. It stays visible and is omitted from Needs attention, including that rail count. A Needs attention task's detail opens with the Needs attention panel: the status once, as the reason, then the next action when there is one. Unknown stays Unknown.
+
+## Phone approvals (DESIGN-082)
+
+The `approval-private` command starts the phone approval server for disposable
+tests. It requires its own configuration mount at `/etc/dev-env-approval-private`
+and a separate writable mount at `/etc/dev-env-approval-phones`. Both replicas
+must mount the same volume there. A missing file counts as a removal.
+The server binds TLS on IPv4 loopback. The issuer, operator and browser origins use
+separate reserved `.test` names with explicit ports. The issuer, operator and
+PostgreSQL clients dial loopback and verify the configured TLS peers. Normal
+portal startup continues to use the installed portal assembly.
+
+The private mount accepts this exact file set.
+
+| File | Contents |
+| --- | --- |
+| `config.json` | `origin`, `issuer`, `subject`, `clientId`, `operatorOrigin`, and integer `databasePort` |
+| `tls.crt`, `tls.key` | Disposable HTTPS certificate and key for the exact browser hostname |
+| `issuer-ca.crt`, `operator-ca.crt`, `db-ca.crt` | Fixture trust roots for the three backends |
+| `oidc-secret`, `operator-token`, `db-password` | Disposable client, operator and database credentials |
+| `phone-key`, `phone-generation` | Independent 32-byte AES key in standard base64 and a generation of 32–128 letters, digits, hyphens or underscores |
+
+The private database and role are both named `dev_env_approval_private`.
+
+### Public mode
+
+Select `approval-public` as the portal image's only argument. The command is
+off by default and takes no options. The TLS listener is `:8443`. Send HTTPS
+with Host `approve.haynesnetwork.com` exactly, including for probes. The
+browser origin is `https://approve.haynesnetwork.com` and the passkey
+relying party ID is `approve.haynesnetwork.com`.
+
+Mount the file set above read-only at `/etc/dev-env-approval`. In public
+mode `config.json` contains only two nonempty strings, `subject` and
+`clientId`. Use the approved Authentik account's exact subject and the
+approval application's confidential client ID. The listener certificate and
+key must serve `approve.haynesnetwork.com`. Both modes accept the exact
+set as regular files or as one Kubernetes projection with `..data` and the
+per-file links. Each replica must be able to read the files. Keep the
+installed config mount `/etc/dev-env-portal` and the other approval mode's
+config mount absent.
+
+Both copies read the sealing key, generation, TLS certificate and key, CAs,
+OIDC client secret and subject at startup. A running copy keeps its old
+values until it restarts. The install must restart both copies whenever the
+Secret or serving certificate changes. The quickest way to stop approvals
+is to remove the public route or turn off the Authentik application.
+
+Run the replicas under the dedicated account in the `dev-env-approvals`
+namespace. Disable the default Kubernetes API token mount and project the
+operator-audience token explicitly as `operator-token`. Grant the image's
+nonroot user read access to the projection. Use TCP 8443 for the application
+Service and HTTPS for liveness on `/healthz` and readiness on `/readyz`.
+Set the probes' Host header to the browser host. The ingress must preserve
+that Host and verify the backend TLS certificate using the same DNS name.
+
+Provide DNS and network access to these three fixed destinations. The three
+CA files are independent trust bundles. The HTTPS clients reject redirects
+and use direct connections. PostgreSQL requires full TLS verification.
+
+| Destination | What the installation provides |
+| --- | --- |
+| `https://authentik.haynesnetwork.com/application/o/dev-env-approvals/` | A confidential PKCE client with callback `https://approve.haynesnetwork.com/auth/callback`, signed RS256 ID tokens with `auth_time`, scopes `openid profile offline_access`, and UserInfo with live account and group claims. Mount its client secret and trust root. |
+| `https://dev-env-operator.dev-env-system.svc.cluster.local:8443` | A projected, rotating token for `dev-env-approvals/dev-env-v2-approvals`, audience `dev-env-operator`. Mount the operator trust root. The operator must allow this account to list, read and answer Asks as the configured issuer and subject and use `POST /v1/portal/approvals/phone-added`. Enable the operator and keeper notice delivery for this install. |
+| `postgres16-rw.database.svc.cluster.local:5432` | Database `dev_env_approvals`, login role `dev_env_approvals_runtime`, password and database trust root. Issue the server certificate for the fixed DNS name. |
+
+Mount the same writable CephFS `ReadWriteMany` volume (storage class
+`ceph-filesystem`) at `/etc/dev-env-approval-phones` on both replicas.
+Give the image's runtime user access to read, create and delete its files,
+and use the same sealing key and generation on both replicas. Restrict
+access to the app's account and namespace. Before exposure, verify removal
+across two pods on separate nodes with this volume.
+
+### Shared runtime
+
+Apply migrations 001 and 002 to the mode's `portal` schema as a separate
+database owner. Give the runtime role CONNECT on its database, USAGE on
+`portal`, SELECT, INSERT and DELETE on `sessions` and
+`approval_challenges`, and SELECT, INSERT and UPDATE on `approval_phones`.
+Phone records authenticate the table, person, phone ID, generation, expiry
+and removal state. The approval session lasts up to ten minutes and the
+setup session up to five minutes. Both cookies carry a tag that the app
+checks before contacting PostgreSQL, Authentik or the operator. The tag
+uses a key derived from the sealing key and binds the cookie to its purpose,
+mode and generation. PostgreSQL still stores the hash of the random handle.
+Anyone with an older, untagged cookie must open the request or sign in again.
+
+A protected read or dispatch needs the exact live session, its active sealed
+phone, a fresh access token from a serialized refresh, and matching UserInfo
+with both `portal_is_active` and `portal_is_admin` true. Map the latter claim
+to live membership in the approval application's allowed group. Replacement refresh tokens keep the
+original cutoff, 30 days from setup. A missing replacement keeps the prior
+token. Read admission shares a burst of four and refills at two reads per
+second per session across replicas. This covers the Ask list, details and
+the phone list.
+Answer POSTs use a burst of eight and refill at one answer per second per
+session on each replica. A valid phone session and matching CSRF token are
+required before admission. Each replica stores at most 1,024 answer buckets
+and can reclaim fully refilled buckets. Both phone modes send
+`Strict-Transport-Security: max-age=31536000` and
+`Cross-Origin-Opener-Policy: same-origin`. They send
+`Cache-Control: no-store, no-transform` on every response. The app ignores
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-Ip`,
+`Cf-Connecting-Ip`, `Cf-Ray` and `Cf-Visitor`. It refuses forwarded identity
+assertions.
+Two transactions per replica can hold main-pool connections across
+provider or operator calls. A third connection keeps short session lookups
+available. Removal uses a separate pool after session proof.
+
+During setup the app sends the operator an independent random notice ID and
+the current UTC time. It must get HTTP 200 before creating the allow file
+and committing the phone and session. A refused, timed-out or unreachable
+operator leaves no phone or file and spends that one-use registration
+challenge. HTTP 429 reports the daily limit. Each new attempt requires a
+fresh challenge. An acknowledged notice can outlive a failed file creation
+or commit. The operator token is read anew for each call, including notices.
+
+The allow file is empty. Its filename is a hex HMAC-SHA256 over the generation
+and phone ID, using a key derived from the sealing key. The server creates the file
+exclusively and syncs it and its directory. If the commit result is unknown,
+the server attempts to unlink the file and queues the phone for removal. A
+committed row supplies the grant for revocation. A rolled-back setup can retry.
+Rows missing an allow file do not take an enrollment slot. Cleanup removes
+files older than 31 days in bounded batches with one directory sync per batch
+that removes files. Keep this directory out of backups. If the directory is
+lost, set up the phones again.
+
+Removal verifies the session and CSRF, then unlinks the phone's allow file
+and syncs the directory. When that succeeds, the server marks the row and
+starts Authentik revocation. It attempts the unlink even when the row cannot
+be read or another removal is in progress.
+A setup session can address the current owner's files for this generation.
+If unlink or sync fails, the requesting replica refuses the phone locally
+and reports that removal is unfinished. It still makes a best-effort
+database mark with `NOWAIT` and its own 250 ms deadline. The other replica
+refuses the phone once that sealed mark commits. Either replica can then
+resume after a restart and finish the removal when it can unlink and sync.
+Revocation waits for a successful unlink and directory sync.
+Each replica retains up to four IDs whose records it has yet to open.
+Those entries expire after 30 days. A self-removal can reclaim a place held
+for an unverified ID from a setup session.
+
+An open, read or answer checks the file before token refresh and again under
+the phone row lock. The server also checks around the row lock when saving a
+rotated token. A temporary storage failure during rotation preserves the new
+token and refuses the current request. The active phone can reopen once
+storage recovers. A check opens the file without following symlinks and
+requires a regular file with at least one link. Each replica allows four
+outstanding filesystem operations, including ones stuck in the kernel.
+An operation has 250 ms to acquire a slot and complete. The server refuses
+access if the mount, file or an operation slot is unavailable. It checks
+again after the operator read and just before dispatching an answer. An
+answer past the dispatch check may already be on its way.
+
+The record read, database mark and token lock each have a separate 250 ms
+wait. After the file is gone, the removal can call Authentik with a remembered
+grant even if PostgreSQL cannot provide a lock or store the mark. In-flight
+replacements and replacements whose database write cannot be confirmed are
+retained for revocation. Unfinished removals retry with delays that double
+from five seconds to five minutes. The server keeps opened grants and proof
+until it confirms a sealed tombstone under the token and row locks. It can
+resume revocation after restart using readable sealed tombstones.
+
+A missing or restored database row cannot restore access after the file has
+been removed. A restart can still lose revocation work when the tombstone
+is absent. The server cannot revoke a token it never opened. Previously
+issued access tokens may work at Authentik until they expire. The app needs
+a fresh refresh-token check before reading or dispatching.
+
+Discoverable opening and full sign-in starts make no database writes and
+have no shared start limit. Opening returns a sealed value in
+`challenge`. Sign-in sets a sealed login cookie, and its callback also
+requires the browser cookie. The values authenticate their purpose,
+browser, expiry, person and generation. Bootstrap renews the existing valid
+browser cookie so opening another tab can leave an in-progress sign-in intact.
+An opening records one use after
+verifying the enrolled passkey signature. PostgreSQL admits the first use
+across replicas. A replica also remembers known uses through the proof's
+two-minute expiry, including when a use row has been deleted. That memory
+holds up to 256 IDs per phone and 768 per replica. A replica that has never
+seen the proof relies on the shared use row.
+
+A sign-in records one use after the code exchange and identity checks.
+A second successful exchange of the same sign-in loses the proof and the
+server attempts to revoke that exchange's grant. PostgreSQL holds at most
+256 unexpired uses per phone for opening and 256 for full sign-in. A replica
+allows four simultaneous callback token exchanges. If a place is still
+unavailable after 200 ms, the callback returns 429 and preserves the login
+cookie and proof for retry. The page retries the same callback once after
+three seconds and leaves a Try again link if the retry also returns 429.
+A rejected code releases its place as soon as the exchange ends.
+The callback error page uses the sealed return path only after the browser
+binding and OAuth state match.
+
+Registration and approval still require a session and each have a
+capacity of 256 stored challenges. Approval keeps the two latest live
+challenges per session across replicas. A failed registration can start
+again during the same setup session with a fresh one-use challenge.
+Registration options exclude the passkeys of live phones. The enrollment
+transaction checks the three-phone limit, duplicate credentials and
+grants already present in a sealed phone record. The enrollment and
+session consumption commit together. Setup checks the current account
+and group using its sealed access token. Older setup
+sessions save any refresh token replacement before checking UserInfo
+or enrolling, within the original five-minute deadline.
+When cleanup reclaims an expired setup grant, it checks the sealed phone
+records before sending a revoke so a restored setup row cannot revoke
+the grant in an enrolled phone's record.
+
+Both approval commands expose this exact route list.
+
+| Method and path | Contract |
+| --- | --- |
+| GET `/auth/bootstrap` | Sets or renews the short browser cookie and returns its CSRF token |
+| POST `/auth/login`, GET `/auth/callback` | Starts a PKCE code flow with `offline_access` and fresh authentication. The start may include a JSON `return` with the exact list or Ask path. A verified callback goes to `/phone/setup` |
+| GET `/phone/setup`, POST `/phone/setup/begin`, POST `/phone/setup/finish` | Returns the setup CSRF token and return target, starts registration, and completes it with `challenge`, `phone`, `credential` and an optional short `label`. The `phone` value is the options' `publicKey.user.id`. Setup requires signed Authentik authentication within five minutes. A full list of phones returns `phone-limit`. A duplicate credential returns `already-set-up` |
+| POST `/phone/open/begin`, POST `/phone/open/finish` | Starts and completes a discoverable passkey assertion with `challenge` and `credential`, then sets a new session cookie |
+| GET `/portal/projects/dev-env/environments/internal/asks`, GET `/portal/projects/dev-env/environments/internal/asks/<id>` | Returns a page of open approvals with an optional cursor, or an exact Ask with its display digest and state. Both include a CSRF token |
+| POST `/portal/projects/dev-env/environments/internal/asks/<id>/challenge`, POST `/portal/projects/dev-env/environments/internal/asks/<id>/answer` | Starts approval with `digest`, then accepts `decision` and `digest`. Approve also requires `challenge` and `credential`. Deny uses the live session. An uncertain reply returns `unconfirmed` and only the identical decision can retry. A Deny for the same request and display while Approve is pending returns `approve-pending` |
+| POST `/phone/remove`, POST `/auth/logout` | Removes the phone for the current session with an empty JSON object, or removes an explicit `phone` ID with a fresh setup session. Repeating removal retries provider proof. Logout ends the browser session |
+| GET `/phone/this` | Lists current phones with device and browser labels and setup and end dates. Older records display Phone. Removing a different phone opens fresh sign-in and the setup list |
+| GET `/phone/app.js`, GET `/phone/app.webmanifest`, GET `/phone/icon-192.png`, GET `/phone/icon-512.png` | Phone approval web app assets |
+| GET `/healthz`, GET `/readyz` | Process health on the exact TLS host |
+
+A removal responds with `200 {"state":"removed"}` once Authentik has
+refused the refresh grant and the server has stored the proof under lock.
+`503 {"state":"removal-pending"}` means the server opened the grant and
+is still working on the proof or mark. `503 {"state":"removal-unproven"}`
+means the server recorded the intent and will retry opening the grant.
+The owner can also end the grant directly in Authentik.
+
+POSTs require the exact `Origin` and the appropriate `X-CSRF-Token`. Body
+parameters use JSON. Each passkey start returns `challenge` and
+`options.publicKey`. The client returns the credential JSON produced by the
+browser. The server uses go-webauthn v0.18.2 for registration and assertion
+verification. The exact origin and relying party must match, user verification
+is required, and approval binds the two-minute, one-use challenge to the Ask,
+digest, decision, session and phone.
+
+Opening returns `403` with `state: "try-again"` for an expired, reused or
+mismatched ceremony or browser binding. The page starts once more with a
+fresh challenge, then asks for a tap if it still cannot open. A verified
+passkey whose phone grant is inactive, or an unrecognized credential, returns
+`state: "phone-refused"`. A phone handle without the matching credential
+cannot identify a saved phone. The page offers Sign in again after this
+refusal.
+
+The exact list, request and setup paths serve HTML to browser navigations
+that accept `text/html`. The JSON contract is available at the same paths.
+Without a live approval session, a request page contains only the unlock
+screen. The page tries to open automatically when a platform authenticator is
+available and the browser permits a prompt. The first screen also offers
+setup for a first-time visit.
+The same link is reopened after passkey verification. The full sign-in
+stores the exact list or request path on the server and returns there after
+passkey setup. An installed web app starts at the open request list.
+
+Browser pages have a same-origin script and connection policy and a hash for
+their stylesheet. They use `Cache-Control: no-store` and only send a referrer
+on same-origin requests. Callbacks send no referrer. The app writes no browser
+storage and registers no service worker. With JavaScript disabled, a live
+session can read a request and submit a Deny form through the same origin,
+CSRF, digest and answer checks as the JSON endpoint.
+Approve and Deny occupy fixed, equal places in the server-rendered footer.
+Approve becomes available when the script is ready. Target, Allows and
+Valid until precede the question on the request page and while the app waits
+for Face ID. Read the full question appears when the preview cuts off text.
+With JavaScript off, the page shows the whole question. Results receive focus
+and update a live region that exists from page load. Receipts say the answer
+was saved and the page can be closed.
+Dates use Eastern time with the applicable EST or EDT suffix. An unconfirmed
+answer offers only the original decision for retry, including after reload.
+
+Passkeys use the name Approvals with the setup date. The phone record seals
+the browser's short device and browser label. After a successful open or
+setup, the browser can signal the accepted credential for the proved user
+handle. Each handle contains a single credential. A phone-refused result
+signals only the credential the browser just presented. Browsers without
+these WebAuthn methods continue normally. [Accepted credentials](https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalAllAcceptedCredentials_static) and [unknown credentials](https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalUnknownCredential_static).
+
+The setup screen explains who can approve on a phone. With three phones set
+up, the owner can remove one and continue within the same setup session. A
+successful registration can start an asynchronous setup notice after commit.
+The private runtime leaves the hook unset. The pending removal screen
+explains that retries continue after the page closes and offers Authentik as
+a second way to end access. An administrator can remove the approval app’s
+refresh tokens in Authentik under Directory, Users, the account, and OAuth
+Refresh Tokens. This ends access for every approval phone whose token is
+deleted. [Authentik user administration](https://docs.goauthentik.io/users-sources/user/user_basic_operations/)
+
+The existing portal PostgreSQL CI job runs the Go integration fixtures. The
+phone browser CI job requires both engines to complete at 390 × 844 in light
+mode. The fixture starts the private runtime, a disposable HTTP operator and
+an OIDC stand-in on loopback. To run it locally, set
+`PORTAL_TEST_DATABASE_URL` to the verified TLS test database and
+`PHONE_BROWSER_SHOTS` to an absolute output directory.
+
+```sh
+nice -n 19 go test -p 1 -count=1 -run '^TestPhoneBrowser$' -v ./web/portal/session
+```
+
+The fixture uses the same `PORTAL_PLAYWRIGHT_MODULE` and `CHROME_PATH`
+settings as the portal attention browser check. Set `PHONE_BROWSER_ENGINE`
+to `chromium` or `webkit` to run one engine. The default runs both.
+`PHONE_BROWSER_WIDTH` and `PHONE_BROWSER_THEME` select one viewport or theme
+when iterating locally. Chromium uses a virtual passkey and checks both the
+request count and operator writes on double tap. The browser fixture holds
+the script back, opens the same request in two tabs, advances the server clock
+past a challenge, and exercises the full phone list and 200 percent text.
+WebKit checks layout with a seeded session.
+
+The **Portal approval sign-in proof** workflow also walks the app
+with the digest-pinned patched Authentik 2026.8.5. It starts two real
+`approval-private` processes with one disposable PostgreSQL database and
+one shared allow directory. Chromium uses a virtual passkey at 390 × 844
+and sends requests through both processes under one browser origin. The fixture checks the exact link, Authentik session
+isolation, the operator write count, refusals, and removal with and without
+Authentik. It also restores an active row after removal, restarts both
+copies, and verifies refusal while the Authentik grant still works.
+It reseals an enrolled phone with an older setup timestamp to test
+the app's 30-day cutoff while its Authentik grant is still valid. The job
+uploads screenshots of made-up requests only.
+
+Setup sends Authentik `max_age=120` so it can reuse a recent full sign-in.
+The callback requires a signed authentication time no older than 120 seconds
+plus five seconds for the return. It refuses future times. Setup expires five
+minutes after that signed time. Full Authentik sign-in can leave an ordinary browser session that
+other applications on the same Authentik instance can reuse. Later approval
+opens use the server's grant. The walk checks session IDs and expiry before
+and after those opens. It also signs the same person into a separate browser
+while the original browser has an older Authentik session. The original
+browser must enter its own password or be refused setup. The job records the
+authentication timestamp without logging the token. A real iPhone is needed
+to see the native Face ID prompt and the push opening the exact request
+outside the home network.
+
+The installed entrypoint still uses migration 001 and the existing production
+assembly. Its `db-check` runs a read-only `SELECT 1`. The private routes and
+mounts require the explicit `approval-private` command. The shared image
+contains the private app's embedded assets and WebAuthn code and licenses.
+The installed portal CI comparison starts the main and draft images with
+only migration 001 from the main checkout, compares route responses, and
+reports both image sizes.
+
+### What the public address needs in front of it
+
+Trust Cloudflare, the tunnel, the external Traefik, and anyone who can change
+them or merge a change to them. The delivery path could show one request
+and get another signed. The passkey signs a random challenge. The server
+keeps the link between that challenge and the request. The delivery path
+could also take a session and use it to read, deny or remove that phone for
+up to ten minutes. A stolen setup session can add a passkey or remove a
+phone for up to five minutes.
+
+Someone can start a sign-in and send the link to Tom. After Tom signs in,
+the unused code is in the callback address in his browser. No log anywhere
+may keep the query string for `/auth/callback`, including on errors. Set the
+authorization code lifetime in Authentik to at most one minute. Tom must
+open sign-in only from the approval page or a real push. The sender of the
+link chooses the response mode, so adding `form_post` leaves this risk.
+
+Pages on sibling hosts can cause the browser to send GETs with the approval
+cookies. They can slow the app down. The browser keeps them from reading the
+responses, and the app requires its exact origin for answer POSTs.
+
+Before exposing the public app, put a per-visitor limit at the edge, keyed
+on the verified client address supplied by the trusted ingress. The proposed
+starting limit is four requests per second per visitor with a burst of 16.
+
+- Apply the limit to all public routes. Bootstrap, sign-in start and
+  open start can run without a phone session.
+- `/auth/callback` can take an exchange slot and call Authentik with a false
+  or previously used code when the browser-bound challenge is valid.
+- `/phone/open/finish` can use PostgreSQL before it can verify a passkey.
+- Reads, setup, answers and removal need a valid session. Removal can still
+  use the shared filesystem and PostgreSQL during a provider outage.
+
+To remove access through the Authentik admin interface, go to **Directory**,
+**Users**, open the account, select **Credentials / Tokens**, then open
+**OAuth Refresh Tokens**. Delete the tokens for **Approvals**.

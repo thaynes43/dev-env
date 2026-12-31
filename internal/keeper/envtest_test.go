@@ -245,3 +245,74 @@ func TestKeeperWithItsRolesOnARealAPIServer(t *testing.T) {
 		assertNoMaterial(t, r.logs.String(), pkcs1PEM(k[0]), append(tokens, jwt)...)
 	}
 }
+
+func TestPhoneNoticesWithNamedConfigMapRights(t *testing.T) {
+	f := newPhoneNoticeFixture(t)
+	const ns = "phone-notices-test"
+	f.opts.Namespace = ns
+	cfg := envConfig(t)
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	key := client.ObjectKey{Namespace: ns, Name: PhoneNoticeConfigMap}
+	for _, obj := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+			Data:       map[string]string{phoneNoticeDataKey: "{}"},
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "phone-notices"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""}, Resources: []string{"configmaps"},
+				ResourceNames: []string{PhoneNoticeConfigMap}, Verbs: []string{"get", "update"},
+			}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "phone-notices"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "phone-notices"},
+			Subjects: []rbacv1.Subject{
+				{Kind: "ServiceAccount", Namespace: ns, Name: "dev-env-operator"},
+				{Kind: "ServiceAccount", Namespace: ns, Name: keeperSA},
+			},
+		},
+	} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatalf("seed %T %s: %v", obj, obj.GetName(), err)
+		}
+	}
+	asAccount := func(name string) client.Client {
+		t.Helper()
+		sa := rest.CopyConfig(cfg)
+		sa.Impersonate = rest.ImpersonationConfig{
+			UserName: "system:serviceaccount:" + ns + ":" + name,
+			Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"},
+		}
+		c, err := client.New(sa, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		onServer(t, "the named ConfigMap to be readable by "+name, func() bool {
+			return c.Get(ctx, key, &corev1.ConfigMap{}) == nil
+		})
+		return c
+	}
+	operator := asAccount("dev-env-operator")
+	store := PhoneNoticeStore{Namespace: ns, Reader: operator, Writer: operator}
+	now := f.clk.Now()
+	id := phoneNoticeTestID(1)
+	if err := store.Enqueue(ctx, id, now, now); err != nil {
+		t.Fatal(err)
+	}
+	f.worker = f.newWorker(asAccount(keeperSA))
+	f.worker.tick(ctx)
+	if !f.sent(1) || f.push.count() != 1 {
+		t.Fatal("the named get and update permissions must suffice for enrollment and delivery")
+	}
+}

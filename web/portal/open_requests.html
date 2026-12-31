@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
+  <link rel="manifest" href="/approval-app/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/approval-app/icon-192.png">
+  <title>Open requests · dev-env</title>
+  <style>/*PORTAL_STYLE*/</style>
+</head>
+<body>
+  <main class="content">
+    <h1>Open requests</h1>
+    {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+    {{if .Rows}}
+    <ul class="request-list">
+      {{range .Rows}}
+      <li>
+        <a class="request" href="{{.Href}}">
+          <span class="question" dir="auto">{{.Question}}</span>
+          <span class="request-meta"><span>{{.Agent}}</span><span>{{.Kind}}</span>
+          {{if .Deadline}}<time datetime="{{.Deadline}}">{{.TimeLeft}}</time>{{else}}<span>{{.TimeLeft}}</span>{{end}}</span>
+        </a>
+      </li>
+      {{end}}
+    </ul>
+    {{else if not .Notice}}<p class="empty">Nothing needs you.</p>{{end}}
+    <footer>
+      {{if .ApprovalPushKey}}
+      <section id="approval-notifications" data-key="{{.ApprovalPushKey}}" data-action="{{.ApprovalPushAction}}" data-csrf="{{.CSRF}}" hidden aria-label="Notifications">
+        <button class="button" type="button" data-enable hidden>Turn on notifications</button>
+        <button class="button" type="button" data-disable hidden>Turn off on this phone</button>
+        <p role="status"></p>
+      </section>
+      {{end}}
+      <p><a class="link quiet" id="open-requests" href="{{.Href}}">Refresh</a></p>
+      <p><a class="link quiet" href="{{.BoardHref}}">All requests and history</a></p>
+    </footer>
+  </main>
+  <script>/*RESUME*/</script>
+  {{if .ApprovalPushKey}}<script>/*APPROVAL_PUSH*/</script>{{end}}
+</body>
+</html>

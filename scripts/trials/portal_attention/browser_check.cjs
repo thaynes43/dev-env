@@ -111,7 +111,6 @@ if (require.main === module) {
 function main() {
 const defaultModule = "/usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright";
 const modulePath = process.env.PORTAL_PLAYWRIGHT_MODULE || defaultModule;
-const chrome = process.env.CHROME_PATH || "/opt/dev-env/ms-playwright/chromium-1247/chrome-linux64/chrome";
 let playwright;
 try {
   playwright = require(modulePath);
@@ -126,9 +125,11 @@ if (!chromium || typeof chromium.launch !== "function") {
   console.error("Playwright module at " + modulePath + " does not export chromium.launch.");
   process.exit(1);
 }
+// Playwright names its own browser build, so a new version needs no change here.
+const chrome = process.env.CHROME_PATH || chromium.executablePath();
 if (!fs.existsSync(chrome)) {
   console.error("Chromium executable unavailable at " + chrome + ".");
-  console.error("That default is bound to the dev-env session image. Set CHROME_PATH to the image Chromium binary.");
+  console.error("The default is the browser of that Playwright module. Set CHROME_PATH to another Chromium binary.");
   process.exit(1);
 }
 

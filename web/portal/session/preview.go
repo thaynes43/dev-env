@@ -18,6 +18,7 @@ type productFixture struct {
 	Version int             `json:"version"`
 	Now     time.Time       `json:"now"`
 	Body    json.RawMessage `json:"body"`
+	Session string          `json:"session,omitempty"`
 }
 
 // RenderSessionsFixture renders a synthetic operator session page through the
@@ -28,11 +29,17 @@ func RenderSessionsFixture(source io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	decoded, err := decodeSessionPage(f.Body, f.Now)
+	if f.Session != "" && !sessionUIDQuery.MatchString(f.Session) {
+		return nil, portal.ErrUnavailable
+	}
+	decoded, err := decodeSessionPageWithSizing(f.Body, f.Now, f.Session)
 	if err != nil {
 		return nil, err
 	}
-	page := sessionsPage(decoded.Sessions, decoded.Complete, decoded.Freshness, f.Now, portal.ProductFilter{})
+	page := sessionsPage(decoded.Sessions, decoded.Complete, decoded.Freshness, f.Now, portal.ProductFilter{Session: f.Session})
+	if f.Session != "" {
+		page = withHistory(context.Background(), page, f.Session, nil, f.Now)
+	}
 	return renderFixture(page, f.Now)
 }
 

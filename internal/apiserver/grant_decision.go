@@ -66,9 +66,9 @@ const maxDelegateAncestry = maxSessionDepth + 2
 // ParseGrantDelegates parses the operator's --grant-delegates (DESIGN-042 6.2)
 // with the broker's parser, and refuses every identity the API already serves
 // in another class: Tom, a client, the shared session account, the workbench
-// and the portal reader.
+// and both portal accounts.
 func ParseGrantDelegates(raw string, p Policy) ([]string, error) {
-	refused := append([]string{p.Human, portalReaderRef}, p.Clients...)
+	refused := append([]string{p.Human, portalReaderRef, PortalApprovalsServiceAccount}, p.Clients...)
 	if p.SessionServiceAccount != "" {
 		refused = append(refused, p.SessionNamespace+"/"+p.SessionServiceAccount)
 	}

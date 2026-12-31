@@ -107,6 +107,24 @@ func unauthenticated(format string, args ...any) *apiError {
 	return newError(http.StatusUnauthorized, apiv1.CodeUnauthenticated, format, args...)
 }
 
+type requestAuthenticationKey struct{}
+
+type requestAuthentication struct {
+	identity Identity
+	err      error
+}
+
+func (s *Server) authenticateRequest(r *http.Request) (Identity, error) {
+	if review, ok := r.Context().Value(requestAuthenticationKey{}).(requestAuthentication); ok {
+		return review.identity, review.err
+	}
+	token, err := bearerToken(r)
+	if err != nil {
+		return Identity{}, err
+	}
+	return s.Auth.Authenticate(r.Context(), token)
+}
+
 // bearerToken reads the request's bearer token.
 func bearerToken(r *http.Request) (string, error) {
 	h := r.Header.Get("Authorization")

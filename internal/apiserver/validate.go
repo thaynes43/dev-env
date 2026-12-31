@@ -465,6 +465,12 @@ func (s *Server) newSession(ctx context.Context, req apiv1.CreateSessionRequest,
 		}
 		sess.Annotations[v1alpha1.AnnotationRequestHash] = requestHash(req)
 	}
+	if c.kind == kindPolicy && c.parent == duetAccount {
+		if sess.Annotations == nil {
+			sess.Annotations = map[string]string{}
+		}
+		sess.Annotations[duetPolicyUID] = string(c.policy.UID)
+	}
 	if errs := metavalidation.ValidateAnnotations(sess.Annotations, field.NewPath("metadata", "annotations")); len(errs) != 0 {
 		return nil, invalid(fieldError("project", "snapshot exceeds the aggregate annotation bound"))
 	}

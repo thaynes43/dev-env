@@ -28,6 +28,8 @@ func init() {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.answer) || (has(self.status) && has(self.status.answer))",message="an ask answer cannot be dropped with status"
 // +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.answer) || self.spec.type != 'grant' || has(self.status.answer.answeredBy.username)",message="a grant answer has a username"
 // +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.answer) || self.spec.type == 'grant' || !has(self.status.answer.answeredBy.username)",message="an info or approval answer has no username"
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.closure) || self.spec.type in ['info', 'approval']",message="only an info or approval ask can record requester closure"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.closure) || (has(self.status) && has(self.status.closure) && self.status.closure == oldSelf.status.closure)",message="ask closure is set once"
 type Ask struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -189,11 +191,23 @@ type AskGrant struct {
 // +kubebuilder:validation:XValidation:rule="!(oldSelf.state in ['answered', 'withdrawn', 'expired']) || self.state == oldSelf.state",message="an answered, withdrawn or expired ask does not change state"
 // +kubebuilder:validation:XValidation:rule="self.state != 'answered' || has(self.answer)",message="an answered ask has an answer"
 // +kubebuilder:validation:XValidation:rule="self.state == 'answered' || !has(self.answer)",message="only an answered ask has an answer"
+// +kubebuilder:validation:XValidation:rule="self.state == 'withdrawn' || !has(self.closure)",message="only a withdrawn ask has a closure"
+// +kubebuilder:validation:XValidation:rule="!has(self.closure) || has(oldSelf.closure) || oldSelf.state == 'open'",message="closure is recorded when an open ask is withdrawn"
 type AskStatus struct {
 	// +kubebuilder:validation:Enum=open;answered;withdrawn;expired
 	State string `json:"state"`
 	// +optional
 	Answer *AskAnswer `json:"answer,omitempty"`
+	// Closure is set by the operator when the requester has ended.
+	// +optional
+	Closure *AskClosure `json:"closure,omitempty"`
+}
+
+type AskClosure struct {
+	// +kubebuilder:validation:Enum=requester-ended
+	// +kubebuilder:validation:MaxLength=15
+	Reason string      `json:"reason"`
+	At     metav1.Time `json:"at"`
 }
 
 // AskAnswer is the one answer recorded for an ask.

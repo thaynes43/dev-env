@@ -195,6 +195,7 @@ func launchThread(t *testing.T, f *threadFake, s Settings, sess protocol.Session
 // thread in the default list, then its first agent message.
 func TestCodexThreadResponded(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	f := newThreadFake(cwd)
 	got := launchThread(t, f, s, sess, goodThreadRequest())
 	if got.Permission == nil || got.Permission.Mode != apiv1.ThreadPermissionAlwaysAllow || got.Permission.Flag != "--dangerously-bypass-approvals-and-sandbox" {
@@ -241,6 +242,7 @@ func TestCodexThreadResponded(t *testing.T) {
 
 func TestCodexThreadFallbackRetriesResponseRead(t *testing.T) {
 	s, sess, cwd := threadHost(t)
+	s.CodexDefaultTitles = true
 	f := newThreadFake(cwd)
 	req := goodThreadRequest()
 	d := f.deps()
@@ -293,6 +295,7 @@ func TestCodexThreadExactPreviewAfterTitleWindow(t *testing.T) {
 	} {
 		t.Run(recheck.name, func(t *testing.T) {
 			s, sess, cwd := threadHost(t)
+			s.CodexDefaultTitles = true
 			f := newThreadFake(cwd)
 			req := goodThreadRequest()
 			d := f.deps()
@@ -418,6 +421,17 @@ func TestCodexThreadWrapperStates(t *testing.T) {
 }
 
 func TestCodexThreadObservationEnds(t *testing.T) {
+	t.Run("default titles off", func(t *testing.T) { testCodexThreadObservationEnds(t, false) })
+	t.Run("default titles on", func(t *testing.T) { testCodexThreadObservationEnds(t, true) })
+}
+
+func testCodexThreadObservationEnds(t *testing.T, defaultTitles bool) {
+	threadHost := func(t *testing.T) (Settings, protocol.Session, string) {
+		t.Helper()
+		s, sess, cwd := threadHost(t)
+		s.CodexDefaultTitles = defaultTitles
+		return s, sess, cwd
+	}
 	const cwd0 = "/placeholder"
 	t.Run("no thread appears", func(t *testing.T) {
 		s, sess, cwd := threadHost(t)
@@ -429,6 +443,9 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 		}
 	})
 	t.Run("partial candidate disappears before the deadline", func(t *testing.T) {
+		if !defaultTitles {
+			t.Skip("an untitled launch binds a partial preview on its first poll")
+		}
 		s, sess, cwd := threadHost(t)
 		f := newThreadFake(cwd)
 		d := f.deps()
@@ -445,6 +462,9 @@ func TestCodexThreadObservationEnds(t *testing.T) {
 		}
 	})
 	t.Run("caller cancels while the preview is pending", func(t *testing.T) {
+		if !defaultTitles {
+			t.Skip("an untitled launch binds a partial preview on its first poll")
+		}
 		s, sess, cwd := threadHost(t)
 		f := newThreadFake(cwd)
 		d := f.deps()

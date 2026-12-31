@@ -1,0 +1,44 @@
+.request-list {
+  list-style: none;
+  padding: 0;
+  margin-block-end: 0;
+  display: grid;
+  gap: .5rem;
+}
+.request {
+  display: block;
+  padding: .875rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+.request:hover { border-color: var(--control); }
+.request:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.question {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-weight: 650;
+  white-space: pre-line;
+}
+.request-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .875rem;
+  margin-block-start: .375rem;
+  color: var(--muted);
+  font-size: .875rem;
+}
+.empty { color: var(--muted); }
+footer > * + * { margin-block-start: .5rem; }
+.quiet { color: var(--muted); font-size: .875rem; }
+#approval-notifications[hidden], #approval-notifications [hidden] { display: none; }
+#approval-notifications .button {
+  padding: .375rem .75rem;
+  font-size: .875rem;
+}
+#approval-notifications p { color: var(--muted); font-size: .875rem; }
+#approval-notifications p:empty { display: none; }

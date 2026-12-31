@@ -45,11 +45,13 @@ type Summary struct {
 	Owner, Source, Sender, Recipient                         SessionRef
 	Message                                                  MessageRef
 	Valid                                                    bool
-	// CallerSenderUID is the CallerPolicy UID when the sender is the
-	// Meatball account. Sender stays empty in that case.
+	// CallerSenderUID is the CallerPolicy UID for a front-door sender.
+	// Sender stays empty in that case.
 	CallerSenderUID string
 	// CallerRecipient is set when Recipient holds only the CallerPolicy UID.
 	CallerRecipient bool
+	// CallerAccount is the service account for the caller party, if present.
+	CallerAccount string
 	// MessageKind is the inbox kind. Empty is a plain message.
 	MessageKind string
 	// ParentNote is the parent-route label.
@@ -207,9 +209,13 @@ func summarize(r resource, namespace string, u *unstructured.Unstructured) Summa
 			s.ParentNote = v.GetLabels()[inbox.ParentNoteLabel] == "true"
 			if v.Spec.CallerSender != nil && v.Spec.Sender == (coord.SessionIdentity{}) {
 				s.CallerSenderUID = v.Spec.CallerSender.PolicyUID
+				s.CallerAccount = v.Spec.CallerSender.ServiceAccount
 				s.Sender = SessionRef{}
 			}
 			s.CallerRecipient = v.Spec.CallerRecipient != nil && v.Spec.Recipient == (coord.SessionIdentity{})
+			if s.CallerRecipient {
+				s.CallerAccount = v.Spec.CallerRecipient.ServiceAccount
+			}
 			s.Valid = validMeta(s, namespace) && inbox.ValidMessage(v.Spec) && u.GetName() == inbox.MessageNameFor(v.Spec)
 		}
 	case InboxReadAck:

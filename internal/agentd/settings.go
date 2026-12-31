@@ -83,7 +83,12 @@ type Settings struct {
 	// child-decision tasks that leave it unset do not call the instruction
 	// API. It is not a grant.
 	CoordinatorInstructions bool
-	TaskRepositoryURL       string
+	// CodexDefaultTitles gives a native Codex thread launched without --title a
+	// default title and refuses a duplicate of it (OP1502). It defaults off:
+	// such a launch then behaves as in v2.119.1. An explicit --title and a
+	// rename do not depend on it.
+	CodexDefaultTitles bool
+	TaskRepositoryURL  string
 	// PrivateProjectBootstrap is trusted pod configuration, independent of
 	// shared workspaces and task admission. The accepted catalog is a named API
 	// resource, never a task-supplied file or snapshot.
@@ -187,6 +192,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		StartDeadline:           getenv(protocol.StartDeadlineEnv),
 	}
 	s.CoordinatorInstructions = getenv("AGENTD_ENABLE_COORDINATOR_INSTRUCTIONS") == "true"
+	s.CodexDefaultTitles = getenv("AGENTD_ENABLE_CODEX_DEFAULT_TITLES") == "true"
 	if dir := getenv("CLAUDE_CONFIG_DIR"); dir != "" {
 		s.ClaudeConfigDir = dir
 		s.ClaudeState = filepath.Join(dir, ".claude.json")

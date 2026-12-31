@@ -14,7 +14,7 @@ Directories still to come: later controllers (ToolSession, LLMLease) beside
 .agents/HANDOFF.md       dated delivery log and ruling index; large, so search it rather than read it
 docs/repo-layout.md      this layout; make check-layout reads it
 docs/agent-rules-rationale.md  reasons and history cut from CLAUDE.md (OP499)
-docs/frontdoor.md        Meatball's front door: the fifteen MCP tools, the token files, and what the cluster must already have (DESIGN-060)
+docs/frontdoor.md        Meatball and Claude Duet MCP tools, authentication and installation requirements (DESIGN-060, DESIGN-081)
 .agents/sagas/<saga>/    saga README (vision, decision log), KICKOFF, adrs/, designs/, backlog/, research/
 .agents/skills/          repo-native agent skills, one SKILL.md each: supervised-dispatch, worker-qa-loop, timer-checkin, tmux-cli-handoff
 .github/workflows/       ci.yml (lint, test, build, check-generated, image builds; aggregate `CI - Success`), publish.yml (operator image from main, signed), publish-agent.yml (agent image from a v2.x.y tag, signed), publish-git-wait.yml (the git-wait trial fixture's
@@ -29,12 +29,13 @@ tools/h7-retain-action/  isolated one-time history-PV retention action; owner de
 release-please-config.json, .release-please-manifest.json   one repo version, `go` type, first release 2.0.0
 api/v1alpha1/            CRD types, group dev-env.haynesops.com (AgentSession; AccessGrant and GrantPolicy, D-54; Activity, D-66;
                          CredentialJob); depends on apimachinery only. Its envtest suite proves the schema's rules (D-39) on a real API server
+api/coordination/        front-door account values shared by the CRD and operator API types without Kubernetes dependencies
 api/coordination/v1alpha1/  CRD types, the separate protected group coordination.dev-env.haynesops.com (TaskClaim, InboxMessage,
                          InboxReadAck, PublishedContext, SessionDirectory); its CRDs go to config/crd/ and haynes-ops like the others
 cmd/dev-env-operator/    the operator, and the access broker as its second mode, `dev-env-operator broker` (broker.go, D-61)
 cmd/dev-env-keeper/      the keeper, its own binary in the operator image (D-38); main only, the work is internal/keeper
 cmd/dev-env-portal/      the internal read-only portal process; main only, the assembly is web/portal/session
-cmd/dev-env-frontdoor/   Meatball's front-door MCP server (DESIGN-060); streamable HTTP at /mcp; main only, the tools are internal/frontdoor
+cmd/dev-env-frontdoor/   Meatball and Claude Duet MCP entry point; streamable HTTP at /mcp
 web/portal/localtest/    the portal local test instance (DESIGN-055): real handlers on loopback, fixture upstreams, one fixed
                          test principal; built only with -tags portallocaltest (`make portal-localtest`), in no image
 cmd/agentd/              the in-pod supervisor: `run`, `home-verify` (the original-HOME init check, OP252), `hold` (the rescue pod, D-55), `shelf [--history-archive]` (the shelf pod,
@@ -82,7 +83,7 @@ internal/shelf/          the operator's side of the shelf pod (D-67): finds it, 
                          HistoryReader, the history archive's reads for the API (DESIGN-025 8)
 internal/agentrun/       agent-run's commands (D-50, D-58, D-60, D-65, D-66, D-67): -p, --local, list, show, log, msg, reap, suspend, resume, rescue list|restore, history list|show|read (DESIGN-025), declare-activity, attach, detach, login, fleet, rc start|status (DESIGN-038, client observations), thread start|status (DESIGN-057), maintenance check, coordinator wait (DESIGN-067 c2), pages list|show (offline, DESIGN-031), schedule create|list|show|edit|cancel|approve|retry (DESIGN-054); finds the API and a token in a session
 internal/coordinatorwait/ parent-owned fair timer/note/directory wait state, lane-specific resync, bounded hashed refusal batches, fixed directory identity, replayable results and private atomic records (DESIGN-067 c2); no provider wake
-internal/frontdoor/      Meatball's MCP server (DESIGN-060): one bearer, fifteen tools, opwork as a fixed-argument subprocess, coordinator start/status/stop and parent notes through agent-run's operator client
+internal/frontdoor/      Meatball bearer and Claude Duet OAuth MCP modes; opwork subprocess, coordinator and parent-note tools
                          pod, in another pod (a minted token) or from flags; imports the standard library, apiv1 and
                          agentd's protocol, and the standard-library helpers maintenancecontract, pages, version, and tokenfile (`make build` checks the binary does not link Kubernetes); tests run against an httptest TLS server
 internal/keeper/         the keeper (D-52), including the default-off Ask notifier (DESIGN-034) and summoned-session pager (DESIGN-064 6.8): mints the haynes-dev-bot token
@@ -136,6 +137,7 @@ internal/commonrules/testutil/  synthetic common-source fixtures for tests
 internal/taskclaim/      the TaskClaim store: immutable explicit ownership, Create only, uncached reads; also the bounds
                          that all three coordination stores apply and their record-count metrics (DESIGN-010)
 internal/inbox/          the inbox store: immutable API messages and explicit read acknowledgements, Create only, uncached reads
+internal/approvalpush/   sealed approval-push subscription slots and keeper Web Push delivery
 internal/asks/           the Ask store: create, list, withdraw, a set-once answer and the operator's leader-only CAS expiry sweeper behind --enable-asks; no inbox delivery in v1 (OpenProject Epic #254)
 internal/contextpublication/  the PublishedContext store: immutable published excerpts, Create only, uncached reads
 internal/delegatedresult/  pure delegated-result codec: strict bounded request and receipt decoding, frozen attempt identity and digest; Admission and Store have only the refusing Disabled implementation; no route, storage, provider or caller
@@ -152,7 +154,7 @@ config/crd/              CRDs generated by controller-gen; haynes-ops gets a cop
                          operator pin that needs it (a stale copy prunes status fields silently; haynes-ops #3502)
 images/operator/         Dockerfile: ghcr.io/thaynes43/dev-env-operator (operator + keeper + finite agent-run allowance helper); build args COMMIT, VERSION
 images/portal/           Dockerfile: ghcr.io/thaynes43/dev-env-portal, the internal read-only portal; build args COMMIT, VERSION; publish.yml signs sha-<short>
-images/frontdoor/        Dockerfile: ghcr.io/thaynes43/dev-env-frontdoor, Meatball's MCP server plus opwork; build args COMMIT, VERSION; publish.yml signs sha-<short>
+images/frontdoor/        Dockerfile: ghcr.io/thaynes43/dev-env-frontdoor, the MCP server plus opwork; build args COMMIT, VERSION; publish.yml signs sha-<short>
 images/agent/            Dockerfile: ghcr.io/thaynes43/dev-env, tag line 2.x (D-53); smoke-test.sh; tools/ (pve, hw-ssh, v1 copies). CI only, never in the pod
 images/codex-login/      Dockerfile: ghcr.io/thaynes43/dev-env-codex-login, the keeper's login-only helper (D-78); published by publish.yml
 images/git-wait/         the git-wait trial fixture: a patched Git build recipe; publish-git-wait.yml, fixture tags only

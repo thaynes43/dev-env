@@ -1,0 +1,60 @@
+x-replica: &replica
+  image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+  cpus: 1
+  logging:
+    driver: local
+  entrypoint: [/walk/bin/wire, replica]
+  volumes:
+    - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
+    - ${WALK_SCRATCH:?}/runtime:/etc/dev-env-approval-private:ro
+    - ${WALK_SCRATCH:?}/phones:/etc/dev-env-approval-phones
+
+services:
+  approval-db:
+    image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    cpus: 1
+    logging:
+      driver: "none"
+    environment:
+      POSTGRES_DB: ${WALK_DB_NAME:?}
+      POSTGRES_PASSWORD: ${WALK_DB_ADMIN:?}
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres, -d, "${WALK_DB_NAME:?}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  wire:
+    image: docker.io/library/postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    cpus: 1
+    logging:
+      driver: "none"
+    entrypoint: [/walk/bin/wire, gateways]
+    environment:
+      WALK_DB_ADMIN: ${WALK_DB_ADMIN:?}
+      WALK_MODE: ${WALK_MODE:?}
+    volumes:
+      - ${WALK_SCRATCH:?}/bin:/walk/bin:ro
+      - ${WALK_SCRATCH:?}/wire:/walk/wire:ro
+      - ${WALK_SCRATCH:?}/runtime:/walk/runtime:ro
+    networks:
+      default:
+        aliases: [app.approval.test, identity.approval.test]
+
+  replica-a:
+    <<: *replica
+
+  replica-b:
+    <<: *replica
+
+  browser:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+    cpus: 2
+    shm_size: 512m
+    init: true
+    logging:
+      driver: "none"
+    command: [node, /proof/node_modules/playwright-core/cli.js, run-server, --host, "0.0.0.0", --port, "3000"]
+    volumes:
+      - ./node_modules:/proof/node_modules:ro
+      - ${WALK_SCRATCH:?}/bin:/walk/bin:ro

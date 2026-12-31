@@ -90,6 +90,16 @@ type RemoteRename struct {
 	Attempts int       `json:"attempts,omitempty"`
 }
 
+// Boot step states and the project bootstrap step name.
+const (
+	StepOK   = "ok"
+	StepWarn = "warn"
+	StepSkip = "skip"
+	StepFail = "fail"
+
+	StepProjectBootstrap = "project-bootstrap"
+)
+
 // Step is the outcome of one boot step. Steps never stop the boot: a failed
 // one is reported and the next one runs.
 type Step struct {
@@ -105,6 +115,8 @@ type Step struct {
 type Status struct {
 	// CodexHostMemory is absent unless this Codex remote host can measure its finite cgroup v2 budget.
 	CodexHostMemory *CodexHostMemory `json:"codexHostMemory,omitempty"`
+	// SessionMemory is the finite cgroup v2 reading for the agent container.
+	SessionMemory *CodexHostMemory `json:"sessionMemory,omitempty"`
 	// ClaudeAuthHistory is the bounded diagnostic snapshot from a Claude session.
 	ClaudeAuthHistory *ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
 	// ClaudeLoginState is separate so older operators still strictly decode history.

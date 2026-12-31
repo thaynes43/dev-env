@@ -52,8 +52,19 @@ func asksPreviewRecords(now time.Time) []apiv1.Ask {
 	return []apiv1.Ask{answered, info, approval, expired, withdrawn, denied, answeredInfo, pastExpiry, expiredApproval}
 }
 
+func requesterEndedPreview(approval apiv1.Ask, now time.Time) apiv1.Ask {
+	ended := approval
+	ended.ID, ended.State = "ask-0000000000000011", apiv1.AskStateWithdrawn
+	ended.Question = `Is the <preview> fixture ready for "review" & verification?`
+	ended.Closure = &apiv1.AskClosure{Reason: apiv1.AskClosureRequesterEnded, At: now.Add(-10 * time.Minute)}
+	ended.Context.Links = nil
+	ended.Options, ended.Recommended = nil, ""
+	return ended
+}
+
 func writeAsks(dir string) error {
 	now := time.Date(2026, 10, 29, 19, 5, 0, 0, time.UTC)
+	records := asksPreviewRecords(now)
 	fixtures := []struct {
 		name string
 		page portal.AsksPage
@@ -67,6 +78,7 @@ func writeAsks(dir string) error {
 		{"asks-validation.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, SelectedID: "ask-0000000000000001", AnswerErrorID: "ask-0000000000000001", AnswerError: "Write an answer or choose an option."}},
 		{"asks-partial.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, Notice: "This is a partial read. More asks may need attention."}},
 		{"asks-withdrawn.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, Complete: true, SelectedID: "ask-0000000000000005"}},
+		{"asks-requester-ended.html", portal.AsksPage{Asks: []apiv1.Ask{requesterEndedPreview(records[2], now)}, Connected: true, Complete: true}},
 		{"asks-denied.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, Complete: true, SelectedID: "ask-0000000000000006"}},
 		{"asks-answered-info.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, Complete: true, SelectedID: "ask-0000000000000007"}},
 		{"asks-expired-open.html", portal.AsksPage{Asks: asksPreviewRecords(now), Connected: true, Complete: true, SelectedID: "ask-0000000000000008"}},
@@ -98,5 +110,5 @@ func writeAsks(dir string) error {
 			return closeErr
 		}
 	}
-	return nil
+	return writeAskDecisions(dir, now)
 }

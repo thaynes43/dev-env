@@ -46,7 +46,7 @@ const (
 	editRetries = 4
 )
 
-func (s *Server) registerReminders(mux *http.ServeMux) {
+func (s *Server) registerReminders(mux routeRegistrar) {
 	if s.Reminders == nil {
 		return
 	}

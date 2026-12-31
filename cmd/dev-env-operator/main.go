@@ -30,6 +30,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -51,6 +52,7 @@ import (
 	"github.com/thaynes43/dev-env/internal/allowancecollector"
 	"github.com/thaynes43/dev-env/internal/apiserver"
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
+	"github.com/thaynes43/dev-env/internal/approvalpush"
 	"github.com/thaynes43/dev-env/internal/asks"
 	"github.com/thaynes43/dev-env/internal/broker"
 	"github.com/thaynes43/dev-env/internal/codexhostpool"
@@ -137,6 +139,7 @@ type options struct {
 	codexRCAgent                 *controller.CodexRCAgent
 	assignedTaskBudgets          map[string]string
 	sessionNamespace             string
+	ownNamespace                 string
 	templatesNamespace           string
 	policyNamespace              string
 	templatesName                string
@@ -170,6 +173,10 @@ type options struct {
 	summonQuota                  summonquota.Lines
 	coordinatorEnabled           bool
 	portalReaderEnabled          bool
+	portalApprovalsIssuer        string
+	approvalPushKeyFile          string
+	approvalPushPrincipal        approvalpush.Principal
+	approvalPush                 *apiserver.PortalApprovalPush
 	portalConversationUsage      bool
 	portalMessageTargets         map[string]string
 	portalLaunchRepos            map[string]struct{}
@@ -179,6 +186,7 @@ type options struct {
 	privatePilot                 *projectcanary.PilotPolicy
 	privateProjectTasks          bool
 	managedCodexTasks            bool
+	threadTitles                 bool
 	codexRCEnabled               bool
 	codexRCTargetFile            string
 	codexRCTarget                *apiv1.CodexRCTarget
@@ -245,7 +253,7 @@ func parseFlags(args []string) (options, error) {
 	if ownNamespace == "" {
 		ownNamespace = "dev-env-system"
 	}
-	var o options
+	o := options{ownNamespace: ownNamespace}
 	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
 	rescueOwnersFile := fs.String("rescue-incident-owners-file", "", "optional deployment-owned bounded native rescue ownership acknowledgments; notification urgency only")
 	fs.Func("original-home-binding", "default-off exact original HOME JSON tuple; restricts existing lifecycle only", func(raw string) error {
@@ -332,6 +340,11 @@ func parseFlags(args []string) (options, error) {
 	fs.BoolVar(&o.coordinatorEnabled, "enable-coordinator-callers", false, "enable configured live-bound scoped coordinator callers")
 	fs.BoolVar(&o.portalConversationUsage, "portal-conversation-usage", false, "add each interactive session's measured conversation usage to the portal reader's activity view; enable only after the portal that reads it is rolled")
 	fs.BoolVar(&o.portalReaderEnabled, "enable-portal-reader", false, "accept the dev-agents/dev-env-v2-portal ServiceAccount for paginated dev-env session summaries only")
+	portalApprovalsEnabled := fs.Bool("enable-portal-approvals", false, "accept the "+apiserver.PortalApprovalsServiceAccount+" ServiceAccount for open Ask listing, individual reads and answers, and new phone notices")
+	fs.StringVar(&o.portalApprovalsIssuer, "portal-approvals-issuer", "", "exact HTTPS issuer reserved for answers from the approval app; requires --enable-portal-approvals")
+	fs.StringVar(&o.approvalPushKeyFile, "approval-push-sealing-key-file", "", "public X25519 key file that enables the home portal approval push subscription route")
+	fs.StringVar(&o.approvalPushPrincipal.Issuer, "approval-push-issuer", "", "exact home portal identity issuer for approval notifications")
+	fs.StringVar(&o.approvalPushPrincipal.SubjectSHA256, "approval-push-subject-sha256", "", "SHA-256 (lower-case hex) of the home portal identity subject for approval notifications")
 	fs.Func("portal-send-target", "explicit send target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalMessageTargets, v, false) })
 	fs.Func("portal-launch-repo", "repository the portal may launch a constrained claude session in; repeat for each repository", func(v string) error { return addPortalLaunchRepo(&o.portalLaunchRepos, v) })
 	fs.StringVar(&o.portalLaunchProfile, "portal-launch-profile", "", "templates profile every portal-launched session runs on; required with --portal-launch-repo")
@@ -339,6 +352,7 @@ func parseFlags(args []string) (options, error) {
 	fs.Func("portal-history-target", "explicit history target name=SessionUID; repeat for each target", func(v string) error { return addPortalTarget(&o.portalConversationTargets, v, true) })
 	fs.BoolVar(&o.privateProjectTasks, "enable-private-project-tasks", false, "enable new accepted-project tasks with private repositories and worktrees")
 	fs.BoolVar(&o.codexRCEnabled, "enable-codex-rc-thread", false, "enable the fixed qualified existing-daemon thread-and-handoff operation; default off, runtime activation requires separate approval")
+	fs.BoolVar(&o.threadTitles, "enable-thread-titles", false, "serve native Codex thread rename and accept title on thread start through the API; default off")
 	fs.StringVar(&o.codexRCTargetFile, "codex-rc-target-file", "", "deployment-owned bounded existing-host qualification packet")
 	fs.StringVar(&o.coordinatorInstructionAgentImage, "coordinator-instruction-agent-image", "", "digest-pinned released image for new selected ordinary instruction publishers or receivers; empty refuses new selection")
 	codexRCImage := fs.String("codex-rc-agent-image", "", "digest-pinned released agent image for one existing Codex remote Session; does not restart it")
@@ -484,6 +498,45 @@ func parseFlags(args []string) (options, error) {
 	if o.portalReaderEnabled && o.sessionNamespace != "dev-agents" {
 		return o, errors.New("--enable-portal-reader requires --session-namespace=dev-agents")
 	}
+	portalApprovalsIssuerSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "portal-approvals-issuer" {
+			portalApprovalsIssuerSet = true
+		}
+	})
+	if *portalApprovalsEnabled != portalApprovalsIssuerSet {
+		return o, errors.New("--enable-portal-approvals and --portal-approvals-issuer must be used together")
+	}
+	if *portalApprovalsEnabled {
+		if !o.asksEnabled {
+			return o, errors.New("--enable-portal-approvals requires --enable-asks")
+		}
+		if o.sessionNamespace != asks.Namespace {
+			return o, errors.New("--enable-portal-approvals requires --session-namespace=dev-agents")
+		}
+		if ownNamespace == apiserver.PortalApprovalsNamespace {
+			return o, fmt.Errorf("--enable-portal-approvals cannot run the operator in %s", ownNamespace)
+		}
+		raw := o.portalApprovalsIssuer
+		u, err := url.Parse(raw)
+		if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" || u.User != nil ||
+			u.ForceQuery || u.RawQuery != "" || strings.ContainsAny(raw, "# \t\r\n") ||
+			utf8.RuneCountInString(raw) > apiv1.AskActorIssuerMaxRunes {
+			return o, errors.New("--portal-approvals-issuer must be an HTTPS URL with a host and no user information, query or fragment")
+		}
+	}
+	if o.approvalPushKeyFile != "" || o.approvalPushPrincipal != (approvalpush.Principal{}) {
+		if o.approvalPushKeyFile == "" || !o.asksEnabled || !o.portalReaderEnabled ||
+			!o.approvalPushPrincipal.Valid() ||
+			o.approvalPushPrincipal.Issuer == o.portalApprovalsIssuer {
+			return o, errors.New("approval push requires enabled home portal Asks, a sealing public key, and a distinct home portal issuer and subject digest")
+		}
+		key, err := approvalpush.LoadSealingKey(o.approvalPushKeyFile)
+		if err != nil {
+			return o, errors.New("approval push sealing public key unavailable")
+		}
+		o.approvalPush = &apiserver.PortalApprovalPush{Namespace: ownNamespace, Key: key, Principal: o.approvalPushPrincipal}
+	}
 	if o.portalConversationUsage && !o.portalReaderEnabled {
 		return o, errors.New("--portal-conversation-usage requires --enable-portal-reader")
 	}
@@ -556,12 +609,23 @@ func parseFlags(args []string) (options, error) {
 	if err = broker.ValidateLegacyDelegateLists(o.legacyGrantDelegates, o.grantDelegates, o.grantPolicyDelegates); err != nil {
 		return o, err
 	}
-	if err := apiserver.ValidatePortalCaller(apiserver.Policy{
-		Human: o.humanSA, Clients: o.clientSAs, SessionNamespace: o.sessionNamespace,
-		SessionServiceAccount: controller.ServiceAccountName, WorkbenchServiceAccount: templates.WorkbenchServiceAccount,
-		NamedCoordinatorIdentities: true, Coordinators: o.coordinatorHosts,
-	}); err != nil {
+	policy.Coordinators = o.coordinatorHosts
+	if err := apiserver.ValidatePortalCaller(policy); err != nil {
 		return o, err
+	}
+	// Reserve the approval identity even when this process has no API listener.
+	approvalPolicy := policy
+	approvalPolicy.Clients = splitComma(*clients)
+	approvalPolicy.PortalApprovalsIssuer = o.portalApprovalsIssuer
+	if err := apiserver.ValidatePortalApprovalsCaller(approvalPolicy); err != nil {
+		return o, err
+	}
+	if *portalApprovalsEnabled {
+		for _, ref := range o.grantDelegates {
+			if strings.HasPrefix(ref, apiserver.PortalApprovalsNamespace+"/") {
+				return o, fmt.Errorf("--grant-delegates may not name an account in the approval app namespace %s", apiserver.PortalApprovalsNamespace)
+			}
+		}
 	}
 	// A named coordinator identity is a session's account (DESIGN-042 6.4):
 	// --human-service-account and --client-service-accounts may not name one.
@@ -969,6 +1033,10 @@ func run(args []string) error {
 		"sessionNamespace", o.sessionNamespace, "templates", o.templatesNamespace+"/"+o.templatesName,
 		"summonCreateKinds", summonCreateKindsValue(o.summonCreateKinds), "summonedLanes", o.summonedLanes)
 
+	if o.approvalPush != nil {
+		log.Info("approval push sealing key", "fingerprint", approvalpush.Fingerprint(o.approvalPush.Key.Bytes()))
+	}
+
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return err
@@ -1000,6 +1068,14 @@ func run(args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if o.portalApprovalsIssuer != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := apiserver.ValidatePortalApprovalsCallerPolicies(ctx, mgr.GetAPIReader())
+		cancel()
+		if err != nil {
+			return err
+		}
 	}
 	// Rescue runs agentd in the session's pod by exec (D-08, D-51).
 	rescuer, err := controller.NewExecRescuer(cfg)
@@ -1186,7 +1262,7 @@ func run(args []string) error {
 		var askStore *asks.KubeStore
 		if o.asksEnabled {
 			askStore = &asks.KubeStore{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Namespace: o.sessionNamespace, Log: ctrl.Log.WithName("asks")}
-			if err := mgr.Add(&asks.Sweeper{Enabled: true, Store: *askStore}); err != nil {
+			if err := mgr.Add(&asks.Sweeper{Enabled: true, Store: *askStore, PrivateTaskResumeLatched: r.PrivateTaskResumeLatched}); err != nil {
 				return err
 			}
 			if err := asks.RegisterMetrics(ctrlmetrics.Registry); err != nil {
@@ -1272,7 +1348,8 @@ func run(args []string) error {
 				// a profile names it (DESIGN-042 6.4, S4); none does until P6.
 				NamedCoordinatorIdentities: true,
 				CoordinatorEnabled:         o.coordinatorEnabled, Coordinators: o.coordinatorHosts,
-				PortalReaderEnabled: o.portalReaderEnabled,
+				PortalReaderEnabled:   o.portalReaderEnabled,
+				PortalApprovalsIssuer: o.portalApprovalsIssuer,
 				// declare-activity's declarations live beside the operator
 				// (D-66).
 				ActivityNamespace: o.templatesNamespace,
@@ -1285,6 +1362,7 @@ func run(args []string) error {
 			PrivateHistoryRetention: o.privateHistoryRetention, PrivateCanaryTemplates: templatesKey,
 			ChildUsageCapture:          o.childUsageCapture,
 			Exec:                       podExec,
+			ThreadTitles:               o.threadTitles,
 			KeeperLogin:                &apiserver.KeeperLogin{Namespace: o.templatesNamespace, Exec: podExec, Leader: leaderNow(mgr, o.leaderElect)},
 			Shelf:                      rescueShelf,
 			HistoryReads:               o.historyArchiveReads,
@@ -1305,6 +1383,8 @@ func run(args []string) error {
 			LegacyGrantDelegates:       o.legacyGrantDelegates,
 			PolicyNamespace:            o.policyNamespace,
 			Asks:                       askStore,
+			PhoneNoticeNamespace:       o.ownNamespace,
+			ApprovalPush:               o.approvalPush,
 			ProviderSourceReports:      sourceReports,
 			AggregateAllowanceReports:  aggregateReports,
 			SummonCreateKinds:          o.summonCreateKinds,

@@ -91,7 +91,7 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 			}
 		}
 		if req.CanaryID != "" || dryRun {
-			return 0, nil, policyCallerDenied()
+			return 0, nil, policyCallerDenied(c)
 		}
 	}
 	canaryRequest := req.CanaryID != ""
@@ -490,9 +490,10 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 	includeClaudeLoginState := r.URL.Query().Get(apiv1.ClaudeLoginStateQuery) == apiv1.ClaudeLoginStateV1
 	includeDispatch := r.URL.Query().Get(apiv1.SessionDispatchQuery) == apiv1.SessionDispatchV1
 	includeResize := r.URL.Query().Get(apiv1.SessionResizeQuery) == apiv1.SessionResizeV1
+	readDiagnostics := mayReadSessionDiagnostics(c.kind)
 	show := func(sess *v1alpha1.AgentSession, v apiv1.Session) (int, any, error) {
 		if includeResize {
-			s.attachResizeDetails(ctx, sess, &v)
+			s.attachResizeDetails(ctx, sess, &v, readDiagnostics)
 		}
 		if includeDispatch {
 			level := sessionDepth(sess)
@@ -511,7 +512,7 @@ func (s *Server) getSession(ctx context.Context, w http.ResponseWriter, r *http.
 				}
 			}
 		}
-		if includeClaudeLoginState && sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeLoginState.Valid() {
+		if includeClaudeLoginState && readDiagnostics && sess.Spec.Agent == v1alpha1.AgentClaude && sess.Status.ClaudeLoginState.Valid() {
 			v.ClaudeLoginState = sess.Status.ClaudeLoginState
 		}
 		return http.StatusOK, v, nil
@@ -613,7 +614,7 @@ func (s *Server) reapSession(ctx context.Context, _ http.ResponseWriter, r *http
 	var sess v1alpha1.AgentSession
 	if err := s.Live.Get(ctx, key, &sess); err != nil {
 		if c.kind == kindPolicy {
-			return 0, nil, policyCallerDenied()
+			return 0, nil, policyCallerDenied(c)
 		}
 		if c.kind == kindCoordinator {
 			return 0, nil, coordinatorDenied()
@@ -624,7 +625,7 @@ func (s *Server) reapSession(ctx context.Context, _ http.ResponseWriter, r *http
 		return 0, nil, coordinatorDenied()
 	}
 	if c.kind == kindPolicy && !policyOwns(c, &sess) {
-		return 0, nil, policyCallerDenied()
+		return 0, nil, policyCallerDenied(c)
 	}
 	if err := s.authorizeChildMutation(ctx, &sess, c); err != nil {
 		return 0, nil, err

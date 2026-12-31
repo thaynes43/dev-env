@@ -1,11 +1,15 @@
 package keeper
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,9 +23,10 @@ import (
 
 const (
 	DefaultAskNotificationConfigMap = "dev-env-keeper-ask-notifications"
-	askNoticeText                   = "An agent needs your answer"
+	askNoticeTitle                  = "An agent needs your answer"
+	askNoticeBody                   = "An agent needs your answer. The link opens on your home network."
+	askApprovalNoticeBody           = "An agent needs your answer. Tap to approve or deny."
 	askNoticeKind                   = "ask-new"
-	askNoticePath                   = "/portal/projects/dev-env/environments/internal/asks"
 	askNotifyEvery                  = 30 * time.Second
 	askRequesterInterval            = 5 * time.Minute
 	askRecipientInterval            = time.Hour
@@ -29,32 +34,54 @@ const (
 	askNotifyMaxIDs                 = 4096
 )
 
+// The agent image builds keeper without the portal sources. A test ties
+// this path to session.AsksPath, which is used by the approval app.
+const askNoticePath = "/portal/projects/dev-env/environments/internal/asks"
+
 var errAskNotifications = errors.New("ask notifications unavailable")
 
-// AskNotificationOptions is independent of login notice windows. Empty
-// Window permits all hours; a configured window is the ALLOWED local
-// delivery window. Q-255-02 still holds activation, even with source present.
+// AskNotificationOptions is independent of login notice windows. An empty
+// Window permits all hours. A configured window limits delivery to those local hours.
 type AskNotificationOptions struct {
 	Enabled        bool
 	PortalOrigin   string
+	ApprovalOrigin string
 	Window         string // e.g. 09:00-21:00, empty by default
 	Timezone       string // America/New_York by default
 	StateConfigMap string
+	ApprovalPush   ApprovalPushOptions
 }
 
 func (o AskNotificationOptions) Validate() error {
 	if !o.Enabled {
 		return nil
 	}
-	u, err := url.Parse(o.PortalOrigin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		(o.PortalOrigin != "https://"+u.Host && o.PortalOrigin != "https://"+u.Host+"/") || len(o.PortalOrigin) > 300 {
+	if !httpsOrigin(o.PortalOrigin) {
 		return errors.New("ask notifications require a configured HTTPS portal origin without credentials, path, query or fragment")
+	}
+	if o.ApprovalOrigin != "" {
+		if !httpsOrigin(o.ApprovalOrigin) {
+			return errors.New("ask notification approval origin must be HTTPS without credentials, path, query or fragment")
+		}
+		portalHost, portalPort := askOriginHostPort(o.PortalOrigin)
+		approvalHost, approvalPort := askOriginHostPort(o.ApprovalOrigin)
+		if strings.EqualFold(portalHost, approvalHost) && portalPort == approvalPort {
+			return errors.New("ask notification approval origin must differ from the portal origin")
+		}
 	}
 	if _, err := o.window(); err != nil {
 		return err
 	}
 	return nil
+}
+
+func askOriginHostPort(origin string) (string, string) {
+	u, _ := url.Parse(origin) // validated HTTPS origin
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
+	return host, strings.TrimLeft(cmp.Or(u.Port(), "443"), "0")
 }
 
 // DisableInvalid keeps optional notification configuration from stopping the
@@ -150,13 +177,15 @@ type askNotificationReader interface {
 // No send occurs without a confirmed write-ahead CAS of dedupe, rate and page
 // records. A recorded attempt with no outcome is Unknown and never replayed.
 type askNotifier struct {
-	reader askNotificationReader
-	store  askNotificationStore
-	sender NoticeSender
-	clock  clock.Clock
-	log    logr.Logger
-	origin string
-	window askNoticeWindow
+	reader         askNotificationReader
+	store          askNotificationStore
+	sender         NoticeSender
+	clock          clock.Clock
+	log            logr.Logger
+	portalOrigin   string
+	approvalOrigin string
+	window         askNoticeWindow
+	push           *askApprovalPush
 }
 
 func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, store askNotificationStore, sender NoticeSender, clk clock.Clock, log logr.Logger) (*askNotifier, error) {
@@ -176,7 +205,11 @@ func newAskNotifier(o AskNotificationOptions, reader askNotificationReader, stor
 	if log.GetSink() == nil {
 		log = logr.Discard()
 	}
-	return &askNotifier{reader: reader, store: store, sender: sender, clock: clk, log: log, origin: strings.TrimSuffix(o.PortalOrigin, "/"), window: w}, nil
+	return &askNotifier{
+		reader: reader, store: store, sender: sender, clock: clk, log: log, window: w,
+		portalOrigin:   strings.TrimSuffix(o.PortalOrigin, "/"),
+		approvalOrigin: strings.TrimSuffix(o.ApprovalOrigin, "/"),
+	}, nil
 }
 
 func (*askNotifier) NeedLeaderElection() bool { return true }
@@ -197,6 +230,10 @@ func askRequesterID(a apiv1.Ask) string {
 	return hex.EncodeToString(d[:])
 }
 
+func (n *askNotifier) usesApprovalOrigin(typ apiv1.AskType) bool {
+	return n.approvalOrigin != "" && (typ == apiv1.AskTypeApproval || typ == apiv1.AskTypeGrant)
+}
+
 func (n *askNotifier) tick(ctx context.Context) {
 	now := n.clock.Now()
 	if !n.window.allows(now) {
@@ -212,7 +249,15 @@ func (n *askNotifier) tick(ctx context.Context) {
 		n.log.Error(nil, "ask notification scan unavailable")
 		return
 	}
+	count := len(asks)
+	asks = slices.DeleteFunc(asks, func(a apiv1.Ask) bool { return !apiv1.ValidAskID(a.ID) })
+	// Treat a malformed record as unreadable, like a skipped record from the store.
+	incomplete = incomplete || len(asks) != count
 	sort.Slice(asks, func(i, j int) bool {
+		iApproval, jApproval := n.usesApprovalOrigin(asks[i].Type), n.usesApprovalOrigin(asks[j].Type)
+		if iApproval != jApproval {
+			return iApproval
+		}
 		if !asks[i].CreatedAt.Equal(asks[j].CreatedAt) {
 			return asks[i].CreatedAt.Before(asks[j].CreatedAt)
 		}
@@ -240,25 +285,39 @@ func (n *askNotifier) tick(ctx context.Context) {
 			groupID = a.ID
 		}
 		requester := askRequesterID(a)
-		if !ledger.State.room(requester, now) {
+		if !ledger.room(requester, now) {
 			continue // pending observations coalesce into the next eligible push
 		}
 		// Recheck selected Ask immediately before reserving the send. Terminal
 		// or expired records never cause a retry. The keeper never writes Asks.
 		fresh, err := n.reader.Get(ctx, a.ID)
 		now = n.clock.Now()
-		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.State.room(requester, now) {
+		if err != nil || fresh.EffectiveState(now) != apiv1.AskStateOpen || !n.window.allows(now) || !ledger.room(requester, now) {
 			continue
 		}
+		approvalLink := n.usesApprovalOrigin(fresh.Type)
+		apple := n.push != nil && !seen
+		appleAfter := apple && (n.push.both || approvalLink)
+		appleFirst := apple && !appleAfter
+		deadline := fresh.ExpiresAt
+		multiple := false
 		if !seen {
-			// One push links the oldest pending Ask and coalesces all pending
-			// open Asks from the same original requester in this snapshot.
-			var batch []string
+			// Only coalesce open Asks from this requester that use the same
+			// destination. The phone page only shows approvals and grants,
+			// so its push must leave info Asks pending for the home portal.
+			batch := []string{a.ID}
 			for _, pending := range asks {
+				if pending.ID == a.ID || n.usesApprovalOrigin(pending.Type) != approvalLink {
+					continue
+				}
 				if _, exists := ledger.State.Seen[pending.ID]; !exists && askRequesterID(pending) == requester && pending.EffectiveState(now) == apiv1.AskStateOpen {
 					batch = append(batch, pending.ID)
+					if apple && (pending.ExpiresAt.IsZero() || !deadline.IsZero() && pending.ExpiresAt.After(deadline)) {
+						deadline = pending.ExpiresAt
+					}
 				}
 			}
+			multiple = len(batch) > 1
 			if len(ledger.State.Seen)+len(batch) > askNotifyMaxIDs {
 				n.log.Error(nil, "ask notification dedupe capacity reached")
 				return
@@ -270,12 +329,26 @@ func (n *askNotifier) tick(ctx context.Context) {
 		g := ledger.State.Groups[groupID]
 		g.Requester = requester
 		// Reserve the latest permitted dispatch instant, not an earlier read
-		// time. Saving is bounded to five seconds; a late save cannot send.
+		// time. Saving and the dispatch read share five seconds.
 		// Counting this conservative horizon keeps actual dispatches at least
 		// five minutes apart even when the ConfigMap write is slow.
 		dispatchBy := now.Add(noticeStoreTimeout)
-		g.Times = append(g.Times, askNotificationSecond(dispatchBy))
+		reservedBy := dispatchBy
+		if apple {
+			// The same rate cap must also cover the final Apple request
+			// and any Pushover fallback after the bounded Apple dispatch.
+			reservedBy = reservedBy.Add(approvalPushHorizon)
+		}
+		if appleAfter {
+			reservedBy = reservedBy.Add(noticeHTTPTimeout + noticeStoreTimeout)
+		}
+		g.Times = append(g.Times, askNotificationSecond(reservedBy))
 		g.RetryAt = 0 // write ahead: an interrupted attempt is never replayed
+		if appleFirst {
+			// Apple goes first here, so an interruption could cost both pushes.
+			// The next keeper then sends Pushover. One duplicate is possible.
+			g.RetryAt = g.Times[0] + int64(askRequesterInterval/time.Second)
+		}
 		ledger.State.Groups[groupID] = g
 		key := askNoticeKind + ":" + groupID
 		if _, err := ledger.Pages.Begin(pages.Page{Key: key, Correlation: a.ID, Sender: "dev-env-keeper", Source: askNoticeKind}, now); err != nil {
@@ -285,20 +358,73 @@ func (n *askNotifier) tick(ctx context.Context) {
 			n.log.Error(nil, "ask notification reservation unconfirmed", "id", a.ID)
 			return
 		}
-		outcome, status, retry := pages.OutcomeFailed, 0, true
-		if at := n.clock.Now(); !at.After(dispatchBy) && n.window.allows(at) && fresh.EffectiveState(at) == apiv1.AskStateOpen {
-			outcome, status, retry = n.send(ctx, a.ID)
+		outcome, status := pages.OutcomeFailed, 0
+		// The Ask may have closed after the first read while the durable
+		// reservation was being saved. Check again at dispatch.
+		ready, retry := n.askDispatchReady(ctx, fresh, dispatchBy)
+		if ready {
+			if appleFirst && n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline) {
+				outcome, status, retry = pages.OutcomeSent, http.StatusCreated, false
+				if record := ledger.Pages.Find(key); record != nil {
+					record.Source = pages.SourceAskWebPush
+				}
+			} else {
+				outcome, status, retry = n.send(ctx, a.ID, approvalLink)
+			}
+		} else if !retry {
+			// The selected Ask closed before dispatch. Let other Asks
+			// in its batch be considered for their own notification.
+			for id, group := range ledger.State.Seen {
+				if group == groupID && id != a.ID {
+					delete(ledger.State.Seen, id)
+				}
+			}
 		}
 		ledger.Pages.Finish(key, outcome, status, "", n.clock.Now())
-		if retry && len(g.Times) == 1 {
-			g.RetryAt = max(askNotificationSecond(n.clock.Now().Add(askRequesterInterval)), g.Times[0]+int64(askRequesterInterval/time.Second))
-			ledger.State.Groups[groupID] = g
+		g.RetryAt = 0
+		ledger.State.Groups[groupID] = g
+		if retry && (!ready || len(g.Times) == 1) {
+			ledger.State.Groups[groupID] = ledger.deferDispatch(g, n.clock.Now())
 		}
-		if err := n.store.save(ctx, ledger); err != nil {
+		err = n.store.save(ctx, ledger)
+		if err != nil {
 			n.log.Error(nil, "ask notification outcome unconfirmed", "id", a.ID)
+		}
+		if ready && appleAfter {
+			// Try to record Pushover's outcome before starting Apple work.
+			// The confirmed reservation already covers both attempts.
+			n.push.deliver(ctx, a.ID, multiple, approvalLink, deadline)
+		}
+		if err != nil {
 			return
 		}
 	}
+}
+
+func (n *askNotifier) askDispatchReady(ctx context.Context, ask apiv1.Ask, by time.Time) (ready, retry bool) {
+	now := n.clock.Now()
+	if now.After(by) || !n.window.allows(now) || ctx.Err() != nil {
+		return false, true
+	}
+	if ask.Type != apiv1.AskTypeGrant {
+		remaining := by.Sub(now)
+		if remaining <= 0 {
+			return false, true
+		}
+		readCtx, cancel := context.WithTimeout(ctx, remaining)
+		fresh, err := n.reader.Get(readCtx, ask.ID)
+		readErr := readCtx.Err()
+		cancel()
+		if err != nil || readErr != nil || fresh.ID != ask.ID {
+			return false, true
+		}
+		ask = fresh
+	}
+	now = n.clock.Now()
+	if ask.EffectiveState(now) != apiv1.AskStateOpen {
+		return false, false
+	}
+	return ctx.Err() == nil && !now.After(by) && n.window.allows(now), true
 }
 
 // Round reservations up so subsecond send times cannot shorten a rate window.
@@ -310,9 +436,14 @@ func askNotificationSecond(t time.Time) int64 {
 	return second
 }
 
-func (n *askNotifier) send(ctx context.Context, id string) (pages.Outcome, int, bool) {
-	notice := Notice{Title: askNoticeText, Message: askNoticeText, Priority: 0,
-		URL: n.origin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+func (n *askNotifier) send(ctx context.Context, id string, approvalLink bool) (pages.Outcome, int, bool) {
+	notice := Notice{Title: askNoticeTitle, Message: askNoticeBody, Priority: 0,
+		URL: n.portalOrigin + askNoticePath + "?ask=" + id, URLTitle: "Open Asks"}
+	if approvalLink {
+		notice.Message = askApprovalNoticeBody
+		notice.URL = n.approvalOrigin + askNoticePath + "/" + id
+		notice.URLTitle = "Open request"
+	}
 	var rc Receipt
 	var err error
 	if sender, ok := n.sender.(ReceiptSender); ok {

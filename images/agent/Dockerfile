@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # ghcr.io/thaynes43/dev-env: the dev-env v2 agent image, tag line 2.x (KICKOFF B5).
 #
 # One image for every session pod in `dev-agents` (DESIGN-001 3.6, D-44): `tini` is
@@ -29,7 +29,7 @@
 # has no .git (.dockerignore), so COMMIT is always passed and VERSION on a release
 # build; without them the binaries report "dev" (internal/version). Only the Go
 # sources are copied, so an edit to the tools below does not rebuild them.
-FROM golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b AS go
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS go
 WORKDIR /src
 # go-licenses collects the license texts of the modules linked into the binaries below
 # (the issue #55 work). It goes in before the sources, so a Go change does not rebuild it.
@@ -60,7 +60,7 @@ RUN mkdir -p /out/licenses/go-stdlib \
  && cp "$(go env GOROOT)/LICENSE" /out/licenses/go-stdlib/LICENSE
 
 # Pinned by digest, as every base image here is; Renovate (docker:pinDigests) keeps it fresh.
-FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # ╔══════════════════════════════════════════════════════════════════════════════╗
 # ║ DO NOT put a version number in a comment BETWEEN a `# renovate:` annotation  ║
@@ -82,38 +82,41 @@ FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf
 # Prose goes ABOVE the annotation, where it is outside the match and safe. The codex
 # block was already written that way, which is why its text survived untouched.
 
+# kubectl stays within one minor version of the cluster. Its Renovate limit in
+# .github/renovate.json5 moves together with the cluster.
 # renovate: datasource=github-releases depName=kubernetes/kubernetes
-ARG KUBECTL_VERSION=v1.37.2
+ARG KUBECTL_VERSION=v1.36.8
 # renovate: datasource=github-releases depName=fluxcd/flux2
-ARG FLUX_VERSION=2.10.0
+ARG FLUX_VERSION=2.10.2
 # renovate: datasource=github-releases depName=cli/cli
-ARG GH_VERSION=2.103.3
+ARG GH_VERSION=2.108.0
 # renovate: datasource=github-releases depName=helm/helm
-ARG HELM_VERSION=4.3.1
+ARG HELM_VERSION=4.3.3
 # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize extractVersion=^kustomize/v(?<version>.+)$
 ARG KUSTOMIZE_VERSION=5.8.3
 # renovate: datasource=github-releases depName=getsops/sops
 ARG SOPS_VERSION=3.13.3
 # renovate: datasource=github-releases depName=FiloSottile/age extractVersion=^v(?<version>.+)$
-ARG AGE_VERSION=1.3.2
+ARG AGE_VERSION=1.4.0
 # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v(?<version>.+)$
-ARG YQ_VERSION=4.54.1
+ARG YQ_VERSION=4.55.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-ARG TASK_VERSION=3.54.0
+ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
 ARG OPENTOFU_VERSION=1.13.14
 # renovate: datasource=github-releases depName=restic/restic extractVersion=^v(?<version>.+)$
-ARG RESTIC_VERSION=0.19.1
-# talosctl — read-only node triage (dmesg/logs/get) via apid; MUST track the cluster's
-# Talos version (nodes run v1.13.3). Same style as kubectl: the `v` lives in the ARG.
+ARG RESTIC_VERSION=0.20.0
+# talosctl — read-only node triage (dmesg/logs/get) via apid. It stays on the minor
+# version of Talos that the cluster runs. Its Renovate limit in .github/renovate.json5
+# moves together with the cluster. Same style as kubectl: the `v` lives in the ARG.
 # renovate: datasource=github-releases depName=siderolabs/talos
-ARG TALOSCTL_VERSION=v1.14.2
+ARG TALOSCTL_VERSION=v1.13.14
 # omnictl — read-only Omni machine/cluster status against SaaS Omni (the self-hosted
 # instance was decommissioned 2026-09-22); tracks upstream siderolabs/omni releases,
 # which stay API-compatible with nearby omnictl versions. renovate: datasource=github-releases depName=siderolabs/omni
 ARG OMNICTL_VERSION=v1.12.4
 # renovate: datasource=github-releases depName=astral-sh/uv
-ARG UV_VERSION=0.13.6
+ARG UV_VERSION=0.14.0
 # tini is PID 1 in every session pod (D-07): it reaps, which v1's PID 1 (code-server)
 # never did (2,970 zombies on 2026-09-28). The static build needs no libc. Its release
 # publishes a .sha256sum per asset; the install step checks it.
@@ -223,9 +226,9 @@ ARG TSX_VERSION=4.23.15
 # whatever this ARG happened to be. It never did — Renovate had been rewriting the
 # number inside the comment on every bump, manufacturing a fact that was never true.)
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.16.1
+ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=@playwright/mcp
-ARG PLAYWRIGHT_MCP_VERSION=0.0.83
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

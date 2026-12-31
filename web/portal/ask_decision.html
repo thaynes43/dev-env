@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="{{.Policy}}">
+{{if .ApprovalApp}}<link rel="manifest" href="/approval-app/manifest.webmanifest"><link rel="apple-touch-icon" href="/approval-app/icon-192.png">{{end}}<title>{{if .Finished}}{{.Title}}{{else}}Request{{end}} · dev-env</title>
+<style>/*PORTAL_STYLE*/</style>
+</head>
+<body>
+<div class="viewport">
+<div class="layout{{if and .CanAnswer (not .Retry)}} layout-actions{{end}}">
+<main tabindex="0" aria-labelledby="request-title">
+<div class="content">
+{{if .Preview}}<p class="preview">Preview · Synthetic request</p>{{end}}
+<header class="heading">
+{{if and .Kind (not .Finished)}}<p class="kind">{{.Kind}}</p>{{end}}
+<h1 id="request-title">{{if and .Ask (not .Finished)}}<bdi>{{.Title}}</bdi>{{else}}{{.Title}}{{end}}</h1>
+{{if and (not .Finished) (or .Grant .Approval)}}<p class="attribution">Agent’s words</p>{{end}}
+</header>
+{{if .Notice}}<p class="notice" role="alert">{{.Notice}}</p>{{end}}
+{{if .Finished}}
+{{if .ClosureText}}<p>{{.ClosureText}}</p>{{end}}
+{{if .FinishedAt.UTC}}<p><time datetime="{{.FinishedAt.UTC}}">{{.FinishedAt.Local}}</time></p>{{end}}
+<section aria-labelledby="finished-request">
+<h2 class="kind" id="finished-request">Request</h2>
+<p><bdi>{{.Ask.Question}}</bdi></p>
+</section>
+{{if and (eq .State "answered") (not .Approval) (not .Grant)}}
+{{if .RecordedOption}}<p dir="auto">{{.RecordedOption}}</p>{{end}}
+{{if .Ask.Answer.Text}}<p class="answer-text" dir="auto">{{.Ask.Answer.Text}}</p>{{end}}
+{{end}}
+{{if .NextHref}}<p><a class="button flow-submit" href="{{.NextHref}}">Next request</a></p>{{else if .NoMore}}<p>Nothing else needs you. You can close this page.</p>{{end}}
+{{else if eq .State "open"}}
+<dl class="facts">
+<div><dt>Asking agent</dt><dd><bdi>{{.Ask.Context.SessionName}}</bdi></dd></div>
+<div><dt>Task</dt><dd>{{if .Ask.Context.WorkPackage}}OP{{.Ask.Context.WorkPackage}}{{else}}No task linked{{end}}</dd></div>
+{{template "decision-scope" .}}
+{{if .Grant}}<div><dt>If you say no</dt><dd>This grant is denied and nothing is installed.</dd></div>
+{{else if .Approval}}<div><dt>If you say no</dt><dd>The request is recorded as denied.</dd></div>{{end}}
+<div><dt>Answer before</dt><dd>{{if .AskExpiry.UTC}}{{template "decision-time" .AskExpiry}}{{else}}Open until answered or withdrawn{{end}}</dd></div>
+</dl>
+{{if .PodExec}}<aside class="safety">{{template "ask-pod-exec-safety"}}</aside>{{end}}
+{{if and .Approval .Ask.Options}}<details class="context-options"><summary>Options from the agent</summary>
+<ul>{{range .Ask.Options}}<li><bdi>{{.Label}}</bdi>{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</li>{{end}}</ul></details>{{end}}
+{{if .Retry}}
+<p>{{if eq .RetryDecision "approve"}}You chose Approve. {{else if eq .RetryDecision "deny"}}You chose Deny. {{end}}You can send the same answer again.</p>
+{{else if not .CanAnswer}}
+{{if not .Notice}}<p>This request can’t be answered here right now.</p>{{end}}
+{{end}}
+{{end}}
+
+{{if .CanAnswer}}
+{{if .Preview}}<div class="answer-preview">{{else}}<form id="answer" method="post" action="{{.AnswerHref}}">{{end}}
+{{if not .Preview}}<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="requestID" value="{{.RequestID}}">
+<input type="hidden" name="askID" value="{{.Ask.ID}}">
+<input type="hidden" name="digest" value="{{.Digest}}">{{end}}
+{{if and .Retry .RetryOf (not .Preview)}}<input type="hidden" name="retryOf" value="{{.RetryOf}}">{{end}}
+{{if .Retry}}
+<input type="hidden" name="optionId" value="{{.AnswerOption}}">
+<input type="hidden" name="text" value="{{.AnswerText}}">
+{{if .RetryDecision}}<input type="hidden" name="decision" value="{{.RetryDecision}}">{{end}}
+{{else if or .Approval .Grant}}
+<input type="hidden" name="optionId" value="">
+<details class="note-entry"><summary>Add a note (optional)</summary>
+<label for="answer-text">Note to the agent</label>
+<textarea id="answer-text" dir="auto" name="text" maxlength="2000" rows="3" {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea></details>
+{{else}}
+{{if .Ask.Options}}
+<fieldset><legend>Choose an answer</legend>
+{{range .Ask.Options}}<label class="choice"><input type="radio" name="optionId" value="{{.ID}}" {{if eq .ID $.AnswerOption}}checked{{end}} {{if not $.Ask.AllowFreeText}}required{{end}} {{if $.Preview}}disabled{{end}}>
+<span><bdi>{{.Label}}</bdi>{{if eq .ID $.Ask.Recommended}} <small>Recommended</small>{{end}}{{if .Description}}<bdi class="choice-description">{{.Description}}</bdi>{{end}}</span></label>{{end}}
+{{if .Ask.AllowFreeText}}<label class="choice"><input type="radio" name="optionId" value="" {{if not .AnswerOption}}checked{{end}} {{if .Preview}}disabled{{end}}><span>Write my own answer</span></label>{{end}}
+</fieldset>
+{{else}}<input type="hidden" name="optionId" value="">{{end}}
+{{if .Ask.AllowFreeText}}<label class="text-label" for="answer-text">Your answer</label>
+<textarea id="answer-text" dir="auto" name="text" maxlength="2000" rows="3" {{if not .Ask.Options}}required{{end}} {{if .Preview}}disabled{{end}}>{{.AnswerText}}</textarea>
+{{else}}<input type="hidden" name="text" value="">{{end}}
+{{end}}
+{{if .Retry}}
+<button class="button flow-submit" type="submit" {{if .Preview}}disabled{{end}}>{{.RetryLabel}}</button>
+{{end}}
+{{if .Preview}}</div>{{else}}</form>{{end}}
+{{end}}
+{{if .RecoveryHref}}<p><a class="link" href="{{.RecoveryHref}}">{{.RecoveryLabel}}</a></p>{{end}}
+{{if and (or .Retry (not .CanAnswer)) .OpenHref}}<p><a{{if .Resume}} id="open-requests"{{end}} class="link" href="{{.OpenHref}}">Open requests</a></p>{{end}}
+</div>
+</main>
+{{if and .CanAnswer (not .Retry)}}
+<footer class="footer"><div class="actions">
+{{if or .Approval .Grant}}
+<button class="button" form="answer" type="submit" name="decision" value="approve" {{if .Preview}}disabled{{end}}>{{.ApproveLabel}}</button>
+<button class="button" form="answer" type="submit" name="decision" value="deny" {{if .Preview}}disabled{{end}}>Deny</button>
+{{else}}
+<button class="button" form="answer" type="submit" {{if .Preview}}disabled{{end}}>Send answer</button>
+{{end}}
+</div></footer>
+{{end}}
+</div>
+</div>
+{{if .Resume}}{{if .ApprovalApp}}<script>/*APP_RESUME*/</script>{{else}}<script>/*PORTAL_RESUME*/</script>{{end}}{{end}}
+</body>
+</html>
+
+{{define "decision-scope"}}
+{{if .Grant}}
+<div><dt>{{if .PodExec}}Pod{{else}}Target{{end}}</dt><dd><bdi>{{.Ask.Grant.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd>{{if .PodExec}}New shells{{else}}{{.Ask.Grant.Type}} access{{end}}{{if .Ask.Grant.Detail}}<bdi class="access-detail">{{.Ask.Grant.Detail}}</bdi>{{end}}</dd></div>
+<div><dt>{{if .PodExec}}Time to open new shells{{else}}Duration{{end}}</dt><dd>{{.GrantDuration}}</dd></div>
+{{else if .Approval}}
+<div><dt>Target</dt><dd><bdi>{{.Ask.Scope.Target}}</bdi></dd></div>
+<div><dt>Allows</dt><dd><bdi>{{.Ask.Scope.Action}}</bdi></dd></div>
+<div><dt>Valid until</dt><dd>{{template "decision-time" .ScopeExpiry}}</dd></div>
+{{end}}
+{{end}}
+
+{{define "decision-time"}}<time datetime="{{.UTC}}">{{.Local}}</time> <span class="relative">({{.Relative}})</span>{{end}}

@@ -56,7 +56,7 @@ var asksPolicy = strings.Replace(policy(viewsStyle+asksStyle), "form-action 'non
 var asksTemplate = parseAsksTemplate()
 
 func parseAsksTemplate() *template.Template {
-	return template.Must(template.New("asks").Parse(strings.Replace(asksSource, "/*PORTAL_STYLE*/", viewsStyle+asksStyle, 1)))
+	return template.Must(template.New("asks").Parse(strings.ReplaceAll(asksSource, "/*PORTAL_STYLE*/", viewsStyle+asksStyle)))
 }
 
 func init() {
@@ -86,7 +86,7 @@ type askCard struct {
 	CreatedAt, CreatedLabel, ExpiresAt, ExpiresLabel                                     string
 	ScopeExpiresAt, ScopeExpiresLabel, AnsweredAt, AnsweredLabel, AnswerOption, Answerer string
 	AnswerError, AnswerText, SelectedOption                                              string
-	GrantDuration                                                                        string
+	GrantDuration, ClosureText, ClosedAt, ClosedLabel                                    string
 	Links                                                                                []askLink
 	Approval, Decision, Approved, ApprovalValid, CanAnswer, Preview                      bool
 }
@@ -125,7 +125,7 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 		Selected     *askCard
 		Open, Closed []askCard
 		OpenCount    int
-	}{AsksPage: page, Policy: strings.TrimSuffix(asksPolicy, "; frame-ancestors 'none'")}
+	}{AsksPage: page, Policy: strings.Replace(asksPolicy, "; frame-ancestors 'none'", "", 1)}
 	if page.Connected {
 		asks := append([]apiv1.Ask(nil), page.Asks...)
 		sort.SliceStable(asks, func(i, j int) bool {
@@ -140,6 +140,10 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 			}
 			card := askCard{Ask: ask, State: string(ask.EffectiveState(page.Now)), SessionHref: productSessionsHref + "?session=" + url.QueryEscape(ask.Context.SessionUID), AnswerHref: "/portal/projects/dev-env/environments/internal/asks/answer", CSRF: page.CSRF, Approval: ask.Type == apiv1.AskTypeApproval, Preview: page.Preview}
 			card.StateLabel = map[string]string{"open": "Open", "answered": "Answered", "withdrawn": "Withdrawn", "expired": "Expired"}[card.State]
+			if ask.Closure != nil {
+				card.StateLabel, card.ClosureText = "Closed", askRequesterEndedText
+				card.ClosedAt, card.ClosedLabel = askTime(ask.Closure.At)
+			}
 			card.CreatedAt, card.CreatedLabel = askTime(ask.CreatedAt)
 			card.ExpiresAt, card.ExpiresLabel = askTime(ask.ExpiresAt)
 			if ask.Context.WorkPackage > 0 {
@@ -164,11 +168,11 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 				card.CanAnswer = card.CanAnswer && page.CanAnswerGrant
 			}
 			if card.CanAnswer && !page.Preview {
-				var nonce [32]byte
-				if _, err := rand.Read(nonce[:]); err != nil {
+				var err error
+				card.RequestID, err = newAskRequestID()
+				if err != nil {
 					return nil, "", ErrUnavailable
 				}
-				card.RequestID = base64.RawURLEncoding.EncodeToString(nonce[:])
 			}
 			if ask.Answer != nil {
 				card.Approved = ask.Answer.Approved != nil && *ask.Answer.Approved
@@ -215,6 +219,14 @@ func RenderAsks(page AsksPage, limit int) ([]byte, string, error) {
 		}
 	}
 	return buffer.Bytes(), asksPolicy, nil
+}
+
+func newAskRequestID() (string, error) {
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(nonce[:]), nil
 }
 
 func askTime(at time.Time) (string, string) {

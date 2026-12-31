@@ -3,12 +3,13 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/thaynes43/dev-env/internal/apiserver/apiv1"
 	"github.com/thaynes43/dev-env/internal/asks"
 )
 
-func (s *Server) listPortalAsks(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+func (s *Server) listPortalAsks(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	if err := portalAskCaller(c); err != nil {
 		return 0, nil, err
 	}
@@ -35,10 +36,17 @@ func (s *Server) listPortalAsks(ctx context.Context, _ http.ResponseWriter, r *h
 	if err != nil {
 		return 0, nil, mapAskError(err)
 	}
+	w.Header().Add("Vary", apiv1.AskClosureHeader)
+	if r.Header.Get(apiv1.AskClosureHeader) != "1" {
+		items = slices.Clone(items)
+		for i := range items {
+			items[i].Closure = nil
+		}
+	}
 	return askPage(items, kind, limit, cursor, now, false, incomplete)
 }
 
-func (s *Server) getPortalAsk(ctx context.Context, _ http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
+func (s *Server) getPortalAsk(ctx context.Context, w http.ResponseWriter, r *http.Request, c *caller) (int, any, error) {
 	if r.URL.RawQuery != "" {
 		return 0, nil, badRequest("this route takes no query")
 	}
@@ -53,6 +61,10 @@ func (s *Server) getPortalAsk(ctx context.Context, _ http.ResponseWriter, r *htt
 	if err != nil {
 		return 0, nil, mapAskError(err)
 	}
+	w.Header().Add("Vary", apiv1.AskClosureHeader)
+	if r.Header.Get(apiv1.AskClosureHeader) != "1" {
+		ask.Closure = nil
+	}
 	return http.StatusOK, presentAsk(ask, s.askNow(), false), nil
 }
 
@@ -66,6 +78,13 @@ func (s *Server) answerAsk(ctx context.Context, w http.ResponseWriter, r *http.R
 	var body apiv1.AskAnswerRequest
 	if err := decodeJSON(w, r, maxAskBody, &body, true); err != nil {
 		return 0, nil, err
+	}
+	issuer := s.Policy.PortalApprovalsIssuer
+	if c.kind == kindPortalApprovals && (issuer == "" || body.Actor.Issuer != issuer) {
+		return 0, nil, forbidden("the approval app must answer with its configured issuer")
+	}
+	if c.kind == kindPortalReader && issuer != "" && body.Actor.Issuer == issuer {
+		return 0, nil, forbidden("the approval app issuer is reserved for the approval app")
 	}
 	now := s.askNow()
 	ask, err := s.Asks.Answer(ctx, r.PathValue("id"), body, now)

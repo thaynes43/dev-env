@@ -193,7 +193,7 @@ func TestAsksAnswersInfoApprovalAndReplay(t *testing.T) {
 				v.Set("decision", "approve")
 				v.Set("confirm", "yes")
 			}
-			if w := askPost(f, c, v); w.Code != http.StatusSeeOther || w.Header().Get("Location") != AsksPath+"?ask="+v.Get("askID") {
+			if w := askPost(f, c, v); w.Code != http.StatusSeeOther || w.Header().Get("Location") != AsksPath+"/"+v.Get("askID") {
 				t.Fatalf("answer status %d", w.Code)
 			}
 			if len(o.answers) != 1 || o.answers[0].Actor.Subject != "synthetic-subject" || o.answers[0].Actor.Issuer != f.e.config.Verifier.issuer || (approval && (o.answers[0].Approved == nil || !*o.answers[0].Approved)) || (!approval && o.answers[0].Approved != nil) {
@@ -221,7 +221,7 @@ func TestPodExecGrantAskCardAndAnswer(t *testing.T) {
 			ask.Question = "Inspect the running process"
 			ask.Grant = &apiv1.AskGrant{UID: "fixture-grant", ScopeDigest: strings.Repeat("a", 43),
 				Type: apiv1.GrantTypePodExec, Target: "target", TTL: "20m0s",
-				Detail: "Shell in app (fixture). Privileged: yes, host PID: no, powerful ServiceAccount: yes"}
+				Detail: "Shell in app (fixture). Privileged: yes, host PID: no, protected target: yes"}
 			userInfo := strings.TrimSuffix(currentAllow, "}") + `,"preferred_username":"fixture-approver"}`
 			switch mode {
 			case "missing username":
@@ -231,7 +231,7 @@ func TestPodExecGrantAskCardAndAnswer(t *testing.T) {
 			}
 			c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) { return userInfoResponse(userInfo), nil })
 			page := httptest.NewRecorder()
-			NewAssembly(c).ServeHTTP(page, f.request(http.MethodGet, AsksPath+"?ask="+ask.ID, ""))
+			NewAssembly(c).ServeHTTP(page, f.request(http.MethodGet, AsksPath, ""))
 			if page.Code != http.StatusOK {
 				t.Fatalf("grant Ask returned %d", page.Code)
 			}
@@ -659,7 +659,7 @@ func TestAsksAmbiguousAnswerNeverResendsRequestID(t *testing.T) {
 	}
 	o.items[0].State = apiv1.AskStateAnswered
 	o.items[0].Answer = &apiv1.AskAnswer{OptionID: v.Get("optionId"), Text: v.Get("text"), AnsweredBy: apiv1.AskActor{Issuer: f.e.config.Verifier.issuer, Subject: "synthetic-subject"}, AnsweredAt: f.now}
-	if w := askPost(f, c, v); w.Code != http.StatusSeeOther || w.Header().Get("Location") != AsksPath+"?ask="+v.Get("askID") || posts != 1 {
+	if w := askPost(f, c, v); w.Code != http.StatusSeeOther || w.Header().Get("Location") != AsksPath+"/"+v.Get("askID") || posts != 1 {
 		t.Fatal("identical recorded answer was not recognized without replay")
 	}
 }
@@ -859,47 +859,149 @@ func TestAsksContextLinksUseExactHostAllowlist(t *testing.T) {
 	}
 }
 
-func TestAsksSignInReturnsToSelectedAsk(t *testing.T) {
-	for _, admitted := range []bool{true, false} {
-		t.Run(map[bool]string{true: "admitted", false: "denied"}[admitted], func(t *testing.T) {
+func TestAsksPushLinkOpensOneRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantCopy string
+		makeAsk        func(time.Time) apiv1.Ask
+		state          apiv1.AskState
+		wantStatus     int
+		withCursor     bool
+	}{
+		{name: "info", makeAsk: syntheticAsk, wantStatus: http.StatusOK, wantCopy: "Which fixture should run?"},
+		{name: "approval", makeAsk: decisionApproval, wantStatus: http.StatusOK, wantCopy: "Approve the synthetic check?"},
+		{name: "grant with cursor", makeAsk: decisionGrant, wantStatus: http.StatusOK, wantCopy: "Allow a shell in the synthetic worker?", withCursor: true},
+		{name: "answered", makeAsk: syntheticAsk, state: apiv1.AskStateAnswered, wantStatus: http.StatusOK, wantCopy: "Already answered"},
+		{name: "withdrawn", makeAsk: syntheticAsk, state: apiv1.AskStateWithdrawn, wantStatus: http.StatusOK, wantCopy: "Request withdrawn"},
+		{name: "expired", makeAsk: syntheticAsk, state: apiv1.AskStateExpired, wantStatus: http.StatusOK, wantCopy: "Request expired"},
+		{name: "unknown", wantStatus: http.StatusNotFound, wantCopy: "Request not found"},
+		{name: "no access", makeAsk: syntheticAsk, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f, c, o := asksSetup(t)
-			if !admitted {
+			other := syntheticAsk(f.now)
+			other.ID, other.Question = "ask-bbbbbbbbbbbbbbbb", "Other Ask from the board"
+			o.items = []apiv1.Ask{other}
+			id := "ask-aaaaaaaaaaaaaaaa"
+			if tc.makeAsk != nil {
+				ask := tc.makeAsk(f.now)
+				id = ask.ID
+				if tc.state != "" {
+					ask.State = tc.state
+				}
+				if ask.State == apiv1.AskStateAnswered {
+					ask.Answer = &apiv1.AskAnswer{OptionID: "small", AnsweredAt: f.now, AnsweredBy: apiv1.AskActor{Issuer: f.e.config.Verifier.issuer, Subject: "another-reader"}}
+				}
+				o.items = append(o.items, ask)
+			}
+			if tc.wantStatus == http.StatusForbidden {
 				c.Authorizer = currentFixture(f, func(*http.Request) (*http.Response, error) {
 					return userInfoResponse(strings.Replace(currentAllow, `"portal_is_admin":true`, `"portal_is_admin":false`, 1)), nil
 				})
 			}
+			c.Asks.client.Transport = tripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Path != apiv1.PortalAskPath(id) || r.URL.RawQuery != "" {
+					t.Fatalf("push link made an unexpected operator call: %s %s", r.Method, r.URL.RequestURI())
+				}
+				return o.trip(r)
+			})
 			handler := NewAssembly(c)
-			selected := o.items[0]
-			target := AsksPath + "?cursor=page%2f%2b%2e&ask=" + selected.ID
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, f.request(http.MethodGet, target, ""))
-			destination := w.Header().Get("Location")
-			login, err := url.Parse(destination)
-			if err != nil || login.Path != "/auth/login" || login.Query().Get("return") != target || w.Code != http.StatusSeeOther || o.reads != 0 {
-				t.Fatal("signed-out GET did not preserve the Ask link before reading")
+			push := AsksPath + "?ask=" + id
+			if tc.withCursor {
+				push += "&cursor=page%2f%2b%2e"
+			}
+			detail := AsksPath + "/" + id
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				w := decisionRequest(f, handler, method, push, nil)
+				if w.Code != http.StatusSeeOther || w.Header().Get("Location") != detail || w.Body.Len() != 0 || o.reads != 0 {
+					t.Fatalf("signed-out %s: status %d, Location %q, reads %d", method, w.Code, w.Header().Get("Location"), o.reads)
+				}
+			}
+			w := decisionRequest(f, handler, http.MethodGet, detail, nil)
+			login := "/auth/login?" + url.Values{loginReturnParam: {detail}}.Encode()
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != login || o.reads != 0 {
+				t.Fatal("detail page did not preserve the exact request through sign-in")
 			}
 
-			f.beginAt(t, handler, destination)
+			f.beginAt(t, handler, login)
 			w = httptest.NewRecorder()
 			handler.ServeHTTP(w, f.callback)
-			destination = w.Header().Get("Location")
-			if w.Code != http.StatusSeeOther || destination != target || o.reads != 0 {
-				t.Fatal("callback did not return to the identical Ask URL")
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != detail || o.reads != 0 {
+				t.Fatal("callback did not return to the detail URL")
 			}
 			f.session = findCookie(t, w, sessionCookie)
-			w = httptest.NewRecorder()
-			handler.ServeHTTP(w, f.request(http.MethodGet, destination, ""))
-			if admitted {
-				if w.Code != http.StatusOK || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), `id="`+selected.ID+`"`) {
-					t.Fatal("authorized GET did not render the selected Ask directly")
+			for _, target := range []string{detail, push} {
+				w = decisionRequest(f, handler, http.MethodGet, target, nil)
+				if target == push {
+					if w.Code != http.StatusSeeOther || w.Header().Get("Location") != detail {
+						t.Fatal("warm push did not forward to the exact request")
+					}
+					w = decisionRequest(f, handler, http.MethodGet, detail, nil)
 				}
-			} else if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || o.reads != 0 {
-				t.Fatal("the return target bypassed fresh Ask authorization")
+				body := w.Body.String()
+				if w.Code != tc.wantStatus || w.Header().Get("Location") != "" ||
+					!strings.Contains(body, tc.wantCopy) || strings.Contains(body, other.Question) || strings.Contains(body, "<nav") {
+					t.Fatalf("detail at %s returned status %d or the wrong page", target, w.Code)
+				}
 			}
-			if len(o.answers) != 0 {
-				t.Fatal("opening the Ask link submitted an answer")
+			wantReads := 2
+			if tc.wantStatus == http.StatusForbidden {
+				wantReads = 0
+			}
+			if o.reads != wantReads || len(o.answers) != 0 {
+				t.Fatalf("opening the link made %d reads and %d answers", o.reads, len(o.answers))
 			}
 		})
+	}
+}
+
+func TestAsksOldLoginReturnStillOpensRequest(t *testing.T) {
+	f, c, o := asksSetup(t)
+	handler := NewAssembly(c)
+	ask := o.items[0]
+	oldReturn := AsksPath + "?cursor=page%2f%2b%2e&ask=" + ask.ID
+	detail := AsksPath + "/" + ask.ID
+	f.beginAt(t, handler, "/auth/login?"+url.Values{loginReturnParam: {oldReturn}}.Encode())
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, f.callback)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != oldReturn || o.reads != 0 {
+		t.Fatal("callback did not honor the legacy login return")
+	}
+	f.session = findCookie(t, w, sessionCookie)
+	w = decisionRequest(f, handler, http.MethodGet, oldReturn, nil)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != detail || o.reads != 0 {
+		t.Fatal("legacy return did not forward to the request")
+	}
+	w = decisionRequest(f, handler, http.MethodGet, detail, nil)
+	assertDecisionCopy(t, w, http.StatusOK, ask.Question)
+	if o.reads != 1 || len(o.answers) != 0 {
+		t.Fatal("legacy return performed an unexpected operator read or answer")
+	}
+}
+
+func TestAsksPushQueryOnPhoneApp(t *testing.T) {
+	id := "ask-0123456789abcdef"
+	phone := &phoneHTTP{gate: phoneGate{store: phoneStore{db: &PostgresStore{now: time.Now}}}}
+	for _, tc := range []struct {
+		method, path, accept string
+		status               int
+	}{
+		{http.MethodGet, AsksPath, "application/json", http.StatusForbidden},
+		{http.MethodGet, AsksPath, "text/html", http.StatusOK},
+		{http.MethodHead, AsksPath, "text/html", http.StatusNotFound},
+		{http.MethodGet, AsksPath + "/" + id, "text/html", http.StatusNotFound},
+		{http.MethodPost, AsksPath + "/" + id + "/answer", "application/json", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path+"?ask="+id, nil)
+		r.Header.Set("Accept", tc.accept)
+		phone.ServeHTTP(w, r)
+		if w.Code != tc.status || w.Header().Get("Location") != "" {
+			t.Errorf("phone %s %s (%s) got status %d and Location %q, want %d without a redirect",
+				tc.method, tc.path, tc.accept, w.Code, w.Header().Get("Location"), tc.status)
+		}
+		if tc.status == http.StatusOK && !strings.Contains(w.Body.String(), "Open requests") {
+			t.Error("phone HTML list stopped showing its unlock page")
+		}
 	}
 }
 
@@ -928,8 +1030,8 @@ func TestAsksAnswerAfterPortalSessionEnds(t *testing.T) {
 				t.Fatalf("session expires at %v, want signed access token expiry %v", f.session.Expires, expires)
 			}
 			askID := operator.items[0].ID
-			target := AsksPath + "?ask=" + askID
-			oldForm := loadAskAnswerForm(t, f, c, target, askID)
+			target := AsksPath + "/" + askID
+			oldForm := loadAskAnswerForm(t, f, c, AsksPath, askID)
 			f.now = expires.Add(tc.fromExpiry)
 			if tc.omitCookie {
 				f.session = nil
@@ -954,7 +1056,7 @@ func TestAsksAnswerAfterPortalSessionEnds(t *testing.T) {
 			if tc.signIn {
 				f.login(t)
 				checkPost("old page after fresh sign-in", oldForm, http.StatusForbidden, 0)
-				newForm := loadAskAnswerForm(t, f, c, target, askID)
+				newForm := loadAskAnswerForm(t, f, c, AsksPath, askID)
 				if newForm.Get("csrf") == oldForm.Get("csrf") {
 					t.Fatal("fresh page reused the previous session's CSRF value")
 				}
@@ -987,68 +1089,6 @@ func loadAskAnswerForm(t *testing.T, f *authFixture, c AssemblyConfig, target, a
 	return form
 }
 
-func TestAsksSelectedDetailFirstInAnyState(t *testing.T) {
-	for _, state := range []apiv1.AskState{apiv1.AskStateOpen, apiv1.AskStateAnswered, apiv1.AskStateWithdrawn, apiv1.AskStateExpired} {
-		t.Run(string(state), func(t *testing.T) {
-			f, c, o, _ := asksFixture(t)
-			selected := syntheticAsk(f.now)
-			selected.ID, selected.State = "ask-aaaaaaaaaaaaaaaa", state
-			selected.CreatedAt = selected.CreatedAt.Add(-time.Hour)
-			if state == apiv1.AskStateAnswered {
-				selected.Answer = &apiv1.AskAnswer{OptionID: "small", AnsweredAt: f.now, AnsweredBy: apiv1.AskActor{Issuer: "https://identity.example/", Subject: "reader"}}
-			}
-			listReads, detailReads := 0, 0
-			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == apiv1.PortalAskPath(selected.ID) {
-					detailReads++
-					if r.URL.RawQuery != "" {
-						t.Fatal("query leaked to detail")
-					}
-					raw, _ := json.Marshal(selected)
-					return askResponse(200, string(raw)), nil
-				}
-				listReads++
-				return o.trip(r)
-			})}
-			w := httptest.NewRecorder()
-			NewAssembly(c).ServeHTTP(w, f.request(http.MethodGet, AsksPath+"?ask="+selected.ID, ""))
-			body := w.Body.String()
-			if w.Code != http.StatusOK || listReads != 2 || detailReads != 1 || strings.Count(body, `id="`+selected.ID+`"`) != 1 || strings.Index(body, `id="`+selected.ID+`"`) > strings.Index(body, `id="`+o.items[0].ID+`"`) {
-				t.Fatal("selected detail missing, duplicated, or not first")
-			}
-		})
-	}
-}
-
-func TestAsksSelectedDetailKeepsListNotice(t *testing.T) {
-	for _, detailOK := range []bool{true, false} {
-		t.Run(map[bool]string{true: "detail-ok", false: "detail-fails"}[detailOK], func(t *testing.T) {
-			f, c, _, _ := asksFixture(t)
-			selected := syntheticAsk(f.now)
-			selected.ID = "ask-aaaaaaaaaaaaaaaa"
-			c.Asks.client = &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == apiv1.PortalAskPath(selected.ID) && detailOK {
-					raw, _ := json.Marshal(selected)
-					return askResponse(200, string(raw)), nil
-				}
-				return askResponse(503, `{}`), nil
-			})}
-			w := httptest.NewRecorder()
-			NewAssembly(c).ServeHTTP(w, f.request(http.MethodGet, AsksPath+"?ask="+selected.ID, ""))
-			body := w.Body.String()
-			if !strings.Contains(body, "Open asks could not be read.") || strings.Contains(body, "No closed asks yet.") {
-				t.Fatal("list failure notice lost or empty history claimed")
-			}
-			if detailOK && (!strings.Contains(body, `id="`+selected.ID+`"`) || !strings.Contains(body, "Other asks could not be read.")) {
-				t.Fatal("selected ask or partial-history notice missing")
-			}
-			if !detailOK && !strings.Contains(body, "The selected ask could not be read.") {
-				t.Fatal("detail failure notice missing")
-			}
-		})
-	}
-}
-
 func TestAsksIncompletePageWithoutCursorIsPartialRead(t *testing.T) {
 	f, c, _, _ := asksFixture(t)
 	open := syntheticAsk(f.now)
@@ -1069,15 +1109,21 @@ func TestAsksIncompletePageWithoutCursorIsPartialRead(t *testing.T) {
 
 func TestAsksSelectionQueryRefusesAmbiguity(t *testing.T) {
 	id := "ask-0123456789abcdef"
-	for _, query := range []string{"ask=", "ask=bad", "ask=" + id + "&ask=" + id, "ask=" + id + "&extra=1", "ask=" + id + ";extra=1", "Ask=" + id, "cursor=", "cursor=one&cursor=two", "ask=%zz"} {
+	for _, query := range []string{
+		"", "ask=", "ask=bad", "ask=" + id + "&ask=" + id, "ask=" + id + "&extra=1",
+		"ask=" + id + ";extra=1", "Ask=" + id, "cursor=", "cursor=one&cursor=two", "ask=%zz",
+		"ask=%2F%2Fother.example", "ask=" + id + "%2Fanswer", "ask=" + id + "%0d%0a",
+		"ask=" + id + "&cursor=%00", "ask=" + id + "&cursor=" + strings.Repeat("x", 1025),
+	} {
 		t.Run(query, func(t *testing.T) {
 			f, c, o, _ := asksFixture(t)
-			r := f.request(http.MethodGet, AsksPath, "")
-			r.URL.RawQuery = query
-			w := httptest.NewRecorder()
-			NewAssembly(c).ServeHTTP(w, r)
-			if w.Code != http.StatusForbidden || o.reads != 0 {
-				t.Fatal("ambiguous selection reached operator")
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				r := f.request(method, AsksPath+"?"+query, "")
+				w := httptest.NewRecorder()
+				NewAssembly(c).ServeHTTP(w, r)
+				if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || o.reads != 0 || len(o.answers) != 0 {
+					t.Fatalf("%s with a refused query redirected or reached the operator (HTTP %d)", method, w.Code)
+				}
 			}
 		})
 	}
@@ -1095,7 +1141,7 @@ func TestAsksPostUsesOnlyDetailRead(t *testing.T) {
 		}
 		return o.trip(r)
 	})}
-	if w := askPost(f, c, v); w.Code != http.StatusSeeOther || reads != 1 || w.Header().Get("Location") != AsksPath+"?ask="+v.Get("askID") {
+	if w := askPost(f, c, v); w.Code != http.StatusSeeOther || reads != 1 || w.Header().Get("Location") != AsksPath+"/"+v.Get("askID") {
 		t.Fatal("detail answer/redirect contract lost")
 	}
 }

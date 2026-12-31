@@ -36,23 +36,31 @@ const (
 // resolvePortalReader accepts only a pod-bound token for the portal ServiceAccount.
 // The pod does not have to be an AgentSession. A missing or replaced pod is refused.
 func (s *Server) resolvePortalReader(ctx context.Context, id Identity) (*caller, error) {
-	if id.Username != serviceAccountPrefix+portalReaderNamespace+":"+portalReaderAccount || id.Namespace != portalReaderNamespace || id.ServiceAccount != portalReaderAccount {
-		return nil, forbidden("the portal reader identity is not the portal ServiceAccount")
+	pod, err := s.portalCallerPod(ctx, id, portalReaderNamespace, portalReaderAccount, "portal reader", "portal")
+	if err != nil {
+		return nil, err
+	}
+	return &caller{kind: kindPortalReader, identity: id, parent: portalReaderRef, pod: pod}, nil
+}
+
+func (s *Server) portalCallerPod(ctx context.Context, id Identity, namespace, account, callerLabel, accountLabel string) (*corev1.Pod, error) {
+	if id.Username != serviceAccountPrefix+namespace+":"+account || id.Namespace != namespace || id.ServiceAccount != account {
+		return nil, forbidden("the %s identity is not the %s ServiceAccount", callerLabel, accountLabel)
 	}
 	if id.PodName == "" || id.PodUID == "" || len(validation.IsDNS1123Subdomain(id.PodName)) != 0 {
-		return nil, forbidden("the portal reader calls with its pod's projected token")
+		return nil, forbidden("the %s calls with its pod's projected token", callerLabel)
 	}
 	if s.Live == nil {
-		return nil, forbidden("the portal reader's pod evidence is unavailable")
+		return nil, forbidden("the %s's pod evidence is unavailable", callerLabel)
 	}
 	var pod corev1.Pod
-	if err := s.Live.Get(ctx, types.NamespacedName{Namespace: portalReaderNamespace, Name: id.PodName}, &pod); err != nil {
-		return nil, forbidden("the portal reader's pod evidence is unavailable")
+	if err := s.Live.Get(ctx, types.NamespacedName{Namespace: namespace, Name: id.PodName}, &pod); err != nil {
+		return nil, forbidden("the %s's pod evidence is unavailable", callerLabel)
 	}
-	if pod.DeletionTimestamp != nil || string(pod.UID) != id.PodUID || pod.Namespace != portalReaderNamespace || pod.Spec.ServiceAccountName != portalReaderAccount {
-		return nil, forbidden("the portal reader token is not bound to its current pod")
+	if pod.DeletionTimestamp != nil || string(pod.UID) != id.PodUID || pod.Namespace != namespace || pod.Spec.ServiceAccountName != account {
+		return nil, forbidden("the %s token is not bound to its current pod", callerLabel)
 	}
-	return &caller{kind: kindPortalReader, identity: id, parent: portalReaderRef, pod: &pod}, nil
+	return &pod, nil
 }
 
 func (s *Server) listPortalSessions(ctx context.Context, r *http.Request) (int, any, error) {
@@ -62,10 +70,11 @@ func (s *Server) listPortalSessions(ctx context.Context, r *http.Request) (int, 
 	if s.Policy.SessionNamespace != portalReaderNamespace || s.Live == nil {
 		return 0, nil, forbidden("the portal reader is not serving the dev-agents session namespace")
 	}
-	limit, cursor, activity, err := portalPageQuery(r.URL.RawQuery)
+	query, err := portalPageQuery(r.URL.RawQuery)
 	if err != nil {
 		return 0, nil, err
 	}
+	limit, cursor, activity := query.limit, query.cursor, query.activity
 	if cursor != nil && cursor.Limit != limit {
 		return 0, nil, badRequest("the portal session cursor does not match this limit")
 	}
@@ -99,6 +108,9 @@ func (s *Server) listPortalSessions(ctx context.Context, r *http.Request) (int, 
 			continue
 		}
 		summary := portalSummary(item, now)
+		if query.resourceUID != "" && query.resourceUID == string(item.UID) {
+			summary.ResourceSizing = s.portalResourceSizing(ctx, item)
+		}
 		if activity {
 			summary.Activity = portalActivity(item, now)
 			if s.PortalConversationUsage {
@@ -128,6 +140,16 @@ func (s *Server) listPortalSessions(ctx context.Context, r *http.Request) (int, 
 	return http.StatusOK, page, nil
 }
 
+func (s *Server) portalResourceSizing(ctx context.Context, item *v1alpha1.AgentSession) *apiv1.ResourceSizing {
+	readCtx, cancel := context.WithTimeout(ctx, sessionResourceReadTimeout)
+	defer cancel()
+	pod, _ := boundFleetPod(s.Policy.SessionNamespace, item, s.readResourcePod(readCtx, item))
+	claim, initial, _ := s.sessionHomeClaim(readCtx, item)
+	tmpl, _ := s.codexHostTemplates(readCtx)
+	sizing, _ := projectResourceSizing(s.now(), item, pod, claim, tmpl, initial)
+	return sizing
+}
+
 func portalCanonicalRequest(r *http.Request) error {
 	if r.URL == nil || r.URL.Path != apiv1.SessionsPath || (r.URL.RawPath != "" && r.URL.RawPath != apiv1.SessionsPath) || strings.Contains(r.URL.RawQuery, ";") {
 		return badRequest("the portal session path is not canonical")
@@ -144,43 +166,63 @@ type portalCursor struct {
 	Limit    int    `json:"limit"`
 }
 
-// portalPageQuery reads limit, cursor and view. view=activity is the only view;
-// without it each summary keeps its original six keys.
-func portalPageQuery(raw string) (int, *portalCursor, bool, error) {
+type portalQuery struct {
+	limit       int
+	cursor      *portalCursor
+	activity    bool
+	resourceUID string
+}
+
+var portalResourceUID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// A resource read is limited to one UID from the authorized inventory page.
+func portalPageQuery(raw string) (portalQuery, error) {
 	q, err := url.ParseQuery(raw)
 	if err != nil || strings.Contains(raw, ";") {
-		return 0, nil, false, badRequest("the portal session query is not canonical")
+		return portalQuery{}, badRequest("the portal session query is not canonical")
 	}
-	limit := portalPageDefault
-	var cursor *portalCursor
-	activity := false
+	out := portalQuery{limit: portalPageDefault}
+	resize := false
 	for key, values := range q {
 		if len(values) != 1 {
-			return 0, nil, false, badRequest("query parameter %s is repeated", key)
+			return portalQuery{}, badRequest("query parameter %s is repeated", key)
 		}
 		switch key {
 		case "limit":
 			n, err := strconv.Atoi(values[0])
 			if err != nil || n < 1 || n > portalPageMax || strconv.Itoa(n) != values[0] {
-				return 0, nil, false, badRequest("limit must be from 1 to %d", portalPageMax)
+				return portalQuery{}, badRequest("limit must be from 1 to %d", portalPageMax)
 			}
-			limit = n
+			out.limit = n
 		case "cursor":
 			decoded, err := decodePortalCursor(values[0])
 			if err != nil {
-				return 0, nil, false, badRequest("the portal session cursor is malformed")
+				return portalQuery{}, badRequest("the portal session cursor is malformed")
 			}
-			cursor = &decoded
+			out.cursor = &decoded
 		case "view":
 			if values[0] != apiv1.PortalViewActivity {
-				return 0, nil, false, badRequest("view must be %s", apiv1.PortalViewActivity)
+				return portalQuery{}, badRequest("view must be %s", apiv1.PortalViewActivity)
 			}
-			activity = true
+			out.activity = true
+		case apiv1.SessionResizeQuery:
+			if values[0] != apiv1.SessionResizeV1 {
+				return portalQuery{}, badRequest("the portal resize view must be %s", apiv1.SessionResizeV1)
+			}
+			resize = true
+		case apiv1.PortalResourceSessionQuery:
+			if !portalResourceUID.MatchString(values[0]) {
+				return portalQuery{}, badRequest("the portal resource session UID is malformed")
+			}
+			out.resourceUID = values[0]
 		default:
-			return 0, nil, false, badRequest("the portal reader does not accept %q", key)
+			return portalQuery{}, badRequest("the portal reader does not accept %q", key)
 		}
 	}
-	return limit, cursor, activity, nil
+	if resize != (out.resourceUID != "") {
+		return portalQuery{}, badRequest("the portal resize view requires one session UID")
+	}
+	return out, nil
 }
 
 func decodePortalCursor(raw string) (portalCursor, error) {

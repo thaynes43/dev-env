@@ -988,13 +988,21 @@ worktree, as on the phone. --wait (at most 10m) bounds the whole launch.
                   and controller host metadata are checked before launch. No pool
                   selection, other host or ordinary-intent fallback.
 
---title           native Codex display title. Defaults to MODEL-LABEL | REPO NAME,
-                  where NAME is the tmux --name and the label is Astra, Sol or GPT.
+--title           native Codex display title. Without it the platform sets no title,
+                  except the fixed GPT | Dev-env coordinator 2 with --coordinator.
+                  A host with AGENTD_ENABLE_CODEX_DEFAULT_TITLES=true instead sets
+                  MODEL-LABEL | REPO NAME, where NAME is the tmux --name and the label
+                  is Astra, Sol or GPT, and refuses that title if another thread has it.
+                  Images 2.121.0 and 2.122.0 have no switch and always do that.
+                  Explicit titles through the API require --enable-thread-titles
+                  on the operator.
                   Supply 1 to 80 Unicode characters after trimming. Control characters,
                   line breaks and characters above U+FFFF are refused. A supplied title
                   that case-insensitively matches another thread is refused before launch.
-                  Both launch paths set the title once after an exact full handoff preview
-                  binds the new ID. A partial or empty preview gives title_binding_unconfirmed.
+                  Both launch paths set a title once after an exact full handoff preview
+                  binds the new ID. If a title is due, a partial or empty preview gives
+                  title_binding_unconfirmed. An ordinary launch without --title gets no title
+                  on a host without default titles, so it never gives that code.
                   A lost ACK or a mismatched read-back gives title_unconfirmed. Inspect the
                   reported thread ID. Never start the thread again to repair its title.
 
@@ -1118,9 +1126,10 @@ Tom's kubeconfig. --agent claude is refused (its first response is not
 observable; see agent-run rc status); cursor and grok are not qualified.
 
 thread title updates the native display name of an existing thread by exact ID.
-Use --coordinator for the reserved host. Session pods use the operator's host
-profile or ancestry checks. Workbench, v1 and machine clients can use direct
-exec on ordinary hosts. The host requires the ID in its listing, checks for a
+Use --coordinator for the reserved host. The API route requires --enable-thread-titles.
+Session pods use the operator's host profile or ancestry checks. Workbench, v1
+and machine clients can use direct exec on ordinary hosts.
+The host requires the ID in its listing, checks for a
 duplicate title and confirms the exact ID and new name with the Codex daemon.
 The command changes only native title metadata and prints a JSON receipt with
 host, threadId and the confirmed title or a refusal code.
@@ -1182,7 +1191,7 @@ A 409 error envelope instead prints
 This command sends once; after an unconfirmed response, read agent-run show
 before retrying.
 `,
-	"show": `Usage: agent-run show <name> [-o json] [--claude-auth-history]
+	"show": `Usage: agent-run show <name> [-o json] [--resources] [--claude-auth-history]
        agent-run show <name> --json --once [--claude-auth-history]
 
 Shows one session: phase and node, the scheduler's reason while Pending, repo,
@@ -1191,6 +1200,12 @@ heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
 Size is the preset for the next regular pod. Show prints the current pod's
 size if it differs and reports the latest HOME resize request.
+Text shows requested, configured and actual CPU, memory and HOME, with the
+configured /tmp cap. /tmp shares node disk. Missing or stale measurements
+show as Unknown. Use --resources -o json for the resourceSizing view in JSON.
+--resources and --once cannot be combined.
+Text suggests a bounded resize or an inspection command when a current reading
+is near its limit.
 The text view shows the session's level and whether it may start sessions based
 on that level and any effective dispatch raise. An older operator reports Unknown.
 
@@ -1581,12 +1596,17 @@ producer drafts merged and installed. The portal
 and operator readers stay Unconfigured. See docs/alertmanager-pages-poc.md for
 limits and details.
 `,
-	"fleet": `Usage: agent-run fleet [--resources] [-o json]
+	"fleet": `Usage: agent-run fleet [--resources] [--resource-sizing] [-o json]
 
 Shows the fleet: the current template revision, how many sessions are in each
 phase, how many session pods each node runs, the sessions on an older revision,
 and every session that holds or waits for a pod, with the scheduler's reason for
 each that waits. It reports; it gates nothing.
+
+Text prints the session table first, then a resource table with one row per
+bound pod. If sizing is unavailable, it prints Resource sizing: Unknown
+below the session table. Use show for requested, configured and actual values
+per resource. Use --resource-sizing -o json to include sizing in JSON.
 
 --resources asks for Dev-Env-Fleet: resources-v1 and adds the bound Pod UID,
 the Pod spec node, and each ordinary and init container's configured CPU and
@@ -1595,6 +1615,7 @@ measured use or free node capacity. Unknown means the binding or the server
 did not supply the observation. absent means the spec does not set that
 quantity. 0 means the spec sets zero. An older operator omits the observation
 and the command shows Unknown. The request is not sent again without the header.
+Add --resource-sizing to print the resource table below the Pod spec view.
 `,
 	"version": `Usage: agent-run version
 

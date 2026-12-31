@@ -62,7 +62,9 @@ func verifyLegacyResourceWire(t *testing.T, fixture string, promoted bool) {
 			}
 			server := &Server{}
 			resizeView := view(s, true)
-			server.attachResizeDetails(context.Background(), s, &resizeView)
+			server.attachResizeDetails(context.Background(), s, &resizeView, true)
+			// The old agent-run asked for this view but knew only these fields.
+			resizeView.ResourceSizing = nil
 			for _, wire := range []any{req, view(s, false), view(s, true), resizeView} {
 				if err := out.Encode(wire); err != nil {
 					t.Fatal(err)

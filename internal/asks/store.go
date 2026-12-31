@@ -871,6 +871,9 @@ func toWire(obj *coord.Ask) (apiv1.Ask, error) {
 		}
 		out.Answer = &ans
 	}
+	if c := obj.Status.Closure; c != nil {
+		out.Closure = &apiv1.AskClosure{Reason: c.Reason, At: c.At.UTC()}
+	}
 	if err := apiv1.ValidateAsk(out); err != nil {
 		return apiv1.Ask{}, fmt.Errorf("%w: stored ask failed validation: %s", ErrUnavailable, err.Error())
 	}

@@ -267,7 +267,7 @@ async function flows(browser, base, width) {
   check(width, 'isolation: non-fixture destinations are refused without a dial', !parseFixtureBase('https://example.invalid/portal').ok && !parseFixtureBase('http://example.invalid:7777').ok && !parseFixtureBase(wrongPortURL).ok && parseFixtureBase(base).ok);
   const wrongHost = await localRequest(base, { method: 'GET', path: root + 'sessions', headers: { Host: 'dev-env-v2.haynesops.com' } });
   check(width, 'isolation: production host on the fixture port is refused', wrongHost.status === 403 && wrongHost.body.includes('Refused:') && !wrongHost.body.includes('fixture-portal-polish'), String(wrongHost.status));
-  for (const item of [['sessions', root + 'sessions'], ['asks', root + 'asks?ask=ask-0000000000000001'], ['logout', '/auth/logout']]) {
+  for (const item of [['sessions', root + 'sessions'], ['asks', root + 'asks/ask-0000000000000001'], ['logout', '/auth/logout']]) {
     const res = await localRequest(base, { method: 'GET', path: item[1] });
     const policy = headerValues(res.rawHeaders, 'referrer-policy');
     check(width, item[0] + ': one Referrer-Policy same-origin', res.status === 200 && policy.length === 1 && policy[0] === 'same-origin', policy.join(','));
@@ -352,23 +352,23 @@ async function flows(browser, base, width) {
   }
 
   // Asks: a double-clicked answer, a reload, then an approval.
-  await page.goto(base + root + 'asks?ask=ask-0000000000000001');
+  await page.goto(base + root + 'asks');
   const answer = page.locator('form.ask-answer:has(input[name="askID"][value="ask-0000000000000001"])');
   await answer.locator('input[name="optionId"][value="small"]').check();
   await answer.locator('textarea[name="text"]').fill('Fixture answer from the flow smoke.');
   const asksNav = await submit(page, answer.locator('button[type="submit"]'), true);
   body = await text(page);
   if (accepted(width, 'asks answer', body, postOrigin, asksNav && asksNav.status())) {
-    check(width, 'asks: double submit records one answer', /asks\?ask=ask-0000000000000001$/.test(page.url()) && body.includes('Recorded answer') && await marked(page), page.url() + ' ' + body.slice(0, 160));
+    check(width, 'asks: double submit records one answer', page.url() === base + root + 'asks/ask-0000000000000001' && body.includes('Already answered') && body.includes('Fixture answer from the flow smoke.') && await marked(page), page.url() + ' ' + body.slice(0, 160));
     await page.reload();
-    const reopened = await page.locator('form.ask-answer:has(input[name="askID"][value="ask-0000000000000001"])').count();
-    check(width, 'asks: reload after submit keeps the recorded answer', reopened === 0 && (await text(page)).includes('Recorded answer'));
-    await page.goto(base + root + 'asks?ask=ask-0000000000000002');
+    const reopened = await page.locator('form').count();
+    check(width, 'asks: reload after submit keeps the recorded answer', reopened === 0 && (await text(page)).includes('Already answered'));
+    await page.goto(base + root + 'asks');
     const approval = page.locator('form.ask-answer:has(input[name="askID"][value="ask-0000000000000002"])');
     await approval.locator('input[name="confirm"]').check();
     await submit(page, approval.locator('button[value="approve"]'), false);
     body = await text(page);
-    check(width, 'asks: approval recorded', /asks\?ask=ask-0000000000000002$/.test(page.url()) && body.includes('Approved') && await marked(page), body.slice(0, 160));
+    check(width, 'asks: approval recorded', page.url() === base + root + 'asks/ask-0000000000000002' && body.includes('Approved') && await marked(page), body.slice(0, 160));
   }
 
   // Abort before the browser sends the POST. The fixture must not accept it.
