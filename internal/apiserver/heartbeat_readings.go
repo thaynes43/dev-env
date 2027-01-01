@@ -44,6 +44,27 @@ func heartbeatSessionMemory(raw json.RawMessage, now time.Time) *v1alpha1.Sessio
 	}
 }
 
+func heartbeatSessionTmp(raw json.RawMessage, now time.Time) *v1alpha1.SessionTmpStatus {
+	var reading struct {
+		UsedBytes  *int64    `json:"usedBytes"`
+		LimitBytes int64     `json:"limitBytes"`
+		Complete   *bool     `json:"complete"`
+		ObservedAt time.Time `json:"observedAt"`
+	}
+	if json.Unmarshal(raw, &reading) != nil || reading.UsedBytes == nil || reading.Complete == nil {
+		return nil
+	}
+	out := v1alpha1.SessionTmpStatus{
+		UsedBytes: *reading.UsedBytes, LimitBytes: reading.LimitBytes, Complete: *reading.Complete,
+		ObservedAt: metav1.NewMicroTime(reading.ObservedAt),
+	}
+	if !out.Fresh(now) {
+		return nil
+	}
+	out.ObservedAt = reportedSessionReadingTime(reading.ObservedAt, now)
+	return &out
+}
+
 func heartbeatHomeHeadroom(raw json.RawMessage, now time.Time) *v1alpha1.HomeHeadroomStatus {
 	// The regular protocol decoder accepts an omitted number as zero. Require
 	// explicit availability here since a real zero means the filesystem is full.
@@ -110,7 +131,7 @@ func withHeartbeatReadings(sess *v1alpha1.AgentSession, patch client.Patch) (cli
 	if h := a.HomeHeadroom; h != nil {
 		home = &homePatch{ObservedAt: h.ObservedAt, Bytes: h.Bytes, Inodes: h.Inodes}
 	}
-	for key, value := range map[string]any{"sessionMemory": a.SessionMemory, "homeHeadroom": home} {
+	for key, value := range map[string]any{"sessionMemory": a.SessionMemory, "sessionTmp": a.SessionTmp, "homeHeadroom": home} {
 		agent[key], err = json.Marshal(value)
 		if err != nil {
 			return nil, err

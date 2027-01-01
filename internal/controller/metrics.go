@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +33,8 @@ const (
 	MetricTerminalTaskRetainedAge = "dev_env_terminal_task_pods_oldest_seconds"
 	MetricReapedRetained          = "dev_env_reaped_sessions_retained"
 	MetricReapedRetainedAge       = "dev_env_reaped_sessions_oldest_seconds"
+	MetricSessionTmpUsedBytes     = "dev_env_session_tmp_used_bytes"
+	MetricSessionTmpLimitBytes    = "dev_env_session_tmp_limit_bytes"
 	MetricClaudeSubagents         = "dev_env_session_claude_subagents"
 	MetricClaudeRejectionAge      = "dev_env_session_claude_standing_rejection_seconds"
 	MetricClaudeStoppedAge        = "dev_env_session_claude_stopped_after_newer_login_seconds"
@@ -49,6 +52,10 @@ var (
 		[]string{"session", "session_uid", "session_generation", "reason", "risk_key", "owner_uid", "pending_delete"}, nil)
 	rescueLatestAttemptDesc = prometheus.NewDesc(MetricRescueLatestAttempt,
 		"Newest recorded rescue attempt time, not incident onset or provider/transcript evidence.", []string{"session", "session_uid"}, nil)
+	sessionTmpUsedDesc = prometheus.NewDesc(MetricSessionTmpUsedBytes,
+		"Allocated bytes observed under the current session's /tmp. May be a lower bound.", []string{"session"}, nil)
+	sessionTmpLimitDesc = prometheus.NewDesc(MetricSessionTmpLimitBytes,
+		"Current session /tmp EmptyDir size limit in bytes, from the same sample as used bytes.", []string{"session"}, nil)
 	sessionsDesc = prometheus.NewDesc(MetricSessions,
 		"The number of sessions in each phase. A phase with no session reports 0, so the series exist whenever the operator is scraped.",
 		[]string{"phase"}, nil)
@@ -98,6 +105,8 @@ func (c *SessionCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- rescueNotificationDesc
 	ch <- rescueLatestAttemptDesc
 	ch <- sessionsDesc
+	ch <- sessionTmpUsedDesc
+	ch <- sessionTmpLimitDesc
 	ch <- terminalTaskRetainedDesc
 	ch <- terminalTaskRetainedAgeDesc
 	ch <- reapedRetainedDesc
@@ -137,6 +146,7 @@ func (c *SessionCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		counts[phase]++
 		collectClaudeLoginMetrics(ch, s, now)
+		c.collectSessionTmpMetrics(ctx, ch, s, now)
 		if cond := meta.FindStatusCondition(s.Status.Conditions, ConditionTerminalTaskReclaim); c.TerminalTaskReclaim && s.Status.PodName != "" && cond != nil && cond.Status == metav1.ConditionTrue {
 			reason := cond.Reason
 			if !slices.Contains(terminalTaskRetainedReasons, reason) {
@@ -188,6 +198,20 @@ func (c *SessionCollector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(terminalTaskRetainedDesc, prometheus.GaugeValue, retained[reason], reason)
 			ch <- prometheus.MustNewConstMetric(terminalTaskRetainedAgeDesc, prometheus.GaugeValue, oldest[reason], reason)
 		}
+	}
+}
+
+func (c *SessionCollector) collectSessionTmpMetrics(ctx context.Context, ch chan<- prometheus.Metric, s *v1alpha1.AgentSession, now time.Time) {
+	if s.Status.Agent == nil || s.Status.Agent.PodUID == "" || !s.Status.Agent.SessionTmp.Fresh(now) {
+		return
+	}
+	var pod corev1.Pod
+	if err := c.Reader.Get(ctx, client.ObjectKeyFromObject(s), &pod); err != nil {
+		return
+	}
+	if reading := s.SessionTmpForPod(&pod, now); reading != nil {
+		ch <- prometheus.MustNewConstMetric(sessionTmpUsedDesc, prometheus.GaugeValue, float64(reading.UsedBytes), s.Name)
+		ch <- prometheus.MustNewConstMetric(sessionTmpLimitDesc, prometheus.GaugeValue, float64(reading.LimitBytes), s.Name)
 	}
 }
 

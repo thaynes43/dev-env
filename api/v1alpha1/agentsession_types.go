@@ -1537,6 +1537,19 @@ type SessionMemoryStatus struct {
 	ObservedAt metav1.MicroTime `json:"observedAt"`
 }
 
+// SessionTmpStatus measures allocated /tmp bytes. An incomplete observation
+// carries a lower bound. The limit is the pod's EmptyDir eviction threshold.
+type SessionTmpStatus struct {
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1125899906842624
+	UsedBytes int64 `json:"usedBytes"`
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=68719476736
+	LimitBytes int64            `json:"limitBytes"`
+	Complete   bool             `json:"complete"`
+	ObservedAt metav1.MicroTime `json:"observedAt"`
+}
+
 // HomeHeadroomStatus is one statfs reading. Each dimension is optional.
 // +kubebuilder:validation:XValidation:rule="has(self.bytes) || has(self.inodes)",message="a HOME reading requires bytes or inodes"
 type HomeHeadroomStatus struct {
@@ -1564,9 +1577,11 @@ type AgentStatus struct {
 	// CodexHostMemory is known only for a measuring Codex remote host.
 	// +optional
 	CodexHostMemory *CodexHostMemoryStatus `json:"codexHostMemory,omitempty"`
-	// SessionMemory and HomeHeadroom are bound to PodUID from the same heartbeat.
+	// SessionMemory, SessionTmp and HomeHeadroom are bound to PodUID from the same heartbeat.
 	// +optional
 	SessionMemory *SessionMemoryStatus `json:"sessionMemory,omitempty"`
+	// +optional
+	SessionTmp *SessionTmpStatus `json:"sessionTmp,omitempty"`
 	// +optional
 	HomeHeadroom *HomeHeadroomStatus `json:"homeHeadroom,omitempty"`
 
