@@ -74,7 +74,7 @@ func prepareClaudeWakeLaunch(l Launch, stateDir, runtimeDir, self string, now ti
 			hooks[event] = hold
 		}
 	}
-	addClaudeTmpHooks(hooks, self)
+	addClaudeTmpHooks(hooks, self, l.ClaudeTmpRuntimeDir)
 	settings, err := json.Marshal(struct {
 		Hooks map[string][]claudeWakeMatcher `json:"hooks"`
 	}{Hooks: hooks})

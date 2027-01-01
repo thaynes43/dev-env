@@ -233,9 +233,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.S.TmpLimit > 0 {
 		scanCtx, stopScan := context.WithCancel(ctx)
 		defer stopScan()
-		if (d.Session.Agent == "" || d.Session.Agent == protocol.AgentClaude) && d.S.PodUID != "" {
-			d.sessionTmp.notice = &claudeTmpNotices{}
-			d.sessionTmp.notice.listen(scanCtx, d.S.PodUID)
+		if dir := claudeTmpRuntimeDir(d.S); dir != "" && (d.Session.Agent == "" || d.Session.Agent == protocol.AgentClaude) {
+			d.sessionTmp.notice = &claudeTmpNotices{runtimeDir: dir}
 		}
 		go d.sessionTmp.run(scanCtx, d.S.TmpLimit, d.now)
 	}

@@ -63,12 +63,12 @@ func (m *sessionTmpMonitor) start(parent context.Context, path string, limit int
 			return
 		}
 		snapshot := progress.snapshot()
-		if m.notice != nil {
-			m.notice.observe(snapshot, limit, now)
-		}
 		m.reading.Store(&protocol.SessionTmp{
 			UsedBytes: snapshot.usedBytes, LimitBytes: limit, Complete: snapshot.complete, ObservedAt: now.UTC(),
 		})
+		if m.notice != nil {
+			m.notice.observe(snapshot, limit, now)
+		}
 	})
 	// Publish the lower bound even if one filesystem call has stalled. The
 	// scan still owns the worker slot until that call comes back.

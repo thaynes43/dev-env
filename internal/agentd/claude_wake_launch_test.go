@@ -59,6 +59,9 @@ func TestClaudeWakeIsBoundToProjectedTUILaunches(t *testing.T) {
 }
 
 func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
+	// The parent may be a session pod. Only the explicit launch enables tmp hooks.
+	t.Setenv(protocol.PodUIDEnv, "12345678-abcd-4321-bcde-0123456789ab")
+	t.Setenv(protocol.TmpLimitEnv, "8589934592")
 	for _, fail := range []bool{false, true} {
 		name := "settings available"
 		if fail {
@@ -98,7 +101,8 @@ func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := Launch{Provider: protocol.AgentClaude, TUI: true, ConversationID: wakeConversation,
-				Argv: []string{script, "--session-id", wakeConversation}, Unset: unsetForRemote,
+				Argv:   []string{script, "--session-id", wakeConversation},
+				Unset:  append(append([]string{}, unsetForRemote...), protocol.PodUIDEnv, protocol.TmpLimitEnv),
 				BootID: "fixture-boot", Dir: root, ClaudeWakeConfigDir: userConfig, LogPath: filepath.Join(root, "session.log")}
 			devnull, err := os.Open(os.DevNull)
 			if err != nil {

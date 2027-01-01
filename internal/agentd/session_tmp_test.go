@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -164,6 +165,39 @@ func TestSessionTmpLimitSettings(t *testing.T) {
 		if err != nil || s.TmpLimit != want {
 			t.Fatalf("limit %q = %d, %v, want %d", raw, s.TmpLimit, err, want)
 		}
+	}
+}
+
+func TestDaemonStartsSessionTmpScanAndNotice(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "op251-daemon-scan-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	file := filepath.Join(dir, "allocated")
+	tmpTestFile(t, file, 8<<10)
+	allocated := tmpTestBlocks(t, file)
+
+	r := newDaemonRig(t, map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "static"})
+	r.d.Session.Mode = protocol.ModeLocal
+	r.d.S.TmpLimit, r.d.S.PodUID, r.d.S.RuntimeDir = 4096, "fixture-pod", tmpNoticeRuntime(t)
+	stop := r.start(t)
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	waitFor(t, func() bool {
+		st, _ := r.beats.last()
+		return st.SessionTmp != nil && st.SessionTmp.LimitBytes == 4096 && st.SessionTmp.UsedBytes >= allocated
+	})
+	var text string
+	waitFor(t, func() bool {
+		text = runTmpNotice(t, r.d.S.RuntimeDir, "PostToolBatch")
+		return text != ""
+	})
+	if !strings.Contains(text, "90% warning") {
+		t.Fatalf("daemon scan did not queue the warning: %q", text)
 	}
 }
 
