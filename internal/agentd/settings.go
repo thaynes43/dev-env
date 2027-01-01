@@ -195,9 +195,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		Getenv:                  getenv,
 		StartDeadline:           getenv(protocol.StartDeadlineEnv),
 	}
-	if limit, err := strconv.ParseInt(getenv(protocol.TmpLimitEnv), 10, 64); err == nil && limit > 0 && limit <= v1alpha1.MaxSessionTmp {
-		s.TmpLimit = limit
-	}
+	s.TmpLimit = sessionTmpLimit(getenv(protocol.TmpLimitEnv))
 	s.CoordinatorInstructions = getenv("AGENTD_ENABLE_COORDINATOR_INSTRUCTIONS") == "true"
 	s.CodexDefaultTitles = getenv("AGENTD_ENABLE_CODEX_DEFAULT_TITLES") == "true"
 	if dir := getenv("CLAUDE_CONFIG_DIR"); dir != "" {
@@ -235,3 +233,11 @@ func (s Settings) LogPath(name string) string { return filepath.Join(s.WorkDir()
 
 // statePath is a file in agentd's state directory.
 func (s Settings) statePath(name string) string { return filepath.Join(s.StateDir, name) }
+
+func sessionTmpLimit(raw string) int64 {
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit <= 0 || limit > v1alpha1.MaxSessionTmp {
+		return 0
+	}
+	return limit
+}

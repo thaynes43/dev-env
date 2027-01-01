@@ -603,6 +603,20 @@ func runTUI(l Launch, stateDir string, tty *os.File, pane io.Writer, signals <-c
 			note("Claude wake settings could not be written")
 		}
 	}
+	if wake.ID == "" && (l.Provider == "" || l.Provider == protocol.AgentClaude) {
+		// A pod-owned login may launch a Claude TUI without the wake hooks.
+		self, _ := os.Executable()
+		hooks := make(map[string][]claudeWakeMatcher)
+		addClaudeTmpHooks(hooks, self)
+		if len(hooks) != 0 {
+			settings, err := json.Marshal(struct {
+				Hooks map[string][]claudeWakeMatcher `json:"hooks"`
+			}{Hooks: hooks})
+			if err == nil {
+				argv = append([]string{l.Argv[0], "--settings", string(settings)}, l.Argv[1:]...)
+			}
+		}
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = l.Dir
 	cmd.Env = agentEnv(os.Environ(), l)

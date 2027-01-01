@@ -35,6 +35,7 @@ type tmpSnapshot struct {
 type sessionTmpMonitor struct {
 	running atomic.Bool
 	reading atomic.Pointer[protocol.SessionTmp]
+	notice  *claudeTmpNotices
 }
 
 func (m *sessionTmpMonitor) run(ctx context.Context, limit int64, now func() time.Time) {
@@ -62,6 +63,9 @@ func (m *sessionTmpMonitor) start(parent context.Context, path string, limit int
 			return
 		}
 		snapshot := progress.snapshot()
+		if m.notice != nil {
+			m.notice.observe(snapshot, limit, now)
+		}
 		m.reading.Store(&protocol.SessionTmp{
 			UsedBytes: snapshot.usedBytes, LimitBytes: limit, Complete: snapshot.complete, ObservedAt: now.UTC(),
 		})
