@@ -19,21 +19,15 @@ import (
 
 const (
 	claudeTmpHookTimeout = 100 * time.Millisecond
-	claudeTmpNoticeAge   = 3 * time.Minute
 	claudeTmpNoticeSize  = 16 << 10
 )
 
 var claudeTmpEvents = []string{"UserPromptSubmit", "PostToolBatch"}
 
-type claudeTmpNotice struct {
-	body string
-	at   time.Time
-}
-
 type claudeTmpNotices struct {
 	mu      sync.Mutex
 	marked  [2]bool
-	pending [2]claudeTmpNotice
+	pending [2]string
 }
 
 func (n *claudeTmpNotices) observe(got tmpSnapshot, limit int64, at time.Time) {
@@ -46,18 +40,21 @@ func (n *claudeTmpNotices) observe(got tmpSnapshot, limit int64, at time.Time) {
 		return got.usedBytes < (percent*limit+99)/100
 	}
 	if got.complete && below(60) {
-		n.marked, n.pending = [2]bool{}, [2]claudeTmpNotice{}
+		n.marked, n.pending = [2]bool{}, [2]string{}
 		return
 	}
 	for i, mark := range [...]int64{70, 90} {
-		if !n.marked[i] && !below(mark) {
+		// Update an undelivered notice while the mark still holds. Keep the
+		// last confirmed crossing queued through idle time or a partial read
+		// below the mark. A delivered mark stays quiet until it is rearmed.
+		if !below(mark) && (!n.marked[i] || n.pending[i] != "") {
 			n.marked[i] = true
-			n.pending[i] = claudeTmpNotice{body: formatClaudeTmpNotice(got, limit, mark), at: at}
+			n.pending[i] = formatClaudeTmpNotice(got, limit, mark, at)
 		}
 	}
 }
 
-func formatClaudeTmpNotice(got tmpSnapshot, limit, mark int64) string {
+func formatClaudeTmpNotice(got tmpSnapshot, limit, mark int64, at time.Time) string {
 	quantity := ""
 	head := "Largest direct subdirectories"
 	if !got.complete {
@@ -74,20 +71,20 @@ func formatClaudeTmpNotice(got tmpSnapshot, limit, mark int64) string {
 	if folders == "" {
 		folders = "none seen"
 	}
-	return fmt.Sprintf("Session /tmp reached the %d%% warning mark. Allocated %s%d bytes of a %d byte EmptyDir limit. %s: %s. Move scratch files to HOME if there is space, or delete files you own to free space before the pod is evicted.",
-		mark, quantity, got.usedBytes, limit, head, folders)
+	return fmt.Sprintf("Session /tmp reached the %d%% warning mark. Allocated %s%d bytes of a %d byte EmptyDir limit at %s. %s: %s. Move scratch files to HOME if there is space, or delete files you own to free space before the pod is evicted.",
+		mark, quantity, got.usedBytes, limit, at.UTC().Format(time.RFC3339), head, folders)
 }
 
-func (n *claudeTmpNotices) take(now time.Time) string {
+func (n *claudeTmpNotices) take() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var notices []string
 	for _, pending := range n.pending {
-		if pending.body != "" && now.Sub(pending.at) <= claudeTmpNoticeAge {
-			notices = append(notices, pending.body)
+		if pending != "" {
+			notices = append(notices, pending)
 		}
 	}
-	n.pending = [2]claudeTmpNotice{}
+	n.pending = [2]string{}
 	return strings.Join(notices, "\n")
 }
 
@@ -116,7 +113,7 @@ func (n *claudeTmpNotices) serve(ctx context.Context, l *net.UnixListener) {
 			return
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(claudeTmpHookTimeout))
-		_, _ = io.WriteString(conn, n.take(time.Now()))
+		_, _ = io.WriteString(conn, n.take())
 		_ = conn.Close()
 	}
 }

@@ -21,7 +21,7 @@ func TestClaudeTmpMarksAndRearm(t *testing.T) {
 		notice.observe(tmpSnapshot{usedBytes: used, complete: complete, folders: [3]tmpFolder{
 			{"scratch", 10}, {"tests", 7}, {"renders", 5},
 		}}, limit, at)
-		got := notice.take(at)
+		got := notice.take()
 		if want == "" {
 			if got != "" {
 				t.Fatalf("%d/%d: unexpected notice %q", used, limit, got)
@@ -33,7 +33,7 @@ func TestClaudeTmpMarksAndRearm(t *testing.T) {
 				t.Fatalf("%d/%d: notice %q is missing %q", used, limit, got, part)
 			}
 		}
-		if got := notice.take(at); got != "" {
+		if got := notice.take(); got != "" {
 			t.Fatalf("notice was delivered twice: %q", got)
 		}
 	}
@@ -51,9 +51,28 @@ func TestClaudeTmpMarksAndRearm(t *testing.T) {
 	tick(91, true, 100, "70% warning")
 	notice.observe(tmpSnapshot{usedBytes: 59, complete: true}, 100, at)
 	notice.observe(tmpSnapshot{usedBytes: 91, complete: true}, 100, at)
-	got := notice.take(at)
+	got := notice.take()
 	if strings.Count(got, "70% warning") != 1 || strings.Count(got, "90% warning") != 1 {
 		t.Fatalf("jump through both marks = %q", got)
+	}
+}
+
+func TestClaudeTmpNoticeSurvivesIdleTime(t *testing.T) {
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	var notice claudeTmpNotices
+	notice.observe(tmpSnapshot{usedBytes: 91, complete: true}, 100, start)
+	notice.observe(tmpSnapshot{usedBytes: 95, complete: true}, 100, start.Add(5*time.Minute))
+	// A partial scan does not establish recovery or replace the last
+	// above-mark reading, even after a long interval without a tool call.
+	notice.observe(tmpSnapshot{usedBytes: 55}, 100, start.Add(10*time.Minute))
+	got := notice.take()
+	if strings.Count(got, "95 bytes of a 100 byte EmptyDir limit at 2027-01-01T00:05:00Z") != 2 ||
+		!strings.Contains(got, "70% warning") || !strings.Contains(got, "90% warning") {
+		t.Fatalf("next hook lost the undelivered marks: %q", got)
+	}
+	notice.observe(tmpSnapshot{usedBytes: 99, complete: true}, 100, start.Add(11*time.Minute))
+	if got := notice.take(); got != "" {
+		t.Fatalf("marks repeated after delivery: %q", got)
 	}
 }
 
