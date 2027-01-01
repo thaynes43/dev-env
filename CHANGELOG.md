@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.125.0](https://github.com/thaynes43/dev-env/compare/v2.124.0...v2.125.0) (2027-01-01)
+
+
+### Features
+
+* **agentd:** warn a session before its /tmp fills (OP251) ([#1473](https://github.com/thaynes43/dev-env/issues/1473)) ([42969d7](https://github.com/thaynes43/dev-env/commit/42969d7f3038b0e5256572f6495fd79dd5e6bd04))
+* **asks:** close open requests of agents that have ended (OP1612) ([#1464](https://github.com/thaynes43/dev-env/issues/1464)) ([e096640](https://github.com/thaynes43/dev-env/commit/e0966404ecf4fe8fb023398e59a520a6bb5f2d1c))
+* **keeper:** tell Tom about every new approval phone, off by default (OP219) ([#1446](https://github.com/thaynes43/dev-env/issues/1446)) ([0f93b53](https://github.com/thaynes43/dev-env/commit/0f93b536384027f3ad63c65c0627c9d6267b1335))
+* **keeper:** the Ask push can open the phone approval page, off by default (OP219) ([#1452](https://github.com/thaynes43/dev-env/issues/1452)) ([0bdd1ab](https://github.com/thaynes43/dev-env/commit/0bdd1ab8c6776357376e62f77ddacfdd4a5e4936))
+* **operator:** a narrow account for phone approvals, off by default (OP219) ([#1439](https://github.com/thaynes43/dev-env/issues/1439)) ([74fb189](https://github.com/thaynes43/dev-env/commit/74fb1899480842bcecad5aa910ca1526c97d3d66))
+* **portal:** a public mode for phone approvals, off by default (OP219) ([#1454](https://github.com/thaynes43/dev-env/issues/1454)) ([2058dcb](https://github.com/thaynes43/dev-env/commit/2058dcbce1507d9abb8ff8bd927d005250cf9e18))
+* **portal:** approval app with its own push, off by default (OP219) ([#1466](https://github.com/thaynes43/dev-env/issues/1466)) ([ba4a1d8](https://github.com/thaynes43/dev-env/commit/ba4a1d8647a1062af34bfaf2de1f503914ed2e8d))
+* **portal:** approve with one tap, and a finished request gives way to new ones (OP219) ([#1462](https://github.com/thaynes43/dev-env/issues/1462)) ([46a2dd5](https://github.com/thaynes43/dev-env/commit/46a2dd556e8ecee3e259510ae32ecad30a62e66c))
+* **portal:** private phone approvals with Face ID, off by default (OP219) ([#1438](https://github.com/thaynes43/dev-env/issues/1438)) ([4f608fe](https://github.com/thaynes43/dev-env/commit/4f608fe1c563b0b56b6ca708ece05fc18e85f8b1))
+
+
+### Bug Fixes
+
+* **agentd:** name a pre-made folder that blocks a task's first start (OP1596) ([#1437](https://github.com/thaynes43/dev-env/issues/1437)) ([23fad1b](https://github.com/thaynes43/dev-env/commit/23fad1b5589f2cc15851d75b1da4856334ecd205))
+* **broker:** report the Authentik, postgres16 and Cloudflare DNS pods as protected exec targets (OP1599) ([#1458](https://github.com/thaynes43/dev-env/issues/1458)) ([3ddf930](https://github.com/thaynes43/dev-env/commit/3ddf93065da6a245cc5304e907145c9bed94ad04))
+* **broker:** report the Cloudflare tunnel pods as protected exec targets (OP1599) ([#1455](https://github.com/thaynes43/dev-env/issues/1455)) ([cf80bfa](https://github.com/thaynes43/dev-env/commit/cf80bfa701b27f8fd63e5a6abe00917c51e52b89))
+* **portal:** a removed phone stays removed whatever happens to the database (OP219) ([#1447](https://github.com/thaynes43/dev-env/issues/1447)) ([ec38ad8](https://github.com/thaynes43/dev-env/commit/ec38ad8e878e7528d0bc10eb921fef8aac76f094))
+* **portal:** open the one-request page from the Ask push link (OP219) ([#1459](https://github.com/thaynes43/dev-env/issues/1459)) ([7fcb975](https://github.com/thaynes43/dev-env/commit/7fcb975f3ec5979457acbd44f74dcac462df587b))
+
 ## [2.124.0](https://github.com/thaynes43/dev-env/compare/v2.123.0...v2.124.0) (2026-12-30)
 
 
