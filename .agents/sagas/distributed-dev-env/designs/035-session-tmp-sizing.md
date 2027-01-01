@@ -147,8 +147,11 @@ levels. Batched reads and bounded bookkeeping keep the cost proportional to
 entries visited. The deadline publishes the blocks already observed as a
 lower bound. A stalled syscall retains the single worker slot until it
 returns. Heartbeats and the supervisor read a completed snapshot without
-waiting for a walk. Record one timed 200,000-file run under HOME as part of
-validation. The walk is best-effort during concurrent file changes and
+waiting for a walk. In the worker pod, one scan of 200,000 empty files under
+HOME completed in 259 ms and measured 5,828,608 allocated bytes, all directory
+storage. In a separate /tmp check, the scanner and `du -sx --block-size=1 /tmp`
+both read 200,011,776 bytes within 1.2 ms. A synthetic limit of 220,000,000
+bytes produced both notices. The walk is best-effort during concurrent file changes and
 cannot see open, unlinked files or predict an arbitrarily fast write.
 
 Claude Code gets a notice at or above 70% and at or above 90%, once per
@@ -160,7 +163,8 @@ the session owns. A jump through both marks can deliver them together.
 Interactive Claude launches, including Remote Control and resumed TUI
 launches, get the notice at the next prompt or tool batch through
 [Claude Code hook additionalContext](https://code.claude.com/docs/en/hooks#add-context-for-claude).
-A bounded local request reads queued notices. Missing or slow delivery
+A request over a pod-local socket reads queued notices with a 100 ms deadline.
+The hook allows one second for the command. Missing or slow delivery
 leaves the tool and prompt paths open. Folder names stay in the session's
 notice and Claude conversation. Agentd keeps them out of status,
 heartbeats, operational logs and metrics. Headless Claude, Codex, Cursor

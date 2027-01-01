@@ -2,7 +2,6 @@ package agentd
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -86,6 +85,36 @@ func TestSessionTmpSkipsOtherFilesystemsAndMissingEntries(t *testing.T) {
 	}
 }
 
+func TestSessionTmpSkipsExistingTmpfsMount(t *testing.T) {
+	// Linux already mounts /dev/shm below /dev. Use it without mounting
+	// anything ourselves or counting unrelated /dev entries.
+	const root, mount = "/dev", "/dev/shm"
+	var parent, child unix.Stat_t
+	if unix.Stat(root, &parent) != nil || unix.Stat(mount, &child) != nil || child.Dev == parent.Dev {
+		t.Skip("no distinct /dev/shm mount")
+	}
+	marker, err := os.MkdirTemp(mount, "op251-test-")
+	if err != nil {
+		t.Skipf("no writable /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(marker) })
+	sawMount := false
+	scan := newTmpScan(1000)
+	scan.statAt = func(fd int, name string, stat *unix.Stat_t, flags int) error {
+		switch name {
+		case "shm":
+			sawMount = true
+			return unix.Fstatat(fd, name, stat, flags)
+		case filepath.Base(marker):
+			t.Fatal("scan visited a file in the mounted filesystem")
+		}
+		return unix.ENOENT
+	}
+	if got := scanTmpTest(t, root, scan); !sawMount || !got.complete || got.usedBytes != parent.Blocks*512 {
+		t.Fatalf("scan failed to skip the mount: saw it=%t, reading=%+v", sawMount, got)
+	}
+}
+
 func TestSessionTmpUnreadableFolderAndEntryBoundArePartial(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "unreadable")
@@ -153,24 +182,41 @@ func TestSessionTmpDeadlineDoesNotHoldHeartbeat(t *testing.T) {
 			<-release
 			return unix.ENOENT
 		}
-		fixture := &Daemon{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		sent := make(chan protocol.Status)
+		fixture := &Daemon{
+			S: Settings{Home: root, StateDir: root}, R: &fakeRunner{},
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 3 * time.Second, Poll: time.Hour,
+			writerRefused: true,
+			Send: func(ctx context.Context, st protocol.Status) error {
+				select {
+				case sent <- st:
+				case <-ctx.Done():
+				}
+				return nil
+			},
+		}
 		started := time.Now()
 		fixture.sessionTmp.start(ctx, root, 100<<10, started, 2*time.Second, scan)
 		<-entered
 		// A competing scan cannot replace the stalled worker.
 		fixture.sessionTmp.start(ctx, root, 200<<10, started, time.Second, newTmpScan(2))
-		fixture.Send = func(_ context.Context, st protocol.Status) error {
-			if st.SessionTmp == nil || st.SessionTmp.Complete || st.SessionTmp.UsedBytes != rootBytes ||
-				st.SessionTmp.LimitBytes != 100<<10 || !st.SessionTmp.ObservedAt.Equal(started) {
-				return errors.New("heartbeat missing the partial scan")
+		done := make(chan error, 1)
+		go func() { done <- fixture.supervise(ctx) }()
+		select {
+		case st := <-sent:
+			if got := st.SessionTmp; got == nil || got.Complete || got.UsedBytes != rootBytes ||
+				got.LimitBytes != 100<<10 || !got.ObservedAt.Equal(started) {
+				t.Errorf("heartbeat missing the partial scan: %+v", got)
 			}
-			return nil
+		case <-time.After(4 * time.Second):
+			t.Error("the supervisor missed its heartbeat while a scan hung")
 		}
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		fixture.sendHeartbeat(ctx, protocol.Status{})
-		if fixture.failures != 0 || time.Since(started) != 2*time.Second || !fixture.sessionTmp.running.Load() {
-			t.Fatal("heartbeat missed the deadline or the stalled worker lost its slot")
+		if time.Since(started) != 3*time.Second || !fixture.sessionTmp.running.Load() {
+			t.Error("heartbeat was late or the stalled worker lost its slot")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
 		}
 	})
 }
