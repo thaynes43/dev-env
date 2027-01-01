@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -88,7 +89,7 @@ func lockClaudeTmpNotices(dir string) (*os.File, error) {
 		return nil, err
 	}
 	if !filepath.IsAbs(dir) || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		return nil, fmt.Errorf("Claude tmp notice runtime directory is not private")
+		return nil, errors.New("tmp notice runtime directory is not private")
 	}
 	return lockClaudeState(dir, claudeTmpLockFile, true)
 }
