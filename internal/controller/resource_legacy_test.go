@@ -74,7 +74,7 @@ func verifyLegacyResourceRendering(t *testing.T, fixture string, promoted bool) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			fmt.Fprintf(&matrix, "%s %s %s %s %s\n", size, launch.agent, launch.mode, resourceJSONDigest(t, pod), resourceJSONDigest(t, claim))
+			fmt.Fprintf(&matrix, "%s %s %s %s %s\n", size, launch.agent, launch.mode, resourceJSONDigest(t, legacyPodWithoutTmpEnv(pod)), resourceJSONDigest(t, claim))
 		}
 	}
 	want, err := os.ReadFile("testdata/" + fixture)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -504,6 +505,7 @@ func buildSessionPod(s *v1alpha1.AgentSession, t *templates.Templates, apiURL st
 	env = append(env, corev1.EnvVar{Name: "AGENTD_ENABLE_CODEX_TASKS", Value: fmt.Sprint(managedCodex && !hold)})
 	env = append(env, corev1.EnvVar{Name: "AGENTD_ENABLE_CHILD_DECISIONS", Value: fmt.Sprint(childDecisions && managedCodex && !hold && s.Spec.Agent == v1alpha1.AgentCodex && s.Spec.Mode == v1alpha1.ModeTask && s.Spec.Workspace != nil)})
 	env = applyCoordinatorInstructionEnv(env, coordinatorInstructionEnvEnabled(s, hold))
+	env = append(env, corev1.EnvVar{Name: protocol.TmpLimitEnv, Value: strconv.FormatInt(tmpLimit.Value(), 10)})
 	var args []string
 	if hold {
 		args = append(args, HoldArgs...)

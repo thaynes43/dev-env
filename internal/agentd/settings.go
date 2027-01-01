@@ -3,9 +3,11 @@ package agentd
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/thaynes43/dev-env/api/v1alpha1"
 	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 )
 
@@ -53,6 +55,8 @@ type Settings struct {
 	WorkspaceID string
 	// PodUID comes from the downward API, never a persisted PID or hostname.
 	PodUID string
+	// TmpLimit is the resolved /tmp EmptyDir limit in bytes. Zero is unknown.
+	TmpLimit int64
 	// Controller admission metadata for the supported coordinator exec route.
 	// It is not an authorization credential or a running-pod revocation mechanism.
 	CodexCoordinatorHost, CodexCoordinatorUID string
@@ -190,6 +194,9 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		APICAFile:               getenv("AGENTD_API_CA_FILE"),
 		Getenv:                  getenv,
 		StartDeadline:           getenv(protocol.StartDeadlineEnv),
+	}
+	if limit, err := strconv.ParseInt(getenv(protocol.TmpLimitEnv), 10, 64); err == nil && limit > 0 && limit <= v1alpha1.MaxSessionTmp {
+		s.TmpLimit = limit
 	}
 	s.CoordinatorInstructions = getenv("AGENTD_ENABLE_COORDINATOR_INSTRUCTIONS") == "true"
 	s.CodexDefaultTitles = getenv("AGENTD_ENABLE_CODEX_DEFAULT_TITLES") == "true"

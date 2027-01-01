@@ -77,6 +77,7 @@ var reservedVolumeNames = []string{"home", "shared", "tmp", "api-token", "grants
 var ReservedEnv = []string{
 	homeguard.Env,
 	protocol.StartDeadlineEnv,
+	protocol.TmpLimitEnv,
 	"AGENTD_ENABLE_RETAINED_COMMON_RULES",
 	"HOME",
 	"XDG_RUNTIME_DIR",
