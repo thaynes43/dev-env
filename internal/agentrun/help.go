@@ -1200,9 +1200,10 @@ heartbeat, how the task ended, its reported outcome and note, usage, conditions
 and the task itself.
 Size is the preset for the next regular pod. Show prints the current pod's
 size if it differs and reports the latest HOME resize request.
-Text shows requested, configured and actual CPU, memory and HOME, with the
-configured /tmp cap. /tmp shares node disk. Missing or stale measurements
-show as Unknown. Use --resources -o json for the resourceSizing view in JSON.
+Text shows requested, configured and actual CPU, memory and HOME, and the
+current pod's /tmp usage and limit. An incomplete /tmp scan gives a lower
+bound. /tmp shares node disk. Missing or stale measurements show as Unknown.
+Use --resources -o json for the resourceSizing view in JSON.
 --resources and --once cannot be combined.
 Text suggests a bounded resize or an inspection command when a current reading
 is near its limit.

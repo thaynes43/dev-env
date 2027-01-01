@@ -165,8 +165,9 @@ launches, get the notice at the next prompt or tool batch through
 [Claude Code hook additionalContext](https://code.claude.com/docs/en/hooks#add-context-for-claude).
 A request over a pod-local socket reads queued notices with a 100 ms deadline.
 Undelivered marks survive idle time and carry the time of the most recent
-observation at or above the mark. A complete reading below 60% clears old
-notices and rearms both marks. The hook allows one second for the command. Missing or slow delivery
+observation at or above the mark. Recovery clears undelivered notices from
+the earlier crossing. The hook allows one second for the command. Missing or
+slow delivery
 leaves the tool and prompt paths open. Folder names stay in the session's
 notice and Claude conversation. Agentd keeps them out of status,
 heartbeats, operational logs and metrics. Headless Claude, Codex, Cursor
