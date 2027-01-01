@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,12 +140,10 @@ func TestClaudeTmpHookDoesNotStartWhenEmpty(t *testing.T) {
 }
 
 func TestClaudeTmpHookBinary(t *testing.T) {
+	scrubClusterEnv(t)
 	bin := filepath.Join(t.TempDir(), "agentd")
 	build := exec.CommandContext(t.Context(), "go", "build", "-p", "1", "-o", bin, "./cmd/agentd")
 	build.Dir = "../.."
-	build.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "KUBERNETES_") || strings.HasPrefix(entry, "KUBECONFIG=")
-	})
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build agentd: %v\n%s", err, out)
 	}

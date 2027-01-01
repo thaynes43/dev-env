@@ -169,6 +169,7 @@ func TestSessionTmpLimitSettings(t *testing.T) {
 }
 
 func TestDaemonStartsSessionTmpScanAndNotice(t *testing.T) {
+	scrubClusterEnv(t)
 	dir, err := os.MkdirTemp("/tmp", "op251-daemon-scan-")
 	if err != nil {
 		t.Fatal(err)

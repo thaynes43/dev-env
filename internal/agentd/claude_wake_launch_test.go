@@ -59,6 +59,7 @@ func TestClaudeWakeIsBoundToProjectedTUILaunches(t *testing.T) {
 }
 
 func TestClaudeWakeRunTUISettingsAndWriteFailure(t *testing.T) {
+	scrubClusterEnv(t)
 	// The parent may be a session pod. Only the explicit launch enables tmp hooks.
 	t.Setenv(protocol.PodUIDEnv, "12345678-abcd-4321-bcde-0123456789ab")
 	t.Setenv(protocol.TmpLimitEnv, "8589934592")
