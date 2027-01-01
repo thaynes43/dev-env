@@ -87,9 +87,10 @@ type Daemon struct {
 
 	// measure is the conversation usage measurement; nil means
 	// MeasureConversationUsage. It is a test seam.
-	measure  func(Settings, protocol.Session, string, string, time.Time) protocol.ConversationUsage
-	usage    conversationUsageCache
-	tmpUsage tmpUsageMonitor
+	measure    func(Settings, protocol.Session, string, string, time.Time) protocol.ConversationUsage
+	usage      conversationUsageCache
+	tmpUsage   tmpUsageMonitor
+	sessionTmp sessionTmpMonitor
 	// homeHeadroom samples the HOME filesystem's bytes and inodes (home_headroom.go).
 	homeHeadroom homeHeadroomMonitor
 	// statusline keeps the last Claude allowance reading's time
@@ -229,6 +230,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return fmt.Errorf("boot record: %w", err)
 	}
 	d.Log.Info("boot", "session", d.Session.Name, "boot", rec.BootID, "repo", d.Session.Repo, "agent", d.Session.Agent, "mode", d.Session.Mode, "model", d.Session.Model, "promptBytes", len(d.Session.Prompt))
+	if d.S.TmpLimit > 0 {
+		scanCtx, stopScan := context.WithCancel(ctx)
+		defer stopScan()
+		if dir := claudeTmpRuntimeDir(d.S); dir != "" && (d.Session.Agent == "" || d.Session.Agent == protocol.AgentClaude) {
+			d.sessionTmp.notice = &claudeTmpNotices{runtimeDir: dir}
+		}
+		go d.sessionTmp.run(scanCtx, d.S.TmpLimit, d.now)
+	}
 	stopBootHeartbeat := d.bootHeartbeat(ctx)
 	defer stopBootHeartbeat()
 	progress := func(step string) {
@@ -884,6 +893,7 @@ func collectHeartbeatStatus(ctx context.Context, r Runner, s Settings, sess prot
 }
 
 func (d *Daemon) sendHeartbeat(ctx context.Context, st protocol.Status) {
+	st.SessionTmp = d.sessionTmp.reading.Load()
 	err := d.Send(ctx, st)
 	switch {
 	case err == nil && d.failures > 0:

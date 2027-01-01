@@ -174,6 +174,43 @@ func TestEnvtestResourceSizingWithPreviousCRD(t *testing.T) {
 	}
 }
 
+func TestEnvtestSessionTmpWithPreviousCRD(t *testing.T) {
+	raw, err := os.ReadFile("../../config/crd/dev-env.haynesops.com_agentsessions.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range old.Spec.Versions {
+		fields := version.Schema.OpenAPIV3Schema.Properties["status"].Properties["agent"].Properties
+		delete(fields, "sessionTmp")
+	}
+	env, err := testenv.StartWithCRDs(&old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	l := startLiveWithConfig(t, env.Config, nil)
+	s, pod := createResourceSizingExecutor(t, l)
+	beat := status(s.Name)
+	beat.SessionMemory, beat.HomeHeadroom = fixtureResourceReadings(time.Now().UTC())
+	beat.SessionTmp = &protocol.SessionTmp{UsedBytes: 1 << 30, LimitBytes: 8 << 30, Complete: true, ObservedAt: time.Now().UTC()}
+	sendResourceSizingHeartbeat(t, l, pod, beat)
+	if err := l.k8s.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	agent := s.Status.Agent
+	if agent == nil || agent.LastHeartbeat == nil || agent.PodUID != string(pod.UID) || agent.SessionMemory == nil || agent.HomeHeadroom == nil || agent.SessionTmp != nil {
+		t.Fatalf("old CRD dropped liveness or did not prune the new readings: %+v", agent)
+	}
+}
+
 func createResourceSizingExecutor(t *testing.T, l *live) (*v1alpha1.AgentSession, *corev1.Pod) {
 	t.Helper()
 	ctx := t.Context()

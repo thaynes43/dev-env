@@ -181,7 +181,7 @@ func TestPodsWithoutStartDeadlineAreUnchanged(t *testing.T) {
 	got := map[string]string{}
 	pods := legacyPods(t)
 	for name, pod := range pods {
-		b, err := json.Marshal(pod)
+		b, err := json.Marshal(legacyPodWithoutTmpEnv(pod))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -54,6 +54,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		ClaudeAuthHistory json.RawMessage `json:"claudeAuthHistory"`
 		ClaudeLoginState  json.RawMessage `json:"claudeLoginState"`
 		SessionMemory     json.RawMessage `json:"sessionMemory"`
+		SessionTmp        json.RawMessage `json:"sessionTmp"`
 		HomeHeadroom      json.RawMessage `json:"homeHeadroom"`
 	}
 	if err := decodeJSON(w, r, maxHeartbeatBody, &body, false); err != nil {
@@ -147,6 +148,7 @@ func (s *Server) heartbeat(ctx context.Context, w http.ResponseWriter, r *http.R
 		if c.pod.UID != "" {
 			now := s.now()
 			sess.Status.Agent.SessionMemory = heartbeatSessionMemory(body.SessionMemory, now)
+			sess.Status.Agent.SessionTmp = heartbeatSessionTmp(body.SessionTmp, now)
 			sess.Status.Agent.HomeHeadroom = heartbeatHomeHeadroom(body.HomeHeadroom, now)
 		}
 	}

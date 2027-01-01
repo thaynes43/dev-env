@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+const (
+	// The single-session view negotiates /tmp usage separately so older
+	// clients, fleet and portal readers keep their original sizing response.
+	SessionTmpQuery = "tmp-usage"
+	SessionTmpV1    = "v1"
+)
+
 // ResourceSizing is the opt-in projection used by show, fleet and the portal.
 // Missing values are unknown. A measured zero is carried by a present reading.
 type ResourceSizing struct {
@@ -18,6 +25,7 @@ type ResourceSizing struct {
 	HomeClaim    *HomeClaimResources   `json:"homeClaim,omitempty"`
 	Actual       *ActualResources      `json:"actual,omitempty"`
 	ResizeAdvice *ResourceResizeAdvice `json:"resizeAdvice,omitempty"`
+	TmpUsage     *TmpReading           `json:"tmpUsage,omitempty"`
 }
 
 // ResourceResizeAdvice is attached to a single-session view with pressure.
@@ -58,6 +66,24 @@ type MemoryReading struct {
 	LimitBytes      int64     `json:"limitBytes"`
 	ObservedAt      time.Time `json:"observedAt"`
 	NearLimit       bool      `json:"nearLimit,omitempty"`
+}
+
+type TmpReading struct {
+	UsedBytes  int64     `json:"usedBytes"`
+	LimitBytes int64     `json:"limitBytes"`
+	Complete   bool      `json:"complete"`
+	ObservedAt time.Time `json:"observedAt"`
+}
+
+func (r *TmpReading) InUseText() string {
+	if r == nil {
+		return "Unknown"
+	}
+	value := usageText(r.UsedBytes, r.LimitBytes, true, binarySize)
+	if !r.Complete && value != "Unknown" {
+		return "at least " + value
+	}
+	return value
 }
 
 type HomeReading struct {

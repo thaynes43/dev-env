@@ -5,6 +5,17 @@ import (
 	"time"
 )
 
+// TmpLimitEnv carries the pod's resolved /tmp EmptyDir sizeLimit in bytes.
+const TmpLimitEnv = "AGENTD_TMP_LIMIT_BYTES"
+
+// SessionTmp is the latest allocated-byte observation of the /tmp EmptyDir.
+type SessionTmp struct {
+	UsedBytes  int64     `json:"usedBytes"`
+	LimitBytes int64     `json:"limitBytes"`
+	Complete   bool      `json:"complete"`
+	ObservedAt time.Time `json:"observedAt"`
+}
+
 // HeartbeatPath is the API route agentd posts its status to (D-41), with the
 // pod's projected ServiceAccount token. The operator checks that the token's
 // bound pod belongs to the session named in the path.
@@ -117,6 +128,7 @@ type Status struct {
 	CodexHostMemory *CodexHostMemory `json:"codexHostMemory,omitempty"`
 	// SessionMemory is the finite cgroup v2 reading for the agent container.
 	SessionMemory *CodexHostMemory `json:"sessionMemory,omitempty"`
+	SessionTmp    *SessionTmp      `json:"sessionTmp,omitempty"`
 	// ClaudeAuthHistory is the bounded diagnostic snapshot from a Claude session.
 	ClaudeAuthHistory *ClaudeAuthHistory `json:"claudeAuthHistory,omitempty"`
 	// ClaudeLoginState is separate so older operators still strictly decode history.

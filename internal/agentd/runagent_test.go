@@ -515,6 +515,8 @@ func waitFor(t *testing.T, cond func() bool) {
 // stdin and no parsing. run-agent records its pid while it runs, forwards a
 // signal, and records the exit in tui-exit.json, not task-result.json.
 func TestRunAgentTUI(t *testing.T) {
+	t.Setenv(protocol.PodUIDEnv, "12345678-abcd-4321-bcde-0123456789ab")
+	t.Setenv(protocol.TmpLimitEnv, "8589934592")
 	s := testSettings(t, t.TempDir())
 	dir := t.TempDir()
 	if err := os.MkdirAll(s.WorkDir(), 0o755); err != nil {
@@ -531,7 +533,8 @@ echo "the TUI draws here"
 exit 3`)
 	t.Setenv("ANTHROPIC_API_KEY", "metered")
 	l := Launch{
-		Session: "s-1", Argv: []string{cli, "--resume", "conv-1"}, Dir: dir, Unset: unsetForAgent,
+		Session: "s-1", Argv: []string{cli, "--resume", "conv-1"}, Dir: dir,
+		Unset:   append(append([]string{}, unsetForAgent...), protocol.PodUIDEnv, protocol.TmpLimitEnv),
 		LogPath: filepath.Join(s.WorkDir(), "s-1.log"), EventsPath: s.statePath(eventsFile), ConversationID: "conv-1", BootID: "b2",
 		CreatedAt: time.Now().UTC(), TUI: true, Resume: true,
 	}

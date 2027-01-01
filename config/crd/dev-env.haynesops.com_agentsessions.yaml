@@ -1457,8 +1457,8 @@ spec:
                     - state
                     type: object
                   sessionMemory:
-                    description: SessionMemory and HomeHeadroom are bound to PodUID
-                      from the same heartbeat.
+                    description: SessionMemory, SessionTmp and HomeHeadroom are bound
+                      to PodUID from the same heartbeat.
                     properties:
                       currentBytes:
                         format: int64
@@ -1477,6 +1477,32 @@ spec:
                     - currentBytes
                     - limitBytes
                     - observedAt
+                    type: object
+                  sessionTmp:
+                    description: |-
+                      SessionTmpStatus measures allocated /tmp bytes. An incomplete observation
+                      carries a lower bound. The limit is the pod's EmptyDir eviction threshold.
+                    properties:
+                      complete:
+                        type: boolean
+                      limitBytes:
+                        format: int64
+                        maximum: 68719476736
+                        minimum: 1
+                        type: integer
+                      observedAt:
+                        format: date-time
+                        type: string
+                      usedBytes:
+                        format: int64
+                        maximum: 1125899906842624
+                        minimum: 0
+                        type: integer
+                    required:
+                    - complete
+                    - limitBytes
+                    - observedAt
+                    - usedBytes
                     type: object
                   start:
                     description: |-

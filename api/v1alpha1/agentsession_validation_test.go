@@ -4590,6 +4590,10 @@ func TestSessionResourceReadingSchema(t *testing.T) {
 		{"negative memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.CurrentBytes = -1 }},
 		{"unlimited memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = 0 }},
 		{"huge memory", "sessionMemory", func(a *v1alpha1.AgentStatus) { a.SessionMemory.LimitBytes = v1alpha1.MaxSessionResourceReading + 1 }},
+		{"negative tmp use", "sessionTmp", func(a *v1alpha1.AgentStatus) { a.SessionTmp.UsedBytes = -1 }},
+		{"huge tmp use", "sessionTmp", func(a *v1alpha1.AgentStatus) { a.SessionTmp.UsedBytes = v1alpha1.MaxSessionResourceReading + 1 }},
+		{"unlimited tmp", "sessionTmp", func(a *v1alpha1.AgentStatus) { a.SessionTmp.LimitBytes = 0 }},
+		{"huge tmp limit", "sessionTmp", func(a *v1alpha1.AgentStatus) { a.SessionTmp.LimitBytes = v1alpha1.MaxSessionTmp + 1 }},
 		{"empty HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes = nil }},
 		{"invalid HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = 101 }},
 		{"negative HOME", "homeHeadroom", func(a *v1alpha1.AgentStatus) { a.HomeHeadroom.Bytes.Available = -1 }},
@@ -4602,6 +4606,7 @@ func TestSessionResourceReadingSchema(t *testing.T) {
 			}
 			s.Status.Agent = &v1alpha1.AgentStatus{
 				PodUID: "agent-pod", SessionMemory: &v1alpha1.SessionMemoryStatus{LimitBytes: 4 << 30, ObservedAt: at},
+				SessionTmp:   &v1alpha1.SessionTmpStatus{UsedBytes: 9 << 30, LimitBytes: 8 << 30, ObservedAt: at},
 				HomeHeadroom: &v1alpha1.HomeHeadroomStatus{ObservedAt: at, Bytes: &v1alpha1.HomeHeadroomFigure{Total: 100, Available: 50}},
 			}
 			tc.edit(s.Status.Agent)
@@ -4614,7 +4619,7 @@ func TestSessionResourceReadingSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := get(t, s).Status.Agent
-			if a.SessionMemory == nil || a.HomeHeadroom == nil {
+			if a.SessionMemory == nil || a.SessionTmp == nil || a.HomeHeadroom == nil {
 				t.Fatal("sample pruned")
 			}
 		})

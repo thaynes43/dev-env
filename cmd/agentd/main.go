@@ -269,6 +269,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return hold(ctx, log, getenv)
 	case "claude-wake-hook":
 		return agentd.RunClaudeWake(ctx, args[1:], stdin, stderr)
+	case "claude-tmp-hook":
+		agentd.RunClaudeTmpHook(ctx, args[1:], stdout)
+		return exitOK
 	case "claude-hold-hook":
 		agentd.RunClaudeHold(ctx, args[1:])
 		return exitOK

@@ -528,8 +528,10 @@ resources, the current pod and HOME claim configuration, and the running
 agent container's enacted resources. A different live limit is marked.
 The memory reading is the cgroup working set and limit. HOME shows the
 filesystem's available and total bytes and inodes. Missing readings and
-readings older than three minutes are Unknown. The `/tmp` cap shares node disk.
-A suspended session can still show its requested resources and HOME claim.
+readings older than three minutes are Unknown. Text `show` also prints the
+current pod's allocated `/tmp` usage against its EmptyDir limit. A partial
+scan prints an “at least” value. The `/tmp` cap shares node disk. A suspended
+session can still show its requested resources and HOME claim.
 Fleet text lists every session that holds or waits for a pod in its first
 table. A second table gives one row per bound pod with memory use and limit,
 CPU limit, HOME free space and resource marks. A Pending pod's scheduler

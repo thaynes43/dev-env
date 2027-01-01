@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/thaynes43/dev-env/api/v1alpha1"
+	"github.com/thaynes43/dev-env/internal/agentd/protocol"
 	"github.com/thaynes43/dev-env/internal/templates"
 )
 
@@ -21,7 +27,7 @@ func TestTmpDefaultPreservesPodBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := json.Marshal(pod)
+	b, err := json.Marshal(legacyPodWithoutTmpEnv(pod))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +74,7 @@ func TestPodTmpSizeByClass(t *testing.T) {
 					}
 					for _, v := range pod.Spec.Volumes {
 						if v.Name == "tmp" && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == want {
+							checkTmpEnv(t, pod, *v.EmptyDir.SizeLimit)
 							return
 						}
 					}
@@ -86,9 +93,51 @@ func TestCreatesPodWithConfiguredTmpLimit(t *testing.T) {
 	pod := waitPod(t, s.Name)
 	for _, v := range pod.Spec.Volumes {
 		if v.Name == "tmp" && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == "16Gi" {
+			checkTmpEnv(t, pod, *v.EmptyDir.SizeLimit)
 			assertNoPodOrVolumeWrites(t, op)
 			return
 		}
 	}
 	t.Fatal("API-server pod did not retain the configured /tmp limit")
+}
+
+func TestPodTmpLimitWithSessionResources(t *testing.T) {
+	s := taskSession()
+	s.Spec.Resources = &v1alpha1.SessionResources{Tmp: "11Gi"}
+	pod, err := buildPod(s, exampleTemplates(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name == "tmp" {
+			want := resource.MustParse("11Gi")
+			if volume.EmptyDir == nil || volume.EmptyDir.SizeLimit == nil || !volume.EmptyDir.SizeLimit.Equal(want) {
+				t.Fatalf("tmp volume = %+v, want 11Gi", volume.EmptyDir)
+			}
+			checkTmpEnv(t, pod, want)
+			return
+		}
+	}
+	t.Fatal("pod has no tmp volume")
+}
+
+func checkTmpEnv(t *testing.T, pod *corev1.Pod, limit resource.Quantity) {
+	t.Helper()
+	want := strconv.FormatInt(limit.Value(), 10)
+	container := pod.Spec.Containers[0]
+	e := envOf(container, protocol.TmpLimitEnv)
+	if e == nil || e.Value != want || e.ValueFrom != nil {
+		t.Fatalf("tmp env = %+v, want %s", e, want)
+	}
+	if n := len(container.Env) - len(legacyPodWithoutTmpEnv(pod).Spec.Containers[0].Env); n != 1 {
+		t.Fatalf("pod has %d entries for the tmp limit, want one", n)
+	}
+}
+
+// Historical digests still cover every preexisting pod field.
+func legacyPodWithoutTmpEnv(pod *corev1.Pod) *corev1.Pod {
+	copy := pod.DeepCopy()
+	agent := &copy.Spec.Containers[0]
+	agent.Env = slices.DeleteFunc(agent.Env, func(e corev1.EnvVar) bool { return e.Name == protocol.TmpLimitEnv })
+	return copy
 }

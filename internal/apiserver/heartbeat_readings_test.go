@@ -80,6 +80,7 @@ func TestHeartbeatResourceReadingsStayWholeAcrossConcurrentPatch(t *testing.T) {
 			path := protocol.HeartbeatPath(name)
 			repeat := status(name)
 			repeat.SessionMemory = &protocol.CodexHostMemory{CurrentBytes: 12, LimitBytes: 48, ObservedAt: f.now}
+			repeat.SessionTmp = &protocol.SessionTmp{UsedBytes: 9, LimitBytes: 10, Complete: false, ObservedAt: f.now}
 			repeat.HomeHeadroom = &protocol.HomeHeadroom{
 				Version: 1, State: protocol.HeadroomUnknown, Reason: protocol.HeadroomReasonInodesInvalid, ObservedAt: f.now,
 				Bytes: &protocol.HeadroomFigure{State: protocol.HeadroomOK, Total: 100, Available: 55},
@@ -88,11 +89,12 @@ func TestHeartbeatResourceReadingsStayWholeAcrossConcurrentPatch(t *testing.T) {
 				t.Fatal(w.Code, w.Body.String())
 			}
 			before := f.session(name).Status.Agent
-			if before.SessionMemory == nil || before.HomeHeadroom == nil {
+			if before.SessionMemory == nil || before.SessionTmp == nil || before.HomeHeadroom == nil {
 				t.Fatal("original heartbeat omitted readings")
 			}
 			f.now = f.now.Add(time.Minute)
 			repeat.HomeHeadroom.ObservedAt = f.now
+			repeat.SessionTmp.ObservedAt = f.now
 			f.srv.Client = interceptor.NewClient(f.c, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				fresh := f.session(name)
 				other := fresh.Status.Agent
@@ -100,6 +102,7 @@ func TestHeartbeatResourceReadingsStayWholeAcrossConcurrentPatch(t *testing.T) {
 					other.PodUID = "other-pod"
 				}
 				other.SessionMemory.CurrentBytes, other.SessionMemory.LimitBytes = 24, 96
+				other.SessionTmp.UsedBytes, other.SessionTmp.LimitBytes, other.SessionTmp.Complete = 19, 20, true
 				other.HomeHeadroom.Bytes.Total, other.HomeHeadroom.Bytes.Available = 500, 200
 				other.HomeHeadroom.Inodes = &v1alpha1.HomeHeadroomFigure{Total: 700, Available: 400}
 				if err := c.SubResource(sub).Update(ctx, fresh); err != nil {
@@ -112,8 +115,9 @@ func TestHeartbeatResourceReadingsStayWholeAcrossConcurrentPatch(t *testing.T) {
 			}
 			got := f.session(name).Status.Agent
 			before.HomeHeadroom.ObservedAt = metav1.NewMicroTime(f.now)
+			before.SessionTmp.ObservedAt = metav1.NewMicroTime(f.now)
 			if got.PodUID != before.PodUID || !apiequality.Semantic.DeepEqual(got.SessionMemory, before.SessionMemory) ||
-				!apiequality.Semantic.DeepEqual(got.HomeHeadroom, before.HomeHeadroom) {
+				!apiequality.Semantic.DeepEqual(got.SessionTmp, before.SessionTmp) || !apiequality.Semantic.DeepEqual(got.HomeHeadroom, before.HomeHeadroom) {
 				t.Fatalf("concurrent heartbeat mixed evidence: %+v, memory %+v, HOME %+v", got, got.SessionMemory, got.HomeHeadroom)
 			}
 		})

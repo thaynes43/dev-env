@@ -154,6 +154,9 @@ func (a *app) show(ctx context.Context, args []string) error {
 	}
 	if !once {
 		query.Set(apiv1.SessionResizeQuery, apiv1.SessionResizeV1)
+		if cmd.c.output == outputText || resources {
+			query.Set(apiv1.SessionTmpQuery, apiv1.SessionTmpV1)
+		}
 	}
 	c, err := a.connect(ctx, cmd.c.conn)
 	if err != nil {
@@ -473,6 +476,11 @@ func (a *app) printSession(s apiv1.Session) {
 	}
 	_ = tw.Flush()
 	a.printResourceSizing(s.ResourceSizing)
+	var tmp *apiv1.TmpReading
+	if s.ResourceSizing != nil {
+		tmp = s.ResourceSizing.TmpUsage
+	}
+	a.outf("/tmp in use: %s\n", tmp.InUseText())
 	a.printResourceResizeAdvice(s.Name, s.Mode, s.ResourceSizing)
 	if s.Prompt != "" {
 		a.outf("prompt:\n")

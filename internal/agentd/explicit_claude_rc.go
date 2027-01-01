@@ -414,7 +414,8 @@ func buildExplicitClaudeRCLaunch(s Settings, sess protocol.Session, ws protocol.
 		Argv: argv, Dir: ws.Worktree, Env: []string{"CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=dev-env"}, Unset: append([]string(nil), unsetForRemote...),
 		LogPath: s.LogPath(sess.Name), EventsPath: s.statePath(eventsFile), ConversationID: first.ConversationID,
 		BootID: bootID, CreatedAt: now.UTC(), TUI: true, Resume: true,
-		ExplicitClaudeRC: &ExplicitClaudeRCLaunch{Version: 1, RequestID: req.RequestID, SessionUID: req.SessionUID, NativeConversation: req.NativeConversation, Title: req.Title},
+		ExplicitClaudeRC:    &ExplicitClaudeRCLaunch{Version: 1, RequestID: req.RequestID, SessionUID: req.SessionUID, NativeConversation: req.NativeConversation, Title: req.Title},
+		ClaudeTmpRuntimeDir: claudeTmpRuntimeDir(s),
 	}
 	if s.ClaudeLiveFile != "" {
 		l.ClaudeWakeConfigDir = s.ClaudeConfigDir

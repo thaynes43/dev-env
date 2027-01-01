@@ -245,7 +245,7 @@ func showWithoutRaise(s apiv1.Session) []byte {
 	row("Cache read tokens", "%s", "Unknown")
 	row("Cache create tokens", "%s", "Unknown")
 	_ = tw.Flush()
-	buf.WriteString("Resource sizing: Unknown\n")
+	buf.WriteString("Resource sizing: Unknown\n/tmp in use: Unknown\n")
 	return buf.Bytes()
 }
 

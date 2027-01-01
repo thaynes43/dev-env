@@ -231,6 +231,7 @@ Output tokens:       Unknown
 Cache read tokens:   Unknown
 Cache create tokens: Unknown
 Resource sizing: Unknown
+/tmp in use: Unknown
 `,
 	"summoned/list-json": `{
   "sessions": [
@@ -311,5 +312,6 @@ Output tokens:       Unknown
 Cache read tokens:   Unknown
 Cache create tokens: Unknown
 Resource sizing: Unknown
+/tmp in use: Unknown
 `,
 }

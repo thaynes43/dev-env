@@ -168,6 +168,8 @@ var codexLayout = []historyRule{
 var agentdLayout = []historyRule{
 	{"claude-hold-claim.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-hold.lock", protocol.HistoryClassNotHistory, kindAny},
+	// The tmp warning uses the same lock writer in the private runtime directory.
+	{claudeTmpLockFile, protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-launch.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake-login.json", protocol.HistoryClassNotHistory, kindAny},
 	{"claude-wake.lock", protocol.HistoryClassNotHistory, kindAny},

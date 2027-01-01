@@ -122,6 +122,8 @@ type Launch struct {
 	TUI bool `json:"tui,omitempty"`
 	// ClaudeWakeConfigDir enables launch-scoped wake hooks on a projected Claude TUI.
 	ClaudeWakeConfigDir string `json:"claudeWakeConfigDir,omitempty"`
+	// ClaudeTmpRuntimeDir enables tmp notices on a Claude TUI with a known pod limit.
+	ClaudeTmpRuntimeDir string `json:"claudeTmpRuntimeDir,omitempty"`
 	// Resume is set on a later boot's launch: it resumes ConversationID.
 	Resume bool `json:"resume,omitempty"`
 	// ExplicitClaudeRC is set only by an accepted explicit user continuation
@@ -312,6 +314,7 @@ func buildFirstLaunch(s Settings, sess protocol.Session, ws protocol.Workspace, 
 	}
 	if sess.Mode == protocol.ModeLocal || sess.Mode == protocol.ModeRemote {
 		l.TUI = true
+		l.ClaudeTmpRuntimeDir = claudeTmpRuntimeDir(s)
 		if s.ClaudeLiveFile != "" {
 			l.ClaudeWakeConfigDir = s.ClaudeConfigDir
 		}
@@ -426,17 +429,18 @@ func BuildResume(s Settings, sess protocol.Session, ws protocol.Workspace, first
 	}
 	resume := Launch{
 		CommonInputs: common, Session: sess.Name,
-		Argv:           argv,
-		Dir:            ws.Worktree,
-		Env:            []string{"CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=dev-env"},
-		Unset:          unsetFor(sess),
-		LogPath:        s.LogPath(sess.Name),
-		EventsPath:     s.statePath(eventsFile),
-		ConversationID: first.ConversationID,
-		BootID:         bootID,
-		CreatedAt:      now.UTC(),
-		TUI:            true,
-		Resume:         true,
+		Argv:                argv,
+		Dir:                 ws.Worktree,
+		Env:                 []string{"CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=dev-env"},
+		Unset:               unsetFor(sess),
+		LogPath:             s.LogPath(sess.Name),
+		EventsPath:          s.statePath(eventsFile),
+		ConversationID:      first.ConversationID,
+		BootID:              bootID,
+		CreatedAt:           now.UTC(),
+		TUI:                 true,
+		Resume:              true,
+		ClaudeTmpRuntimeDir: claudeTmpRuntimeDir(s),
 	}
 	// Do not retrobind legacy or replaced-session launch records. The resume
 	// itself still runs as before; only its optional history binding is absent.
