@@ -323,7 +323,7 @@ func homeResizeView(h *v1alpha1.SessionHomeResize) *apiv1.HomeResize {
 	return &apiv1.HomeResize{Storage: h.Storage, State: string(h.State), Reason: h.Reason}
 }
 
-func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session, includeSizing bool) {
+func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSession, v *apiv1.Session, includeSizing, includeTmp bool) {
 	if includeSizing {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, fleetPodListTimeout)
@@ -347,6 +347,13 @@ func (s *Server) attachResizeDetails(ctx context.Context, sess *v1alpha1.AgentSe
 	if includeSizing {
 		pod, _ := boundFleetPod(s.Policy.SessionNamespace, sess, pods)
 		sizing, why := projectResourceSizing(s.now(), sess, pod, claim, tmpl, beforeProvisioning)
+		if includeTmp {
+			if tmp := sess.SessionTmpForPod(pod, s.now()); tmp != nil {
+				sizing.TmpUsage = &apiv1.TmpReading{
+					UsedBytes: tmp.UsedBytes, LimitBytes: tmp.LimitBytes, Complete: tmp.Complete, ObservedAt: tmp.ObservedAt.Time,
+				}
+			}
+		}
 		sizing.ResizeAdvice = s.resourceResizeAdvice(ctx, sess, sizing, claim)
 		v.ResourceSizing = sizing
 		if legacyRequested {
