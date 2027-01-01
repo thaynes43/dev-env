@@ -156,22 +156,27 @@ cannot see open, unlinked files or predict an arbitrarily fast write.
 
 Claude Code gets a notice at or above 70% and at or above 90%, once per
 armed mark. Both rearm on a complete reading below 60%. Partial readings
-can trigger a mark and cannot establish recovery. The notice includes used
-and limit bytes, the three largest observed direct subdirectories with
-their sizes, and the option to move scratch files to HOME or delete files
-the session owns. A jump through both marks can deliver them together.
+can trigger a mark. If every reading is incomplete, the marks never rearm.
+The notice includes used and limit bytes and labels the three largest observed
+direct subdirectories as quoted folder names from /tmp, with their sizes.
+A jump through both marks can deliver them together.
 Interactive Claude launches, including Remote Control and resumed TUI
 launches, get the notice at the next prompt or tool batch through
 [Claude Code hook additionalContext](https://code.claude.com/docs/en/hooks#add-context-for-claude).
-A request over a pod-local socket reads queued notices with a 100 ms deadline.
-Undelivered marks survive idle time and carry the time of the most recent
-observation at or above the mark. Recovery clears undelivered notices from
-the earlier crossing. The hook allows one second for the command. Missing or
-slow delivery
-leaves the tool and prompt paths open. Folder names stay in the session's
-notice and Claude conversation. Agentd keeps them out of status,
-heartbeats, operational logs and metrics. Headless Claude, Codex, Cursor
-and rescue holds have no interactive notice.
+The launch gets its notice location from agentd's resolved pod settings.
+Agentd atomically writes the waiting notices to a mode-0600 file in the pod's
+mode-0700 runtime directory. The shell checks for that file before starting
+the hook command. A nonblocking lock serializes delivery and publication.
+The hook removes the file only after writing the complete output to stdout.
+An interrupted or failed write leaves it available for the next hook. An
+interruption after stdout succeeds and before removal can produce a duplicate.
+If publication is busy or fails, agentd retains the crossing for the next scan.
+Undelivered marks survive idle time and recovery. They carry the time of the
+latest at-or-above-mark observation and coalesce to one notice per mark while
+waiting. The hook allows one second for the command and leaves tools and prompts
+open on failure. Folder names stay in the session's notice and Claude
+conversation. Agentd keeps them out of status, heartbeats, operational logs and
+metrics. Headless Claude, Codex, Cursor and rescue holds have no interactive notice.
 
 The operator stores one optional, bounded reading under status.agent, tied
 to the authenticated reporting Pod UID. It accepts lower bounds with the
