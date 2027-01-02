@@ -1101,13 +1101,31 @@ catch-all routes. Leave the keeper's existing page and its routing in place.
     summary: Claude subagents are still stopped 30 minutes after a newer login
 ```
 
-`--title "Main coordinator"` sets optional role text at create. For
-`claude-opus-5-5` the Claude app shows `Opus | Main coordinator`. The session's
-stable name stays the pod name, the hostname and the volume name. An empty
-title leaves the app showing that stable name. The first character of a title
-is a letter or a digit. `agent-run rc start --title` sets the same text on a
-fresh remote session. `agent-run` trims the ends of `--title` and refuses a
-value the API would refuse, without sending it.
+### Claude Remote Control titles
+
+Give each new Claude remote session a short, distinct role at create time.
+Use `--title "Build review"` with `--interactive`, `rc start` or
+`thread start --agent claude`. For `claude-opus-5-5`, agentd passes
+`--remote-control "Opus | Build review"` on launch and resume. Omit the
+model from the role. Start with a letter or digit and use at most 48
+characters and 96 bytes. The CLI trims the ends and checks the role before
+calling the API. The pod, hostname and volume keep their stable names.
+
+An updated operator gives a fresh ordinary Claude remote session without
+a role a repository label and UTC time, for example
+`Opus | Sample project · 6 Oct 17:22:26Z`. Same-second collisions get
+`#2`, `#3` and so on. The operator standby uses `Remote standby` in place
+of the repository. No prompt or handoff is read to invent a role. The
+default is stored once at create. Replays return the original session.
+Restores and existing untitled sessions keep their previous behavior.
+
+In `agent-run show`, the recorded title is the platform's role. The launch
+title is the argument agentd reported. A provider title comes from the CLI
+record after a rename. `unobserved` means that reading is absent. Check the
+exact conversation in the [Claude app or web session list](https://code.claude.com/docs/en/remote-control)
+to confirm the sidebar title. For an existing entry, its owner can use
+Rename there without sending terminal input. Keep any pending question
+open for its intended recipient. Never deliver a rename as a message.
 
 `agent-run title <session> "<text>"` records a new role title on a session that
 already exists, and `agent-run title <session> --clear` removes it. The
@@ -1470,7 +1488,8 @@ Use this when Tom must see and drive the thread on his phone.
    `host_unsupported`: move it to a newer image. The thread runs in a tmux
    session named `--name` in `~/repos/<repo>` on the host, so the handoff should
    ask it to make its own worktree. `--agent claude --project P` starts a new
-   remote Claude session through `rc start`'s flow instead; `--agent cursor` or
+   remote Claude session through `rc start` and accepts the same
+   [role title](#claude-remote-control-titles). `--agent cursor` or
    `grok` is refused as not yet qualified. If that session's agent state is
    `login-required` and the status is not a pending keeper refresh, the
    projection warning, or a logged-in, rejected or unverifiable projection

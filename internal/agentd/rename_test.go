@@ -2789,3 +2789,27 @@ func (l *lineLog) Handle(_ context.Context, r slog.Record) error {
 }
 func (l *lineLog) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *lineLog) WithGroup(string) slog.Handler      { return l }
+
+// The launch argument never authorizes a later terminal operation. A 204
+// heartbeat stays silent even if the screen changes between two beats or
+// agentd starts again without title.json.
+func TestClaudeLaunchTitleWithoutRenameInstruction(t *testing.T) {
+	w := newRenameWorld(t)
+	w.run.handle = func(Cmd) (Result, error) {
+		t.Fatal("heartbeat with no title consulted the terminal or CLI")
+		return Result{}, nil
+	}
+	for _, first := range []bool{true, false} {
+		w.boot(first)
+		w.app = &TitleApplier{Clock: w.clock}
+		for _, state := range []string{"waiting", "idle", "waiting", "busy"} {
+			w.spec.status = state
+			w.writeRecord()
+			w.app.Apply(t.Context(), w.run, w.s, w.sess, nil, HeartbeatTitle{})
+			if loadTitle(w.s, w.sess).found {
+				t.Fatal("launch manufactured rename confirmation")
+			}
+		}
+	}
+	w.assertNoWrite(t)
+}

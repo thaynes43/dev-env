@@ -158,7 +158,9 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		}
 	}
 
-	base := generatedName(sess.Spec.Repo, s.now())
+	created := s.now()
+	base := generatedName(sess.Spec.Repo, created)
+	defaultTitle := needsClaudeTitle(sess.Spec)
 	// One dispatch reservation spans name collisions. An idempotency key binds
 	// the same stable dispatch on an explicit client retry; unknown creates
 	// remain charged rather than being mistaken for a proved non-launch.
@@ -173,6 +175,9 @@ func (s *Server) createSessionMode(ctx context.Context, w http.ResponseWriter, r
 		sess.Name = base
 		if i > 1 {
 			sess.Name = fmt.Sprintf("%s-%d", base, i)
+		}
+		if defaultTitle {
+			sess.Spec.Title = claudeLaunchTitle(sess.Spec.Repo, created, i)
 		}
 		if err := s.admitCodexHost(ctx, sess, nil, true); err != nil {
 			return 0, nil, err

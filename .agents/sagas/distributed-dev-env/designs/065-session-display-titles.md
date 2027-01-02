@@ -1471,3 +1471,21 @@ anything was installed.
   an agent-run older than 2.107.0.
 - **Test.** `TestShowSaysTitleRenameOff`: an unrenamed session's view holds
   none of the five new keys.
+
+## OP1620. Default titles at Claude Remote Control creation (proposed)
+
+Amend rulings 2 and 3 for new ordinary Claude remote creates only. The
+creator supplies a distinct role with `--title`, including on the Claude
+`thread start` adapter. No adapter reads a prompt, a handoff or an
+idempotency key to infer the role. A missing role gets a readable repository
+label and UTC creation time. The operator's own standby gets a standby
+label. Include the numbered suffix for a same-second name collision.
+Store the result once in the existing immutable spec field, after checking
+for a replay and before validating the pod input. Keep the original request
+hash. An explicit title still wins.
+
+Existing sessions, restores, summons, special pilot routes, tasks, local
+sessions and other providers keep their existing behavior. No changes to
+the rename allowlist, heartbeat, terminal, user questions or access. A
+clear stays cleared. The launch argument and a local CLI rename observation
+are separate evidence. Neither proves what the Claude app lists.
